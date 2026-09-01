@@ -18,6 +18,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     (ACCOUNT_FIELD_TYPE, "BIGINT"),
     (ACCOUNT_GROUP_FIELD_TYPE, "TEXT"),
     (ACCOUNT_BALANCE_SIDE_FIELD_TYPE, "TEXT"),
+    (STATEMENT_CLASS_FIELD_TYPE, "TEXT"),
     ("boolean", "BOOLEAN"),
     ("instant", "TIMESTAMPTZ(0)"),
     // ("user_datetime", "TIMESTAMPTZ(0)"),
@@ -65,6 +66,9 @@ pub const ACCOUNT_GROUP_FIELD_TYPE: &str = "account_group";
 
 /// The debit/credit applicability of an account-group membership.
 pub const ACCOUNT_BALANCE_SIDE_FIELD_TYPE: &str = "account_balance_side";
+
+/// The financial-statement classification of an account: A, P, N, or V.
+pub const STATEMENT_CLASS_FIELD_TYPE: &str = "statement_class";
 
 /// The table a `link(<table>)` column points at, or `None` for anything else.
 ///
@@ -702,8 +706,8 @@ mod tests {
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
         ACCOUNTING_TRANSFER_COLUMNS, ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
         ACCOUNT_GROUP_FIELD_TYPE, ExpandedColumn, GeneratedAliases,
-        TRANSFER_SOURCE_PERIOD_COLUMN, column_semantics, companion_role, expand_generated_columns,
-        map_field_type, validate_ledger_configuration,
+        STATEMENT_CLASS_FIELD_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, column_semantics,
+        companion_role, expand_generated_columns, map_field_type, validate_ledger_configuration,
     };
     use common::proto::komp_ac::table_definition::{
         BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
@@ -1094,7 +1098,11 @@ mod tests {
 
     #[test]
     fn account_grouping_types_map_to_text() {
-        for field_type in [ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_BALANCE_SIDE_FIELD_TYPE] {
+        for field_type in [
+            ACCOUNT_GROUP_FIELD_TYPE,
+            ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            STATEMENT_CLASS_FIELD_TYPE,
+        ] {
             assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
         }
     }

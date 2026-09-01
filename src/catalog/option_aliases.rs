@@ -158,6 +158,17 @@ pub(crate) fn option_vocabulary(
             case_insensitive: true,
         }));
     }
+    if field_type.eq_ignore_ascii_case(
+        crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+    ) {
+        return Ok(Some(OptionVocabulary {
+            values: crate::column_types::account_group::STATEMENT_CLASSES
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            case_insensitive: true,
+        }));
+    }
 
     let validation = match config {
         Some(config) => serde_json::from_value::<FieldValidation>(config).map_err(|error| {
@@ -370,6 +381,20 @@ mod tests {
         .unwrap();
 
         assert_eq!(vocabulary.values, ["debit", "credit", "either"]);
+    }
+
+    #[test]
+    fn statement_class_has_intrinsic_option_vocabulary() {
+        let vocabulary = option_vocabulary(
+            crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+            "class",
+            None,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(vocabulary.values, ["A", "P", "N", "V"]);
+        assert!(vocabulary.case_insensitive);
     }
 
     #[test]
