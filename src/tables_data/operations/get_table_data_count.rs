@@ -16,6 +16,25 @@ pub async fn get_table_data_count(
     )
     .await?;
 
+    let physical_table_exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM information_schema.tables
+               WHERE table_schema = $1 AND table_name = $2
+           )"#,
+    )
+    .bind(&resolved.schema_name)
+    .bind(&resolved.table_name)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Physical table lookup failed: {error}")))?;
+    if !physical_table_exists {
+        return Err(crate::error::internal(format!(
+            "Physical table '{}.{}' is missing",
+            resolved.schema_name, resolved.table_name
+        )));
+    }
+
     let count = crate::tables_data::navigation_index::visible_total(
         db_pool,
         resolved.table_definition_id,
