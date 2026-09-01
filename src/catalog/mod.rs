@@ -1,4 +1,5 @@
 pub(crate) mod aliasing;
+pub(crate) mod alias_history;
 pub mod column_mapping;
 pub mod object_naming;
 pub(crate) mod option_aliases;

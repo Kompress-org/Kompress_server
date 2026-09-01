@@ -10,6 +10,7 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
+use uuid::Uuid;
 
 #[derive(FromRow)]
 struct PresentationTable {
@@ -30,6 +31,14 @@ struct StoredColumn {
 pub async fn set_column_presentation(
     db_pool: &PgPool,
     request: SetColumnPresentationRequest,
+) -> Result<SetColumnPresentationResponse, Status> {
+    set_column_presentation_for_actor(db_pool, request, None).await
+}
+
+pub(crate) async fn set_column_presentation_for_actor(
+    db_pool: &PgPool,
+    request: SetColumnPresentationRequest,
+    actor_id: Option<Uuid>,
 ) -> Result<SetColumnPresentationResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
@@ -54,6 +63,7 @@ pub async fn set_column_presentation(
         &table_name,
         request.expected_row_version,
         request.columns,
+        actor_id,
     )
     .await?;
     tx.commit().await.map_err(|error| {
@@ -68,6 +78,7 @@ async fn execute_set_column_presentation(
     table_name: &str,
     expected_row_version: i64,
     requested: Vec<ColumnPresentation>,
+    actor_id: Option<Uuid>,
 ) -> Result<SetColumnPresentationResponse, Status> {
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         &mut **tx,
@@ -285,20 +296,28 @@ async fn execute_set_column_presentation(
         crate::error::internal(format!("Failed to update table presentation: {error}"))
     })?;
 
-    for column in &normalized {
+    let changes = normalized.iter().map(|column| {
         let old_name = &stored_by_id[&column.column_id].display_name;
-        if old_name != &column.alias {
-            record_alias_change(
-                tx,
-                &resolved.schema_name,
-                table.id,
-                table_name,
-                old_name,
-                &column.alias,
-            )
-            .await?;
+        crate::catalog::alias_history::AliasChange {
+            kind: crate::catalog::alias_history::AliasKind::Column,
+            column_id: column.column_id,
+            column_name: column.alias.clone(),
+            option_value: None,
+            old_alias: Some(old_name.clone()),
+            new_alias: Some(column.alias.clone()),
         }
-    }
+    });
+    crate::catalog::alias_history::record_alias_changes(
+        tx,
+        crate::catalog::alias_history::AliasChangeContext {
+            profile_name: &resolved.schema_name,
+            table_definition_id: table.id,
+            table_name,
+            actor_id,
+        },
+        changes,
+    )
+    .await?;
 
     Ok(SetColumnPresentationResponse {
         success: true,
@@ -306,29 +325,4 @@ async fn execute_set_column_presentation(
         columns: normalized,
         row_version,
     })
-}
-
-async fn record_alias_change(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    table_definition_id: i64,
-    table_name: &str,
-    old_column_name: &str,
-    new_column_name: &str,
-) -> Result<(), Status> {
-    sqlx::query(
-        r#"INSERT INTO column_alias_rename_history (
-               profile_name, table_definition_id, table_name,
-               old_column_name, new_column_name
-           ) VALUES ($1, $2, $3, $4, $5)"#,
-    )
-    .bind(profile_name)
-    .bind(table_definition_id)
-    .bind(table_name)
-    .bind(old_column_name)
-    .bind(new_column_name)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to record alias history: {error}")))?;
-    Ok(())
 }

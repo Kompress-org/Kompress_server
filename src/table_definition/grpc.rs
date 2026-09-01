@@ -3,10 +3,10 @@ use crate::auth::rbac;
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, delete_table,
-    get_column_alias_rename_history,
+    get_alias_change_history, get_column_alias_rename_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
-    set_column_option_aliases, set_column_presentation,
+    set_column_option_aliases_for_actor, set_column_presentation_for_actor,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -17,7 +17,8 @@ use common::proto::komp_ac::{
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
-        GetTableCatalogRequest, GetTableCatalogResponse, ListColumnTypesResponse,
+        GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetTableCatalogRequest,
+        GetTableCatalogResponse, ListColumnTypesResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
         PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
         SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
@@ -150,12 +151,27 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(response))
     }
 
+    async fn get_alias_change_history(
+        &self,
+        request: Request<GetAliasChangeHistoryRequest>,
+    ) -> Result<Response<GetAliasChangeHistoryResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = get_alias_change_history(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
     async fn set_column_presentation(
         &self,
         request: Request<SetColumnPresentationRequest>,
     ) -> Result<Response<SetColumnPresentationResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = set_column_presentation(&self.db_pool, request.into_inner()).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let response = set_column_presentation_for_actor(
+            &self.db_pool,
+            request.into_inner(),
+            Some(actor_id),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -164,7 +180,13 @@ impl TableDefinition for TableDefinitionService {
         request: Request<SetColumnOptionAliasesRequest>,
     ) -> Result<Response<SetColumnOptionAliasesResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = set_column_option_aliases(&self.db_pool, request.into_inner()).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let response = set_column_option_aliases_for_actor(
+            &self.db_pool,
+            request.into_inner(),
+            Some(actor_id),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 

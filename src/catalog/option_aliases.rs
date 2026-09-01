@@ -66,8 +66,8 @@ pub(crate) fn effective_aliases(
         .collect()
 }
 
-/// Resolves configured user-facing option aliases to stable stored values.
-/// Canonical values remain valid input and always win before alias lookup.
+/// Resolves current public option aliases to stable stored values. A canonical
+/// value is valid public input only while its effective alias is unchanged.
 pub(crate) async fn resolve_option_alias_inputs(
     db_pool: &PgPool,
     table_definition_id: i64,
@@ -75,7 +75,7 @@ pub(crate) async fn resolve_option_alias_inputs(
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT column_definition.display_name, alias.canonical_value,
-                  alias.canonical_display_alias, column_definition.field_type,
+                  alias.display_alias, alias.canonical_display_alias, column_definition.field_type,
                   column_definition.physical_name, validation.config
            FROM column_option_value_aliases alias
            JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
@@ -90,6 +90,7 @@ pub(crate) async fn resolve_option_alias_inputs(
     .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
 
     let mut aliases = HashMap::<(String, String), String>::with_capacity(rows.len());
+    let mut overrides = HashMap::<(String, String), String>::with_capacity(rows.len());
     let mut vocabularies = HashMap::<String, OptionVocabulary>::new();
     for row in rows {
         let column: String = row
@@ -101,6 +102,9 @@ pub(crate) async fn resolve_option_alias_inputs(
         let alias: String = row
             .try_get("canonical_display_alias")
             .map_err(|error| crate::error::internal(format!("Invalid option alias key: {error}")))?;
+        let display_alias: String = row
+            .try_get("display_alias")
+            .map_err(|error| crate::error::internal(format!("Invalid option alias: {error}")))?;
         let field_type: String = row
             .try_get("field_type")
             .map_err(|error| crate::error::internal(format!("Invalid option field type: {error}")))?;
@@ -114,7 +118,8 @@ pub(crate) async fn resolve_option_alias_inputs(
         if vocabulary.as_ref().is_some_and(|vocabulary| {
             vocabulary.values.iter().any(|option| option == &value)
         }) {
-            aliases.insert((column.clone(), alias), value);
+            aliases.insert((column.clone(), alias), value.clone());
+            overrides.insert((column.clone(), value), display_alias);
         }
         if let Some(vocabulary) = vocabulary {
             vocabularies.insert(column, vocabulary);
@@ -125,20 +130,27 @@ pub(crate) async fn resolve_option_alias_inputs(
         let Some(Kind::StringValue(input)) = proto_value.kind.as_ref() else {
             continue;
         };
-        if vocabularies.get(column).is_some_and(|vocabulary| {
-            vocabulary.values.iter().any(|value| {
-                if vocabulary.case_insensitive {
-                    value.eq_ignore_ascii_case(input)
-                } else {
-                    value == input
-                }
-            })
-        }) {
-            continue;
-        }
         let key = (column.clone(), canonical_alias(input));
         if let Some(canonical_value) = aliases.get(&key) {
             proto_value.kind = Some(Kind::StringValue(canonical_value.clone()));
+            continue;
+        }
+        let canonical_input = vocabularies.get(column).and_then(|vocabulary| {
+            vocabulary.values.iter().find(|value| {
+                if vocabulary.case_insensitive {
+                    value.eq_ignore_ascii_case(input)
+                } else {
+                    value.as_str() == input.as_str()
+                }
+            })
+        });
+        if let Some(canonical_value) = canonical_input
+            && let Some(current_alias) = overrides.get(&(column.clone(), canonical_value.clone()))
+        {
+            return Err(Status::invalid_argument(format!(
+                "Option value '{}' for column '{}' is currently named '{}'; use its alias",
+                input, column, current_alias
+            )));
         }
     }
     Ok(())

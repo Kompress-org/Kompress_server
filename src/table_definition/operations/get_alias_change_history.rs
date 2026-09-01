@@ -1,0 +1,112 @@
+use common::proto::komp_ac::table_definition::{
+    AliasChangeHistoryEntry, AliasChangeKind, GetAliasChangeHistoryRequest,
+    GetAliasChangeHistoryResponse,
+};
+use sqlx::{FromRow, PgPool};
+use tonic::Status;
+use uuid::Uuid;
+
+use crate::table_definition::operations::post_table_definition::validate_profile_scope;
+
+#[derive(FromRow)]
+struct AliasChangeHistoryRow {
+    id: i64,
+    change_set_id: Uuid,
+    alias_kind: String,
+    profile_name: String,
+    table_definition_id: i64,
+    table_name: String,
+    column_id: Option<i64>,
+    column_name: String,
+    option_value: Option<String>,
+    old_alias: Option<String>,
+    new_alias: Option<String>,
+    changed_by_user_id: Option<Uuid>,
+    changed_by_user_name: Option<String>,
+    changed_at: jiff_sqlx::Timestamp,
+}
+
+pub async fn get_alias_change_history(
+    db_pool: &PgPool,
+    request: GetAliasChangeHistoryRequest,
+) -> Result<GetAliasChangeHistoryResponse, Status> {
+    let profile_name = validate_profile_scope(&request.profile_name)?;
+    if request.table_definition_id.is_some_and(|id| id <= 0) {
+        return Err(Status::invalid_argument(
+            "table_definition_id must be positive when provided",
+        ));
+    }
+    if request.column_id.is_some_and(|id| id <= 0) {
+        return Err(Status::invalid_argument(
+            "column_id must be positive when provided",
+        ));
+    }
+    let alias_kind = match AliasChangeKind::try_from(request.alias_kind) {
+        Ok(AliasChangeKind::Unspecified) => None,
+        Ok(AliasChangeKind::Column) => Some("column"),
+        Ok(AliasChangeKind::Option) => Some("option"),
+        Err(_) => return Err(Status::invalid_argument("alias_kind is invalid")),
+    };
+    let option_value = request.option_value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    if alias_kind == Some("column") && option_value.is_some() {
+        return Err(Status::invalid_argument(
+            "option_value cannot filter column alias history",
+        ));
+    }
+    let limit = match request.limit {
+        0 => 200_i64,
+        value => i64::from(value.min(1_000)),
+    };
+
+    let rows = sqlx::query_as::<_, AliasChangeHistoryRow>(
+        r#"SELECT id, change_set_id, alias_kind, profile_name,
+                  table_definition_id, table_name, column_id, column_name,
+                  option_value, old_alias, new_alias, changed_by_user_id,
+                  changed_by_user_name, changed_at
+           FROM alias_change_history
+           WHERE profile_name = $1
+             AND ($2::BIGINT IS NULL OR table_definition_id = $2)
+             AND ($3::BIGINT IS NULL OR column_id = $3)
+             AND ($4::TEXT IS NULL OR alias_kind = $4)
+             AND ($5::TEXT IS NULL OR option_value = $5)
+           ORDER BY changed_at DESC, id DESC
+           LIMIT $6"#,
+    )
+    .bind(&profile_name)
+    .bind(request.table_definition_id)
+    .bind(request.column_id)
+    .bind(alias_kind)
+    .bind(option_value)
+    .bind(limit)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to fetch alias history: {error}")))?;
+
+    let entries = rows.into_iter().map(|row| AliasChangeHistoryEntry {
+        id: row.id,
+        change_set_id: row.change_set_id.to_string(),
+        alias_kind: match row.alias_kind.as_str() {
+            "column" => AliasChangeKind::Column as i32,
+            "option" => AliasChangeKind::Option as i32,
+            _ => AliasChangeKind::Unspecified as i32,
+        },
+        profile_name: row.profile_name,
+        table_definition_id: row.table_definition_id,
+        table_name: row.table_name,
+        column_id: row.column_id,
+        column_name: row.column_name,
+        option_value: row.option_value,
+        old_alias: row.old_alias,
+        new_alias: row.new_alias,
+        changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
+        changed_by_user_name: row.changed_by_user_name,
+        changed_at: row.changed_at.to_jiff().to_string(),
+    }).collect();
+
+    Ok(GetAliasChangeHistoryResponse {
+        profile_name,
+        entries,
+    })
+}

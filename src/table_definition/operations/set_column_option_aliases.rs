@@ -3,12 +3,21 @@ use common::proto::komp_ac::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
 };
 use sqlx::{PgPool, Row};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
+use uuid::Uuid;
 
 pub async fn set_column_option_aliases(
     db_pool: &PgPool,
     request: SetColumnOptionAliasesRequest,
+) -> Result<SetColumnOptionAliasesResponse, Status> {
+    set_column_option_aliases_for_actor(db_pool, request, None).await
+}
+
+pub(crate) async fn set_column_option_aliases_for_actor(
+    db_pool: &PgPool,
+    request: SetColumnOptionAliasesRequest,
+    actor_id: Option<Uuid>,
 ) -> Result<SetColumnOptionAliasesResponse, Status> {
     let profile_name = super::post_table_definition::validate_profile_scope(&request.profile_name)?;
     let table_name = super::post_table_definition::validate_table_identifier(
@@ -46,6 +55,7 @@ pub async fn set_column_option_aliases(
 
     let column = sqlx::query(
         r#"SELECT column_definition.field_type, column_definition.physical_name,
+                  column_definition.display_name,
                   validation.config
            FROM table_definition_columns column_definition
            LEFT JOIN table_validation_rules validation
@@ -66,6 +76,9 @@ pub async fn set_column_option_aliases(
     let physical_name: String = column
         .try_get("physical_name")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
+    let column_name: String = column
+        .try_get("display_name")
+        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
     let config: Option<serde_json::Value> = column
         .try_get("config")
         .map_err(|error| crate::error::internal(format!("Invalid column validation: {error}")))?;
@@ -79,6 +92,24 @@ pub async fn set_column_option_aliases(
             "Option aliases are supported only for columns with allowed values",
         )
     })?;
+    let old_override_rows = sqlx::query(
+        r#"SELECT canonical_value, display_alias
+           FROM column_option_value_aliases
+           WHERE column_id = $1"#,
+    )
+    .bind(request.column_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load current option aliases: {error}")))?;
+    let old_overrides = old_override_rows.into_iter()
+        .map(|row| {
+            Ok((
+                row.try_get::<String, _>("canonical_value")?,
+                row.try_get::<String, _>("display_alias")?,
+            ))
+        })
+        .collect::<Result<HashMap<_, _>, sqlx::Error>>()
+        .map_err(|error| crate::error::internal(format!("Invalid current option alias: {error}")))?;
 
     let canonical_values = vocabulary.values
         .iter()
@@ -149,6 +180,39 @@ pub async fn set_column_option_aliases(
         .map_err(|error| crate::error::internal(format!("Failed to store option alias: {error}")))?;
     }
 
+    let overrides = aliases.iter()
+        .map(|alias| (alias.value.clone(), alias.alias.clone()))
+        .collect::<HashMap<_, _>>();
+    let old_effective = crate::catalog::option_aliases::effective_aliases(
+        &vocabulary.values,
+        &old_overrides,
+    );
+    let effective_aliases = crate::catalog::option_aliases::effective_aliases(
+        &vocabulary.values,
+        &overrides,
+    );
+    let changes = old_effective.iter().zip(&effective_aliases).map(|(old, new)| {
+        crate::catalog::alias_history::AliasChange {
+            kind: crate::catalog::alias_history::AliasKind::Option,
+            column_id: request.column_id,
+            column_name: column_name.clone(),
+            option_value: Some(new.value.clone()),
+            old_alias: Some(old.alias.clone()),
+            new_alias: Some(new.alias.clone()),
+        }
+    });
+    crate::catalog::alias_history::record_alias_changes(
+        &mut tx,
+        crate::catalog::alias_history::AliasChangeContext {
+            profile_name: &resolved.schema_name,
+            table_definition_id: resolved.table_definition_id,
+            table_name: &resolved.table_name,
+            actor_id,
+        },
+        changes,
+    )
+    .await?;
+
     let row_version = sqlx::query_scalar::<_, i64>(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
     )
@@ -160,19 +224,11 @@ pub async fn set_column_option_aliases(
         crate::error::internal(format!("Failed to commit option aliases: {error}"))
     })?;
 
-    let overrides = aliases.iter()
-        .map(|alias| (alias.value.clone(), alias.alias.clone()))
-        .collect();
-    let aliases = crate::catalog::option_aliases::effective_aliases(
-        &vocabulary.values,
-        &overrides,
-    );
-
     Ok(SetColumnOptionAliasesResponse {
         success: true,
         message: format!("Updated option aliases for {profile_name}.{table_name}"),
         column_id: request.column_id,
-        aliases,
+        aliases: effective_aliases,
         row_version,
     })
 }
