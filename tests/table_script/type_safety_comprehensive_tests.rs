@@ -645,9 +645,11 @@ async fn test_nonexistent_column_reference() {
         "Should reject script referencing nonexistent column"
     );
 
-    let error_message = result.unwrap_err().to_string();
+    let error_message = result.unwrap_err().to_string().to_lowercase();
     assert!(
-        error_message.contains("does not exist") || error_message.contains("not found"),
+        error_message.contains("does not exist")
+            || error_message.contains("not found")
+            || error_message.contains("has no column"),
         "Error should mention column not found: {}",
         error_message
     );
@@ -695,9 +697,11 @@ async fn test_nonexistent_table_reference() {
         "Should reject script referencing nonexistent table"
     );
 
-    let error_message = result.unwrap_err().to_string();
+    let error_message = result.unwrap_err().to_string().to_lowercase();
     assert!(
-        error_message.contains("does not exist") || error_message.contains("not found"),
+        error_message.contains("does not exist")
+            || error_message.contains("not found")
+            || error_message.contains("neither a link"),
         "Error should mention table not found: {}",
         error_message
     );

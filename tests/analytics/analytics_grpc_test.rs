@@ -83,7 +83,11 @@ impl AnalyticsHarness {
         create_runtime_table(&pool, &profile_name, &table_name).await;
         insert_runtime_rows(&pool, &profile_name, &table_name).await;
 
-        let config = test_database_config();
+        let database_name = sqlx::query_scalar::<_, String>("SELECT current_database()")
+            .fetch_one(&pool)
+            .await
+            .expect("The isolated analytics database must report its name");
+        let config = test_database_config(database_name);
         let engine = AnalyticsEngine::new(&config)
             .await
             .expect("DataFusion PostgreSQL provider must connect to the test database");
@@ -472,7 +476,7 @@ async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str
     }
 }
 
-fn test_database_config() -> DatabaseConfig {
+fn test_database_config(database_name: String) -> DatabaseConfig {
     let database_url = std::env::var("TEST_DATABASE_URL")
         .expect("TEST_DATABASE_URL must be set for analytics integration tests");
     let url = Url::parse(&database_url).expect("TEST_DATABASE_URL must be a valid PostgreSQL URL");
@@ -484,7 +488,7 @@ fn test_database_config() -> DatabaseConfig {
             .expect("TEST_DATABASE_URL must contain a host")
             .to_string(),
         port: url.port().unwrap_or(5432),
-        database_name: url.path().trim_start_matches('/').to_string(),
+        database_name,
         max_connections: 5,
     }
 }

@@ -2,82 +2,23 @@
 
 // Keep all your normal use statements
 use crate::common::{
-    create_test_profile, resolve_db_column_name, test_profile_name, unique_profile_name,
+    resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CreateCustomExchangeRatesTableRequest, PostTableDefinitionRequest,
 };
-use rstest::{fixture, rstest};
-use server::table_definition::{create_custom_exchange_rates_table, post_table_definition};
-use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions}; // Add PgConnection etc.
-use tonic::Code;
-// Add these two new use statements for the isolation logic
-use dotenvy;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
-use std::env;
-use std::path::Path;
-
-async fn setup_isolated_gen_schema_db() -> PgPool {
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set");
-    let env_path = Path::new(&manifest_dir).join(".env_test");
-    dotenvy::from_path(env_path).ok();
-
-    let database_url = env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
-
-    let unique_schema_name = format!(
-        "test_{}",
-        rand::rng()
-            .sample_iter(&Alphanumeric)
-            .take(12)
-            .map(char::from)
-            .collect::<String>()
-    );
-
-    let mut root_conn = PgConnection::connect(&database_url).await.unwrap();
-
-    // Create the test schema
-    root_conn
-        .execute(sqlx::AssertSqlSafe(format!(
-            "CREATE SCHEMA \"{}\"",
-            unique_schema_name
-        )))
-        .await
-        .unwrap();
-
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .after_connect(move |conn, _meta| {
-            let schema = unique_schema_name.clone();
-            Box::pin(async move {
-                conn.execute(sqlx::AssertSqlSafe(format!(
-                    "SET search_path = '{}', 'public'",
-                    schema
-                )))
-                .await?;
-                Ok(())
-            })
-        })
-        .connect(&database_url)
-        .await
-        .expect("Failed to create isolated pool");
-
-    sqlx::migrate!()
-        .run(&pool)
-        .await
-        .expect("Migrations failed in isolated schema");
-
-    create_test_profile(&pool).await;
-
-    pool
-}
+use rstest::{fixture, rstest};
+use server::table_definition::{create_custom_exchange_rates_table, post_table_definition};
+use sqlx::{PgPool, Row};
+use tonic::Code;
 
 // ========= Fixtures for THIS FILE ONLY =========
 
 #[fixture]
 async fn pool() -> PgPool {
-    // This fixture now calls the LOCAL, SPECIALIZED setup function.
-    setup_isolated_gen_schema_db().await
+    setup_isolated_db().await
 }
 
 #[fixture]

@@ -76,7 +76,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             table_name: "orders".into(),

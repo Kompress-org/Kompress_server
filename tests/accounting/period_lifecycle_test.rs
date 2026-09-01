@@ -292,7 +292,7 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
             currency: "EUR".to_string(),
             description: "January activity for a live successor".to_string(),
             lines: balanced_lines(),
-            journal_name: "OPEN_CHAIN_JAN".to_string(),
+            journal_name: "OPENJAN27".to_string(),
             accounting_date: "2027-01-15".to_string(),
         },
     )

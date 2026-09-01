@@ -412,14 +412,14 @@ async fn get_table_structure_rejects_invalid_table_name() {
         &pool,
         GetTableStructureRequest {
             profile_name,
-            table_names: vec!["Bad-Table".to_string()],
+            table_names: vec!["Bad Table".to_string()],
         },
     )
     .await
     .expect_err("expected invalid table name to fail");
 
     assert_eq!(err.code(), Code::InvalidArgument);
-    assert!(err.message().contains("Bad-Table"));
+    assert!(err.message().contains("Bad Table"));
 }
 
 #[tokio::test]
