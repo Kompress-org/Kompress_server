@@ -844,7 +844,7 @@ mod integration_tests {
             (
                 "numeric_field",
                 r#"(+ (steel_get_column "error_test_table" "nonexistent_field") "10")"#,
-                vec!["column", "does not exist", "nonexistent_field"],
+                vec!["column", "has no column", "nonexistent_field"],
                 "Nonexistent column should give clear error",
             ),
         ];

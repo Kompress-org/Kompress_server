@@ -142,7 +142,7 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
         (
             "valid_numeric",
             r#"(+ (steel_get_column "error_table" "nonexistent_column") "10")"#,
-            vec!["column", "does not exist", "nonexistent_column"],
+            vec!["column", "has no column", "nonexistent_column"],
             "Nonexistent column should be rejected",
         ),
     ]

@@ -663,8 +663,8 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
     .fetch_one(&pool)
     .await
     .unwrap();
-    // Two requested indexes, plus the primary key.
-    assert_eq!(index_count, 3);
+    // Two requested indexes, plus the primary key and row-navigation index.
+    assert_eq!(index_count, 4);
 }
 
 // 16) Repeated profile insertion only creates one profile row.
