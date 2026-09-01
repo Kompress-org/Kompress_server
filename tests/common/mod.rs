@@ -3,7 +3,8 @@
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
-use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
+use sqlx::migrate::{Migration, Migrator};
+use sqlx::{Connection, Executor, PgConnection, PgPool, Row, SqlSafeStr, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::env;
 use tonic::Request;
@@ -128,6 +129,31 @@ pub async fn setup_isolated_db() -> PgPool {
     setup_isolated_db_with_max_connections(5).await
 }
 
+fn isolated_test_migrator() -> Migrator {
+    let migrations = sqlx::migrate!()
+        .iter()
+        .map(|migration| {
+            let sql = migration
+                .sql
+                .as_str()
+                .replace(
+                    "CREATE FUNCTION public.",
+                    "CREATE OR REPLACE FUNCTION public.",
+                );
+
+            Migration::new(
+                migration.version,
+                migration.description.clone(),
+                migration.migration_type,
+                sqlx::AssertSqlSafe(sql).into_sql_str(),
+                migration.no_tx,
+            )
+        })
+        .collect();
+
+    Migrator::with_migrations(migrations)
+}
+
 pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgPool {
     server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
     let mut root_conn = get_root_connection().await;
@@ -172,7 +198,7 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgP
         .await
         .expect("Failed to create isolated pool");
 
-    sqlx::migrate!()
+    isolated_test_migrator()
         .run(&pool)
         .await
         .expect("Migrations failed in isolated schema");
