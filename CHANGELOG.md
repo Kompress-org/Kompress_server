@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Closed-period trial balance (`predvaha`)** — `Accounting.GetTrialBalance`
+  presents frozen account snapshots as hierarchical opening, turnover, and
+  closing debit/credit rows, with root-only totals that avoid counting
+  consolidated descendants twice.
+
 ### Changed
 
 - **Provisional trial balance for open periods** —
@@ -22,10 +29,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Closed-period trial balance (`predvaha`)** — `Accounting.GetTrialBalance`
-  presents frozen account snapshots as hierarchical opening, turnover, and
-  closing debit/credit rows, with root-only totals that avoid counting
-  consolidated descendants twice.
 - **Compiled rate-source discovery** — `ExchangeRateService.ListRateSources`
   returns the stable IDs of the direct-rate providers registered by this
   server instance, allowing clients to offer only providers that are present.
