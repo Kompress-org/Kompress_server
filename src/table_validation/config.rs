@@ -44,6 +44,29 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
     }
 }
 
+/// Builds the validation contract intrinsic to a logical column type.
+pub fn default_field_validation(
+    data_key: String,
+    field_type: &str,
+    required: bool,
+) -> FieldValidation {
+    let mut validation = empty_field_validation(data_key);
+    validation.required = required;
+    if field_type.eq_ignore_ascii_case(
+        crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+    ) {
+        validation.allowed_values = Some(pb::AllowedValues {
+            values: crate::column_types::account_group::ACCOUNT_BALANCE_SIDES
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            allow_empty: !required,
+            case_insensitive: true,
+        });
+    }
+    validation
+}
+
 /// Deserialize the stored JSONB config into the canonical typed model.
 ///
 /// No legacy fallback is performed here. Stored config must match the current
@@ -801,4 +824,24 @@ async fn load_table_column_names(
         .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
 
     Ok(columns.into_iter().map(|column| column.name).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_field_validation;
+
+    #[test]
+    fn account_balance_side_gets_its_intrinsic_options() {
+        let validation = default_field_validation(
+            "side".to_string(),
+            crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            true,
+        );
+        let allowed = validation.allowed_values.unwrap();
+
+        assert_eq!(allowed.values, ["debit", "credit", "either"]);
+        assert!(!allowed.allow_empty);
+        assert!(allowed.case_insensitive);
+        assert!(validation.required);
+    }
 }

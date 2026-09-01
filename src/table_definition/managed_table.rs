@@ -8,7 +8,7 @@ use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, f
 use crate::table_definition::models::{
     LINK_SQL_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
 };
-use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
+use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
@@ -256,8 +256,11 @@ pub(crate) async fn create_managed_table(
     }
 
     for column in &definition.columns {
-        let mut validation = empty_field_validation(column.physical_name.clone());
-        validation.required = column.required;
+        let validation = default_field_validation(
+            column.physical_name.clone(),
+            &column.field_type,
+            column.required,
+        );
         let default_config = serialize_field_validation(&validation)?;
         sqlx::query(
             r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)

@@ -6,7 +6,8 @@
 use tonic::Status;
 
 use crate::table_definition::models::{
-    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_FIELD_TYPE,
+    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+    ACCOUNT_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE,
     TRANSFER_SOURCE_ACCOUNT_TYPE, TRANSFER_SOURCE_CURRENCY_TYPE, TRANSFER_SOURCE_NUMBER_TYPE,
     TRANSFER_SOURCE_PERIOD_TYPE, TRANSFER_TARGET_ACCOUNT_TYPE, TRANSFER_TARGET_CURRENCY_TYPE,
     LINK_FIELD_TYPE, LINK_SQL_TYPE, TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE,
@@ -145,6 +146,8 @@ impl ColumnTypeSpec {
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
+    ColumnTypeSpec::declarable(ACCOUNT_GROUP_FIELD_TYPE).projection_atomic(),
+    ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable("boolean")
         .projection_atomic()
         .boolean_ledger(),

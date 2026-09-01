@@ -24,6 +24,7 @@ use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
+use crate::column_types::validate_account_group_values;
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::catalog::system_table::{
@@ -302,6 +303,7 @@ async fn put_table_data_attempt(
     validate_credit_card_values(&mut request.data, &logical_types)?;
     validate_email_address_values(&mut request.data, &logical_types)?;
     validate_gtin_values(&mut request.data, &logical_types)?;
+    validate_account_group_values(&mut request.data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_put_input(&request.data)?;
     }

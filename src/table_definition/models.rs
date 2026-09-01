@@ -16,6 +16,8 @@ use common::system_column::ACCOUNT_API_COLUMN;
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     (ACCOUNT_FIELD_TYPE, "BIGINT"),
+    (ACCOUNT_GROUP_FIELD_TYPE, "TEXT"),
+    (ACCOUNT_BALANCE_SIDE_FIELD_TYPE, "TEXT"),
     ("boolean", "BOOLEAN"),
     ("instant", "TIMESTAMPTZ(0)"),
     // ("user_datetime", "TIMESTAMPTZ(0)"),
@@ -57,6 +59,12 @@ pub(crate) const LINK_SQL_TYPE: &str = "BIGINT";
 /// A user-owned account path. The value is stored as text in the dynamic
 /// account catalogue and materialized into the internal ledger hierarchy.
 pub const ACCOUNT_FIELD_TYPE: &str = "account";
+
+/// A user-defined grouping key used to select accounts for balance calculations.
+pub const ACCOUNT_GROUP_FIELD_TYPE: &str = "account_group";
+
+/// The debit/credit applicability of an account-group membership.
+pub const ACCOUNT_BALANCE_SIDE_FIELD_TYPE: &str = "account_balance_side";
 
 /// The table a `link(<table>)` column points at, or `None` for anything else.
 ///
@@ -1079,6 +1087,13 @@ mod tests {
     #[test]
     fn gtin_formats_map_to_text() {
         for field_type in ["gtin_8", "gtin_12", "gtin_13", "gtin_14"] {
+            assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
+        }
+    }
+
+    #[test]
+    fn account_grouping_types_map_to_text() {
+        for field_type in [ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_BALANCE_SIDE_FIELD_TYPE] {
             assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
         }
     }

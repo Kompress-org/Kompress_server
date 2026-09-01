@@ -11,7 +11,7 @@ use crate::table_definition::models::{
     GeneratedAliases, expand_generated_columns, link_target, map_field_type,
     validate_ledger_configuration,
 };
-use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
+use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 use crate::table_definition::managed_table::link_version_column_name;
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
@@ -479,8 +479,11 @@ pub(crate) async fn execute_add_columns(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
 
-        let mut validation = empty_field_validation(column.physical_name.clone());
-        validation.required = column.required;
+        let validation = default_field_validation(
+            column.physical_name.clone(),
+            &column.field_type,
+            column.required,
+        );
         let default_cfg = serialize_field_validation(&validation)?;
 
         sqlx::query(

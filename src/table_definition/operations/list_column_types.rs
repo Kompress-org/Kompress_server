@@ -141,6 +141,8 @@ mod tests {
         let types = column_types().await;
         assert_eq!(find(&types, "text").sql_type, "TEXT");
         assert_eq!(find(&types, "account").sql_type, "BIGINT");
+        assert_eq!(find(&types, "account_group").sql_type, "TEXT");
+        assert_eq!(find(&types, "account_balance_side").sql_type, "TEXT");
         assert_eq!(find(&types, "money").sql_type, "NUMERIC");
         assert_eq!(find(&types, "instant").sql_type, "TIMESTAMPTZ(0)");
         assert_eq!(find(&types, "phone_calling_code").sql_type, "INTEGER");
