@@ -11,7 +11,9 @@ use crate::table_definition::models::{
     validate_ledger_configuration,
 };
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
-use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_definition::managed_table::{
+    active_required_constraint_clause, link_version_column_name,
+};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
@@ -399,6 +401,14 @@ pub(crate) async fn execute_add_columns(
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
 
+    reject_required_columns_without_defaults_on_populated_table(
+        tx,
+        &physical_schema,
+        &stored_table_name,
+        &additions,
+    )
+    .await?;
+
     let columns_json = serde_json::to_value(&stored_columns)
         .map_err(|e| crate::error::internal(format!("Failed to serialize table columns: {}", e)))?;
     let indexes_json = serde_json::to_value(&stored_indexes)
@@ -413,7 +423,7 @@ pub(crate) async fn execute_add_columns(
         &stored_table_name,
         &additions,
         &link_schemas,
-    );
+    )?;
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
@@ -572,30 +582,98 @@ pub(crate) async fn execute_add_columns(
     })
 }
 
+async fn reject_required_columns_without_defaults_on_populated_table(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    table_name: &str,
+    additions: &[SqlColumnAddition],
+) -> Result<(), Status> {
+    let required_columns = additions
+        .iter()
+        .filter(|column| {
+            column.required && !column.quantity_ledger && column.boolean_ledger == 0
+        })
+        .map(|column| column.display_name.as_str())
+        .collect::<Vec<_>>();
+    if required_columns.is_empty() {
+        return Ok(());
+    }
+
+    let qualified_table = format!(
+        "{}.{}",
+        quote_identifier(schema_name),
+        quote_identifier(table_name),
+    );
+    let lock_sql = format!("LOCK TABLE {qualified_table} IN SHARE MODE");
+    sqlx::query(sqlx::AssertSqlSafe(lock_sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to lock table before adding required columns: {error}"
+            ))
+        })?;
+
+    let active_rows_sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM {qualified_table} WHERE deleted = FALSE)"
+    );
+    let has_active_rows =
+        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(active_rows_sql))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to inspect table before adding required columns: {error}"
+                ))
+            })?;
+    if has_active_rows {
+        return Err(Status::failed_precondition(format!(
+            "Required column(s) {} cannot be added while table '{}' contains active rows",
+            required_columns
+                .iter()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", "),
+            table_name,
+        )));
+    }
+
+    Ok(())
+}
+
 fn generate_alter_table_sql(
     profile_name: &str,
     table_name: &str,
     additions: &[SqlColumnAddition],
     link_schemas: &std::collections::HashMap<String, String>,
-) -> String {
+) -> Result<String, Status> {
     let clauses = additions
         .iter()
         .map(|column| {
+            let required_clause = if column.required {
+                format!(
+                    " {}",
+                    active_required_constraint_clause(&column.physical_name, &column.field_type)?,
+                )
+            } else {
+                String::new()
+            };
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
             if let Some(linked_table) = link_target(&column.field_type) {
                 let linked_schema = link_schemas
                     .get(&column.physical_name)
                     .expect("every prepared link has a resolved schema");
-                return format!(
-                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id), ADD COLUMN "{}" BIGINT"#,
+                return Ok(format!(
+                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id){}, ADD COLUMN "{}" BIGINT"#,
                     column.physical_name,
                     column.sql_type,
                     foreign_key_name(&column.physical_name),
                     linked_schema,
                     linked_table,
+                    required_clause,
                     link_version_column_name(&column.physical_name),
-                );
+                ));
             }
             let ledger_clause = if column.quantity_ledger {
                 " NOT NULL DEFAULT 0"
@@ -604,19 +682,23 @@ fn generate_alter_table_sql(
             } else {
                 ""
             };
-            format!(
-                r#"ADD COLUMN "{}" {}{}"#,
-                column.physical_name, column.sql_type, ledger_clause
-            )
+            Ok(format!(
+                r#"ADD COLUMN "{}" {}{}{}"#,
+                column.physical_name, column.sql_type, ledger_clause, required_clause
+            ))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, Status>>()?;
 
-    format!(
+    Ok(format!(
         r#"ALTER TABLE "{}"."{}" {}"#,
         profile_name,
         table_name,
         clauses.join(", ")
-    )
+    ))
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 fn generate_index_sql(

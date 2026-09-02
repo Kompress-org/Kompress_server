@@ -131,6 +131,22 @@ async fn required_can_change_on_a_populated_table_when_existing_values_are_prese
         serde_json::from_value(validation_json).expect("validation metadata should parse");
     assert!(validation.required);
 
+    let active_missing = format!(
+        r#"UPDATE "{profile_name}"."records" SET "1" = NULL WHERE deleted = FALSE"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(active_missing))
+        .execute(&pool)
+        .await
+        .expect_err("an active row should satisfy the database required constraint");
+
+    let deleted_missing = format!(
+        r#"UPDATE "{profile_name}"."records" SET deleted = TRUE, "1" = NULL WHERE deleted = FALSE"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(deleted_missing))
+        .execute(&pool)
+        .await
+        .expect("a deleted row should be exempt from the database required constraint");
+
     let disabled = set_column_required(
         &pool,
         SetColumnRequiredRequest {
