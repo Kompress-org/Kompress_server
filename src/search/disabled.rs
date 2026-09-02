@@ -1,15 +1,15 @@
-//! Lightweight no-op search indexing API used without the `tantivy` feature.
+//! Lightweight search API used without the `tantivy` feature.
 //!
 //! Keeping these types available lets write paths compile without spreading
-//! feature checks throughout the domain code. No outbox work is queued when
-//! the full-text indexer is not part of the binary.
+//! feature checks throughout the domain code. Durable outbox work is still
+//! queued for a future server that includes the full-text indexer.
 
 use std::sync::{Arc, atomic::AtomicBool};
 
 use common::proto::komp_ac::search::searcher_server::Searcher;
 pub use common::proto::komp_ac::search::searcher_server::SearcherServer;
 use common::proto::komp_ac::search::{SearchCountResponse, SearchRequest, SearchResponse};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 use tokio::sync::mpsc::Receiver;
 use tonic::{Request, Response, Status};
 
@@ -64,31 +64,7 @@ pub struct BulkIndexCommandData {
     pub row_ids: Vec<i64>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SearchIndexOperation {
-    Upsert,
-    Delete,
-}
-
 pub fn notify_indexer(_sender: &tokio::sync::mpsc::Sender<IndexCommand>, _command: IndexCommand) {}
-
-pub async fn enqueue_search_index_job(
-    _tx: &mut Transaction<'_, Postgres>,
-    _profile_name: &str,
-    _table_name: &str,
-    _row_id: i64,
-    _operation: SearchIndexOperation,
-) -> Result<(), sqlx::Error> {
-    Ok(())
-}
-
-pub async fn enqueue_table_search_reindex(
-    _tx: &mut Transaction<'_, Postgres>,
-    _profile_name: &str,
-    _table_name: &str,
-) -> Result<(), sqlx::Error> {
-    Ok(())
-}
 
 pub async fn initialize_search_indexes(_pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
