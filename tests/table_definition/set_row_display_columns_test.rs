@@ -1,0 +1,150 @@
+use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
+    SetRowDisplayColumnsRequest,
+};
+use server::table_definition::{
+    get_profile_details, post_table_definition, set_row_display_columns,
+};
+use tonic::Code;
+
+async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.to_string(),
+            table_name: "records".to_string(),
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "code".to_string(),
+                    field_type: "text".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "name".to_string(),
+                    field_type: "text".to_string(),
+                    ..Default::default()
+                },
+            ],
+            row_display_columns: vec!["code".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("table should be created");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn changes_row_display_columns_after_rows_have_been_stored() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    create_table(&pool, &profile_name).await;
+
+    let insert = format!(
+        r#"INSERT INTO "{profile_name}"."records" ("1", "2") VALUES ('C-1', 'First')"#
+    );
+    sqlx::query(sqlx::AssertSqlSafe(insert))
+        .execute(&pool)
+        .await
+        .expect("a row should be stored before the presentation change");
+
+    let updated = set_row_display_columns(
+        &pool,
+        SetRowDisplayColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "records".to_string(),
+            row_display_columns: vec!["name".to_string(), "code".to_string()],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect("row display metadata should be editable on a populated table");
+    assert_eq!(updated.row_display_columns, ["name", "code"]);
+    assert_eq!(updated.row_version, 2);
+
+    let details = get_profile_details(
+        &pool,
+        superadmin_request(GetProfileDetailsRequest {
+            profile_name: profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("updated details should load")
+    .into_inner();
+    let table = details
+        .tables
+        .iter()
+        .find(|table| table.name == "records")
+        .expect("table should be present");
+    assert_eq!(table.row_display_columns, ["name", "code"]);
+
+    let count_sql = format!(r#"SELECT COUNT(*) FROM "{profile_name}"."records""#);
+    let stored_rows = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(count_sql))
+        .fetch_one(&pool)
+        .await
+        .expect("stored rows should remain readable");
+    assert_eq!(stored_rows, 1);
+
+    let unchanged = set_row_display_columns(
+        &pool,
+        SetRowDisplayColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "records".to_string(),
+            row_display_columns: vec!["name".to_string(), "code".to_string()],
+            expected_row_version: 2,
+        },
+    )
+    .await
+    .expect("repeating the current selection should be a no-op");
+    assert_eq!(unchanged.row_version, 2);
+
+    let stale = set_row_display_columns(
+        &pool,
+        SetRowDisplayColumnsRequest {
+            profile_name,
+            table_name: "records".to_string(),
+            row_display_columns: vec!["code".to_string()],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect_err("a stale display edit should be refused");
+    assert_eq!(stale.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn rejects_unknown_and_duplicate_row_display_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    create_table(&pool, &profile_name).await;
+
+    let duplicate = set_row_display_columns(
+        &pool,
+        SetRowDisplayColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "records".to_string(),
+            row_display_columns: vec!["name".to_string(), "name".to_string()],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect_err("duplicate display columns should be refused");
+    assert_eq!(duplicate.code(), Code::InvalidArgument);
+
+    let unknown = set_row_display_columns(
+        &pool,
+        SetRowDisplayColumnsRequest {
+            profile_name,
+            table_name: "records".to_string(),
+            row_display_columns: vec!["missing".to_string()],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect_err("unknown display columns should be refused");
+    assert_eq!(unknown.code(), Code::InvalidArgument);
+}

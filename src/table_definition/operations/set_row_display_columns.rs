@@ -1,0 +1,144 @@
+use std::collections::HashSet;
+
+use crate::table_definition::operations::post_table_definition::{
+    is_reserved_schema, validate_profile_scope, validate_table_identifier,
+};
+use common::proto::komp_ac::table_definition::{
+    SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
+};
+use sqlx::{FromRow, PgPool};
+use tonic::Status;
+
+#[derive(FromRow)]
+struct DisplayTable {
+    id: i64,
+    row_revision: i64,
+    row_display_columns: Vec<String>,
+    table_kind: String,
+}
+
+#[derive(FromRow)]
+struct DisplayColumn {
+    display_name: String,
+    hidden_from_forms: bool,
+}
+
+pub async fn set_row_display_columns(
+    db_pool: &PgPool,
+    request: SetRowDisplayColumnsRequest,
+) -> Result<SetRowDisplayColumnsResponse, Status> {
+    let profile_name = validate_profile_scope(&request.profile_name)?;
+    if is_reserved_schema(&profile_name) {
+        return Err(Status::invalid_argument(
+            "Profile name is reserved and cannot be used",
+        ));
+    }
+    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    if request.expected_row_version < 1 {
+        return Err(Status::invalid_argument(
+            "Expected table-definition row version must be positive",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+    for column in &request.row_display_columns {
+        if column == "id" {
+            return Err(Status::invalid_argument(
+                "Row display columns cannot include 'id'; leave them empty to identify rows by id alone",
+            ));
+        }
+        if !seen.insert(column) {
+            return Err(Status::invalid_argument(format!(
+                "Row display column '{column}' is listed more than once"
+            )));
+        }
+    }
+
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *tx,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    let table = sqlx::query_as::<_, DisplayTable>(
+        r#"SELECT id, row_revision, row_display_columns, table_kind
+           FROM table_definitions
+           WHERE id = $1
+           FOR UPDATE"#,
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
+    .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    if table.table_kind != "dynamic" {
+        return Err(Status::failed_precondition(
+            "System tables can only be modified through their dedicated backend APIs",
+        ));
+    }
+    if table.row_revision != request.expected_row_version {
+        return Err(Status::failed_precondition(format!(
+            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
+            request.expected_row_version, table.row_revision
+        )));
+    }
+
+    let columns = sqlx::query_as::<_, DisplayColumn>(
+        r#"SELECT display_name, hidden_from_forms
+           FROM table_definition_columns
+           WHERE table_definition_id = $1"#,
+    )
+    .bind(table.id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    let columns_by_name = columns
+        .iter()
+        .map(|column| (column.display_name.as_str(), column))
+        .collect::<std::collections::HashMap<_, _>>();
+    for display_name in &request.row_display_columns {
+        let column = columns_by_name.get(display_name.as_str()).ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Row display column '{display_name}' does not exist in table '{table_name}'"
+            ))
+        })?;
+        if column.hidden_from_forms {
+            return Err(Status::failed_precondition(format!(
+                "Column '{display_name}' is hidden from forms and cannot identify rows"
+            )));
+        }
+    }
+
+    let row_version = if table.row_display_columns == request.row_display_columns {
+        table.row_revision
+    } else {
+        sqlx::query_scalar::<_, i64>(
+            r#"UPDATE table_definitions
+               SET row_display_columns = $1
+               WHERE id = $2
+               RETURNING row_revision"#,
+        )
+        .bind(&request.row_display_columns)
+        .bind(table.id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to update row display columns: {error}"))
+        })?
+    };
+
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
+
+    Ok(SetRowDisplayColumnsResponse {
+        success: true,
+        row_display_columns: request.row_display_columns,
+        row_version,
+    })
+}

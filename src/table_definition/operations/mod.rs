@@ -15,6 +15,7 @@ pub mod put_table_definition;
 pub mod set_column_presentation;
 pub mod set_column_option_aliases;
 pub mod set_column_form_visibility;
+pub mod set_row_display_columns;
 
 pub use add_table_columns::add_table_columns;
 pub use copy_profile::copy_profile;
@@ -35,3 +36,4 @@ pub(crate) use set_column_presentation::set_column_presentation_for_actor;
 pub use set_column_option_aliases::set_column_option_aliases;
 pub(crate) use set_column_option_aliases::set_column_option_aliases_for_actor;
 pub use set_column_form_visibility::set_column_form_visibility;
+pub use set_row_display_columns::set_row_display_columns;

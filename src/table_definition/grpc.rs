@@ -7,6 +7,7 @@ use crate::table_definition::operations::{
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor,
+    set_row_display_columns,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -23,6 +24,7 @@ use common::proto::komp_ac::{
         SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, TableDefinitionResponse,
+        SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -158,6 +160,15 @@ impl TableDefinition for TableDefinitionService {
             Some(actor_id),
         )
         .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_row_display_columns(
+        &self,
+        request: Request<SetRowDisplayColumnsRequest>,
+    ) -> Result<Response<SetRowDisplayColumnsResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_row_display_columns(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
