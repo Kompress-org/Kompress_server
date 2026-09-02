@@ -237,7 +237,7 @@ pub async fn set_column_required(
         )
     } else {
         format!(
-            "ALTER TABLE {}.{} DROP CONSTRAINT {}",
+            "ALTER TABLE {}.{} DROP CONSTRAINT IF EXISTS {}",
             quote_identifier(&resolved.schema_name),
             quote_identifier(&resolved.table_name),
             quote_identifier(&required_constraint_name(&column.physical_name)),
