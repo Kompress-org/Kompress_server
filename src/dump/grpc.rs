@@ -315,7 +315,8 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<BackupInfoResponse>, Status> {
-        authorize_backup(&self.db_pool, &request).await?;
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let can_manage_backup = role == rbac::SUPERADMIN;
         let mut args = self.state.config.base_args();
         args.push("info".to_string());
 
@@ -346,25 +347,25 @@ impl BackupService for BackupServiceImpl {
         let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
         Ok(Response::new(BackupInfoResponse {
             success,
-            output,
+            output: if can_manage_backup { output } else { String::new() },
             server_version: env!("CARGO_PKG_VERSION").to_string(),
             database_name: self.state.database.database_name.clone(),
             database_healthy,
             ecb_healthy,
             ecb_status,
-            dump_directory: dump_directory.path,
-            dump_directory_exists: dump_directory.exists,
-            dump_directory_readable: dump_directory.readable,
-            dump_directory_writable: dump_directory.writable,
-            dump_directory_permissions: dump_directory.permissions,
-            dump_directory_owner: dump_directory.owner,
-            postgres_data_directory: database_storage.data_directory,
-            database_user: database_storage.user,
-            database_owner: database_storage.owner,
-            database_user_owns_database: database_storage.user_owns_database,
-            database_user_can_connect: database_storage.user_can_connect,
-            database_user_can_create_database: database_storage.user_can_create_database,
-            database_default_tablespace: database_storage.default_tablespace,
+            dump_directory: if can_manage_backup { dump_directory.path } else { String::new() },
+            dump_directory_exists: can_manage_backup && dump_directory.exists,
+            dump_directory_readable: can_manage_backup && dump_directory.readable,
+            dump_directory_writable: can_manage_backup && dump_directory.writable,
+            dump_directory_permissions: if can_manage_backup { dump_directory.permissions } else { String::new() },
+            dump_directory_owner: if can_manage_backup { dump_directory.owner } else { String::new() },
+            postgres_data_directory: if can_manage_backup { database_storage.data_directory } else { String::new() },
+            database_user: if can_manage_backup { database_storage.user } else { String::new() },
+            database_owner: if can_manage_backup { database_storage.owner } else { String::new() },
+            database_user_owns_database: can_manage_backup && database_storage.user_owns_database,
+            database_user_can_connect: can_manage_backup && database_storage.user_can_connect,
+            database_user_can_create_database: can_manage_backup && database_storage.user_can_create_database,
+            database_default_tablespace: if can_manage_backup { database_storage.default_tablespace } else { String::new() },
         }))
     }
 

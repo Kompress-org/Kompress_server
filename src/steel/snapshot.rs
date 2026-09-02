@@ -172,7 +172,7 @@ pub async fn prepare_script_context(
                             ))
                         })?;
                         ensure_identifier(&dependency_schema, "schema")?;
-                        ensure_identifier(&table, "table")?;
+                        ensure_table_identifier(&table)?;
                         ensure_identifier(&physical_column, "physical column")?;
                         if field_type
                             .as_deref()
@@ -320,7 +320,7 @@ fn dependency_column_sql(
     value_alias: bool,
 ) -> Result<String, Status> {
     ensure_identifier(schema, "schema")?;
-    ensure_identifier(table, "table")?;
+    ensure_table_identifier(table)?;
     ensure_identifier(column, "physical column")?;
     let expression = if text_output {
         format!("COALESCE(\"{column}\"::TEXT, '')")
@@ -676,13 +676,13 @@ fn reachable_rows_sql(
     physical_column: Option<&str>,
 ) -> Result<String, Status> {
     ensure_identifier(schema_name, "schema")?;
-    ensure_identifier(start_table, "table")?;
-    ensure_identifier(target_table, "table")?;
+    ensure_table_identifier(start_table)?;
+    ensure_table_identifier(target_table)?;
     if let Some(column) = physical_column {
         ensure_identifier(column, "physical column")?;
     }
     for hop in path {
-        ensure_identifier(&hop.to_table, "relationship table")?;
+        ensure_table_identifier(&hop.to_table)?;
         ensure_identifier(&hop.fk_column, "relationship foreign key")?;
     }
 
@@ -784,6 +784,20 @@ fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
     }
 }
 
+fn ensure_table_identifier(identifier: &str) -> Result<(), Status> {
+    crate::table_definition::operations::post_table_definition::validate_table_identifier(
+        identifier,
+        "Stored table name",
+    )
+    .map(|_| ())
+    .map_err(|_| {
+        Status::failed_precondition(format!(
+            "Stored table '{}' is not a valid table identifier",
+            identifier
+        ))
+    })
+}
+
 fn internal_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read script dependency: {}", error))
 }
@@ -791,6 +805,16 @@ fn internal_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_snapshot_sql_accepts_supported_table_names() {
+        for table_name in ["Invoices", "2026_Invoices", "Invoice-Lines", "sales_2026"] {
+            let sql = dependency_column_sql("finance", table_name, "1", false, false)
+                .expect("supported table name must remain usable by Steel");
+
+            assert!(sql.contains(&format!("\"finance\".\"{table_name}\"")));
+        }
+    }
 
     #[test]
     fn aggregate_reachability_uses_physical_columns_and_filters_deleted_rows() {

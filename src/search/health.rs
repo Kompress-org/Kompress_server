@@ -40,7 +40,7 @@ impl SearchHealth for SearchHealthService {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<SearchHealthResponse>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::BACKUP).await?;
+        rbac::role_of(&self.db_pool, &request).await?;
         let (pending_jobs, retrying_jobs) = sqlx::query_as::<_, (i64, i64)>(
             r#"SELECT COUNT(*)::BIGINT,
                       COUNT(*) FILTER (WHERE attempts > 0)::BIGINT
