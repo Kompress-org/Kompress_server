@@ -6,6 +6,7 @@ use crate::table_definition::operations::{
     get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
+    set_column_required,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor,
     set_row_display_columns,
     set_table_indexes,
@@ -23,6 +24,7 @@ use common::proto::komp_ac::{
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
         PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
         SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
+        SetColumnRequiredRequest, SetColumnRequiredResponse,
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, TableDefinitionResponse,
         SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
@@ -162,6 +164,15 @@ impl TableDefinition for TableDefinitionService {
             Some(actor_id),
         )
         .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_column_required(
+        &self,
+        request: Request<SetColumnRequiredRequest>,
+    ) -> Result<Response<SetColumnRequiredResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_column_required(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
