@@ -30,7 +30,15 @@ pub async fn list_column_types(
     // the vocabulary grouped have `group` to do it with.
     column_types.sort_by(|left, right| left.name.cmp(&right.name));
 
-    Ok(Response::new(ListColumnTypesResponse { column_types }))
+    let currency_codes = common::money::iso_currency_codes()
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+
+    Ok(Response::new(ListColumnTypesResponse {
+        column_types,
+        currency_codes,
+    }))
 }
 
 fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
