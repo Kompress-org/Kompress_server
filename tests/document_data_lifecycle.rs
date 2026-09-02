@@ -329,6 +329,8 @@ fn regular_binding(path: &str, scope: &str, column: &str) -> InvoiceTemplateFiel
         collection_path: scope.to_string(),
         column_name: column.to_string(),
         accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+        source_table_name: String::new(),
+        source_column_name: String::new(),
     }
 }
 
@@ -341,6 +343,8 @@ fn accounting_binding(
         collection_path: String::new(),
         column_name: String::new(),
         accounting_role: role.into(),
+        source_table_name: String::new(),
+        source_column_name: String::new(),
     }
 }
 

@@ -197,6 +197,8 @@ struct ApprovedBinding {
     collection_path: Option<String>,
     column_name: Option<String>,
     accounting_role: Option<&'static str>,
+    source_table_name: Option<String>,
+    source_column_name: Option<String>,
     ordinal: i32,
 }
 
@@ -343,11 +345,25 @@ fn validate_admin_bundle(
             .map_err(|_| Status::invalid_argument("Unknown accounting role"))?;
         let accounting_role = accounting_role_name(role);
         let column_name = binding.column_name.trim();
+        let source_table_name = binding.source_table_name.trim();
+        let source_column_name = binding.source_column_name.trim();
+        if source_table_name.is_empty() != source_column_name.is_empty() {
+            return Err(Status::invalid_argument(format!(
+                "Field '{}' must name both its source table and source column",
+                binding.field_path
+            )));
+        }
         match accounting_role {
             Some(_) => {
                 if !column_name.is_empty() {
                     return Err(Status::invalid_argument(format!(
                         "Accounting binding '{}' cannot also name a regular column",
+                        binding.field_path
+                    )));
+                }
+                if !source_table_name.is_empty() {
+                    return Err(Status::invalid_argument(format!(
+                        "Accounting binding '{}' cannot use a linked source",
                         binding.field_path
                     )));
                 }
@@ -378,6 +394,18 @@ fn validate_admin_bundle(
                         column_name, definition.table_name
                     )));
                 }
+                if !source_table_name.is_empty() {
+                    let expected_link = format!("link({source_table_name})");
+                    let source_link = definition.columns.iter().find(|column| {
+                        canonical_alias(&column.name) == canonical_alias(column_name)
+                    });
+                    if !source_link.is_some_and(|column| column.field_type.eq_ignore_ascii_case(&expected_link)) {
+                        return Err(Status::invalid_argument(format!(
+                            "Field '{}' source must use a LINK column to '{}'",
+                            binding.field_path, source_table_name
+                        )));
+                    }
+                }
             }
         }
         approved_bindings.push(ApprovedBinding {
@@ -385,6 +413,8 @@ fn validate_admin_bundle(
             collection_path,
             column_name: accounting_role.is_none().then(|| column_name.to_string()),
             accounting_role,
+            source_table_name: (!source_table_name.is_empty()).then(|| source_table_name.to_string()),
+            source_column_name: (!source_column_name.is_empty()).then(|| source_column_name.to_string()),
             ordinal: i32::try_from(ordinal)
                 .map_err(|_| Status::invalid_argument("Too many field bindings"))?,
         });
@@ -538,11 +568,37 @@ async fn persist_approved_bindings(
         .map_err(|error| {
             crate::error::internal(format!("Failed to mark template column: {error}"))
         })?;
+        let source = match (&binding.source_table_name, &binding.source_column_name) {
+            (Some(source_table_name), Some(source_column_name)) => {
+                let source = sqlx::query_as::<_, (i64, i64)>(
+                    r#"SELECT source_table.id, source_column.id
+                       FROM table_definitions source_table
+                       JOIN schemas profile ON profile.id = source_table.schema_id
+                       JOIN table_definition_columns source_column
+                         ON source_column.table_definition_id = source_table.id
+                       WHERE profile.name = $1
+                         AND source_table.canonical_table_name = lower($2)
+                         AND source_table.deleted = FALSE
+                         AND source_column.canonical_display_name = $3"#,
+                )
+                .bind(profile_name)
+                .bind(canonical_table_name(source_table_name))
+                .bind(canonical_alias(source_column_name))
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| crate::error::internal(format!("Failed to resolve source field '{}.{}': {error}", source_table_name, source_column_name)))?
+                .ok_or_else(|| Status::invalid_argument(format!("Source field '{}.{}' was not found", source_table_name, source_column_name)))?;
+                (Some(source.0), Some(source.1))
+            }
+            (None, None) => (None, None),
+            _ => return Err(crate::error::internal("Validated source mapping is incomplete")),
+        };
         sqlx::query(
             r#"INSERT INTO invoice_template_field_bindings
                    (schema_id, template_version_id, field_path, ordinal,
-                    table_definition_id, column_definition_id, accounting_role)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+                    table_definition_id, column_definition_id, accounting_role,
+                    source_table_definition_id, source_column_definition_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         )
         .bind(schema_id)
         .bind(template_version_id)
@@ -551,6 +607,8 @@ async fn persist_approved_bindings(
         .bind(table_definition_id)
         .bind(column_definition_id)
         .bind(accounting_role)
+        .bind(source.0)
+        .bind(source.1)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -772,6 +830,8 @@ mod tests {
             collection_path: scope.to_string(),
             column_name: column.to_string(),
             accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+            source_table_name: String::new(),
+            source_column_name: String::new(),
         }
     }
 
@@ -784,6 +844,8 @@ mod tests {
             collection_path: String::new(),
             column_name: String::new(),
             accounting_role: role.into(),
+            source_table_name: String::new(),
+            source_column_name: String::new(),
         }
     }
 
@@ -851,6 +913,25 @@ mod tests {
         .unwrap_err();
 
         assert!(error.message().contains("missing: issued_at"));
+    }
+
+    #[test]
+    fn linked_source_fields_require_and_preserve_the_declared_link_target() {
+        let mut binding = regular("customer.name", "", "customer");
+        binding.source_table_name = "customers".to_string();
+        binding.source_column_name = "name".to_string();
+        let result = validate_admin_bundle(
+            "sales",
+            "invoice",
+            &["customer.name".to_string()],
+            vec![table("", "invoice", vec![column("customer", "link(customers)")])],
+            vec![binding],
+        )
+        .unwrap();
+
+        assert_eq!(result.bindings[0].column_name.as_deref(), Some("customer"));
+        assert_eq!(result.bindings[0].source_table_name.as_deref(), Some("customers"));
+        assert_eq!(result.bindings[0].source_column_name.as_deref(), Some("name"));
     }
 
     #[test]

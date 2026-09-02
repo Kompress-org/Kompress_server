@@ -145,6 +145,59 @@ pub struct TypstTemplateVersionRow {
 }
 
 #[derive(Debug, Clone)]
+pub struct TypstTemplateFieldBindingRow {
+    pub field_path: String,
+    pub collection_path: String,
+    pub column_name: String,
+    pub source_table_name: String,
+    pub source_column_name: String,
+}
+
+pub async fn list_typst_template_field_bindings(
+    db: &PgPool,
+    profile_name: &str,
+    template_version_id: i64,
+) -> Result<Vec<TypstTemplateFieldBindingRow>> {
+    let rows = sqlx::query(
+        r#"SELECT binding.field_path,
+                  invoice_column.display_name,
+                  COALESCE(source_table.table_name, ''),
+                  COALESCE(source_column.display_name, '')
+           FROM invoice_template_field_bindings binding
+           JOIN schemas profile ON profile.id = binding.schema_id
+           JOIN table_definition_columns invoice_column
+             ON invoice_column.id = binding.column_definition_id
+           LEFT JOIN table_definitions source_table
+             ON source_table.id = binding.source_table_definition_id
+           LEFT JOIN table_definition_columns source_column
+             ON source_column.id = binding.source_column_definition_id
+           WHERE profile.name = $1
+             AND binding.template_version_id = $2
+           ORDER BY binding.ordinal"#,
+    )
+    .bind(profile_name)
+    .bind(template_version_id)
+    .fetch_all(db)
+    .await?;
+    rows.into_iter().map(|row| {
+        let field_path: String = row.try_get(0)?;
+        let mut collections = Vec::new();
+        let mut path = Vec::new();
+        for segment in field_path.split('.') {
+            path.push(segment);
+            if segment.ends_with("[]") { collections.push(path.join(".")); }
+        }
+        Ok(TypstTemplateFieldBindingRow {
+            collection_path: collections.pop().unwrap_or_default(),
+            field_path,
+            column_name: row.try_get(1)?,
+            source_table_name: row.try_get(2)?,
+            source_column_name: row.try_get(3)?,
+        })
+    }).collect()
+}
+
+#[derive(Debug, Clone)]
 pub struct GeneratedDocumentInput {
     pub schema_id: i64,
     pub profile_name: String,

@@ -5,7 +5,7 @@ use common::proto::komp_ac::document_data::{
     GetTypstTemplateVersionRequest, GetTypstTemplateVersionResponse,
     ListEnabledTypstTemplatesRequest, ListTypstTemplatesRequest, ListTypstTemplatesResponse,
     RegisterTypstTemplateRequest, RegisterTypstTemplateResponse, SaveDocumentRequest,
-    SaveDocumentResponse, SourceRecord, TypstTemplateVersion, UpdateDocumentRequest,
+    SaveDocumentResponse, SourceRecord, TypstTemplateFieldBinding, TypstTemplateVersion, UpdateDocumentRequest,
     UpdateDocumentResponse,
 };
 use serde_json::json;
@@ -18,7 +18,7 @@ use crate::document_data::{
     DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow,
     GeneratedDocumentInput, TypstTemplateVersionRow, generate_document,
     get_latest_snapshot_for_run, get_snapshot_version_for_run, get_typst_template_version,
-    list_enabled_typst_templates, list_latest_document_archive_snapshots, list_typst_templates,
+    list_enabled_typst_templates, list_latest_document_archive_snapshots, list_typst_template_field_bindings, list_typst_templates,
     register_typst_template_version, save_snapshot_version, TypstTemplateVersionInput,
 };
 
@@ -157,7 +157,18 @@ impl DocumentDataService for DocumentDataServiceImpl {
             )
             .await?
             {
-                templates.push(template_version_to_proto(template)?);
+                let bindings = list_typst_template_field_bindings(&self.db_pool, &request.profile_name, template.id)
+                    .await
+                    .map_err(|error| crate::error::internal(format!("Failed to load invoice template field bindings: {error}")))?;
+                let mut result = template_version_to_proto(template)?;
+                result.field_bindings = bindings.into_iter().map(|binding| TypstTemplateFieldBinding {
+                    field_path: binding.field_path,
+                    collection_path: binding.collection_path,
+                    column_name: binding.column_name,
+                    source_table_name: binding.source_table_name,
+                    source_column_name: binding.source_column_name,
+                }).collect();
+                templates.push(result);
             }
         }
         Ok(Response::new(ListTypstTemplatesResponse { templates }))
@@ -516,6 +527,7 @@ fn template_version_to_proto(
         created_at: version.created_at.to_string(),
         input_table_name: version.input_table_name,
         field_paths,
+        field_bindings: Vec::new(),
     })
 }
 
