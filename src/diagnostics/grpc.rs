@@ -155,7 +155,7 @@ fn parse_uuid(value: &str, field: &str) -> Result<Option<Uuid>, Status> {
         .map_err(|_| Status::invalid_argument(format!("{field} must be a UUID")))
 }
 
-fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filters: &'a Filters) {
+fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
     if let Some(reference_id) = filters.reference_id {
         query.push(" AND error_entry.reference_id = ").push_bind(reference_id);
     }
