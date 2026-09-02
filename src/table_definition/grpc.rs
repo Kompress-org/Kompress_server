@@ -8,6 +8,7 @@ use crate::table_definition::operations::{
     post_table_definition, put_table_definition, set_column_form_visibility,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor,
     set_row_display_columns,
+    set_table_indexes,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -25,6 +26,7 @@ use common::proto::komp_ac::{
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, TableDefinitionResponse,
         SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
+        SetTableIndexesRequest, SetTableIndexesResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -169,6 +171,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetRowDisplayColumnsResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_row_display_columns(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_table_indexes(
+        &self,
+        request: Request<SetTableIndexesRequest>,
+    ) -> Result<Response<SetTableIndexesResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_table_indexes(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

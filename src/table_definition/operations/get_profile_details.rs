@@ -20,6 +20,7 @@ struct TableRecord {
     row_revision: i64,
     table_name: String,
     columns: serde_json::Value,
+    indexes: serde_json::Value,
     row_display_columns: Vec<String>,
     table_kind: String,
     schema_id: i64,
@@ -53,6 +54,7 @@ pub async fn get_profile_details(
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
         SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
+               definition.indexes,
                definition.row_display_columns, definition.table_kind,
                definition.schema_id, definition.is_global,
                owner_schema.name AS owner_profile
@@ -402,6 +404,9 @@ pub async fn get_profile_details(
                 .collect::<Result<HashMap<_, _>, Status>>()?;
 
             let scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
+            let indexes = serde_json::from_value(rec.indexes).map_err(|error| {
+                crate::error::internal(format!("Failed to parse table indexes: {error}"))
+            })?;
 
             Ok(TableDetail {
                 name: table_name,
@@ -415,6 +420,7 @@ pub async fn get_profile_details(
                 global: rec.is_global,
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
+                indexes,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

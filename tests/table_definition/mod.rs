@@ -9,3 +9,4 @@ pub mod put_table_definition_test;
 pub mod rename_column_alias_test;
 pub mod set_column_form_visibility_test;
 pub mod set_row_display_columns_test;
+pub mod set_table_indexes_test;
