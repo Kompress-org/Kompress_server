@@ -3,8 +3,7 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_column_identifier,
-    validate_exact_identifier, validate_profile_scope, validate_table_identifier,
+    is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_definition::models::{
     ACCOUNT_FIELD_TYPE,
@@ -154,7 +153,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         let generated_from = expanded.generated_from.clone();
         let generated_role = expanded.generated_role;
         let column = expanded.definition;
-        let display_name = validate_column_identifier(&column.name, "Column name")?;
+        let display_name = validate_column_alias(&column.name)?;
         if !seen_columns.insert(canonical_alias(&display_name)) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate column name '{}'",
@@ -205,7 +204,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::with_capacity(request.indexes.len());
     for index in request.indexes {
-        let index = validate_exact_identifier(&index, "Index name")?;
+        let index = validate_column_alias(&index)?;
         if !seen_indexes.insert(index.clone()) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate index '{}'",
@@ -645,4 +644,29 @@ fn generate_index_sql(
             ))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_names_are_display_aliases_when_adding_columns() {
+        let display_name = "Customer Total (€)";
+        let prepared = prepare_add_columns(AddTableColumnsRequest {
+            profile_name: "default".into(),
+            table_name: "Invoices-2026".into(),
+            columns: vec![ColumnDefinition {
+                name: display_name.into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            indexes: vec![display_name.into()],
+            generated_aliases: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(prepared.columns[0].display_name, display_name);
+        assert_eq!(prepared.indexes, [display_name]);
+    }
 }

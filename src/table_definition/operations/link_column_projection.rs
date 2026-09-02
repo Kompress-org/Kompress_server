@@ -368,7 +368,7 @@ async fn resolve_source_column(
 }
 
 fn validate_projection_names(projection: &ProjectionDefinition) -> Result<(), Status> {
-    super::post_table_definition::validate_column_identifier(&projection.name, "Projection column")?;
+    super::post_table_definition::validate_column_alias(&projection.name)?;
     super::post_table_definition::validate_column_alias(&projection.link_column)?;
     super::post_table_definition::validate_column_alias(&projection.source_column)?;
     Ok(())

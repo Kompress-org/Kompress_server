@@ -186,27 +186,6 @@ pub(crate) fn validate_profile_scope(s: &str) -> Result<String, Status> {
 /// suffix collides with nothing. The generated aliases that do end in `_id`
 /// (`source_period_id`, `target_period_id`) are protected by the duplicate
 /// column-name check and by `UNIQUE (table_definition_id, canonical_display_name)`.
-pub(crate) fn validate_column_identifier(
-    column_name: &str,
-    identifier_type: &str,
-) -> Result<String, Status> {
-    let column_name = validate_exact_identifier(column_name, identifier_type)?;
-
-    if column_name != ACCOUNT_API_COLUMN && is_system_column(&column_name) {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot be a system column name: {}",
-            identifier_type,
-            system_column_names()
-                .map(|name| format!("'{name}'"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
-    }
-
-    Ok(column_name)
-}
-
-/// Validates a public display alias while preserving its entered spelling.
 pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
     let alias = crate::catalog::aliasing::validate_visible_alias(alias, "Column alias")?;
     let canonical = canonical_alias(&alias);
@@ -467,7 +446,7 @@ fn prepare_table_definition_with_scope(
         let col_name = if is_accounting_transfer_generated_type(&col_def.field_type) {
             validate_exact_identifier(&col_def.name, "Column name")?
         } else {
-            validate_column_identifier(&col_def.name, "Column name")?
+            validate_column_alias(&col_def.name)?
         };
         // The account link keeps its own physical name rather than an ordinal,
         // so it has to be recognised by what it is -- which is the column named
@@ -609,7 +588,7 @@ fn prepare_table_definition_with_scope(
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::new();
     for idx in request.indexes {
-        let idx_name = validate_exact_identifier(&idx, "Index name")?;
+        let idx_name = validate_column_alias(&idx)?;
 
         if !seen_indexes.insert(idx_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -1036,6 +1015,28 @@ mod tests {
             "NUMERIC"
         );
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
+    }
+
+    #[test]
+    fn column_names_are_display_aliases_when_creating_a_table() {
+        let display_name = "Číslo faktúry (€)";
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![ColumnDefinition {
+                name: display_name.into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            indexes: vec![display_name.into()],
+            row_display_columns: vec![display_name.into()],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].physical_name, "1");
+        assert_eq!(prepared.sql_columns[0].display_name, display_name);
+        assert_eq!(prepared.stored_columns[0].name, display_name);
+        assert_eq!(prepared.indexes, [display_name]);
+        assert_eq!(prepared.row_display_columns, [display_name]);
     }
 
     #[test]

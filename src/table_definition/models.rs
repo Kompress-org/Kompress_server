@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::column_types::temporal::{TemporalKind, TemporalType};
 use crate::table_definition::operations::post_table_definition::{
-    validate_column_alias, validate_identifier_format,
+    validate_column_alias, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{
     BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
@@ -689,7 +689,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     }
 
     if let Some(target) = link_target(&lower_field_type) {
-        validate_identifier_format(&target, "Linked table name")?;
+        validate_table_identifier(&target, "Linked table name")?;
         return Ok(LINK_SQL_TYPE.to_string());
     }
 
