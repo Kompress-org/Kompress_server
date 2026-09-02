@@ -16,10 +16,7 @@ use std::{
     collections::HashMap,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
@@ -31,7 +28,6 @@ use sqlx::PgPool;
 pub struct BackupServiceImpl {
     state: Arc<BackupState>,
     db_pool: PgPool,
-    search_ready: Arc<AtomicBool>,
     database_mode: DatabaseMode,
 }
 
@@ -89,12 +85,10 @@ impl BackupServiceImpl {
         db_pool: PgPool,
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
-        search_ready: Arc<AtomicBool>,
         database_mode: DatabaseMode,
     ) -> Self {
         Self {
             db_pool,
-            search_ready,
             database_mode,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
@@ -356,7 +350,6 @@ impl BackupService for BackupServiceImpl {
             server_version: env!("CARGO_PKG_VERSION").to_string(),
             database_name: self.state.database.database_name.clone(),
             database_healthy,
-            search_healthy: self.search_ready.load(Ordering::Acquire),
             ecb_healthy,
             ecb_status,
             dump_directory: dump_directory.path,

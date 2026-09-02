@@ -15,8 +15,8 @@ use crate::exchange_rates::ecb::spawn_ecb_importer;
 use crate::exchange_rates::grpc::ExchangeRateServiceImpl;
 use crate::search::structured::Search2Service;
 use crate::search::{
-    AuthorizedSearchService, IndexCommand, SearcherServer, indexer_task, initialize_search_indexes,
-    synchronize_search_index,
+    AuthorizedSearchService, IndexCommand, SearchHealthService, SearchHealthServiceServer,
+    SearcherServer, indexer_task, initialize_search_indexes, synchronize_search_index,
 };
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
@@ -125,7 +125,6 @@ pub async fn run_server(
         db_pool.clone(),
         db_config,
         postgres_binary_dir,
-        search_ready.clone(),
         database_mode,
     );
     let document_data_service = DocumentDataServiceImpl {
@@ -137,6 +136,7 @@ pub async fn run_server(
     let exchange_rate_service = ExchangeRateServiceImpl {
         db_pool: db_pool.clone(),
     };
+    let search_health_service = SearchHealthService::new(db_pool.clone(), search_ready.clone());
     let search_service = AuthorizedSearchService::with_readiness(db_pool.clone(), search_ready);
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
@@ -185,6 +185,7 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)))
         .add_service(auth_layer.wrap(SearcherServer::new(search_service)))
+        .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(reflection_service)
