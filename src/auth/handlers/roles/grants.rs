@@ -261,6 +261,13 @@ pub async fn list_grantable_objects(
             kind: "global_exchange_rates".to_string(),
             allowed_actions: exchange_rate_actions.clone(),
         },
+        GrantableObject {
+            object: rbac::INTERNAL_ERROR_DETAILS.to_string(),
+            profile: String::new(),
+            table: String::new(),
+            kind: "diagnostics".to_string(),
+            allowed_actions: vec![rbac::action::READ.to_string()],
+        },
     ];
 
     objects.push(GrantableObject {

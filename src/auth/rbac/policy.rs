@@ -10,8 +10,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
-    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, MANAGE, STRUCTURAL_ACTIONS, action, area,
-    is_grantable_object,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, INTERNAL_ERROR_DETAILS, MANAGE,
+    STRUCTURAL_ACTIONS, action, area, is_grantable_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
 
@@ -74,6 +74,11 @@ fn base_policies() -> Vec<Vec<String>> {
         action::READ.to_string(),
     ]);
     policies.push(vec![
+        ADMIN.to_string(),
+        INTERNAL_ERROR_DETAILS.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
         SUPERADMIN.to_string(),
         area::BACKUP.to_string(),
         MANAGE.to_string(),
@@ -131,7 +136,7 @@ struct StoredGrantRow {
     action: String,
 }
 
-/// Builds an enforcer from the Rust base policy plus every stored data grant.
+/// Builds an enforcer from the Rust base policy plus every stored grant.
 /// Rebuilding wholesale rather than patching incrementally means the in-memory
 /// policy can never drift from the database.
 async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
@@ -186,7 +191,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
                 role = grant.role,
                 object = grant.object,
                 action = grant.action,
-                "ignoring stored grant with an object or action outside the data plane"
+                "ignoring stored grant with an unsupported object or action"
             );
             continue;
         }
@@ -337,6 +342,18 @@ mod tests {
         let e = enforcer_with(&[], &[]).await;
         assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
         assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
+        assert!(
+            e.enforce((ADMIN, INTERNAL_ERROR_DETAILS, action::READ))
+                .unwrap()
+        );
+        assert!(
+            e.enforce((SUPERADMIN, INTERNAL_ERROR_DETAILS, action::READ))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce((GUEST, INTERNAL_ERROR_DETAILS, action::READ))
+                .unwrap()
+        );
         assert!(e.enforce((ADMIN, ALL_EXCHANGE_RATES, action::READ)).unwrap());
         assert!(e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
         assert!(

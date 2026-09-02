@@ -68,7 +68,8 @@ CREATE TABLE table_definitions (
     -- header and its line-item children). The whole family is one permission
     -- object: a grant on the root covers every child, including children added
     -- by a later regeneration. NULL means the table is its own root.
-    root_table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE CASCADE
+    root_table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE CASCADE,
+    CONSTRAINT table_definitions_id_schema_unique UNIQUE (id, schema_id)
 );
 
 CREATE TRIGGER bump_table_definition_row_revision

@@ -14,6 +14,7 @@ pub mod catalog;
 pub mod column_types;
 pub mod db;
 pub mod database_admin;
+pub mod diagnostics;
 pub mod document_data;
 pub mod dump;
 pub mod exchange_rates;

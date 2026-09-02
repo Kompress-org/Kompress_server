@@ -40,6 +40,11 @@ pub struct AuthenticatedUser {
     pub role: String,
 }
 
+struct VerifiedUser {
+    claims: Claims,
+    role: String,
+}
+
 /// Verifies the bearer token of every request reaching the wrapped service and
 /// puts the resulting [`Claims`] in the request extensions.
 #[derive(Clone, Debug)]
@@ -100,15 +105,28 @@ where
         let pool = self.pool.clone();
 
         Box::pin(async move {
-            let claims = match verify(&pool, request.headers()).await {
-                Ok(claims) => claims,
+            let verified = match verify(&pool, request.headers()).await {
+                Ok(verified) => verified,
                 // A refusal is returned as a gRPC status rather than an HTTP
                 // error so the client sees `Unauthenticated`, not a transport
                 // failure it might retry.
                 Err(status) => return Ok(status.into_http()),
             };
-            request.extensions_mut().insert(claims);
-            ready.call(request).await
+            let user_id = verified.claims.sub;
+            let grpc_method = request.uri().path().to_string();
+            let reveal_internal_error_details =
+                match crate::auth::rbac::may_view_internal_error_details(&verified.role) {
+                    Ok(allowed) => allowed,
+                    Err(status) => return Ok(status.into_http()),
+                };
+            request.extensions_mut().insert(verified.claims);
+            crate::diagnostics::in_request(
+                user_id,
+                grpc_method,
+                reveal_internal_error_details,
+                ready.call(request),
+            )
+            .await
         })
     }
 }
@@ -119,8 +137,8 @@ pub async fn authenticate<T>(
     pool: &PgPool,
     request: &mut tonic::Request<T>,
 ) -> Result<(), Status> {
-    let claims = verify(pool, headers(request)).await?;
-    request.extensions_mut().insert(claims);
+    let verified = verify(pool, headers(request)).await?;
+    request.extensions_mut().insert(verified.claims);
     Ok(())
 }
 
@@ -129,9 +147,8 @@ fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
     request.metadata().as_ref()
 }
 
-/// The two questions asked of every authenticated request: is the token
-/// genuine, and has it since been revoked?
-async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<Claims, Status> {
+/// Verifies the token and returns the database-current role alongside it.
+async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser, Status> {
     let token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -140,7 +157,7 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<Claims, Stat
 
     let claims =
         jwt::validate_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
-    sessions::ensure_current(pool, &claims).await?;
+    let role = sessions::ensure_current_role(pool, &claims).await?;
 
-    Ok(claims)
+    Ok(VerifiedUser { claims, role })
 }

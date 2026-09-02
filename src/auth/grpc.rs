@@ -18,10 +18,12 @@ use crate::auth::handlers::{
 };
 use crate::auth::middleware::authenticate;
 use crate::auth::identity::rate_limit;
+use crate::diagnostics::grpc::{get_internal_error, list_internal_errors};
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
-    ChangePasswordRequest, GetAuthorizationRequest, GrantPermissionRequest,
-    ListGrantableObjectsRequest, ListGrantableObjectsResponse, ListRolePermissionsRequest,
+    ChangePasswordRequest, GetAuthorizationRequest, GetInternalErrorRequest, GrantPermissionRequest,
+    InternalError, ListGrantableObjectsRequest, ListGrantableObjectsResponse,
+    ListInternalErrorsRequest, ListInternalErrorsResponse, ListRolePermissionsRequest,
     ListRolesRequest, ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest,
     LoginResponse, LogoutRequest, LogoutResponse, PasswordOperationResponse, RegisterRequest,
     RemoveRoleRequest, ResetUserPasswordRequest, RevokePermissionRequest,
@@ -147,6 +149,22 @@ impl AuthService for AuthServiceImpl {
     ) -> Result<Response<ListGrantableObjectsResponse>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
         list_grantable_objects(&self.db_pool, request).await
+    }
+
+    async fn list_internal_errors(
+        &self,
+        mut request: Request<ListInternalErrorsRequest>,
+    ) -> Result<Response<ListInternalErrorsResponse>, Status> {
+        authenticate(&self.db_pool, &mut request).await?;
+        list_internal_errors(&self.db_pool, request).await
+    }
+
+    async fn get_internal_error(
+        &self,
+        mut request: Request<GetInternalErrorRequest>,
+    ) -> Result<Response<InternalError>, Status> {
+        authenticate(&self.db_pool, &mut request).await?;
+        get_internal_error(&self.db_pool, request).await
     }
 
     async fn assign_user_role(

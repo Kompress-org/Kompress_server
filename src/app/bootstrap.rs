@@ -59,6 +59,7 @@ pub async fn run_server(
     // Build the authorization policy from the Rust base plus the stored data
     // grants (see auth::rbac for the two-plane model).
     crate::auth::rbac::init_rbac(&db_pool).await?;
+    crate::diagnostics::init_internal_error_recorder(db_pool.clone());
 
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());

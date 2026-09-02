@@ -68,6 +68,8 @@ pub const STRUCTURAL_ACTIONS: [&str; 3] = [action::READ, action::EXPORT, action:
 pub const ALL_DATA: &str = "data:*";
 pub const ALL_JOURNALS: &str = "journal:*";
 pub const ALL_EXCHANGE_RATES: &str = "exchange-rates:*";
+/// Server diagnostics that may contain database and deployment details.
+pub const INTERNAL_ERROR_DETAILS: &str = "diagnostics:internal-errors";
 
 /// Exchange-rate conversion data is imported and written by the server alone, so its
 /// objects only ever carry `read`.
@@ -123,9 +125,14 @@ fn is_table_name(value: &str) -> bool {
 }
 
 /// Whether an object string is one an admin is allowed to grant. Structural
-/// areas are excluded on purpose: they exist only in the Rust base policy.
+/// areas are excluded on purpose; the diagnostic read capability is the one
+/// non-data permission that may be delegated to a support role.
 pub fn is_grantable_object(object: &str) -> bool {
-    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_EXCHANGE_RATES {
+    if object == ALL_DATA
+        || object == ALL_JOURNALS
+        || object == ALL_EXCHANGE_RATES
+        || object == INTERNAL_ERROR_DETAILS
+    {
         return true;
     }
     if let Some(profile) = object.strip_prefix("journal:") {
@@ -173,13 +180,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_data_plane_objects_are_grantable() {
+    fn only_supported_objects_are_grantable() {
         assert!(is_grantable_object(ALL_DATA));
         assert!(is_grantable_object("data:acme/*"));
         assert!(is_grantable_object("data:acme/invoices"));
         assert!(is_grantable_object("data:__global/*"));
         assert!(is_grantable_object("data:__global/currencies"));
         assert!(is_grantable_object("journal:acme"));
+        assert!(is_grantable_object(INTERNAL_ERROR_DETAILS));
         assert!(!is_grantable_object(area::BACKUP));
         assert!(!is_grantable_object("struct:table"));
         assert!(!is_grantable_object("*"));

@@ -10,7 +10,8 @@ use tonic::{Request, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::rbac::objects::{
-    MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object, profile_object, table_object,
+    INTERNAL_ERROR_DETAILS, MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object,
+    profile_object, table_object,
 };
 use crate::auth::rbac::policy::enforce;
 use crate::auth::rbac::roles::{SUPERADMIN, is_structural};
@@ -70,6 +71,12 @@ pub async fn authorize_area<T>(
     area: &str,
 ) -> Result<(), Status> {
     authorize(pool, request, area, MANAGE).await
+}
+
+/// Whether the role may receive server and database details in internal errors.
+pub fn may_view_internal_error_details(role: &str) -> Result<bool, Status> {
+    enforce(role, INTERNAL_ERROR_DETAILS, action::READ)
+        .map_err(|error| crate::error::internal(error.to_string()))
 }
 
 /// Rejects any attempt to write row data from a structural role. This is the

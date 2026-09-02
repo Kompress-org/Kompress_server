@@ -7,7 +7,8 @@
 use tonic::Status;
 
 use crate::auth::rbac::objects::{
-    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object, is_grantable_object,
+    DATA_ACTIONS, INTERNAL_ERROR_DETAILS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object,
+    is_grantable_object,
 };
 use crate::auth::rbac::roles::{RoleKind, outranks};
 
@@ -17,7 +18,8 @@ use crate::auth::rbac::roles::{RoleKind, outranks};
 /// Together these keep the two planes apart: a structural role can be handed
 /// read access (that is how a superadmin lets an admin see data) and either
 /// bulk transfer, but never a bare row write, and nobody can grant at or above
-/// their own authority.
+/// their own authority. Reading internal diagnostics is a separate, read-only
+/// capability that may be delegated to a support role.
 pub fn validate_grant_rules(
     actor: &str,
     target: &str,
@@ -34,8 +36,13 @@ pub fn validate_grant_rules(
         return Err(Status::invalid_argument(format!(
             "'{object}' is not a grantable object; expected data:<profile>/<table>, \
              data:<profile>/*, data:*, journal:<profile>, journal:*, exchange-rates:<profile> \
-             or exchange-rates:*"
+             exchange-rates:* or diagnostics:internal-errors"
         )));
+    }
+    if object == INTERNAL_ERROR_DETAILS && action != action::READ {
+        return Err(Status::invalid_argument(
+            "Internal error diagnostics can only be granted for reading",
+        ));
     }
     if is_exchange_rate_object(object) && action != action::READ {
         return Err(Status::invalid_argument(
@@ -64,7 +71,7 @@ pub fn validate_grant_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, WRITE_ACTIONS, area};
+    use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, INTERNAL_ERROR_DETAILS, WRITE_ACTIONS, area};
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
 
     #[test]
@@ -184,6 +191,31 @@ mod tests {
             let error =
                 validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "exchange-rates:acme", act)
                     .expect_err("Exchange-rate data is written by the server alone");
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{act}");
+        }
+    }
+
+    #[test]
+    fn internal_error_details_are_grantable_for_reading_only() {
+        assert!(
+            validate_grant_rules(
+                ADMIN,
+                "support",
+                RoleKind::Data,
+                INTERNAL_ERROR_DETAILS,
+                action::READ,
+            )
+            .is_ok()
+        );
+        for act in WRITE_ACTIONS {
+            let error = validate_grant_rules(
+                ADMIN,
+                "support",
+                RoleKind::Data,
+                INTERNAL_ERROR_DETAILS,
+                act,
+            )
+            .expect_err("Internal diagnostics are read-only");
             assert_eq!(error.code(), tonic::Code::InvalidArgument, "{act}");
         }
     }

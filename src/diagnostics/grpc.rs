@@ -1,0 +1,208 @@
+use common::proto::komp_ac::auth::{
+    GetInternalErrorRequest, InternalError, InternalErrorSort, ListInternalErrorsRequest,
+    ListInternalErrorsResponse,
+};
+use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
+use time::OffsetDateTime;
+use tonic::{Request, Response, Status};
+use uuid::Uuid;
+
+use crate::auth::rbac;
+
+#[derive(Debug)]
+struct Filters {
+    reference_id: Option<Uuid>,
+    user_id: Option<Uuid>,
+    username: String,
+    grpc_method: String,
+    occurred_from_unix_seconds: Option<i64>,
+    occurred_to_unix_seconds: Option<i64>,
+}
+
+#[derive(Debug, FromRow)]
+struct InternalErrorRow {
+    reference_id: Uuid,
+    user_id: Option<Uuid>,
+    username: Option<String>,
+    grpc_method: Option<String>,
+    detail: String,
+    occurred_at: OffsetDateTime,
+}
+
+pub async fn list_internal_errors(
+    pool: &PgPool,
+    request: Request<ListInternalErrorsRequest>,
+) -> Result<Response<ListInternalErrorsResponse>, Status> {
+    authorize(pool, &request).await?;
+    let payload = request.into_inner();
+    let filters = parse_filters(&payload)?;
+    let limit = if payload.limit == 0 {
+        100_i64
+    } else {
+        i64::from(payload.limit.min(500))
+    };
+    let offset = i64::try_from(payload.offset)
+        .map_err(|_| Status::invalid_argument("offset is too large"))?;
+    let sort = InternalErrorSort::try_from(payload.sort)
+        .map_err(|_| Status::invalid_argument("Unknown internal error sort"))?;
+
+    let mut count = QueryBuilder::<Postgres>::new(
+        "SELECT COUNT(*) FROM internal_errors error_entry WHERE TRUE",
+    );
+    push_filters(&mut count, &filters);
+    let total_count = count
+        .build_query_scalar::<i64>()
+        .fetch_one(pool)
+        .await
+        .map_err(database_error)?;
+
+    let mut query = QueryBuilder::<Postgres>::new(
+        r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
+                  error_entry.grpc_method, error_entry.detail, error_entry.occurred_at
+           FROM internal_errors error_entry
+           WHERE TRUE"#,
+    );
+    push_filters(&mut query, &filters);
+    query.push(" ORDER BY ");
+    query.push(match sort {
+        InternalErrorSort::Unspecified | InternalErrorSort::OccurredAt => "error_entry.occurred_at",
+        InternalErrorSort::ReferenceId => "error_entry.reference_id",
+        InternalErrorSort::Username => "error_entry.username",
+        InternalErrorSort::GrpcMethod => "error_entry.grpc_method",
+    });
+    query.push(if sort == InternalErrorSort::Unspecified || payload.descending {
+        " DESC"
+    } else {
+        " ASC"
+    });
+    query.push(", error_entry.reference_id ASC LIMIT ");
+    query.push_bind(limit);
+    query.push(" OFFSET ");
+    query.push_bind(offset);
+    let rows = query
+        .build_query_as::<InternalErrorRow>()
+        .fetch_all(pool)
+        .await
+        .map_err(database_error)?;
+
+    Ok(Response::new(ListInternalErrorsResponse {
+        errors: rows.into_iter().map(InternalError::from).collect(),
+        total_count: u64::try_from(total_count)
+            .map_err(|_| crate::error::internal("Internal error count was negative"))?,
+    }))
+}
+
+pub async fn get_internal_error(
+    pool: &PgPool,
+    request: Request<GetInternalErrorRequest>,
+) -> Result<Response<InternalError>, Status> {
+    authorize(pool, &request).await?;
+    let reference_id = parse_uuid(&request.get_ref().reference_id, "reference_id")?
+        .ok_or_else(|| Status::invalid_argument("reference_id is required"))?;
+    let row = sqlx::query_as::<_, InternalErrorRow>(
+        r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
+                  error_entry.grpc_method, error_entry.detail, error_entry.occurred_at
+           FROM internal_errors error_entry
+           WHERE error_entry.reference_id = $1"#,
+    )
+    .bind(reference_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| Status::not_found("Internal error reference not found"))?;
+    Ok(Response::new(row.into()))
+}
+
+async fn authorize<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status> {
+    let role = rbac::role_of(pool, request).await?;
+    if rbac::may_view_internal_error_details(&role)? {
+        Ok(())
+    } else {
+        Err(Status::permission_denied(
+            "Role may not read internal error diagnostics",
+        ))
+    }
+}
+
+fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status> {
+    if payload.occurred_from_unix_seconds != 0
+        && payload.occurred_to_unix_seconds != 0
+        && payload.occurred_from_unix_seconds > payload.occurred_to_unix_seconds
+    {
+        return Err(Status::invalid_argument(
+            "occurred_from_unix_seconds must not be after occurred_to_unix_seconds",
+        ));
+    }
+    Ok(Filters {
+        reference_id: parse_uuid(&payload.reference_id, "reference_id")?,
+        user_id: parse_uuid(&payload.user_id, "user_id")?,
+        username: payload.username.trim().to_string(),
+        grpc_method: payload.grpc_method.trim().to_string(),
+        occurred_from_unix_seconds: (payload.occurred_from_unix_seconds != 0)
+            .then_some(payload.occurred_from_unix_seconds),
+        occurred_to_unix_seconds: (payload.occurred_to_unix_seconds != 0)
+            .then_some(payload.occurred_to_unix_seconds),
+    })
+}
+
+fn parse_uuid(value: &str, field: &str) -> Result<Option<Uuid>, Status> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    Uuid::parse_str(value)
+        .map(Some)
+        .map_err(|_| Status::invalid_argument(format!("{field} must be a UUID")))
+}
+
+fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filters: &'a Filters) {
+    if let Some(reference_id) = filters.reference_id {
+        query.push(" AND error_entry.reference_id = ").push_bind(reference_id);
+    }
+    if let Some(user_id) = filters.user_id {
+        query.push(" AND error_entry.user_id = ").push_bind(user_id);
+    }
+    if !filters.username.is_empty() {
+        query
+            .push(" AND error_entry.username ILIKE ")
+            .push_bind(format!("%{}%", filters.username));
+    }
+    if !filters.grpc_method.is_empty() {
+        query
+            .push(" AND error_entry.grpc_method ILIKE ")
+            .push_bind(format!("%{}%", filters.grpc_method));
+    }
+    if let Some(from) = filters.occurred_from_unix_seconds {
+        query
+            .push(" AND error_entry.occurred_at >= to_timestamp(")
+            .push_bind(from)
+            .push(")");
+    }
+    if let Some(to) = filters.occurred_to_unix_seconds {
+        query
+            .push(" AND error_entry.occurred_at <= to_timestamp(")
+            .push_bind(to)
+            .push(")");
+    }
+}
+
+fn database_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Failed to read internal error diagnostics: {error}"))
+}
+
+impl From<InternalErrorRow> for InternalError {
+    fn from(row: InternalErrorRow) -> Self {
+        let occurred_at_unix_milliseconds = i64::try_from(
+            row.occurred_at.unix_timestamp_nanos() / 1_000_000,
+        )
+        .unwrap_or_default();
+        Self {
+            reference_id: row.reference_id.to_string(),
+            user_id: row.user_id.map_or_else(String::new, |id| id.to_string()),
+            username: row.username.unwrap_or_default(),
+            grpc_method: row.grpc_method.unwrap_or_default(),
+            detail: row.detail,
+            occurred_at_unix_milliseconds,
+        }
+    }
+}

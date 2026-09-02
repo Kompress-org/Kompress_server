@@ -20,6 +20,8 @@ CREATE TABLE table_definition_columns (
     CONSTRAINT table_definition_columns_generated_from_is_another_column CHECK (
         generated_from_physical_column IS DISTINCT FROM physical_name
     ),
+    CONSTRAINT table_definition_columns_id_definition_unique
+        UNIQUE (id, table_definition_id),
     UNIQUE (table_definition_id, ordinal),
     UNIQUE (table_definition_id, physical_name),
     UNIQUE (table_definition_id, canonical_display_name)
