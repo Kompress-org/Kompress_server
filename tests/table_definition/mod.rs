@@ -1,6 +1,7 @@
 // server/tests/table_definition/mod.rs
 
 pub mod copy_profile_test;
+pub mod delete_table_test;
 pub mod get_alias_change_history_test;
 pub mod get_profile_details_test;
 pub mod link_column_projection_test;

@@ -1,7 +1,8 @@
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_profile_scope, validate_table_identifier,
+    PROFILE_ACCOUNTING_LOCK_NAMESPACE, is_reserved_schema, validate_profile_scope,
+    validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use sqlx::{PgPool, Row};
@@ -61,6 +62,22 @@ pub async fn delete_table(
         None => return Err(Status::not_found("Table not found in profile")),
     };
 
+    let lock_table_sql = format!(
+        r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
+        schema_name, table_name
+    );
+    sqlx::query(sqlx::AssertSqlSafe(lock_table_sql))
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
+
+    reject_if_table_has_rows(
+        table_has_rows_in_tx(&mut transaction, &schema_name, &table_name).await?,
+        "Deleting tables",
+        &schema_name,
+        &table_name,
+    )?;
+
     let is_account_catalog = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
     )
@@ -69,17 +86,69 @@ pub async fn delete_table(
     .await
     .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
     if is_account_catalog {
-        return Err(Status::failed_precondition(
-            "The profile's ACCOUNT table cannot be deleted while accounting is enabled",
-        ));
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+            .bind(PROFILE_ACCOUNTING_LOCK_NAMESPACE)
+            .bind(&profile_name)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to lock profile accounting definition: {error}"
+                ))
+            })?;
+
+        let dependencies = sqlx::query(
+            r#"SELECT definition.table_name,
+                      accounting.table_definition_id IS NOT NULL AS uses_accounting,
+                      transfer.table_definition_id IS NOT NULL AS uses_accounting_transfer
+               FROM table_definitions definition
+               LEFT JOIN table_accounting_definitions accounting
+                 ON accounting.table_definition_id = definition.id
+               LEFT JOIN table_accounting_transfer_definitions transfer
+                 ON transfer.table_definition_id = definition.id
+               WHERE definition.schema_id = $1
+                 AND definition.deleted = FALSE
+                 AND (accounting.table_definition_id IS NOT NULL
+                      OR transfer.table_definition_id IS NOT NULL)
+               ORDER BY definition.canonical_table_name"#,
+        )
+        .bind(schema_id)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Accounting dependency lookup failed: {error}"))
+        })?;
+        if !dependencies.is_empty() {
+            let dependencies = dependencies
+                .into_iter()
+                .map(|dependency| {
+                    let table_name: String = dependency.get("table_name");
+                    let mut features = Vec::new();
+                    if dependency.get::<bool, _>("uses_accounting") {
+                        features.push("ACCOUNTING");
+                    }
+                    if dependency.get::<bool, _>("uses_accounting_transfer") {
+                        features.push("ACCOUNTING_TRANSFER");
+                    }
+                    format!("{table_name} ({})", features.join(", "))
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(Status::failed_precondition(format!(
+                "The ACCOUNT table cannot be deleted while these tables depend on it: {dependencies}. Delete those tables first"
+            )));
+        }
     }
 
-    reject_if_table_has_rows(
-        table_has_rows_in_tx(&mut transaction, &schema_name, &table_name).await?,
-        "Deleting tables",
-        &schema_name,
-        &table_name,
-    )?;
+    // An empty ACCOUNT catalogue can be removed safely. Its registration must
+    // be deleted first because it intentionally restricts definition deletion.
+    sqlx::query("DELETE FROM profile_account_definitions WHERE table_definition_id = $1")
+        .bind(table_def_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Account catalogue cleanup failed: {error}"))
+        })?;
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
