@@ -37,7 +37,7 @@ pub async fn delete_profile(
     // These stores identify profiles by name rather than by a schema foreign
     // key, so the schema row lock cannot stop a concurrent insert into them.
     sqlx::query(
-        "LOCK TABLE table_data_imports, table_data_post_idempotency IN SHARE ROW EXCLUSIVE MODE",
+        "LOCK TABLE table_data_imports, table_data_post_idempotency, search_index_outbox IN ACCESS EXCLUSIVE MODE",
     )
     .execute(&mut *transaction)
     .await
@@ -198,6 +198,31 @@ pub async fn delete_profile(
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Search queue cleanup failed: {error}")))?;
+    let removed_profile_grants = sqlx::query_scalar::<_, bool>(
+        r#"WITH RECURSIVE removed(role) AS (
+               DELETE FROM role_permissions
+               WHERE object = 'journal:' || $1
+                  OR object = 'exchange-rates:' || $1
+                  OR starts_with(object, 'data:' || $1 || '/')
+               RETURNING role
+           ), affected_roles(name) AS (
+               SELECT role FROM removed
+               UNION
+               SELECT child.name
+               FROM roles child
+               JOIN affected_roles parent ON child.parent = parent.name
+           ), revoked_sessions AS (
+               UPDATE users
+               SET token_epoch = token_epoch + 1
+               WHERE role IN (SELECT name FROM affected_roles)
+               RETURNING id
+           )
+           SELECT EXISTS (SELECT 1 FROM removed)"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;
     sqlx::query("DELETE FROM table_definitions WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)
@@ -219,6 +244,11 @@ pub async fn delete_profile(
         .commit()
         .await
         .map_err(|error| crate::error::internal(format!("Transaction commit failed: {error}")))?;
+    if removed_profile_grants {
+        crate::auth::rbac::reload(db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!("Authorization reload failed: {error}")))?;
+    }
 
     Ok(DeleteProfileResponse {
         success: true,
