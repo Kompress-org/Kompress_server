@@ -551,15 +551,29 @@ async fn build_blueprint(
         if !visited.insert(source_id) {
             continue;
         }
-        for target_id in outgoing_dependencies(tx, source_id).await? {
-            let target = load_source_table_by_id(tx, target_id).await?;
-            let target_schema: String = sqlx::query_scalar(
-                "SELECT schema.name FROM table_definitions definition JOIN schemas schema ON schema.id = definition.schema_id WHERE definition.id = $1",
+        let source_name = load_source_table_by_id(tx, source_id).await?.table_name;
+        for (target_id, dependency_kind) in outgoing_dependencies(tx, source_id).await? {
+            let target_metadata = sqlx::query_as::<_, (String, String, String)>(
+                r#"SELECT definition.table_name, definition.table_kind, schema.name
+                   FROM table_definitions definition
+                   JOIN schemas schema ON schema.id = definition.schema_id
+                   WHERE definition.id = $1"#,
             )
             .bind(target_id)
-            .fetch_one(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await
-            .map_err(internal("Failed to resolve blueprint dependency scope"))?;
+            .map_err(internal("Failed to inspect blueprint dependency"))?;
+            let Some((target_name, target_kind, target_schema)) = target_metadata else {
+                return Err(Status::failed_precondition(format!(
+                    "Cannot export table '{source_name}': its {dependency_kind} references missing table definition {target_id}. Repair or remove the stale dependency before exporting"
+                )));
+            };
+            if target_kind != "dynamic" {
+                return Err(Status::failed_precondition(format!(
+                    "Cannot export table '{source_name}': its {dependency_kind} references {target_kind} table '{target_schema}.{target_name}'. Portable profile exports currently support dependencies on dynamic tables only"
+                )));
+            }
+            let target = load_source_table_by_id(tx, target_id).await?;
             if target_schema == profile_name {
                 if !create_ids.contains(&target_id) && required_local.insert(target_id) {
                     queue.push(target_id);
@@ -576,7 +590,7 @@ async fn build_blueprint(
             } else {
                 return Err(Status::failed_precondition(format!(
                     "Table '{}' depends on unsupported table '{}.{}' outside its profile and global scope",
-                    load_source_table_by_id(tx, source_id).await?.table_name,
+                    source_name,
                     target_schema,
                     target.table_name
                 )));
@@ -630,13 +644,13 @@ fn expand_families(all: &HashMap<i64, SourceTable>, selected: &mut HashSet<i64>)
     }
 }
 
-async fn outgoing_dependencies(tx: &mut Transaction<'_, Postgres>, source_id: i64) -> Result<Vec<i64>, Status> {
-    sqlx::query_scalar(
-        r#"SELECT linked_table_id FROM table_definition_links WHERE source_table_id = $1
+async fn outgoing_dependencies(tx: &mut Transaction<'_, Postgres>, source_id: i64) -> Result<Vec<(i64, String)>, Status> {
+    sqlx::query_as(
+        r#"SELECT linked_table_id, 'table link'::text FROM table_definition_links WHERE source_table_id = $1
            UNION
-           SELECT target_table_id FROM script_dependencies WHERE source_table_id = $1
+           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1
            UNION
-           SELECT source_table_definition_id FROM invoice_template_field_bindings
+           SELECT source_table_definition_id, 'invoice template binding'::text FROM invoice_template_field_bindings
            WHERE table_definition_id = $1 AND source_table_definition_id IS NOT NULL"#,
     )
     .bind(source_id)
