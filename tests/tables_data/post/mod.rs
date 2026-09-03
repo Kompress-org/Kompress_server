@@ -1,6 +1,7 @@
 // tests/tables_data/post/mod.rs
 
 pub mod dangling_link_test;
+pub mod import_deleted_required_test;
 pub mod link_display_value_test;
 pub mod post_table_data_idempotency_test;
 pub mod post_table_data_script_types_test;
