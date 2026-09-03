@@ -13,6 +13,12 @@ use sha2::{Digest, Sha256};
 const FORMAT: &str = "komp-ac-profile-blueprint";
 const VERSION: u32 = 1;
 
+fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
+    !global
+        && common::alias::canonical_table_name(name)
+            == common::alias::canonical_table_name(crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME)
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Blueprint {
@@ -413,15 +419,17 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         }
         for link in &table.links {
             let target_key = (link.target_global, common::alias::canonical_table_name(&link.target_table));
-            let target = blueprint.tables.iter().find(|candidate| (candidate.global, common::alias::canonical_table_name(&candidate.name)) == target_key)
-                .ok_or_else(|| Status::invalid_argument(format!("Blueprint link on '{}' has missing target '{}'", table.name, link.target_table)))?;
-            if table.global && !target.global {
-                return Err(Status::invalid_argument(format!("Global table '{}' cannot depend on profile table '{}'", table.name, target.name)));
-            }
-            for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
-                if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
-                    return Err(Status::invalid_argument(format!("Blueprint projection on '{}' references missing source column '{}.{}'", table.name, target.name, projection.source_physical_column)));
+            if let Some(target) = blueprint.tables.iter().find(|candidate| (candidate.global, common::alias::canonical_table_name(&candidate.name)) == target_key) {
+                if table.global && !target.global {
+                    return Err(Status::invalid_argument(format!("Global table '{}' cannot depend on profile table '{}'", table.name, target.name)));
                 }
+                for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
+                    if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
+                        return Err(Status::invalid_argument(format!("Blueprint projection on '{}' references missing source column '{}.{}'", table.name, target.name, projection.source_physical_column)));
+                    }
+                }
+            } else if table.global || !is_provisioned_profile_system_table(link.target_global, &link.target_table) {
+                return Err(Status::invalid_argument(format!("Blueprint link on '{}' has missing target '{}'", table.name, link.target_table)));
             }
         }
     }
@@ -568,6 +576,13 @@ async fn build_blueprint(
                     "Cannot export table '{source_name}': its {dependency_kind} references missing table definition {target_id}. Repair or remove the stale dependency before exporting"
                 )));
             };
+            if target_kind == "system"
+                && dependency_kind == "table link"
+                && target_schema == profile_name
+                && is_provisioned_profile_system_table(false, &target_name)
+            {
+                continue;
+            }
             if target_kind != "dynamic" {
                 return Err(Status::failed_precondition(format!(
                     "Cannot export table '{source_name}': its {dependency_kind} references {target_kind} table '{target_schema}.{target_name}'. Portable profile exports currently support dependencies on dynamic tables only"
@@ -1028,7 +1043,13 @@ fn blueprint_requires_accounting(blueprint: &Blueprint) -> bool {
         table.accounting.is_some() || table.accounting_transfer.is_some() || table.columns.iter().any(|column| {
             column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
                 || column.field_type.eq_ignore_ascii_case("MONEY")
-        })
+        }) || table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
+    })
+}
+
+fn blueprint_requires_accounts_system_table(blueprint: &Blueprint) -> bool {
+    blueprint.tables.iter().filter(|table| !table.global && table.create).any(|table| {
+        table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
     })
 }
 
@@ -1202,8 +1223,9 @@ async fn apply_blueprint(
 
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
     let copies_account_catalog = local_create.iter().any(|table| table.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)));
+    let needs_accounts_system_table = copies_account_catalog || blueprint_requires_accounts_system_table(blueprint);
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));
-    if copies_account_catalog {
+    if needs_accounts_system_table {
         provision_journal_system_table(tx, target_schema_id, target, blueprint.profile.accounting_currency.as_deref()).await?;
         provision_accounts_system_table(tx, target_schema_id, target).await?;
     }
@@ -1213,6 +1235,11 @@ async fn apply_blueprint(
 
     let global_schema_id = ensure_global_schema_if_needed(tx, blueprint.tables.iter().any(|table| table.global)).await?;
     let mut ids: HashMap<(bool, String), i64> = HashMap::new();
+    if needs_accounts_system_table {
+        let id = find_local_table(tx, target_schema_id, crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME).await?
+            .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;
+        ids.insert((false, common::alias::canonical_table_name(crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME)), id);
+    }
     let mut globals_created = 0;
     let mut globals_reused = 0;
     for table in blueprint.tables.iter().filter(|table| table.global) {
@@ -1850,6 +1877,28 @@ mod tests {
         let mut source = table("orders", true);
         source.links.push(LinkContract { physical_column: "1".into(), target_global: true, target_table: "tax_codes".into() });
         assert!(validate_contract(&blueprint(vec![source])).is_err());
+    }
+
+    #[test]
+    fn blueprint_accepts_provisioned_ledger_accounts_link() {
+        let mut source = table("accounting", true);
+        source.columns_json = serde_json::to_value(vec![ColumnDefinition {
+            name: "account".into(), field_type: ACCOUNT_FIELD_TYPE.into(), ..Default::default()
+        }]).unwrap();
+        source.columns.push(ColumnContract {
+            ordinal: 1, physical_name: "1".into(), display_name: "account".into(),
+            field_type: ACCOUNT_FIELD_TYPE.into(), rounding: "NONE".into(), currency: None,
+            generated_from_physical_column: None, generated_role: None,
+            hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
+            quantity_ledger: false, boolean_ledger: 0,
+        });
+        source.links.push(LinkContract {
+            physical_column: "1".into(), target_global: false,
+            target_table: crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME.into(),
+        });
+        let blueprint = blueprint(vec![source]);
+        assert!(validate_contract(&blueprint).is_ok());
+        assert!(blueprint_requires_accounts_system_table(&blueprint));
     }
 
     #[test]

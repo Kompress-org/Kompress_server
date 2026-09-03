@@ -10,6 +10,7 @@ use server::table_definition::{
 
 const GLOBAL_TABLE: &str = "portable_tax_codes";
 const LOCAL_TABLE: &str = "portable_orders";
+const ACCOUNT_TABLE: &str = "portable_accounting";
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
@@ -147,4 +148,44 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
         "SELECT COUNT(*) FROM table_definitions WHERE is_global = TRUE AND canonical_table_name = $1 AND deleted = FALSE",
     ).bind(GLOBAL_TABLE).fetch_one(&target_pool).await.expect("global definition count");
     assert_eq!(global_count, 1);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_import_provisions_and_links_ledger_accounts_system_table() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    post_table_definition(&source_pool, PostTableDefinitionRequest {
+        profile_name: source_profile.clone(),
+        table_name: ACCOUNT_TABLE.into(),
+        columns: vec![column("account", "account"), column("note", "text")],
+        accounting_currency: "EUR".into(),
+        ..Default::default()
+    }).await.expect("source accounting table");
+
+    let blueprint_json = export(&source_pool, &source_profile).await;
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    }).await.expect("import preflight");
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+
+    import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    }).await.expect("blueprint import");
+
+    let linked_table: (String, String) = sqlx::query_as(
+        r#"SELECT target.table_name, target.table_kind
+           FROM table_definition_links link
+           JOIN table_definitions source ON source.id = link.source_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN schemas profile ON profile.id = source.schema_id
+           WHERE profile.name = $1 AND source.table_name = $2"#,
+    ).bind(&target_profile).bind(ACCOUNT_TABLE).fetch_one(&target_pool).await
+        .expect("imported account link");
+    assert_eq!(linked_table, ("ledger_accounts".into(), "system".into()));
 }
