@@ -131,6 +131,69 @@ pub(crate) async fn resolve_link_display_values(
     Ok(())
 }
 
+/// Resolves import columns that the caller explicitly declared to contain row
+/// display values. Unlike the general write-path heuristic, numeric text is a
+/// display value here rather than a row id.
+pub(crate) async fn resolve_import_link_display_values(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+    display_columns: &[String],
+    data: &mut HashMap<String, ProtoValue>,
+    mut cache: Option<&mut LinkDisplayCache>,
+) -> Result<(), Status> {
+    if display_columns.is_empty() {
+        return Ok(());
+    }
+
+    let links = match cache.as_deref_mut() {
+        Some(cache) => match cache.links_by_table.get(&table_definition_id) {
+            Some(links) => links.clone(),
+            None => {
+                let links = load_link_targets(db_pool, table_definition_id).await?;
+                cache.links_by_table.insert(table_definition_id, links.clone());
+                links
+            }
+        },
+        None => load_link_targets(db_pool, table_definition_id).await?,
+    };
+
+    for link_name in display_columns {
+        let link = links
+            .iter()
+            .find(|link| &link.link_name == link_name)
+            .ok_or_else(|| Status::invalid_argument(format!(
+                "Column '{link_name}' is not a link column"
+            )))?;
+        let Some(value) = data.get(link_name) else {
+            continue;
+        };
+        let Some(Kind::StringValue(label)) = &value.kind else {
+            return Err(Status::invalid_argument(format!(
+                "Link '{link_name}' display value must be text"
+            )));
+        };
+        if label.is_empty() {
+            continue;
+        }
+        if link.display_physical_names.is_empty() {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' can only be given as a row id: table '{}' has no row display columns",
+                link.link_name, link.target_table
+            )));
+        }
+
+        let target_row_id = resolve_label(db_pool, link, label, cache.as_deref_mut()).await?;
+        data.insert(
+            link_name.clone(),
+            ProtoValue {
+                kind: Some(Kind::StringValue(target_row_id.to_string())),
+            },
+        );
+    }
+
+    Ok(())
+}
+
 /// The label a value carries, or `None` when the value is not one.
 ///
 /// An id is a number however it is spelled, so anything that reads as one is

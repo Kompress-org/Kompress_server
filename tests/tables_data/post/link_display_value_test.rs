@@ -368,6 +368,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;
     insert_parent(&context, &[("name", "aaa")]).await;
+    let numeric_parent_id = insert_parent(&context, &[("name", "12345")]).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
         .fetch_one(&context.pool)
         .await
@@ -381,7 +382,12 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         let mut data = HashMap::new();
         data.insert("label".to_string(), text(label));
         data.insert(LINK_ALIAS.to_string(), text(link));
-        TableDataImportRow { data }
+        TableDataImportRow { data, link_display_columns: Vec::new() }
+    };
+    let display_row = |label: &str, link: &str| {
+        let mut row = row(label, link);
+        row.link_display_columns.push(LINK_ALIAS.to_string());
+        row
     };
 
     let expected_table_revision =
@@ -452,7 +458,11 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             StageTableDataImportRequest {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
-                rows: vec![row("first", "aaa"), row("second", "aaa")],
+                rows: vec![
+                    row("first", "aaa"),
+                    row("second", "aaa"),
+                    display_row("numeric display", "12345"),
+                ],
                 expected_table_revision,
             },
         ))
@@ -468,7 +478,25 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         .await
         .expect("valid staged import must commit")
         .into_inner();
-    assert_eq!(committed.inserted_rows, 2);
+    assert_eq!(committed.inserted_rows, 3);
+    let imported_numeric_row_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM \"{}\".\"{}\" WHERE label = 'numeric display'",
+        context.profile_name, CHILD_TABLE
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("numeric display value import must create its child row");
+    let imported_numeric_row = get_table_data(
+        &context.pool,
+        GetTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            id: imported_numeric_row_id,
+        },
+    )
+    .await
+    .expect("numeric display value import must be readable");
+    assert_eq!(imported_numeric_row.data[LINK_ALIAS], numeric_parent_id.to_string());
     let repeated = service
         .commit_table_data_import(import_request(
             actor_id,
@@ -479,7 +507,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         .await
         .expect("a lost commit response must be safely retryable")
         .into_inner();
-    assert_eq!(repeated.inserted_rows, 2);
+    assert_eq!(repeated.inserted_rows, 3);
     assert!(
         !service
             .abort_table_data_import(import_request(
@@ -513,6 +541,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
             ("label".to_string(), text("one")),
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
+        link_display_columns: Vec::new(),
     };
 
     let stale_revision = import_contract_revision(

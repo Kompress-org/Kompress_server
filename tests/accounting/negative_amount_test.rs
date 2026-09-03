@@ -158,6 +158,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
+        link_display_columns: Vec::new(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
@@ -756,6 +757,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("debit".to_string(), text_value(debit)),
             ("credit".to_string(), text_value(credit)),
         ]),
+        link_display_columns: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")

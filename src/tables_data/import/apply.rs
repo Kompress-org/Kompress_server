@@ -236,12 +236,37 @@ async fn apply_rows_in_transaction(
     let mut responses = Vec::with_capacity(rows.len());
     let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
     let mut link_display_cache = LinkDisplayCache::new();
+    let mut table_definition_ids = HashMap::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
+        let mut data = row.data.clone();
+        let table_definition_id = match table_definition_ids.get(table_name) {
+            Some(id) => *id,
+            None => {
+                let id = crate::catalog::table_resolution::resolve_visible_table(
+                    &mut **transaction,
+                    profile_name,
+                    table_name,
+                )
+                .await?
+                .table_definition_id;
+                table_definition_ids.insert(table_name.clone(), id);
+                id
+            }
+        };
+        crate::tables_data::operations::link_display::resolve_import_link_display_values(
+            pool,
+            table_definition_id,
+            &row.link_display_columns,
+            &mut data,
+            Some(&mut link_display_cache),
+        )
+        .await
+        .map_err(|status| import_row_failure(status, row_index))?;
         let request = PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: table_name.clone(),
-            data: row.data.clone(),
+            data,
         };
         let response = insert_table_data_row_in_transaction(
             pool,
