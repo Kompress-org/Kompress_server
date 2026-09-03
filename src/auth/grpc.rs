@@ -21,14 +21,15 @@ use crate::auth::identity::rate_limit;
 use crate::diagnostics::grpc::{get_internal_error, list_internal_errors};
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
-    ChangePasswordRequest, GetAuthorizationRequest, GetInternalErrorRequest, GrantPermissionRequest,
+    ChangePasswordRequest, GetAuthorizationRequest, GetInternalErrorRequest,
+    GetServerIdentityRequest, GrantPermissionRequest,
     InternalError, ListGrantableObjectsRequest, ListGrantableObjectsResponse,
     ListInternalErrorsRequest, ListInternalErrorsResponse, ListRolePermissionsRequest,
     ListRolesRequest, ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest,
     LoginResponse, LogoutRequest, LogoutResponse, PasswordOperationResponse, RegisterRequest,
     RemoveRoleRequest, ResetUserPasswordRequest, RevokePermissionRequest,
     RevokeUserSessionsRequest, RevokeUserSessionsResponse, Role, RolePermissions,
-    SetTimezoneRequest, UserPreferences, UserSummary,
+    ServerIdentity, SetTimezoneRequest, UserPreferences, UserSummary,
     auth_service_server::AuthService,
 };
 use sqlx::PgPool;
@@ -41,6 +42,22 @@ pub struct AuthServiceImpl {
 
 #[tonic::async_trait]
 impl AuthService for AuthServiceImpl {
+    async fn get_server_identity(
+        &self,
+        _request: Request<GetServerIdentityRequest>,
+    ) -> Result<Response<ServerIdentity>, Status> {
+        let instance_id = sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT instance_id FROM server_identity WHERE singleton",
+        )
+        .fetch_optional(&self.db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to read server identity: {error}")))?
+        .ok_or_else(|| crate::error::internal("Server identity is missing"))?;
+        Ok(Response::new(ServerIdentity {
+            instance_id: instance_id.to_string(),
+        }))
+    }
+
     async fn register(
         &self,
         request: Request<RegisterRequest>,
