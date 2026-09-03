@@ -22,6 +22,11 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
+mod portable;
+
+pub use portable::{export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import};
+
+#[derive(Clone)]
 struct SourceTable {
     id: i64,
     table_name: String,

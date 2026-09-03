@@ -3,6 +3,7 @@ use crate::auth::rbac;
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, delete_profile, delete_table,
+    export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
     get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
@@ -15,7 +16,9 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
-        CopyProfileResponse,
+        CopyProfileResponse, ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
+        ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
+        PlanProfileBlueprintImportRequest, PlanProfileBlueprintImportResponse,
         CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteProfileRequest,
         DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
@@ -140,6 +143,33 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<CopyProfileResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         let response = copy_profile(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn export_profile_blueprint(
+        &self,
+        request: Request<ExportProfileBlueprintRequest>,
+    ) -> Result<Response<ExportProfileBlueprintResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = export_profile_blueprint(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn plan_profile_blueprint_import(
+        &self,
+        request: Request<PlanProfileBlueprintImportRequest>,
+    ) -> Result<Response<PlanProfileBlueprintImportResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = plan_profile_blueprint_import(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn import_profile_blueprint(
+        &self,
+        request: Request<ImportProfileBlueprintRequest>,
+    ) -> Result<Response<ImportProfileBlueprintResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = import_profile_blueprint(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
