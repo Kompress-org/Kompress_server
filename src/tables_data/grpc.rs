@@ -349,7 +349,7 @@ impl TablesData for TablesDataService {
             .await?;
         }
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let result = crate::tables_data::import::commit(
+        let inserted_rows = crate::tables_data::import::commit(
             &self.db_pool,
             import_id,
             actor_id,
@@ -361,8 +361,7 @@ impl TablesData for TablesDataService {
         .await?;
         Ok(Response::new(CommitTableDataImportResponse {
             success: true,
-            inserted_rows: result.inserted_rows,
-            warnings: result.warnings,
+            inserted_rows,
         }))
     }
 

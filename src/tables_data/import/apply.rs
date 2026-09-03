@@ -1,5 +1,5 @@
 use common::proto::komp_ac::tables_data::{
-    PostTableDataRequest, PostTableDataResponse, TableDataImportRow, TableDataImportWarning,
+    PostTableDataRequest, PostTableDataResponse, TableDataImportRow,
 };
 use prost::Message;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -7,18 +7,6 @@ use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
-
-pub(crate) struct CommitResult {
-    pub(crate) inserted_rows: i64,
-    pub(crate) warnings: Vec<TableDataImportWarning>,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-struct StoredImportWarning {
-    row_index: i64,
-    table_name: String,
-    message: String,
-}
 
 use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
 use crate::steel::execution;
@@ -36,7 +24,7 @@ pub(crate) async fn commit(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<CommitResult, Status> {
+) -> Result<i64, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = commit_attempt(
             pool,
@@ -71,7 +59,7 @@ async fn commit_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<CommitResult, Status> {
+) -> Result<i64, Status> {
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start import transaction: {error}"))
     })?;
@@ -80,11 +68,8 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to isolate import: {error}")))?;
 
-    let (profile_name, status, inserted_rows, stored_warnings) = sqlx::query_as::<
-        _,
-        (String, String, Option<i64>, serde_json::Value),
-    >(
-        r#"SELECT profile_name, status, inserted_rows, warnings FROM table_data_imports
+    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, String, Option<i64>)>(
+        r#"SELECT profile_name, status, inserted_rows FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
     )
     .bind(import_id)
@@ -97,12 +82,8 @@ async fn commit_attempt(
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
         })?;
-        let inserted_rows = inserted_rows.ok_or_else(|| {
+        return inserted_rows.ok_or_else(|| {
             crate::error::internal("Committed import is missing its inserted row count")
-        })?;
-        return Ok(CommitResult {
-            inserted_rows,
-            warnings: decode_warnings(stored_warnings)?,
         });
     }
 
@@ -213,18 +194,6 @@ async fn commit_attempt(
     .await?;
     let inserted_rows = i64::try_from(responses.len())
         .map_err(|_| crate::error::internal("Committed import row count overflowed"))?;
-    let warnings = import_warnings(&responses)?;
-    let stored_warnings = serde_json::to_value(
-        warnings
-            .iter()
-            .map(|warning| StoredImportWarning {
-                row_index: warning.row_index,
-                table_name: warning.table_name.clone(),
-                message: warning.message.clone(),
-            })
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|error| crate::error::internal(format!("Failed to encode import warnings: {error}")))?;
 
     sqlx::query("DELETE FROM table_data_import_staged_rows WHERE import_id = $1")
         .bind(import_id)
@@ -238,13 +207,11 @@ async fn commit_attempt(
         .map_err(|error| crate::error::internal(format!("Failed to clear staged table definitions: {error}")))?;
     sqlx::query(
         r#"UPDATE table_data_imports
-           SET status = 'committed', inserted_rows = $2, warnings = $3,
-               updated_at = CURRENT_TIMESTAMP
+           SET status = 'committed', inserted_rows = $2, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
     .bind(import_id)
     .bind(inserted_rows)
-    .bind(stored_warnings)
     .execute(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to finalize import: {error}")))?;
@@ -253,41 +220,7 @@ async fn commit_attempt(
         crate::error::internal(format!("Failed to commit complete import: {error}"))
     })?;
     notify_committed_rows(indexer_tx, &profile_name, &responses).await;
-    Ok(CommitResult {
-        inserted_rows,
-        warnings,
-    })
-}
-
-fn import_warnings(
-    responses: &[(String, PostTableDataResponse)],
-) -> Result<Vec<TableDataImportWarning>, Status> {
-    let mut warnings = Vec::new();
-    for (row_index, (table_name, response)) in responses.iter().enumerate() {
-        let row_index = i64::try_from(row_index)
-            .map_err(|_| crate::error::internal("Import warning row index overflowed"))?;
-        warnings.extend(response.warnings.iter().map(|message| TableDataImportWarning {
-            row_index,
-            table_name: table_name.clone(),
-            message: message.clone(),
-        }));
-    }
-    Ok(warnings)
-}
-
-fn decode_warnings(value: serde_json::Value) -> Result<Vec<TableDataImportWarning>, Status> {
-    serde_json::from_value::<Vec<StoredImportWarning>>(value)
-        .map(|warnings| {
-            warnings
-                .into_iter()
-                .map(|warning| TableDataImportWarning {
-                    row_index: warning.row_index,
-                    table_name: warning.table_name,
-                    message: warning.message,
-                })
-                .collect()
-        })
-        .map_err(|error| crate::error::internal(format!("Stored import warnings are invalid: {error}")))
+    Ok(inserted_rows)
 }
 
 async fn apply_rows_in_transaction(

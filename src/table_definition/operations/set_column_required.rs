@@ -8,8 +8,6 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::table_validation::config::{
     deserialize_field_validation, serialize_field_validation,
 };
-use crate::catalog::object_naming::required_constraint_name;
-use crate::table_definition::managed_table::active_required_constraint_clause;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, SetColumnRequiredRequest, SetColumnRequiredResponse,
 };
@@ -227,31 +225,6 @@ pub async fn set_column_required(
         )
         .await?;
     }
-
-    let constraint_sql = if request.required {
-        format!(
-            "ALTER TABLE {}.{} ADD {}",
-            quote_identifier(&resolved.schema_name),
-            quote_identifier(&resolved.table_name),
-            active_required_constraint_clause(&column.physical_name, &column.field_type)?,
-        )
-    } else {
-        format!(
-            "ALTER TABLE {}.{} DROP CONSTRAINT IF EXISTS {}",
-            quote_identifier(&resolved.schema_name),
-            quote_identifier(&resolved.table_name),
-            quote_identifier(&required_constraint_name(&column.physical_name)),
-        )
-    };
-    sqlx::query(sqlx::AssertSqlSafe(constraint_sql))
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to update required constraint for '{}': {error}",
-                column.display_name
-            ))
-        })?;
 
     definition.required = request.required;
     validation.required = request.required;

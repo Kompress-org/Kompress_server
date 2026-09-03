@@ -6,7 +6,6 @@ CREATE TABLE table_data_imports (
         CHECK (status IN ('staging', 'committed')),
     inserted_rows BIGINT
         CHECK (inserted_rows IS NULL OR inserted_rows >= 0),
-    warnings JSONB NOT NULL DEFAULT '[]'::JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

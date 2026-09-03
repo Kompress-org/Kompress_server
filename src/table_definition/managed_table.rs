@@ -4,9 +4,7 @@ use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::catalog::object_naming::{
-    column_index_name, foreign_key_index_name, foreign_key_name, required_constraint_name,
-};
+use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::models::{
     LINK_SQL_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
 };
@@ -172,25 +170,6 @@ pub(crate) fn active_unique_index_sql(
         columns,
         predicate
     )
-}
-
-/// Builds the database invariant for a required value on a soft-deletable table.
-/// Deleted rows retain their data but no longer need to satisfy requiredness.
-pub(crate) fn active_required_constraint_clause(
-    physical_name: &str,
-    field_type: &str,
-) -> Result<String, Status> {
-    let column = quote_identifier(physical_name);
-    let present = if map_field_type(field_type)? == "TEXT" {
-        format!("{column} IS NOT NULL AND {column} <> ''")
-    } else {
-        format!("{column} IS NOT NULL")
-    };
-    Ok(format!(
-        "CONSTRAINT {} CHECK (deleted = TRUE OR ({}))",
-        quote_identifier(&required_constraint_name(physical_name)),
-        present,
-    ))
 }
 
 pub(crate) async fn create_managed_table(
@@ -410,23 +389,14 @@ async fn generate_table_sql(
         .columns
         .iter()
         .map(|column| {
-            let required_clause = if column.required {
-                format!(
-                    " {}",
-                    active_required_constraint_clause(&column.physical_name, &column.field_type)?,
-                )
-            } else {
-                String::new()
-            };
             if let Some(linked_table) = link_targets.get(&column.display_name) {
                 return Ok(format!(
-                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id){}, {} BIGINT",
+                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id), {} BIGINT",
                     quote_identifier(&column.physical_name),
                     LINK_SQL_TYPE,
                     quote_identifier(&foreign_key_name(&column.physical_name)),
                     quote_identifier(&linked_table.schema_name),
                     quote_identifier(&linked_table.table_name),
-                    required_clause,
                     quote_identifier(&link_version_column_name(&column.physical_name)),
                 ));
             }
@@ -438,11 +408,10 @@ async fn generate_table_sql(
                 ""
             };
             Ok(format!(
-                "{} {}{}{}",
+                "{} {}{}",
                 quote_identifier(&column.physical_name),
                 managed_sql_type(&column.field_type)?,
-                ledger_clause,
-                required_clause,
+                ledger_clause
             ))
         })
         .collect::<Result<Vec<_>, Status>>()?;
@@ -629,18 +598,6 @@ mod tests {
                 Some("document_id IS NOT NULL"),
             ),
             r#"CREATE UNIQUE INDEX "line_position_unique" ON "tenant"."lines" ("document_id", "position") WHERE deleted = FALSE AND (document_id IS NOT NULL)"#
-        );
-    }
-
-    #[test]
-    fn active_requiredness_ignores_deleted_rows_and_empty_text_is_missing() {
-        assert_eq!(
-            active_required_constraint_clause("1", "text").unwrap(),
-            r#"CONSTRAINT "required_1" CHECK (deleted = TRUE OR ("1" IS NOT NULL AND "1" <> ''))"#
-        );
-        assert_eq!(
-            active_required_constraint_clause("2", "int").unwrap(),
-            r#"CONSTRAINT "required_2" CHECK (deleted = TRUE OR ("2" IS NOT NULL))"#
         );
     }
 }

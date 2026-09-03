@@ -505,11 +505,7 @@ async fn post_table_data_attempt(
     }
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
-    let warnings = validate_active_post_input(
-        &validations,
-        &validation_column_types,
-        &request.data,
-    )?;
+    validate_post_input(&validations, &validation_column_types, &request.data)?;
 
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
@@ -625,7 +621,6 @@ async fn post_table_data_attempt(
                 inserted_id,
                 row_revision,
                 journal_id: None,
-                warnings,
             });
         }
     }
@@ -1229,42 +1224,5 @@ async fn post_table_data_attempt(
         inserted_id,
         row_revision,
         journal_id,
-        warnings,
     })
-}
-
-fn validate_active_post_input(
-    validations: &HashMap<String, common::proto::komp_ac::table_validation::FieldValidation>,
-    column_types: &HashMap<String, String>,
-    request_data: &HashMap<String, prost_types::Value>,
-) -> Result<Vec<String>, Status> {
-    let deleted = request_data
-        .get("deleted")
-        .and_then(|value| value.kind.as_ref())
-        .is_some_and(|kind| matches!(kind, Kind::BoolValue(true)));
-    if deleted {
-        let mut missing = validations
-            .iter()
-            .filter(|(field_name, validation)| {
-                validation.required
-                    && request_data.get(*field_name).is_none_or(|value| {
-                        match value.kind.as_ref() {
-                            None | Some(Kind::NullValue(_)) => true,
-                            Some(Kind::StringValue(value)) => value.is_empty(),
-                            _ => false,
-                        }
-                    })
-            })
-            .map(|(field_name, _)| {
-                format!(
-                    "Deleted row omitted required column '{}'",
-                    field_name
-                )
-            })
-            .collect::<Vec<_>>();
-        missing.sort();
-        return Ok(missing);
-    }
-    validate_post_input(validations, column_types, request_data)?;
-    Ok(Vec::new())
 }

@@ -146,14 +146,52 @@ pub(crate) async fn resolve_account_definition_input(
     let display_name: String = metadata.try_get("display_name").map_err(row_error)?;
     let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
     let currency = currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
-    let value = data.get(&display_name).ok_or_else(|| {
-        Status::invalid_argument(format!("'{}' is required", display_name))
-    })?;
+    let value = data
+        .get(&display_name)
+        .ok_or_else(|| Status::invalid_argument(format!(
+            "Account column '{}' is missing, but it is required",
+            display_name
+        )))?;
     let path = match &value.kind {
-        Some(Kind::StringValue(value)) => {
-            AccountPath::parse(value).map_err(Status::invalid_argument)?
+        Some(Kind::StringValue(value)) => AccountPath::parse(value).map_err(|error| {
+            Status::invalid_argument(format!("Invalid account path for '{}': {error}", display_name))
+        })?,
+        None => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' has no value, but it is required",
+                display_name
+            )));
         }
-        _ => return Err(Status::invalid_argument(format!("'{}' must be an account path string", display_name))),
+        Some(Kind::NullValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' is empty, but it is required",
+                display_name
+            )));
+        }
+        Some(Kind::NumberValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' contains a number, but an account path must be text",
+                display_name
+            )));
+        }
+        Some(Kind::BoolValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' contains a boolean, but an account path must be text",
+                display_name
+            )));
+        }
+        Some(Kind::StructValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' contains an object, but an account path must be text",
+                display_name
+            )));
+        }
+        Some(Kind::ListValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "Account column '{}' contains a list, but an account path must be text",
+                display_name
+            )));
+        }
     };
     let accounting = crate::accounting::relations::resolve_accounting_relations_in_transaction(
         tx,

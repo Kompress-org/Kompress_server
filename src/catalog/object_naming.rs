@@ -68,11 +68,6 @@ pub fn column_index_name(table_name: &str, physical_name: &str) -> String {
     format!("idx_{table_name}_{physical_name}")
 }
 
-/// The check that makes a user-defined column required on active rows.
-pub fn required_constraint_name(physical_name: &str) -> String {
-    format!("required_{physical_name}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,7 +88,6 @@ mod tests {
                 foreign_key_name(physical_name),
                 foreign_key_index_name(&table_name, physical_name),
                 column_index_name(&table_name, physical_name),
-                required_constraint_name(physical_name),
             ] {
                 assert!(
                     name.len() <= MAX_IDENTIFIER_LENGTH,
