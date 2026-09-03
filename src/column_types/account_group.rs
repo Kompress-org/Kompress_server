@@ -39,6 +39,36 @@ pub const ACCOUNT_BALANCE_SIDES: [&str; 3] = [
     AccountBalanceSide::Either.as_str(),
 ];
 
+pub(crate) fn apply_account_balance_side_defaults(
+    data: &mut HashMap<String, Value>,
+    logical_types: &HashMap<String, String>,
+) {
+    let deleted = data
+        .get("deleted")
+        .and_then(|value| value.kind.as_ref())
+        .is_some_and(|kind| matches!(kind, Kind::BoolValue(true)));
+    if deleted {
+        return;
+    }
+
+    for (column_name, field_type) in logical_types {
+        if !field_type.eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
+            continue;
+        }
+        let missing_or_empty = data.get(column_name).is_none_or(|value| match value.kind.as_ref() {
+            None | Some(Kind::NullValue(_)) => true,
+            Some(Kind::StringValue(value)) => value.trim().is_empty(),
+            _ => false,
+        });
+        if missing_or_empty {
+            data.insert(
+                column_name.clone(),
+                string_value(AccountBalanceSide::Either.as_str()),
+            );
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum StatementClass {
     Assets,
@@ -243,6 +273,61 @@ mod tests {
         let error = validate_account_group_values(&mut data, &types).unwrap_err();
 
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[test]
+    fn missing_and_empty_balance_sides_default_to_either() {
+        let mut data = HashMap::from([
+            ("empty".to_string(), value("  ")),
+            ("null".to_string(), null_value()),
+        ]);
+        let types = HashMap::from([
+            (
+                "missing".to_string(),
+                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            ),
+            (
+                "empty".to_string(),
+                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            ),
+            (
+                "null".to_string(),
+                ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+            ),
+        ]);
+
+        apply_account_balance_side_defaults(&mut data, &types);
+
+        for column in ["missing", "empty", "null"] {
+            assert_eq!(
+                data[column].kind,
+                Some(Kind::StringValue("either".to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn balance_side_defaults_do_not_change_supplied_or_deleted_values() {
+        let mut supplied = HashMap::from([("side".to_string(), value("invalid"))]);
+        let types = HashMap::from([(
+            "side".to_string(),
+            ACCOUNT_BALANCE_SIDE_FIELD_TYPE.to_string(),
+        )]);
+
+        apply_account_balance_side_defaults(&mut supplied, &types);
+        assert_eq!(
+            supplied["side"].kind,
+            Some(Kind::StringValue("invalid".to_string()))
+        );
+
+        let mut deleted = HashMap::from([(
+            "deleted".to_string(),
+            Value {
+                kind: Some(Kind::BoolValue(true)),
+            },
+        )]);
+        apply_account_balance_side_defaults(&mut deleted, &types);
+        assert!(!deleted.contains_key("side"));
     }
 
     #[test]

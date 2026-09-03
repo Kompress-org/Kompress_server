@@ -201,16 +201,40 @@ async fn deleted_import_accepts_omitted_required_account_balance_side() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn active_import_rejects_empty_required_account_balance_side() {
+async fn active_import_defaults_empty_required_account_balance_side_to_either() {
     let context = import_context().await;
 
-    let error = commit_import(&context, false, true)
+    let committed = commit_import(&context, false, true)
         .await
-        .expect_err("active import row must not accept an empty required column");
+        .expect("active import row must default an empty account balance side");
 
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(
-        error.message(),
-        "Validation failed for column 'C.Uctu': value is required"
-    );
+    assert_eq!(committed.inserted_rows, 1);
+    let stored = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+        "SELECT \"1\" FROM \"{}\".\"{}\"",
+        context.profile_name, TABLE_NAME
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("imported account balance side must be stored");
+    assert_eq!(stored.as_deref(), Some("either"));
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn active_import_defaults_omitted_required_account_balance_side_to_either() {
+    let context = import_context().await;
+
+    let committed = commit_import(&context, false, false)
+        .await
+        .expect("active import row must default an omitted account balance side");
+
+    assert_eq!(committed.inserted_rows, 1);
+    let stored = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(format!(
+        "SELECT \"1\" FROM \"{}\".\"{}\"",
+        context.profile_name, TABLE_NAME
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("imported account balance side must be stored");
+    assert_eq!(stored.as_deref(), Some("either"));
 }

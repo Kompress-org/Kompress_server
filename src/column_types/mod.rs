@@ -8,6 +8,7 @@ pub(crate) mod phone_number;
 pub(crate) mod registry;
 pub(crate) mod temporal;
 
+pub(crate) use account_group::apply_account_balance_side_defaults;
 pub use account_group::validate_account_group_values;
 pub use credit_card::validate_credit_card_values;
 pub use email_address::validate_email_address_values;
