@@ -1,11 +1,11 @@
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest,
+    ColumnDefinition, DeleteProfileRequest, DeleteTableRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
 use prost_types::{Value, value::Kind};
 use server::search::IndexCommand;
-use server::table_definition::{delete_table, post_table_definition};
+use server::table_definition::{delete_profile, delete_table, post_table_definition};
 use server::tables_data::post_table_data;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -206,4 +206,234 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     )
     .await
     .expect("catalogue deletion should succeed after its dependencies are deleted");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_too() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("delete_empty_profile_{}", Uuid::new_v4().simple());
+    create_account_catalogue(&pool, &profile_name).await;
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "empty_orders".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("empty user table creation should succeed");
+
+    let response = delete_profile(
+        &pool,
+        DeleteProfileRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .expect("profile with only empty user tables should be deletable");
+
+    assert!(response.success);
+    assert_eq!(response.tables_deleted, 2);
+    let profile_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("profile metadata should be readable");
+    assert!(!profile_exists);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothing() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("keep_used_profile_{}", Uuid::new_v4().simple());
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "used_orders".to_string(),
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("user table creation should succeed");
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "used_orders".to_string(),
+            data: HashMap::from([(
+                "name".to_string(),
+                Value {
+                    kind: Some(Kind::StringValue("keep me".to_string())),
+                },
+            )]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("user row creation should succeed");
+
+    let error = delete_profile(
+        &pool,
+        DeleteProfileRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .expect_err("profile data must block deletion");
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("used_orders"));
+    let profile_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("profile metadata should be readable");
+    assert!(profile_exists);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn profile_deletion_is_rejected_when_accounting_data_exists_outside_profile_tables() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("keep_accounting_profile_{}", Uuid::new_v4().simple());
+    create_account_catalogue(&pool, &profile_name).await;
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .expect("profile should exist");
+    sqlx::query(
+        r#"INSERT INTO accounting_periods
+           (schema_id, period_start, period_end, period_type)
+           VALUES ($1, DATE '2030-01-01', DATE '2030-12-31', 'year')"#,
+    )
+    .bind(schema_id)
+    .execute(&pool)
+    .await
+    .expect("accounting period creation should succeed");
+
+    let error = delete_profile(
+        &pool,
+        DeleteProfileRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .expect_err("accounting data must block profile deletion");
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("accounting data"));
+    assert!(account_catalogue_exists(&pool, &profile_name).await);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn profile_deletion_fails_closed_when_a_managed_system_table_contains_rows() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("keep_system_data_{}", Uuid::new_v4().simple());
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "empty_user_table".to_string(),
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("profile creation should succeed");
+    let insert_sql = format!(
+        r#"INSERT INTO "{}"."quantity_ledger" (name, "type", unit, "add", balance)
+           VALUES ('manual', 1, 'unit', 1, 1)"#,
+        profile_name,
+    );
+    sqlx::query(sqlx::AssertSqlSafe(insert_sql))
+        .execute(&pool)
+        .await
+        .expect("managed data fixture should be created");
+
+    let error = delete_profile(
+        &pool,
+        DeleteProfileRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .expect_err("managed table data must block profile deletion");
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("quantity_ledger"));
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn profile_deletion_is_rejected_when_an_import_contains_staged_user_data() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("keep_staged_import_{}", Uuid::new_v4().simple());
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "empty_user_table".to_string(),
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("profile creation should succeed");
+    sqlx::query(
+        r#"INSERT INTO table_data_imports (id, actor_id, profile_name)
+           VALUES ($1, $2, $3)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(Uuid::new_v4())
+    .bind(&profile_name)
+    .execute(&pool)
+    .await
+    .expect("staged import fixture should be created");
+
+    let error = delete_profile(
+        &pool,
+        DeleteProfileRequest {
+            profile_name,
+        },
+    )
+    .await
+    .expect_err("staged import data must block profile deletion");
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("import"));
 }

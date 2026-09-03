@@ -2,7 +2,7 @@
 use crate::auth::rbac;
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
-    create_custom_exchange_rates_table, create_invoice_template_table, delete_table,
+    create_custom_exchange_rates_table, create_invoice_template_table, delete_profile, delete_table,
     get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
@@ -17,8 +17,8 @@ use common::proto::komp_ac::{
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
         CopyProfileResponse,
         CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
-        CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
-        DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
+        CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteProfileRequest,
+        DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetTableCatalogRequest,
         GetTableCatalogResponse, ListColumnTypesResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
@@ -227,6 +227,15 @@ impl TableDefinition for TableDefinitionService {
             rbac::role_of(&self.db_pool, &request).await? == rbac::SUPERADMIN;
         let response =
             delete_table(&self.db_pool, request.into_inner(), allow_profile_deletion).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn delete_profile(
+        &self,
+        request: Request<DeleteProfileRequest>,
+    ) -> Result<Response<DeleteProfileResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = delete_profile(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 }

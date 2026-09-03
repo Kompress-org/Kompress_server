@@ -8,7 +8,7 @@ mod repo;
 
 pub use operations::{
     add_table_columns, copy_profile, create_custom_exchange_rates_table,
-    apply_invoice_template_table, create_invoice_template_table, delete_table,
+    apply_invoice_template_table, create_invoice_template_table, delete_profile, delete_table,
     get_alias_change_history, get_profile_details, get_profile_tree, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
     set_column_option_aliases, set_column_presentation, set_column_required,
