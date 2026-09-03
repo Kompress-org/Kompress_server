@@ -33,7 +33,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
-const TABLE_SCOPE_LOCK_NAMESPACE: i32 = 20_260_812;
+pub(crate) const TABLE_SCOPE_LOCK_NAMESPACE: i32 = 20_260_812;
 pub(crate) const PROFILE_ACCOUNTING_LOCK_NAMESPACE: i32 = TABLE_SCOPE_LOCK_NAMESPACE + 1;
 
 #[derive(Debug)]

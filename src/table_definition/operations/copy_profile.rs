@@ -30,6 +30,7 @@ pub use portable::{export_profile_blueprint, import_profile_blueprint, plan_prof
 struct SourceTable {
     id: i64,
     table_name: String,
+    global: bool,
     /// Family root in the source profile, if this table is a generated child.
     root_table_definition_id: Option<i64>,
     columns: Value,
@@ -54,6 +55,8 @@ struct ColumnMapping {
     generated_role: Option<String>,
     hidden_from_forms: bool,
     invoice_template_managed: bool,
+    quantity_ledger: bool,
+    boolean_ledger: i32,
 }
 
 struct Link {
@@ -725,7 +728,7 @@ async fn load_source_tables(
 ) -> Result<Vec<SourceTable>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT definition.id, definition.table_name, definition.columns,
+        SELECT definition.id, definition.table_name, definition.is_global, definition.columns,
                definition.indexes, definition.deleted, definition.row_display_columns,
                definition.root_table_definition_id,
                EXISTS (
@@ -753,6 +756,7 @@ async fn load_source_tables(
         .map(|row| SourceTable {
             id: row.get("id"),
             table_name: row.get("table_name"),
+            global: row.get("is_global"),
             root_table_definition_id: row.get("root_table_definition_id"),
             columns: row.get("columns"),
             indexes: row.get("indexes"),
@@ -768,6 +772,14 @@ async fn load_column_mappings(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<Vec<ColumnMapping>, Status> {
+    let stored_columns: Vec<ColumnDefinition> = sqlx::query_scalar(
+        "SELECT columns FROM table_definitions WHERE id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to load stored columns: {}", e)))
+    .and_then(|value: Value| serde_json::from_value(value).map_err(|e| crate::error::internal(format!("Failed to parse stored columns: {}", e))))?;
     let rows = sqlx::query(
         r#"
         SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
@@ -784,8 +796,10 @@ async fn load_column_mappings(
     .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
 
     rows.into_iter()
-        .map(|row| {
+        .enumerate()
+        .map(|(index, row)| {
             let field_type: String = row.get("field_type");
+            let stored = stored_columns.get(index).ok_or_else(|| crate::error::internal("Stored column metadata is incomplete"))?;
             Ok(ColumnMapping {
                 ordinal: row.get("ordinal"),
                 physical_name: row.get("physical_name"),
@@ -798,6 +812,8 @@ async fn load_column_mappings(
                 generated_role: row.get("generated_role"),
                 hidden_from_forms: row.get("hidden_from_forms"),
                 invoice_template_managed: row.get("invoice_template_managed"),
+                quantity_ledger: stored.quantity_ledger,
+                boolean_ledger: stored.boolean_ledger,
             })
         })
         .collect()
@@ -917,7 +933,16 @@ async fn create_physical_table(
     sql_columns.extend(
         columns
             .iter()
-            .map(|column| format!(r#""{}" {}"#, column.physical_name, column.sql_type)),
+            .map(|column| {
+                let ledger_clause = if column.quantity_ledger {
+                    " NOT NULL DEFAULT 0"
+                } else if column.boolean_ledger != 0 {
+                    " NOT NULL DEFAULT FALSE"
+                } else {
+                    ""
+                };
+                format!(r#""{}" {}{}"#, column.physical_name, column.sql_type, ledger_clause)
+            }),
     );
     sql_columns.extend(system_ddl.trailing_columns);
 

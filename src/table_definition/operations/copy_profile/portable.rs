@@ -1,5 +1,6 @@
 use super::*;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::table_definition::operations::post_table_definition::validate_column_alias;
 use common::proto::komp_ac::table_definition::{
     ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
     ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
@@ -75,6 +76,8 @@ struct ColumnContract {
     generated_role: Option<String>,
     hidden_from_forms: bool,
     invoice_template_managed: bool,
+    quantity_ledger: bool,
+    boolean_ledger: i32,
     option_aliases: Vec<OptionAliasContract>,
 }
 
@@ -227,7 +230,7 @@ pub async fn plan_profile_blueprint_import(
         .execute(&mut *tx)
         .await
         .map_err(internal("Failed to make blueprint preflight read-only"))?;
-    let plan = plan_in_tx(&mut tx, &target, &request.blueprint_json, &blueprint).await?;
+    let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
     tx.commit().await.map_err(internal("Failed to finish blueprint preflight"))?;
     Ok(plan_response(plan))
 }
@@ -245,7 +248,9 @@ pub async fn import_profile_blueprint(
         .execute(&mut *tx)
         .await
         .map_err(internal("Failed to lock blueprint destination"))?;
-    let plan = plan_in_tx(&mut tx, &target, &request.blueprint_json, &blueprint).await?;
+    lock_import_resources(&mut tx, &blueprint).await?;
+    lock_existing_destination_profile(&mut tx, &target).await?;
+    let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
     if !plan.can_import {
         return Err(Status::failed_precondition("Blueprint has destination conflicts; run preflight and resolve them before importing"));
     }
@@ -253,6 +258,8 @@ pub async fn import_profile_blueprint(
         return Err(Status::failed_precondition("Blueprint import plan changed; review a new preflight before importing"));
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint).await?;
+    verify_applied_tables(&mut tx, &target, &blueprint).await?;
+    verify_applied_templates(&mut tx, &target, &blueprint).await?;
     tx.commit().await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
@@ -294,6 +301,231 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         if stored.len() != table.columns.len() {
             return Err(Status::invalid_argument(format!("Blueprint column metadata for '{}' is incomplete", table.name)));
         }
+        let mut ordinals = HashSet::new();
+        let mut physical_names = HashSet::new();
+        let mut display_names = HashSet::new();
+        for (index, column) in table.columns.iter().enumerate() {
+            validate_physical_identifier(&column.physical_name, "Blueprint physical column")?;
+            validate_column_alias(&column.display_name)?;
+            map_field_type(&column.field_type)?;
+            if column.ordinal != i32::try_from(index + 1).map_err(|_| Status::invalid_argument("Blueprint has too many columns"))?
+                || stored[index].name != column.display_name
+                || !stored[index].field_type.eq_ignore_ascii_case(&column.field_type)
+                || stored[index].quantity_ledger != column.quantity_ledger
+                || stored[index].boolean_ledger != column.boolean_ledger {
+                return Err(Status::invalid_argument(format!("Blueprint table '{}' has inconsistent stored and physical column metadata", table.name)));
+            }
+            crate::table_definition::models::validate_ledger_configuration(&stored[index])?;
+            if !ordinals.insert(column.ordinal) || !physical_names.insert(column.physical_name.clone())
+                || !display_names.insert(common::alias::canonical_alias(&column.display_name)) {
+                return Err(Status::invalid_argument(format!("Blueprint table '{}' contains duplicate column metadata", table.name)));
+            }
+            if let Some(parent) = &column.generated_from_physical_column {
+                validate_physical_identifier(parent, "Blueprint generated-column parent")?;
+            }
+            if column.generated_from_physical_column.is_some() != column.generated_role.is_some() {
+                return Err(Status::invalid_argument(format!("Blueprint generated column '{}.{}' has incomplete provenance", table.name, column.physical_name)));
+            }
+            let mut option_values = HashSet::new();
+            let mut option_aliases = HashSet::new();
+            for alias in &column.option_aliases {
+                if alias.canonical_value.trim().is_empty() || alias.display_alias.trim().is_empty()
+                    || !option_values.insert(alias.canonical_value.clone())
+                    || !option_aliases.insert(common::alias::canonical_alias(&alias.display_alias)) {
+                    return Err(Status::invalid_argument(format!("Blueprint column '{}.{}' contains invalid or duplicate option aliases", table.name, column.display_name)));
+                }
+            }
+        }
+        let column_names = table.columns.iter().map(|column| column.physical_name.as_str()).collect::<HashSet<_>>();
+        for column in &table.columns {
+            if column.generated_from_physical_column.as_ref().is_some_and(|parent| !column_names.contains(parent.as_str())) {
+                return Err(Status::invalid_argument(format!("Blueprint generated column '{}.{}' has a missing parent", table.name, column.physical_name)));
+            }
+        }
+        let display_names = table.columns.iter().map(|column| column.display_name.as_str()).collect::<HashSet<_>>();
+        let mut row_display = HashSet::new();
+        for display_name in &table.row_display_columns {
+            if !row_display.insert(display_name) || !display_names.contains(display_name.as_str())
+                || table.columns.iter().any(|column| column.display_name == *display_name && column.hidden_from_forms) {
+                return Err(Status::invalid_argument(format!("Blueprint table '{}' has an invalid row-display column '{}'", table.name, display_name)));
+            }
+        }
+        let indexes: Vec<String> = serde_json::from_value(table.indexes_json.clone())
+            .map_err(|error| Status::invalid_argument(format!("Invalid indexes for '{}': {error}", table.name)))?;
+        if indexes.iter().any(|index| !display_names.contains(index.as_str())) {
+            return Err(Status::invalid_argument(format!("Blueprint table '{}' indexes a missing column", table.name)));
+        }
+        let mut link_columns = HashSet::new();
+        for link in &table.links {
+            validate_physical_identifier(&link.physical_column, "Blueprint link column")?;
+            validate_table_identifier(&link.target_table, "Blueprint linked table")?;
+            if !column_names.contains(link.physical_column.as_str()) || !link_columns.insert(link.physical_column.as_str()) {
+                return Err(Status::invalid_argument(format!("Blueprint link on '{}' references missing column '{}'", table.name, link.physical_column)));
+            }
+        }
+        let mut projection_outputs = HashSet::new();
+        for projection in &table.projections {
+            validate_physical_identifier(&projection.output_physical_column, "Blueprint projection output")?;
+            validate_physical_identifier(&projection.link_physical_column, "Blueprint projection link")?;
+            validate_physical_identifier(&projection.source_physical_column, "Blueprint projection source")?;
+            if !column_names.contains(projection.output_physical_column.as_str())
+                || !table.links.iter().any(|link| link.physical_column == projection.link_physical_column) {
+                return Err(Status::invalid_argument(format!("Blueprint projection on '{}' has unresolved local columns", table.name)));
+            }
+            if !projection_outputs.insert(projection.output_physical_column.as_str()) {
+                return Err(Status::invalid_argument(format!("Blueprint table '{}' projects into a column more than once", table.name)));
+            }
+        }
+        for validation in &table.validations {
+            validate_physical_identifier(&validation.data_key, "Blueprint validation column")?;
+            if !column_names.contains(validation.data_key.as_str()) {
+                return Err(Status::invalid_argument(format!("Blueprint validation on '{}' references missing column '{}'", table.name, validation.data_key)));
+            }
+        }
+        let mut script_targets = HashSet::new();
+        for script in &table.scripts {
+            if !column_names.contains(script.target_column.as_str()) || !script_targets.insert(script.target_column.as_str()) {
+                return Err(Status::invalid_argument(format!("Blueprint script on '{}' has an invalid or duplicate target column '{}'", table.name, script.target_column)));
+            }
+        }
+        if let Some(accounting) = &table.accounting {
+            for physical_name in [&accounting.name, &accounting.account, &accounting.tax_point_date, &accounting.debit, &accounting.credit] {
+                validate_physical_identifier(physical_name, "Blueprint accounting column")?;
+                if !column_names.contains(physical_name.as_str()) {
+                    return Err(Status::invalid_argument(format!("Blueprint accounting definition on '{}' references missing column '{}'", table.name, physical_name)));
+                }
+            }
+        }
+        if let Some(transfer) = &table.accounting_transfer {
+            if transfer.columns.len() != 12 || transfer.columns.iter().any(|physical_name| !column_names.contains(physical_name.as_str())) {
+                return Err(Status::invalid_argument(format!("Blueprint accounting-transfer definition on '{}' is incomplete", table.name)));
+            }
+        }
+        if let Some(root) = &table.root_table {
+            validate_table_identifier(root, "Blueprint family root")?;
+        }
+    }
+    for table in &blueprint.tables {
+        if let Some(root) = &table.root_table {
+            if !identities.contains(&(table.global, common::alias::canonical_table_name(root))) {
+                return Err(Status::invalid_argument(format!("Blueprint table '{}' has missing family root '{}'", table.name, root)));
+            }
+        }
+        for link in &table.links {
+            let target_key = (link.target_global, common::alias::canonical_table_name(&link.target_table));
+            let target = blueprint.tables.iter().find(|candidate| (candidate.global, common::alias::canonical_table_name(&candidate.name)) == target_key)
+                .ok_or_else(|| Status::invalid_argument(format!("Blueprint link on '{}' has missing target '{}'", table.name, link.target_table)))?;
+            if table.global && !target.global {
+                return Err(Status::invalid_argument(format!("Global table '{}' cannot depend on profile table '{}'", table.name, target.name)));
+            }
+            for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
+                if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
+                    return Err(Status::invalid_argument(format!("Blueprint projection on '{}' references missing source column '{}.{}'", table.name, target.name, projection.source_physical_column)));
+                }
+            }
+        }
+    }
+    let mut template_versions = HashSet::new();
+    let mut template_fields = HashMap::new();
+    for template in &blueprint.templates {
+        if template.name.trim().is_empty() || template.name != template.name.trim() {
+            return Err(Status::invalid_argument("Blueprint template name is empty or has surrounding whitespace"));
+        }
+        validate_table_identifier(&template.input_table_name, "Blueprint template input table")?;
+        if digest(template.source_code.as_bytes()) != template.source_sha256 {
+            return Err(Status::invalid_argument(format!("Typst template '{}' has an invalid source checksum", template.name)));
+        }
+        let fields = crate::table_definition::operations::create_invoice_template_table::parse_contract(&template.source_code)?;
+        if !template_versions.insert((common::alias::canonical_table_name(&template.name), template.source_sha256.clone())) {
+            return Err(Status::invalid_argument(format!("Blueprint contains duplicate template version '{}'", template.name)));
+        }
+        template_fields.insert((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), fields.into_iter().collect::<HashSet<_>>());
+    }
+    let mut binding_paths = HashSet::new();
+    let mut binding_ordinals = HashSet::new();
+    for binding in &blueprint.invoice_bindings {
+        validate_table_identifier(&binding.table, "Blueprint binding table")?;
+        validate_physical_identifier(&binding.column, "Blueprint binding column")?;
+        if binding.source_table.is_some() != binding.source_column.is_some() {
+            return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an incomplete linked source", binding.field_path)));
+        }
+        let template_key = (common::alias::canonical_table_name(&binding.template_name), binding.template_source_sha256.clone());
+        if !template_fields.get(&template_key).is_some_and(|fields| fields.contains(&binding.field_path)) {
+            return Err(Status::invalid_argument(format!("Blueprint binding '{}' is not declared by its Typst template", binding.field_path)));
+        }
+        if !binding_paths.insert((template_key.clone(), binding.field_path.clone()))
+            || !binding_ordinals.insert((template_key.clone(), binding.ordinal)) {
+            return Err(Status::invalid_argument(format!("Blueprint contains duplicate invoice binding '{}'", binding.field_path)));
+        }
+        let table = blueprint.tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
+            .ok_or_else(|| Status::invalid_argument(format!("Blueprint binding '{}' has missing table '{}'", binding.field_path, binding.table)))?;
+        if !table.columns.iter().any(|column| column.physical_name == binding.column) {
+            return Err(Status::invalid_argument(format!("Blueprint binding '{}' has missing column '{}.{}'", binding.field_path, binding.table, binding.column)));
+        }
+        if let (Some(source_table), Some(source_column)) = (&binding.source_table, &binding.source_column) {
+            validate_table_identifier(source_table, "Blueprint binding source table")?;
+            validate_physical_identifier(source_column, "Blueprint binding source column")?;
+            let source = blueprint.tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(source_table))
+                .ok_or_else(|| Status::invalid_argument(format!("Blueprint binding '{}' has missing source table '{}'", binding.field_path, source_table)))?;
+            if !source.columns.iter().any(|column| column.physical_name == *source_column) {
+                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has missing source column '{}.{}'", binding.field_path, source_table, source_column)));
+            }
+            if !table.links.iter().any(|link| link.physical_column == binding.column
+                && !link.target_global
+                && common::alias::canonical_table_name(&link.target_table) == common::alias::canonical_table_name(source_table)) {
+                return Err(Status::invalid_argument(format!("Blueprint binding '{}' source does not match its LINK column", binding.field_path)));
+            }
+        }
+        if let Some(role) = binding.accounting_role.as_deref() {
+            let expected_column = table.accounting.as_ref().and_then(|accounting| match role {
+                "name" => Some(accounting.name.as_str()),
+                "tax_point_date" => Some(accounting.tax_point_date.as_str()),
+                "account" => Some(accounting.account.as_str()),
+                "debit" => Some(accounting.debit.as_str()),
+                "credit" => Some(accounting.credit.as_str()),
+                _ => None,
+            });
+            if expected_column != Some(binding.column.as_str()) || binding.source_table.is_some() {
+                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an invalid accounting role", binding.field_path)));
+            }
+        }
+    }
+    let mut enabled_names = HashSet::new();
+    for enabled in &blueprint.enabled_templates {
+        validate_table_identifier(&enabled.root_table, "Blueprint enabled-template root")?;
+        validate_table_identifier(&enabled.input_table_name, "Blueprint enabled-template input")?;
+        let key = (common::alias::canonical_table_name(&enabled.template_name), enabled.template_source_sha256.clone());
+        let template = blueprint.templates.iter().find(|template| {
+            common::alias::canonical_table_name(&template.name) == key.0
+                && template.source_sha256 == key.1
+        }).ok_or_else(|| Status::invalid_argument(format!("Enabled template '{}' has no matching source version", enabled.template_name)))?;
+        if template.input_table_name != enabled.input_table_name {
+            return Err(Status::invalid_argument(format!("Enabled template '{}' has inconsistent input-table metadata", enabled.template_name)));
+        }
+        let root = blueprint.tables.iter().find(|table| !table.global
+            && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&enabled.root_table))
+            .ok_or_else(|| Status::invalid_argument(format!("Enabled template '{}' has missing root table '{}'", enabled.template_name, enabled.root_table)))?;
+        if !root.create || root.root_table.is_some() || common::alias::canonical_table_name(&root.name) != common::alias::canonical_table_name(&enabled.input_table_name) {
+            return Err(Status::invalid_argument(format!("Enabled template '{}' does not identify its imported root table", enabled.template_name)));
+        }
+        if !enabled_names.insert(key.clone()) {
+            return Err(Status::invalid_argument(format!("Blueprint enables template '{}' more than once", enabled.template_name)));
+        }
+        let declared = template_fields.get(&key).expect("validated template version");
+        let bound = binding_paths.iter().filter_map(|(binding_key, path)| (binding_key == &key).then_some(path)).collect::<HashSet<_>>();
+        if declared.len() != bound.len() || !declared.iter().all(|path| bound.contains(path)) {
+            return Err(Status::invalid_argument(format!("Enabled template '{}' does not bind every declared field exactly once", enabled.template_name)));
+        }
+    }
+    if binding_paths.iter().any(|(key, _)| !enabled_names.contains(key)) {
+        return Err(Status::invalid_argument("Blueprint contains invoice bindings for a template that is not enabled"));
+    }
+    Ok(())
+}
+
+fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
+    if value.is_empty() || value.len() > 63 || !value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
+        return Err(Status::invalid_argument(format!("{kind} '{value}' is not a safe PostgreSQL identifier")));
     }
     Ok(())
 }
@@ -402,7 +634,10 @@ async fn outgoing_dependencies(tx: &mut Transaction<'_, Postgres>, source_id: i6
     sqlx::query_scalar(
         r#"SELECT linked_table_id FROM table_definition_links WHERE source_table_id = $1
            UNION
-           SELECT target_table_id FROM script_dependencies WHERE source_table_id = $1"#,
+           SELECT target_table_id FROM script_dependencies WHERE source_table_id = $1
+           UNION
+           SELECT source_table_definition_id FROM invoice_template_field_bindings
+           WHERE table_definition_id = $1 AND source_table_definition_id IS NOT NULL"#,
     )
     .bind(source_id)
     .fetch_all(&mut **tx)
@@ -436,6 +671,7 @@ async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) ->
     Ok(SourceTable {
         id: row.get("id"),
         table_name: row.get("table_name"),
+        global: row.get("is_global"),
         root_table_definition_id: row.get("root_table_definition_id"),
         columns: row.get("columns"),
         indexes: row.get("indexes"),
@@ -486,6 +722,8 @@ async fn load_table_contract(
             generated_role: mapping.generated_role,
             hidden_from_forms: mapping.hidden_from_forms,
             invoice_template_managed: mapping.invoice_template_managed,
+            quantity_ledger: mapping.quantity_ledger,
+            boolean_ledger: mapping.boolean_ledger,
             option_aliases,
         });
     }
@@ -646,7 +884,6 @@ async fn load_template_contracts(
 async fn plan_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
-    blueprint_json: &str,
     blueprint: &Blueprint,
 ) -> Result<Plan, Status> {
     let target_schema_id = get_schema_id(tx, target).await?;
@@ -712,13 +949,64 @@ async fn plan_in_tx(
         plan_enabled_templates(tx, schema_id, target, blueprint, &mut actions).await?;
     }
     let can_import = actions.iter().all(|item| item.action != "conflict");
-    let action_json = serde_json::to_vec(&actions)
+    let hash = plan_hash(blueprint, target, &actions)?;
+    Ok(Plan { actions, can_import, hash })
+}
+
+fn plan_hash(blueprint: &Blueprint, target: &str, actions: &[ActionRecord]) -> Result<String, Status> {
+    let action_json = serde_json::to_vec(actions)
         .map_err(|error| crate::error::internal(format!("Failed to serialize import plan: {error}")))?;
-    let mut hash_input = Vec::with_capacity(blueprint_json.len() + target.len() + action_json.len());
-    hash_input.extend_from_slice(blueprint_json.as_bytes());
+    let canonical_blueprint = serde_json::to_vec(blueprint)
+        .map_err(|error| crate::error::internal(format!("Failed to canonicalize blueprint: {error}")))?;
+    let mut hash_input = Vec::with_capacity(canonical_blueprint.len() + target.len() + action_json.len());
+    hash_input.extend_from_slice(&canonical_blueprint);
     hash_input.extend_from_slice(target.as_bytes());
     hash_input.extend_from_slice(&action_json);
-    Ok(Plan { actions, can_import, hash: digest(&hash_input) })
+    Ok(digest(&hash_input))
+}
+
+async fn lock_import_resources(
+    tx: &mut Transaction<'_, Postgres>,
+    blueprint: &Blueprint,
+) -> Result<(), Status> {
+    let mut template_names = blueprint.templates.iter()
+        .map(|template| template.name.trim().to_lowercase())
+        .collect::<Vec<_>>();
+    template_names.sort();
+    template_names.dedup();
+    for template_name in template_names {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
+            .bind(template_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal("Failed to lock imported Typst template"))?;
+    }
+    let mut table_names = blueprint.tables.iter()
+        .map(|table| common::alias::canonical_table_name(&table.name))
+        .collect::<Vec<_>>();
+    table_names.sort();
+    table_names.dedup();
+    for table_name in table_names {
+        sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+            .bind(crate::table_definition::operations::post_table_definition::TABLE_SCOPE_LOCK_NAMESPACE)
+            .bind(table_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal("Failed to lock imported table name"))?;
+    }
+    Ok(())
+}
+
+async fn lock_existing_destination_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+) -> Result<(), Status> {
+    sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
+        .bind(target)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(internal("Failed to lock destination profile"))?;
+    Ok(())
 }
 
 fn blueprint_requires_accounting(blueprint: &Blueprint) -> bool {
@@ -839,7 +1127,7 @@ async fn plan_templates(
         actions.push(if same {
             action("reuse", format!("template/{}/{}", template.name, template.source_sha256), "identical immutable source exists")
         } else {
-            action("add", format!("template/{}/{}", template.name, template.source_sha256), "append tested immutable source as a new destination version")
+            action("conflict", format!("template/{}", template.name), "a template with this name exists but the tested source version differs")
         });
     }
     Ok(())
@@ -1028,6 +1316,63 @@ async fn apply_blueprint(
     })
 }
 
+async fn verify_applied_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    blueprint: &Blueprint,
+) -> Result<(), Status> {
+    let target_schema_id = get_schema_id(tx, target).await?
+        .ok_or_else(|| crate::error::internal("Imported destination profile is missing"))?;
+    for expected in &blueprint.tables {
+        let actual_id = if expected.global {
+            find_global_table(tx, &expected.name).await?
+        } else {
+            find_local_table(tx, target_schema_id, &expected.name).await?
+        }.ok_or_else(|| Status::failed_precondition(format!("Imported table '{}' is missing during final verification", expected.name)))?;
+        let actual = load_table_contract(tx, actual_id, false).await?;
+        let mut expected = expected.clone();
+        expected.create = false;
+        if actual != expected {
+            return Err(Status::failed_precondition(format!(
+                "Imported table '{}' failed final contract verification: {}",
+                expected.name,
+                contract_difference(&expected, &actual)
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn verify_applied_templates(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    blueprint: &Blueprint,
+) -> Result<(), Status> {
+    if blueprint.templates.is_empty() && blueprint.enabled_templates.is_empty() && blueprint.invoice_bindings.is_empty() {
+        return Ok(());
+    }
+    let schema_id = get_schema_id(tx, target).await?
+        .ok_or_else(|| crate::error::internal("Imported destination profile is missing"))?;
+    let mut table_ids = HashSet::new();
+    for table in blueprint.tables.iter().filter(|table| !table.global && table.create) {
+        table_ids.insert(find_local_table(tx, schema_id, &table.name).await?
+            .ok_or_else(|| crate::error::internal("Imported template table is missing"))?);
+    }
+    let (actual_templates, mut actual_enabled, mut actual_bindings) =
+        load_template_contracts(tx, target, schema_id, &table_ids).await?;
+    let expected_templates = blueprint.templates.clone();
+    let mut expected_enabled = blueprint.enabled_templates.clone();
+    let mut expected_bindings = blueprint.invoice_bindings.clone();
+    actual_enabled.sort_by(|left, right| (&left.template_name, &left.root_table).cmp(&(&right.template_name, &right.root_table)));
+    expected_enabled.sort_by(|left, right| (&left.template_name, &left.root_table).cmp(&(&right.template_name, &right.root_table)));
+    actual_bindings.sort_by(|left, right| (&left.template_name, left.ordinal, &left.field_path).cmp(&(&right.template_name, right.ordinal, &right.field_path)));
+    expected_bindings.sort_by(|left, right| (&left.template_name, left.ordinal, &left.field_path).cmp(&(&right.template_name, right.ordinal, &right.field_path)));
+    if actual_templates != expected_templates || actual_enabled != expected_enabled || actual_bindings != expected_bindings {
+        return Err(Status::failed_precondition("Imported Typst templates or field bindings failed final contract verification"));
+    }
+    Ok(())
+}
+
 async fn ensure_destination_profile(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
@@ -1038,9 +1383,10 @@ async fn ensure_destination_profile(
         return Ok((id, false));
     }
     let id = sqlx::query(
-        "INSERT INTO schemas (name, description, is_active, accounting_currency) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO schemas (name, description, is_active, accounting_currency) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO NOTHING RETURNING id",
     ).bind(target).bind(&source.description).bind(source.is_active).bind(&source.accounting_currency)
-        .fetch_one(&mut **tx).await.map_err(internal("Failed to create destination profile metadata"))?.get("id");
+        .fetch_optional(&mut **tx).await.map_err(internal("Failed to create destination profile metadata"))?
+        .ok_or_else(|| Status::failed_precondition("Destination profile was created concurrently; run preflight again"))?.get("id");
     ensure_physical_schema(tx, target).await?;
     Ok((id, true))
 }
@@ -1055,7 +1401,9 @@ async fn ensure_global_schema_if_needed(
     let id = if let Some(id) = get_schema_id(tx, GLOBAL_SCHEMA_NAME).await? {
         id
     } else {
-        sqlx::query_scalar("INSERT INTO schemas (name, is_active) VALUES ($1, TRUE) RETURNING id")
+        sqlx::query_scalar(
+            "INSERT INTO schemas (name, is_active) VALUES ($1, TRUE) ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id",
+        )
             .bind(GLOBAL_SCHEMA_NAME).fetch_one(&mut **tx).await.map_err(internal("Failed to create global metadata scope"))?
     };
     ensure_physical_schema(tx, GLOBAL_SCHEMA_NAME).await?;
@@ -1117,6 +1465,8 @@ fn column_mappings(columns: &[ColumnContract]) -> Result<Vec<ColumnMapping>, Sta
         generated_role: column.generated_role.clone(),
         hidden_from_forms: column.hidden_from_forms,
         invoice_template_managed: column.invoice_template_managed,
+        quantity_ledger: column.quantity_ledger,
+        boolean_ledger: column.boolean_ledger,
     })).collect()
 }
 
@@ -1134,7 +1484,7 @@ fn table_id(ids: &HashMap<(bool, String), i64>, global: bool, name: &str) -> Res
 
 async fn insert_projections(
     tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
+    source_table_id: i64,
     table: &TableContract,
     ids: &HashMap<(bool, String), i64>,
 ) -> Result<(), Status> {
@@ -1149,7 +1499,7 @@ async fn insert_projections(
                WHERE output.table_definition_id = $1 AND output.physical_name = $2
                  AND link_column.table_definition_id = $1 AND link_column.physical_name = $3
                  AND source_column.table_definition_id = $4 AND source_column.physical_name = $5"#,
-        ).bind(table_id).bind(&projection.output_physical_column).bind(&projection.link_physical_column)
+        ).bind(source_table_id).bind(&projection.output_physical_column).bind(&projection.link_physical_column)
             .bind(linked_id).bind(&projection.source_physical_column).execute(&mut **tx).await
             .map_err(internal("Failed to create imported projection"))?;
         if inserted.rows_affected() != 1 {
@@ -1270,6 +1620,7 @@ async fn apply_templates(
         let existing = sqlx::query_as::<_, (i64, String)>(
             "SELECT id, input_table_name FROM typst_templates WHERE canonical_template_name = lower(btrim($1)) FOR UPDATE",
         ).bind(&template.name).fetch_optional(&mut **tx).await.map_err(internal("Failed to lock imported template"))?;
+        let template_existed = existing.is_some();
         let template_id = match existing {
             Some((id, input)) if input == template.input_table_name => id,
             Some(_) => return Err(Status::failed_precondition(format!("Typst template '{}' changed after preflight", template.name))),
@@ -1289,6 +1640,8 @@ async fn apply_templates(
         let version_id = if let Some(id) = existing_version {
             reused += 1;
             id
+        } else if template_existed {
+            return Err(Status::failed_precondition(format!("Typst template '{}' changed after preflight", template.name)));
         } else {
             let next_version: i32 = sqlx::query_scalar(
                 "SELECT COALESCE(MAX(version), 0)::INT + 1 FROM typst_template_versions WHERE template_id = $1",
@@ -1395,6 +1748,19 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 mod tests {
     use super::*;
 
+    fn blueprint(tables: Vec<TableContract>) -> Blueprint {
+        Blueprint {
+            format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),
+            profile: ProfileContract {
+                description: None, is_active: true, accounting_currency: Some("EUR".into()),
+                enabled_rate_sources: Vec::new(), foreign_currency_sources: Vec::new(),
+                foreign_currency_defaults: Vec::new(),
+            },
+            tables, templates: Vec::new(), enabled_templates: Vec::new(),
+            invoice_bindings: Vec::new(),
+        }
+    }
+
     fn table(name: &str, create: bool) -> TableContract {
         TableContract {
             name: name.to_string(), global: false, create, root_table: None,
@@ -1418,21 +1784,68 @@ mod tests {
 
     #[test]
     fn blueprint_rejects_duplicate_table_identity() {
-        let blueprint = Blueprint {
-            format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),
-            profile: ProfileContract {
-                description: None, is_active: true, accounting_currency: Some("EUR".into()),
-                enabled_rate_sources: Vec::new(), foreign_currency_sources: Vec::new(),
-                foreign_currency_defaults: Vec::new(),
-            },
-            tables: vec![table("orders", true), table("orders", false)], templates: Vec::new(),
-            enabled_templates: Vec::new(), invoice_bindings: Vec::new(),
-        };
+        let blueprint = blueprint(vec![table("orders", true), table("orders", false)]);
         assert!(validate_contract(&blueprint).is_err());
     }
 
     #[test]
-    fn digest_is_stable() {
-        assert_eq!(digest(b"profile"), "1900eab6c028b310f1987b45b7f16224f80aa1c1d6687378607f8f2bdb4814e");
+    fn digest_matches_standard_sha256_vector() {
+        assert_eq!(digest(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn plan_hash_uses_canonical_blueprint_not_input_whitespace() {
+        let compact = serde_json::to_string(&blueprint(vec![table("orders", true)])).unwrap();
+        let pretty = serde_json::to_string_pretty(&serde_json::from_str::<Blueprint>(&compact).unwrap()).unwrap();
+        let compact_blueprint: Blueprint = serde_json::from_str(&compact).unwrap();
+        let pretty_blueprint: Blueprint = serde_json::from_str(&pretty).unwrap();
+        let actions = vec![action("create", "profile/prod/orders", "selected blueprint table")];
+        assert_eq!(plan_hash(&compact_blueprint, "prod", &actions).unwrap(), plan_hash(&pretty_blueprint, "prod", &actions).unwrap());
+    }
+
+    #[test]
+    fn blueprint_rejects_unsafe_physical_column_name() {
+        let mut table = table("orders", true);
+        table.columns_json = serde_json::to_value(vec![ColumnDefinition { name: "Total".into(), field_type: "TEXT".into(), ..Default::default() }]).unwrap();
+        table.columns.push(ColumnContract {
+            ordinal: 1, physical_name: "amount\" text) cascade --".into(), display_name: "Total".into(),
+            field_type: "TEXT".into(), rounding: "NONE".into(), currency: None,
+            generated_from_physical_column: None, generated_role: None,
+            hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
+            quantity_ledger: false, boolean_ledger: 0,
+        });
+        assert!(validate_contract(&blueprint(vec![table])).is_err());
+    }
+
+    #[test]
+    fn blueprint_accepts_numeric_generated_physical_column_name() {
+        let mut table = table("orders", true);
+        table.columns_json = serde_json::to_value(vec![ColumnDefinition { name: "Total".into(), field_type: "TEXT".into(), ..Default::default() }]).unwrap();
+        table.columns.push(ColumnContract {
+            ordinal: 1, physical_name: "1".into(), display_name: "Total".into(),
+            field_type: "TEXT".into(), rounding: "NONE".into(), currency: None,
+            generated_from_physical_column: None, generated_role: None,
+            hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
+            quantity_ledger: false, boolean_ledger: 0,
+        });
+        assert!(validate_contract(&blueprint(vec![table])).is_ok());
+    }
+
+    #[test]
+    fn blueprint_rejects_missing_link_target() {
+        let mut source = table("orders", true);
+        source.links.push(LinkContract { physical_column: "1".into(), target_global: true, target_table: "tax_codes".into() });
+        assert!(validate_contract(&blueprint(vec![source])).is_err());
+    }
+
+    #[test]
+    fn blueprint_rejects_malformed_typst_contract_even_with_valid_checksum() {
+        let source = "#let something_else = (\"number\",)";
+        let mut blueprint = blueprint(Vec::new());
+        blueprint.templates.push(TemplateContract {
+            name: "invoice".into(), input_table_name: "invoices".into(), source_code: source.into(),
+            source_sha256: digest(source.as_bytes()), compiler_version: "test".into(),
+        });
+        assert!(validate_contract(&blueprint).is_err());
     }
 }

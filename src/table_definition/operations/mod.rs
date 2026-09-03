@@ -21,7 +21,10 @@ pub mod set_row_display_columns;
 pub mod set_table_indexes;
 
 pub use add_table_columns::add_table_columns;
-pub use copy_profile::copy_profile;
+pub use copy_profile::{
+    copy_profile, export_profile_blueprint, import_profile_blueprint,
+    plan_profile_blueprint_import,
+};
 pub use create_custom_exchange_rates_table::create_custom_exchange_rates_table;
 pub use create_invoice_template_table::{
     apply_invoice_template_table, create_invoice_template_table,

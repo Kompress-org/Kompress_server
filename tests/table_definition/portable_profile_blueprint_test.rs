@@ -1,0 +1,150 @@
+use crate::common::{setup_isolated_db, unique_profile_name};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+    PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+};
+use server::table_definition::{
+    export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
+    post_table_definition,
+};
+
+const GLOBAL_TABLE: &str = "portable_tax_codes";
+const LOCAL_TABLE: &str = "portable_orders";
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
+}
+
+async fn create_source_contract(pool: &sqlx::PgPool, profile: &str) {
+    post_table_definition(pool, PostTableDefinitionRequest {
+        global: true,
+        table_name: GLOBAL_TABLE.into(),
+        columns: vec![column("code", "text")],
+        ..Default::default()
+    }).await.expect("source global table");
+    post_table_definition(pool, PostTableDefinitionRequest {
+        profile_name: profile.into(),
+        table_name: LOCAL_TABLE.into(),
+        columns: vec![column("tax code", &format!("link({GLOBAL_TABLE})")), column("note", "text")],
+        accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(),
+        ..Default::default()
+    }).await.expect("source local table");
+}
+
+async fn export(pool: &sqlx::PgPool, profile: &str) -> String {
+    export_profile_blueprint(pool, ExportProfileBlueprintRequest {
+        profile_name: profile.into(),
+        table_names: Vec::new(),
+    }).await.expect("blueprint export").blueprint_json
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn portable_import_creates_missing_global_and_never_copies_rows() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    create_source_contract(&source_pool, &source_profile).await;
+
+    let global_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO "__global"."portable_tax_codes" ("1") VALUES ('VAT') RETURNING id"#,
+    ).fetch_one(&source_pool).await.expect("source global row");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{}\".\"{}\" (\"1\", \"2\") VALUES ($1, 'source-only')",
+        source_profile, LOCAL_TABLE,
+    ))).bind(global_id).execute(&source_pool).await.expect("source local row");
+
+    let blueprint_json = export(&source_pool, &source_profile).await;
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    }).await.expect("import preflight");
+    assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+
+    import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    }).await.expect("blueprint import");
+
+    let local_rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*) FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
+    ))).fetch_one(&target_pool).await.expect("target local rows");
+    let global_rows: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "__global"."portable_tax_codes""#,
+    ).fetch_one(&target_pool).await.expect("target global rows");
+    assert_eq!(local_rows, 0);
+    assert_eq!(global_rows, 0);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn differing_global_contract_blocks_the_entire_import() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    create_source_contract(&source_pool, &source_profile).await;
+    post_table_definition(&target_pool, PostTableDefinitionRequest {
+        global: true,
+        table_name: GLOBAL_TABLE.into(),
+        columns: vec![column("different", "bigint")],
+        ..Default::default()
+    }).await.expect("conflicting target global");
+
+    let blueprint_json = export(&source_pool, &source_profile).await;
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    }).await.expect("conflict preflight");
+    assert!(!plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.action == "conflict" && action.resource.contains(GLOBAL_TABLE)));
+
+    let error = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    }).await.expect_err("conflicting import must fail");
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let target_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+        .bind(target_profile).fetch_one(&target_pool).await.expect("target profile lookup");
+    assert!(!target_exists, "failed import must leave no profile behind");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    create_source_contract(&source_pool, &source_profile).await;
+    let blueprint_json = export(&source_pool, &source_profile).await;
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile.clone(),
+        blueprint_json: blueprint_json.clone(),
+    }).await.expect("initial preflight");
+    assert!(plan.can_import);
+
+    let import = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+        target_profile_name: target_profile,
+        blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    });
+    let create = post_table_definition(&target_pool, PostTableDefinitionRequest {
+        global: true,
+        table_name: GLOBAL_TABLE.into(),
+        columns: vec![column("code", "text")],
+        ..Default::default()
+    });
+    let (import_result, create_result) = tokio::join!(import, create);
+    assert!(import_result.is_ok() || create_result.is_ok());
+    assert!(!(import_result.is_ok() && create_result.is_ok()));
+
+    let global_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM table_definitions WHERE is_global = TRUE AND canonical_table_name = $1 AND deleted = FALSE",
+    ).bind(GLOBAL_TABLE).fetch_one(&target_pool).await.expect("global definition count");
+    assert_eq!(global_count, 1);
+}
