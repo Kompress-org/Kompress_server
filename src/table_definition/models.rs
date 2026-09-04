@@ -470,9 +470,10 @@ pub fn expand_generated_columns(
     let mut claimed = HashSet::new();
 
     for column in columns {
-        if is_generated_phone_field_type(&column.field_type)
+        if (is_generated_phone_field_type(&column.field_type)
             || is_generated_iban_field_type(&column.field_type)
-            || is_accounting_transfer_generated_type(&column.field_type)
+            || is_accounting_transfer_generated_type(&column.field_type))
+            && column.linked_value.is_none()
         {
             return Err(Status::invalid_argument(format!(
                 "Field type '{}' is generated automatically",

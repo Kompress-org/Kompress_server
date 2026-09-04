@@ -34,6 +34,8 @@ struct ProjectionMetadata {
     source_physical_name: String,
     sql_type: String,
     source_display_name: String,
+    source_version_column: Option<String>,
+    output_version_column: Option<String>,
 }
 
 struct LinkMetadata {
@@ -41,7 +43,30 @@ struct LinkMetadata {
     version_column: String,
     target_schema: String,
     target_table: String,
+    target_table_id: i64,
     projections: Vec<ProjectionMetadata>,
+}
+
+pub(crate) async fn reject_user_writes(
+    pool: &sqlx::PgPool,
+    table_definition_id: i64,
+    data: &HashMap<String, ProtoValue>,
+) -> Result<(), Status> {
+    let supplied = data.keys().cloned().collect::<Vec<_>>();
+    let output = sqlx::query_scalar::<_, String>(
+        r#"SELECT output.display_name FROM table_definition_link_projections projection
+           JOIN table_definition_columns output ON output.id = projection.output_column_id
+           WHERE output.table_definition_id = $1 AND output.display_name = ANY($2) LIMIT 1"#,
+    )
+    .bind(table_definition_id)
+    .bind(supplied)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to inspect linked value writes: {error}")))?;
+    if let Some(output) = output {
+        return Err(Status::invalid_argument(format!("Linked projection column '{output}' is read-only")));
+    }
+    Ok(())
 }
 
 pub(crate) async fn resolve_writes(
@@ -109,10 +134,14 @@ pub(crate) async fn resolve_writes_with_versions(
         )));
     }
 
-    let mut versions = Vec::new();
+    let mut versions = HashMap::new();
     let mut projection_writes = Vec::new();
-    for link in links {
-        let Some(value) = data.get(&link.display_name) else { continue };
+    let mut effective_data = data.clone();
+    let mut inherited_versions = HashMap::<String, Option<i64>>::new();
+    let mut pending = links;
+    while let Some(index) = pending.iter().position(|link| effective_data.contains_key(&link.display_name)) {
+        let link = pending.remove(index);
+        let value = &effective_data[&link.display_name];
         let target_row_id = proto_i64(value, &link.display_name)?;
         let unchanged = target_row_id.is_some_and(|id| {
             current_values
@@ -120,22 +149,38 @@ pub(crate) async fn resolve_writes_with_versions(
                 .and_then(|value| value.parse::<i64>().ok())
                 == Some(id)
         });
-        if unchanged && !accepted_versions.contains_key(&link.display_name) {
+        if unchanged && !accepted_versions.contains_key(&link.display_name) && !inherited_versions.contains_key(&link.display_name) {
             continue;
         }
 
         let target_version = match target_row_id {
             Some(row_id) => {
+                let inherited = inherited_versions.get(&link.display_name).copied().flatten();
+                if inherited_versions.contains_key(&link.display_name) && inherited.is_none() {
+                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
+                }
+                let source_value = |column: &str| {
+                    let column = quote(column);
+                    if inherited.is_some() {
+                        format!("CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column} END")
+                    } else {
+                        format!("source_row.{column}")
+                    }
+                };
                 let selections = link
                     .projections
                     .iter()
                     .enumerate()
-                    .map(|(index, projection)| {
-                        format!(
-                            "{}::TEXT AS {}",
-                            quote(&projection.source_physical_name),
+                    .flat_map(|(index, projection)| {
+                        let mut selections = vec![format!(
+                            "({})::TEXT AS {}",
+                            source_value(&projection.source_physical_name),
                             quote(&format!("projection_{index}")),
-                        )
+                        )];
+                        if let Some(version) = &projection.source_version_column {
+                            selections.push(format!("{} AS {}", source_value(version), quote(&format!("projection_version_{index}"))));
+                        }
+                        selections
                     })
                     .collect::<Vec<_>>();
                 let projection_clause = (!selections.is_empty())
@@ -146,14 +191,23 @@ pub(crate) async fn resolve_writes_with_versions(
                 } else {
                     "FOR SHARE"
                 };
-                let sql = format!(
-                    "SELECT version{projection_clause} FROM {}.{} \
-                     WHERE id = $1 AND deleted = FALSE {lock}",
-                    quote(&link.target_schema),
-                    quote(&link.target_table),
-                );
-                let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(row_id)
+                let qualified = format!("{}.{}", quote(&link.target_schema), quote(&link.target_table));
+                let sql = if inherited.is_some() {
+                    format!("SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
+                        LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = {} \
+                        AND archive_row.source_row_id = source_row.id AND archive_row.version_number = $2 \
+                        LEFT JOIN LATERAL jsonb_populate_record(NULL::{qualified}, archive_row.snapshot) archived_row \
+                        ON archive_row.id IS NOT NULL WHERE source_row.id = $1 \
+                        AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row", link.target_table_id)
+                } else {
+                    format!("SELECT source_row.version{projection_clause} FROM {qualified} source_row \
+                        WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row")
+                };
+                let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
+                if let Some(version) = inherited {
+                    query = query.bind(version);
+                }
+                let row = query
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(|error| crate::error::internal(format!(
@@ -171,19 +225,31 @@ pub(crate) async fn resolve_writes_with_versions(
                     )));
                 }
                 for (index, projection) in link.projections.into_iter().enumerate() {
+                    if let Some(output_version) = projection.output_version_column {
+                        let version = row.try_get(format!("projection_version_{index}").as_str()).map_err(row_error)?;
+                        versions.insert(output_version, version);
+                        inherited_versions.insert(projection.output_display_name.clone(), version);
+                    }
+                    let value: Option<String> = row.try_get(format!("projection_{index}").as_str()).map_err(row_error)?;
+                    effective_data.insert(projection.output_display_name.clone(), ProtoValue {
+                        kind: Some(value.clone().map(Kind::StringValue).unwrap_or(Kind::NullValue(0))),
+                    });
                     projection_writes.push(ProjectionWrite {
                         output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
-                        value: row
-                            .try_get(format!("projection_{index}").as_str())
-                            .map_err(row_error)?,
+                        value,
                     });
                 }
                 Some(version)
             }
             None => {
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
+                    if let Some(output_version) = projection.output_version_column {
+                        versions.insert(output_version, None);
+                        inherited_versions.insert(projection.output_display_name.clone(), None);
+                    }
+                    effective_data.insert(projection.output_display_name.clone(), ProtoValue { kind: Some(Kind::NullValue(0)) });
                     ProjectionWrite {
                         output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
@@ -194,11 +260,11 @@ pub(crate) async fn resolve_writes_with_versions(
                 None
             }
         };
-        versions.push((link.version_column, target_version));
+        versions.insert(link.version_column, target_version);
     }
 
     Ok(LinkWrites {
-        versions,
+        versions: versions.into_iter().collect(),
         projections: projection_writes,
     })
 }
@@ -213,85 +279,31 @@ pub(crate) async fn verify_import_assertions(
     data: &mut HashMap<String, ProtoValue>,
 ) -> Result<(), Status> {
     let links = load_links(tx, table_definition_id).await?;
+    let mut asserted = Vec::new();
     for link in links {
-        let assertions = link
-            .projections
-            .into_iter()
-            .filter_map(|projection| {
-                data.remove(&projection.output_display_name)
-                    .map(|value| (projection, value))
-            })
-            .collect::<Vec<_>>();
-        if assertions.is_empty() {
-            continue;
+        for projection in link.projections {
+            if let Some(value) = data.remove(&projection.output_display_name) {
+                asserted.push((projection, value, link.target_table.clone(), link.display_name.clone()));
+            }
         }
-
-        let target_row_id = data
-            .get(&link.display_name)
-            .ok_or_else(|| Status::invalid_argument(format!(
-                "Projection verification requires link '{}'",
-                link.display_name
-            )))
-            .and_then(|value| proto_i64(value, &link.display_name))?;
-        let expected = match target_row_id {
-            Some(row_id) => {
-                let selections = assertions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (projection, _))| {
-                        format!(
-                            "{}::TEXT AS {}",
-                            quote(&projection.source_physical_name),
-                            quote(&format!("assertion_{index}")),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let sql = format!(
-                    // Keep the verified source values unchanged until the
-                    // normal projection write below has copied them.
-                    "SELECT {} FROM {}.{} WHERE id = $1 AND deleted = FALSE FOR NO KEY UPDATE",
-                    selections.join(", "),
-                    quote(&link.target_schema),
-                    quote(&link.target_table),
-                );
-                let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                    .bind(row_id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(|error| crate::error::internal(format!(
-                        "Failed to verify linked projection values: {error}"
-                    )))?
-                    .ok_or_else(|| Status::invalid_argument(format!(
-                        "Link '{}' points to a missing row",
-                        link.display_name
-                    )))?;
-                assertions
-                    .iter()
-                    .enumerate()
-                    .map(|(index, _)| {
-                        row.try_get(format!("assertion_{index}").as_str())
-                            .map_err(row_error)
-                    })
-                    .collect::<Result<Vec<Option<String>>, _>>()?
-            }
-            None => vec![None; assertions.len()],
-        };
-
-        for ((projection, supplied), expected) in assertions.into_iter().zip(expected) {
-            let supplied = proto_text(&supplied, &projection.output_display_name)?;
-            if supplied != expected {
-                let supplied = supplied.as_deref().unwrap_or("NULL");
-                let expected = expected.as_deref().unwrap_or("NULL");
-                return Err(Status::invalid_argument(format!(
-                    "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
-                    projection.output_display_name,
-                    link.target_table,
-                    projection.source_display_name,
-                    link.display_name,
-                    expected,
-                    supplied,
-                )));
-            }
+    }
+    if asserted.is_empty() {
+        return Ok(());
+    }
+    let expected = resolve_writes(tx, table_definition_id, data, None).await?.projections
+        .into_iter().map(|projection| (projection.output_display_name, projection.value))
+        .collect::<HashMap<_, _>>();
+    for (projection, supplied, target_table, link_name) in asserted {
+        let expected = expected.get(&projection.output_display_name).ok_or_else(|| {
+            Status::invalid_argument(format!("Projection verification requires link '{link_name}'"))
+        })?;
+        let supplied = proto_text(&supplied, &projection.output_display_name)?;
+        if &supplied != expected {
+            return Err(Status::invalid_argument(format!(
+                "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
+                projection.output_display_name, target_table, projection.source_display_name, link_name,
+                expected.as_deref().unwrap_or("NULL"), supplied.as_deref().unwrap_or("NULL"),
+            )));
         }
     }
     Ok(())
@@ -304,13 +316,15 @@ async fn load_links(
     let rows = sqlx::query(
         r#"SELECT link.column_id, link.version_column_name,
                   link_column.display_name AS link_name,
-                  target.table_name AS target_table,
+                  target.table_name AS target_table, target.id AS target_table_id,
                   target_schema.name AS target_schema,
                   output.display_name AS output_display,
                   output.physical_name AS output_physical,
                   output.field_type AS output_field_type,
                   source_column.physical_name AS source_physical,
-                  source_column.display_name AS source_display
+                  source_column.display_name AS source_display,
+                  source_link.version_column_name AS source_version_column,
+                  output_link.version_column_name AS output_version_column
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
@@ -321,6 +335,8 @@ async fn load_links(
              ON output.id = projection.output_column_id
            LEFT JOIN table_definition_columns source_column
              ON source_column.id = projection.source_column_id
+           LEFT JOIN table_definition_links source_link ON source_link.column_id = source_column.id
+           LEFT JOIN table_definition_links output_link ON output_link.column_id = output.id
            WHERE link.source_table_id = $1
            ORDER BY link.column_id, output.ordinal"#,
     )
@@ -341,6 +357,7 @@ async fn load_links(
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
                 target_schema: row.try_get("target_schema").map_err(row_error)?,
                 target_table: row.try_get("target_table").map_err(row_error)?,
+                target_table_id: row.try_get("target_table_id").map_err(row_error)?,
                 projections: Vec::new(),
             });
             current_link_id = Some(link_id);
@@ -355,6 +372,8 @@ async fn load_links(
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
+                    source_version_column: row.try_get("source_version_column").map_err(row_error)?,
+                    output_version_column: row.try_get("output_version_column").map_err(row_error)?,
                 },
             );
         }

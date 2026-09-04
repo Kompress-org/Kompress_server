@@ -146,6 +146,15 @@ settings, validation rules, and removal under the same table-edit restrictions
 as other columns. Their values are read-only, not their column definitions.
 Validation checks the copied value; callers must not submit it themselves.
 
+Scripts may read linked values under the same type rules as ordinary columns,
+but cannot replace their FK-managed writer. A linked value may itself supply
+another linked value: each hop copies its immediate source's saved value.
+FK-valued sources preserve both the row id and its saved target version, including
+when the copied FK supplies further linked values. PHONE and IBAN copy their
+companion fields by recorded role, so renamed companions work too. Quantity and
+Boolean ledger sources copy their stored values without creating another ledger;
+ledger writes honor the same archive-before-edit rule for referenced versions.
+
 On insertion or a change of FK row id, the server stores the source value and
 the FK's target version together. Clearing the FK clears its linked values.
 Direct writes to linked-value columns are rejected. Adding linked values to a

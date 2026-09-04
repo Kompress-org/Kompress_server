@@ -6,11 +6,12 @@ use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::table_definition::models::{is_ledger_backed, link_target, map_field_type};
+use crate::table_definition::models::{link_target, map_field_type};
 
 use super::add_table_columns::{execute_add_columns, prepare_add_columns};
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
+#[derive(Clone)]
 struct ResolvedProjection {
     definition: ProjectionDefinition,
     source_table_id: i64,
@@ -31,6 +32,18 @@ struct ProjectionDefinition {
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
     column.linked_value.is_some()
+}
+
+fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDefinition>, Status> {
+    let mut ordered = Vec::with_capacity(pending.len());
+    while !pending.is_empty() {
+        let ready = pending.iter().position(|column| {
+            let Some(linked) = &column.linked_value else { return true };
+            !pending.iter().any(|candidate| canonical_alias(&candidate.name) == canonical_alias(&linked.link_column))
+        }).ok_or_else(|| Status::invalid_argument("Linked value definitions contain a cyclic FK dependency"))?;
+        ordered.push(pending.remove(ready));
+    }
+    Ok(ordered)
 }
 
 fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
@@ -78,7 +91,7 @@ pub(crate) async fn post_table_definition(
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
 
     let mut resolved = Vec::with_capacity(projection_columns.len());
-    for column in projection_columns {
+    for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
         if definition.columns.iter().any(|column| column.name == projection.name) {
             return Err(Status::already_exists(format!(
@@ -144,7 +157,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     )
     .await?;
     let mut resolved = Vec::with_capacity(projection_columns.len());
-    for column in projection_columns {
+    for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
         let item = if request.columns.iter().any(|column| {
             canonical_alias(&column.name) == canonical_alias(&projection.link_column)
@@ -165,15 +178,16 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     let prepared = prepare_add_columns(request)?;
     let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
-        register_projection(tx, source.table_definition_id, projection).await?;
-        backfill_projection(
-            tx,
-            &source.schema_name,
-            &source.table_name,
-            source.table_definition_id,
-            projection,
-        )
-        .await?;
+        for member in register_projection(tx, source.table_definition_id, projection).await? {
+            backfill_projection(
+                tx,
+                &source.schema_name,
+                &source.table_name,
+                source.table_definition_id,
+                &member,
+            )
+            .await?;
+        }
     }
     Ok(response)
 }
@@ -307,30 +321,9 @@ async fn resolve_source_column(
         "Source column '{}.{}' not found",
         source_table, projection.source_column
     )))?;
-    let stored_columns = sqlx::query_scalar::<_, serde_json::Value>(
-        "SELECT columns FROM table_definitions WHERE id = $1",
-    )
-    .bind(target_table_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Projection source table lookup failed: {error}")))?;
-    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns)
-        .map_err(|error| crate::error::internal(format!("Invalid projection source columns: {error}")))?;
-    if stored_columns
-        .iter()
-        .find(|column| column.name == projection.source_column)
-        .is_some_and(is_ledger_backed)
-    {
-        return Err(Status::invalid_argument(format!(
-            "Ledger-backed column '{}.{}' cannot be used as a linked projection source",
-            source_table, projection.source_column
-        )));
-    }
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
-                  source.rounding, source.currency,
-                  EXISTS (SELECT 1 FROM table_definition_links link WHERE link.column_id = source.id) AS is_link,
-                  EXISTS (SELECT 1 FROM table_definition_link_projections nested WHERE nested.output_column_id = source.id) AS is_projection
+                  source.rounding, source.currency
            FROM table_definition_columns source
            WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
     )
@@ -344,10 +337,7 @@ async fn resolve_source_column(
         source_table, projection.source_column
     )))?;
     let field_type: String = row.try_get("field_type").map_err(row_error)?;
-    if row.try_get::<bool, _>("is_link").map_err(row_error)?
-        || row.try_get::<bool, _>("is_projection").map_err(row_error)?
-        || !is_atomic_projection_source_type(&field_type)
-    {
+    if !is_projection_source_type(&field_type) {
         return Err(Status::invalid_argument(format!(
             "Column '{}.{}' cannot be used as a linked projection source",
             source_table, projection.source_column
@@ -369,7 +359,7 @@ async fn resolve_source_column(
         source_column_id: row.try_get("id").map_err(row_error)?,
         source_physical_name: row.try_get("physical_name").map_err(row_error)?,
         column: ColumnDefinition {
-            name: projection.name,
+            name: projection.name.clone(),
             field_type,
             // FROM is a value snapshot, not a currency conversion. MONEY
             // keeps the source column's denomination even when the owner
@@ -379,7 +369,10 @@ async fn resolve_source_column(
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: projection.required,
-            linked_value: None,
+            linked_value: Some(LinkedValueDefinition {
+                link_column: projection.link_column,
+                source_column: projection.source_column,
+            }),
         },
     })
 }
@@ -409,14 +402,62 @@ async fn resolve_stored_display_name(
         .find(|display_name| canonical_alias(display_name) == canonical))
 }
 
-fn is_atomic_projection_source_type(field_type: &str) -> bool {
+fn is_projection_source_type(field_type: &str) -> bool {
     crate::column_types::registry::COLUMN_TYPE_CATALOG
         .iter()
         .find(|spec| spec.describes(field_type))
-        .is_some_and(|spec| spec.projection_atomic)
+        .is_some_and(|spec| spec.projection_atomic
+            || spec.spelling == crate::column_types::registry::TypeSpelling::Link
+            || matches!(spec.name, "phone" | "iban")
+            || crate::table_definition::models::is_generated_phone_field_type(spec.name)
+            || crate::table_definition::models::is_generated_iban_field_type(spec.name))
 }
 
 async fn register_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    source_table_id: i64,
+    projection: &ResolvedProjection,
+) -> Result<Vec<ResolvedProjection>, Status> {
+    let mut members = vec![projection.clone()];
+    let companions = sqlx::query(
+        r#"SELECT output.display_name, source.id, source.display_name AS source_display,
+                  source.physical_name, source.field_type
+           FROM table_definition_columns parent
+           JOIN table_definition_columns output
+             ON output.table_definition_id = parent.table_definition_id
+            AND output.generated_from_physical_column = parent.physical_name
+           JOIN table_definition_columns source
+             ON source.table_definition_id = $3
+            AND source.generated_from_physical_column = $4
+            AND source.generated_role = output.generated_role
+           WHERE parent.table_definition_id = $1 AND parent.display_name = $2"#,
+    )
+    .bind(source_table_id)
+    .bind(&projection.definition.name)
+    .bind(projection.source_table_id)
+    .bind(&projection.source_physical_name)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to resolve projection companions: {error}")))?;
+    for companion in companions {
+        let mut member = projection.clone();
+        member.definition.name = companion.try_get("display_name").map_err(row_error)?;
+        member.definition.source_column = companion.try_get("source_display").map_err(row_error)?;
+        member.definition.required = false;
+        member.source_column_id = companion.try_get("id").map_err(row_error)?;
+        member.source_physical_name = companion.try_get("physical_name").map_err(row_error)?;
+        member.column.name = member.definition.name.clone();
+        member.column.field_type = companion.try_get("field_type").map_err(row_error)?;
+        member.column.required = false;
+        members.push(member);
+    }
+    for member in &members {
+        register_single_projection(tx, source_table_id, member).await?;
+    }
+    Ok(members)
+}
+
+async fn register_single_projection(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     projection: &ResolvedProjection,
@@ -456,11 +497,15 @@ async fn backfill_projection(
     let metadata = sqlx::query(
         r#"SELECT output.physical_name AS output_physical,
                   link_column.physical_name AS link_physical,
-                  link.version_column_name
+                  link.version_column_name,
+                  output_link.version_column_name AS output_link_version,
+                  source_link.version_column_name AS source_link_version
            FROM table_definition_link_projections p
            JOIN table_definition_columns output ON output.id = p.output_column_id
            JOIN table_definition_links link ON link.column_id = p.link_column_id
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
+           LEFT JOIN table_definition_links output_link ON output_link.column_id = p.output_column_id
+           LEFT JOIN table_definition_links source_link ON source_link.column_id = p.source_column_id
            WHERE output.table_definition_id = $1 AND output.display_name = $2"#,
     )
     .bind(source_table_id)
@@ -498,10 +543,22 @@ async fn backfill_projection(
             projection.definition.name, unresolved
         )));
     }
+    let output_link_version: Option<String> = metadata.try_get("output_link_version").map_err(row_error)?;
+    let source_link_version: Option<String> = metadata.try_get("source_link_version").map_err(row_error)?;
+    let (outputs, source_selection) = match (output_link_version, source_link_version) {
+        (Some(output_version), Some(source_version)) => (
+            format!("({}, {})", quote(&output), quote(&output_version)),
+            format!("CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE archived_row.{source_column} END, CASE WHEN owner.{version} = current_row.version THEN current_row.{source_version} ELSE archived_row.{source_version} END",
+                version = quote(&version), source_column = quote(&projection.source_physical_name), source_version = quote(&source_version)),
+        ),
+        (None, None) => (quote(&output), format!(
+            "CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE archived_row.{source_column} END",
+            version = quote(&version), source_column = quote(&projection.source_physical_name))),
+        _ => return Err(crate::error::internal("Linked projection has inconsistent FK metadata")),
+    };
     let sql = format!(
-        "UPDATE {source_qualified} owner SET {output} = (\
-           SELECT CASE WHEN owner.{version} = current_row.version \
-                       THEN current_row.{source_column} ELSE archived_row.{source_column} END \
+        "UPDATE {source_qualified} owner SET {outputs} = (\
+           SELECT {source_selection} \
            FROM {target_qualified} current_row \
            LEFT JOIN table_row_archives archive_row \
              ON archive_row.table_definition_id = {target_table_id} \
@@ -511,9 +568,7 @@ async fn backfill_projection(
              ON archive_row.id IS NOT NULL \
            WHERE current_row.id = owner.{link}\
          ) WHERE owner.{link} IS NOT NULL",
-        output = quote(&output),
         version = quote(&version),
-        source_column = quote(&projection.source_physical_name),
         target_table_id = projection.source_table_id,
         link = quote(&link),
     );
@@ -559,7 +614,7 @@ fn row_error(error: sqlx::Error) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_atomic_projection_source_type, projection_from_column};
+    use super::{is_projection_source_type, order_projections, projection_from_column};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkedValueDefinition};
 
     #[test]
@@ -575,6 +630,19 @@ mod tests {
 
         assert_eq!(projection.link_column, "C.Skladu");
         assert_eq!(projection.source_column, "Nazov skladu.v2");
+    }
+
+    #[test]
+    fn copied_fk_definitions_are_ordered_and_cycles_are_rejected() {
+        let projection = |name: &str, link: &str| ColumnDefinition {
+            name: name.into(), linked_value: Some(LinkedValueDefinition {
+                link_column: link.into(), source_column: "value".into(),
+            }), ..Default::default()
+        };
+        let ordered = order_projections(vec![projection("value", "copied.fk"), projection("copied.fk", "root")]).unwrap();
+        assert_eq!(ordered[0].name, "copied.fk");
+        assert_eq!(ordered[1].name, "value");
+        assert_eq!(order_projections(vec![projection("a", "b"), projection("b", "a")]).unwrap_err().code(), tonic::Code::InvalidArgument);
     }
 
     #[test]
@@ -607,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn only_explicitly_atomic_types_can_source_a_projection() {
+    fn stored_types_can_source_a_projection() {
         for field_type in [
             "text",
             "boolean",
@@ -624,23 +692,24 @@ mod tests {
             "credit_card",
             "email_address",
             "gtin_13",
+            "phone",
+            "iban",
+            "link(customers)",
+            "phone_extension",
+            "iban_country",
         ] {
             assert!(
-                is_atomic_projection_source_type(field_type),
+                is_projection_source_type(field_type),
                 "{field_type} should be projectable"
             );
         }
         for field_type in [
-            "phone",
-            "iban",
             "accounting",
             "accounting_transfer",
-            "link(customers)",
-            "phone_extension",
             "unknown_future_type",
         ] {
             assert!(
-                !is_atomic_projection_source_type(field_type),
+                !is_projection_source_type(field_type),
                 "{field_type} should not be projectable"
             );
         }

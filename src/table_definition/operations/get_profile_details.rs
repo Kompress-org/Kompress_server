@@ -355,7 +355,9 @@ pub async fn get_profile_details(
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
                     semantics.generated = false;
                     semantics.read_only = true;
-                    semantics.generated_from = format!("{link}.{source}");
+                    if semantics.generated_from.is_empty() {
+                        semantics.generated_from = format!("{link}.{source}");
+                    }
                     semantics.renameable = true;
                 }
             }

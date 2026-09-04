@@ -447,6 +447,170 @@ fn text(value: &str) -> Value {
     Value { kind: Some(Kind::StringValue(value.into())) }
 }
 
+#[rstest]
+#[tokio::test]
+async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_versions(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::unbounded_channel::<IndexCommand>();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "partners".into(),
+        columns: vec![column("name", "text")], row_display_columns: vec!["name".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let partner = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "partners".into(),
+        data: HashMap::from([("name".into(), text("Original partner"))]),
+    }, &indexer).await.unwrap();
+    let mut stock = column("stock", "numeric");
+    stock.quantity_ledger = true;
+    let mut flag = column("flag", "boolean");
+    flag.boolean_ledger = 1;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "sources".into(),
+        columns: vec![column("phone", "phone"), column("iban", "iban"), stock, flag, column("partner", "link(partners)")],
+        ..Default::default()
+    }).await.unwrap();
+    let source = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "sources".into(),
+        data: HashMap::from([
+            ("phone".into(), text("+421905123456")), ("phone_ext".into(), text("123")),
+            ("iban".into(), text("DE89370400440532013000")), ("partner".into(), row_id(partner.inserted_id)),
+        ]),
+    }, &indexer).await.unwrap();
+    let stock_physical = resolve_db_column_name(&pool, &profile, "sources", "stock").await;
+    let flag_physical = resolve_db_column_name(&pool, &profile, "sources", "flag").await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{profile}\".sources SET \"{stock_physical}\" = 12, \"{flag_physical}\" = TRUE WHERE id = $1",
+    ))).bind(source.inserted_id).execute(&pool).await.unwrap();
+    let archived_partner = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "partners".into(), id: partner.inserted_id,
+        expected_revision: partner.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "partners".into(), id: partner.inserted_id,
+        expected_revision: archived_partner.row_revision,
+        data: HashMap::from([("name".into(), text("New partner"))]),
+    }, &indexer).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "copies".into(),
+        columns: vec![
+            column("source", "link(sources)"), linked_value("phone", "source", "phone"),
+            linked_value("iban", "source", "iban"), linked_value("stock", "source", "stock"),
+            linked_value("flag", "source", "flag"), linked_value("partner", "source", "partner"),
+            linked_value("partner_name", "partner", "name"),
+            linked_value("extension", "source", "phone_ext"), column("calculated", "numeric"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile.clone() },
+    )).await.unwrap().into_inner();
+    let copies = details.tables.iter().find(|table| table.name == "copies").unwrap();
+    let replace_writer = server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: copies.id, target_column: "stock".into(),
+        script: "1".into(), description: String::new(),
+    }).await.unwrap_err();
+    assert_eq!(replace_writer.code(), tonic::Code::InvalidArgument);
+    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: copies.id, target_column: "calculated".into(),
+        script: r#"(decimal-add (steel_get_column "copies" "stock") "1")"#.into(),
+        description: "Read a system-copied value".into(),
+    }).await.unwrap();
+    let copy = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "copies".into(),
+        data: HashMap::from([("source".into(), row_id(source.inserted_id)), ("calculated".into(), text("13"))]),
+    }, &indexer).await.unwrap();
+    let read_copy = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
+    }).await.unwrap();
+    assert_eq!(read_copy.data["phone_ext"], "123");
+    assert_eq!(read_copy.data["extension"], "123");
+    assert_eq!(read_copy.data["iban_country"], "DE");
+    assert_eq!(read_copy.data["partner_name"], "Original partner");
+    assert_eq!(read_copy.data["stock"].parse::<f64>().unwrap(), 12.0);
+    assert!(matches!(read_copy.data["flag"].as_str(), "true" | "t"));
+    assert_eq!(read_copy.data["calculated"].parse::<f64>().unwrap(), 13.0);
+    assert_eq!(read_copy.resolved_links["partner"].saved.as_ref().unwrap().version, 1);
+    assert_eq!(read_copy.resolved_links["partner"].saved.as_ref().unwrap().data["name"], "Original partner");
+    assert_eq!(read_copy.resolved_links["partner"].newer.as_ref().unwrap().data["name"], "New partner");
+    for name in ["stock", "flag", "partner", "phone", "phone_ext", "phone_country", "iban_country", "extension"] {
+        let error = put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
+            expected_revision: copy.row_revision, data: HashMap::from([(name.into(), text("spoofed"))]),
+        }, &indexer).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
+        expected_revision: copy.row_revision,
+        data: HashMap::from([("calculated".into(), text("13"))]),
+    }, &indexer).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "chained".into(),
+        columns: vec![column("copy", "link(copies)"), linked_value("phone", "copy", "phone"),
+            linked_value("stock", "copy", "stock"), linked_value("partner", "copy", "partner")],
+        ..Default::default()
+    }).await.unwrap();
+    let chained = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "chained".into(),
+        data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let chained = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "chained".into(), id: chained.inserted_id,
+    }).await.unwrap();
+    assert_eq!(chained.data["phone_ext"], "123");
+    assert_eq!(chained.data["stock"], read_copy.data["stock"]);
+    assert_eq!(chained.resolved_links["partner"].saved.as_ref().unwrap().version, 1);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(),
+        columns: vec![column("source", "link(sources)")], ..Default::default()
+    }).await.unwrap();
+    let backfilled = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(),
+        data: HashMap::from([("source".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let current_source = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,
+    }).await.unwrap();
+    let archived_source = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,
+        expected_revision: current_source.data["row_revision"].parse().unwrap(),
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,
+        expected_revision: archived_source.row_revision,
+        data: HashMap::from([("phone".into(), text("+421905654321")), ("phone_ext".into(), text("999"))]),
+    }, &indexer).await.unwrap();
+    add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(),
+        columns: vec![linked_value("phone", "source", "phone"), linked_value("iban", "source", "iban"),
+            linked_value("partner", "source", "partner"), linked_value("partner_name", "partner", "name")],
+        ..Default::default()
+    }).await.unwrap();
+    let saved = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(), id: backfilled.inserted_id,
+    }).await.unwrap();
+    assert_eq!(saved.data["phone"], read_copy.data["phone"]);
+    assert_eq!(saved.data["phone_ext"], "123");
+    assert_eq!(saved.data["iban_country"], "DE");
+    assert_eq!(saved.data["partner_name"], "Original partner");
+    assert_eq!(saved.resolved_links["partner"].saved.as_ref().unwrap().version, 1);
+    let cleared = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(), id: backfilled.inserted_id,
+        expected_revision: saved.data["row_revision"].parse().unwrap(),
+        data: HashMap::from([("source".into(), Value { kind: Some(Kind::NullValue(0)) })]),
+    }, &indexer).await.unwrap();
+    assert!(cleared.success);
+    let cleared = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "backfilled".into(), id: backfilled.inserted_id,
+    }).await.unwrap();
+    for name in ["phone", "phone_ext", "iban", "iban_country", "partner", "partner_name"] {
+        assert_eq!(cleared.data[name], "");
+    }
+}
+
 fn selection(id: i64, version: i64) -> Value {
     Value { kind: Some(Kind::StructValue(prost_types::Struct {
         fields: [("id".into(), row_id(id)), ("version".into(), row_id(version))].into(),

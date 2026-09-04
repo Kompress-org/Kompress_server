@@ -296,6 +296,7 @@ async fn put_table_data_attempt(
     // recorded when the columns were created -- so a renamed companion, or a
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
+    super::link_projections::reject_user_writes(db_pool, table_def.id, &request.data).await?;
     enrich_phone_values(
         &mut request.data,
         &logical_types,

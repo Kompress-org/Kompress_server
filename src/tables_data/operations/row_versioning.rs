@@ -169,7 +169,16 @@ pub(crate) async fn require_archive_for_linked_values(
     row_id: i64,
     version: i64,
 ) -> Result<(), Status> {
-    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    require_archive_for_linked_table(tx, target.table_definition_id, row_id, version).await
+}
+
+pub(crate) async fn require_archive_for_linked_table(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    row_id: i64,
+    version: i64,
+) -> Result<(), Status> {
+    let links = load_incoming_links(tx, table_definition_id).await?;
     for link in links.into_iter().filter(|link| link.has_linked_values) {
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2)",

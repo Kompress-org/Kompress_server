@@ -430,11 +430,11 @@ async fn lock_target_row(
     target: &ResolvedTarget,
 ) -> Result<(), Status> {
     let sql = format!(
-        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
+        "SELECT deleted, version FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name)
     );
-    let deleted = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+    let (deleted, version) = sqlx::query_as::<_, (bool, i64)>(sqlx::AssertSqlSafe(sql))
         .bind(target.row_id)
         .fetch_optional(&mut **tx)
         .await
@@ -455,7 +455,9 @@ async fn lock_target_row(
             target.table_name, target.row_id
         )));
     }
-    Ok(())
+    crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
+        tx, target.table_definition_id, target.row_id, version,
+    ).await
 }
 
 async fn apply_delta(

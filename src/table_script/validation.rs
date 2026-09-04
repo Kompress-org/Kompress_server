@@ -427,28 +427,6 @@ pub(crate) async fn validate_script_column_references(
                 if common::alias::canonical_table_name(ref_table)
                     == common::alias::canonical_table_name(&table_name)
                 {
-                    let projected = sqlx::query_scalar::<_, bool>(
-                        r#"SELECT EXISTS (
-                               SELECT 1 FROM table_definition_link_projections projection
-                               JOIN table_definition_columns output
-                                 ON output.id = projection.output_column_id
-                               WHERE output.table_definition_id = $1
-                                 AND output.display_name = $2
-                           )"#,
-                    )
-                    .bind(table_def.0)
-                    .bind(ref_column)
-                    .fetch_one(db_pool)
-                    .await
-                    .map_err(|error| crate::error::internal(format!(
-                        "Failed to inspect projected script input: {error}"
-                    )))?;
-                    if projected {
-                        return Err(Status::invalid_argument(format!(
-                            "Linked projection column '{}.{}' cannot be used by a Steel script",
-                            table_name, ref_column
-                        )));
-                    }
                     // Validate this specific column reference
                     if let Err(error_msg) =
                         validate_referenced_column_type(&table_name, ref_column, &table_def.2)

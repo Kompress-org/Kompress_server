@@ -242,7 +242,9 @@ pub async fn get_table_structure(
             if let Some(behavior) = behaviors.get_mut(&output) {
                 behavior.generated = false;
                 behavior.read_only = true;
-                behavior.generated_from = format!("{link}.{source}");
+                if behavior.generated_from.is_empty() {
+                    behavior.generated_from = format!("{link}.{source}");
+                }
                 behavior.renameable = true;
             }
         }
