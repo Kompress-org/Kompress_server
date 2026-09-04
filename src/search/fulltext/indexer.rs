@@ -1,3 +1,7 @@
+mod writer_thread;
+
+use writer_thread::{WriterHandle, WriterThread};
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -39,6 +43,14 @@ const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
 /// durable outbox keeps it synchronized. The versioned directory means a
 /// projection/schema change cannot silently reuse incompatible documents.
 pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
+    let mut writers = WriterThread::start()?;
+    let result = initialize_search_indexes_with_writer(pool, &mut writers).await;
+    let finish_result = writers.finish().await;
+    result?;
+    finish_result
+}
+
+async fn initialize_search_indexes_with_writer(pool: &PgPool, writers: &mut WriterThread) -> anyhow::Result<()> {
     let database_oid: i64 = sqlx::query_scalar(
         "SELECT oid::BIGINT FROM pg_database WHERE datname = current_database()",
     )
@@ -61,15 +73,21 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             "{}:{database_oid}:{profile_id}\n",
             common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
         );
-        if std::fs::read_to_string(&ready_marker)
-            .is_ok_and(|marker| marker == expected_marker)
-        {
+        let marker_path = ready_marker.clone();
+        let marker_value = expected_marker.clone();
+        if writers.execute(move |_| {
+            Ok(std::fs::read_to_string(&marker_path)
+                .is_ok_and(|marker| marker == marker_value))
+        }).await? {
             continue;
         }
-        if index_path.exists() {
-            std::fs::remove_dir_all(&index_path)?;
-        }
-        let mut profile_writer = ProfileIndexWriter::open(&profile_name)?;
+        writers.execute(move |_| {
+            if index_path.exists() {
+                std::fs::remove_dir_all(&index_path)?;
+            }
+            Ok(())
+        }).await?;
+        let mut profile_writer = writers.get_or_open(&profile_name).await?;
         let table_names = sqlx::query_scalar::<_, String>(
             r#"SELECT DISTINCT definition.table_name
                FROM table_definitions definition
@@ -124,11 +142,14 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
                     },
                 )
                 .await?;
-                profile_writer.commit()?;
+                profile_writer.commit().await?;
             }
         }
-        tokio::task::spawn_blocking(move || profile_writer.finish()).await??;
-        std::fs::write(ready_marker, expected_marker)?;
+        profile_writer.finish().await?;
+        writers.execute(move |_| {
+            std::fs::write(ready_marker, expected_marker)?;
+            Ok(())
+        }).await?;
         info!(%profile_name, "Initialized search index from PostgreSQL");
     }
     Ok(())
@@ -236,7 +257,7 @@ struct IndexWriterRegistry {
 }
 
 impl IndexWriterRegistry {
-    async fn get_or_open(
+    fn get_or_open(
         &mut self,
         profile_name: &str,
     ) -> anyhow::Result<&mut ProfileIndexWriter> {
@@ -250,7 +271,7 @@ impl IndexWriterRegistry {
                     .map(|(name, _)| name.clone())
                     .expect("a full writer registry cannot be empty");
                 if let Some((writer, _)) = self.writers.remove(&least_recently_used) {
-                    tokio::task::spawn_blocking(move || writer.finish()).await??;
+                    writer.finish()?;
                 }
             }
             self.writers.insert(
@@ -281,19 +302,19 @@ impl IndexWriterRegistry {
         Ok(())
     }
 
-    async fn close(&mut self, profile_name: &str) -> anyhow::Result<()> {
+    fn close(&mut self, profile_name: &str) -> anyhow::Result<()> {
         if let Some((writer, _)) = self.writers.remove(profile_name) {
-            tokio::task::spawn_blocking(move || writer.finish()).await??;
+            writer.finish()?;
         }
         Ok(())
     }
 
-    async fn rollback(&mut self, profile_name: &str) -> anyhow::Result<()> {
+    fn rollback(&mut self, profile_name: &str) -> anyhow::Result<()> {
         let Some((writer, _)) = self.writers.get_mut(profile_name) else {
             return Ok(());
         };
         if let Err(error) = writer.rollback() {
-            if let Err(close_error) = self.close(profile_name).await {
+            if let Err(close_error) = self.close(profile_name) {
                 return Err(anyhow::anyhow!(
                     "{error}; failed to close discarded search-index writer: {close_error}"
                 ));
@@ -504,7 +525,14 @@ pub async fn indexer_task(
     searcher: Arc<search::SearcherService>,
 ) {
     info!("Background indexer task started.");
-    let mut writers = IndexWriterRegistry::default();
+    let mut writers = match WriterThread::start() {
+        Ok(writers) => writers,
+        Err(error) => {
+            search_ready.store(false, Ordering::Release);
+            error!(%error, "Failed to start Tantivy writer thread");
+            return;
+        }
+    };
     let mut scheduler = IndexScheduler::default();
     let mut poll = tokio::time::interval(OUTBOX_POLL_INTERVAL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -521,6 +549,11 @@ pub async fn indexer_task(
         .await
         {
             error!(%error, "Failed to drain durable search-index outbox");
+        }
+
+        if writers.is_closed() {
+            search_ready.store(false, Ordering::Release);
+            break;
         }
 
         tokio::select! {
@@ -556,14 +589,9 @@ pub async fn indexer_task(
             }
         }
     }
-    match tokio::task::spawn_blocking(move || writers.finish()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(error)) => {
-            error!(%error, "Failed to finish Tantivy merge threads during indexer shutdown");
-        }
-        Err(error) => {
-            error!(%error, "Tantivy merge shutdown task failed");
-        }
+    search_ready.store(false, Ordering::Release);
+    if let Err(error) = writers.finish().await {
+        error!(%error, "Failed to shut down Tantivy writer thread");
     }
     warn!("Indexer channel closed. Task is shutting down.");
 }
@@ -649,7 +677,7 @@ async fn next_rebuild_row_ids(
 
 async fn add_complete_table_to_writer(
     connection: &mut PgConnection,
-    writer: &mut ProfileIndexWriter,
+    writer: &mut WriterHandle,
     profile_name: &str,
     table_name: &str,
     qualified_table: &str,
@@ -686,7 +714,7 @@ async fn add_complete_table_to_writer(
 
 async fn rebuild_table(
     pool: &PgPool,
-    writers: &mut IndexWriterRegistry,
+    writers: &mut WriterThread,
     profile_name: &str,
     table_name: &str,
 ) -> anyhow::Result<RebuildResult> {
@@ -705,14 +733,18 @@ async fn rebuild_table(
         .into_iter()
         .find(|(_, _, candidate)| candidate == &resolved_table_name)
         .ok_or_else(|| anyhow::anyhow!("Resolved table disappeared during rebuild"))?;
-    let writer = writers.get_or_open(profile_name).await?;
-    writer.writer.delete_term(Term::from_field_text(
-        writer.fields.table_name,
-        &resolved_table_name,
-    ));
+    let mut writer = writers.get_or_open(profile_name).await?;
+    let deleted_table_name = resolved_table_name.clone();
+    writer.execute(move |writer| {
+        writer.writer.delete_term(Term::from_field_text(
+            writer.fields.table_name,
+            &deleted_table_name,
+        ));
+        Ok(())
+    }).await?;
     let result = add_complete_table_to_writer(
         &mut *tx,
-        writer,
+        &mut writer,
         profile_name,
         &resolved_table_name,
         &qualified,
@@ -726,7 +758,7 @@ async fn rebuild_table(
             return Err(error);
         }
     };
-    if let Err(error) = writer.commit() {
+    if let Err(error) = writer.commit().await {
         writers.rollback(profile_name).await?;
         return Err(error);
     }
@@ -759,9 +791,9 @@ fn rebuild_paths(profile_name: &str) -> (PathBuf, PathBuf, PathBuf) {
 
 async fn rebuild_profile(
     pool: &PgPool,
-    writers: &mut IndexWriterRegistry,
-    search_ready: &AtomicBool,
-    searcher: &search::SearcherService,
+    writers: &mut WriterThread,
+    search_ready: &Arc<AtomicBool>,
+    searcher: &Arc<search::SearcherService>,
     profile_name: &str,
 ) -> anyhow::Result<RebuildResult> {
     let mut tx = pool.begin().await?;
@@ -776,10 +808,13 @@ async fn rebuild_profile(
 
     writers.close(profile_name).await?;
     let (index_path, rebuild_path, previous_path) = rebuild_paths(profile_name);
-    let mut writer = match ProfileIndexWriter::create_at(&rebuild_path) {
+    let mut writer = match writers.create_at(profile_name, rebuild_path.clone()).await {
         Ok(writer) => writer,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&rebuild_path);
+            let _ = writers.execute(move |_| {
+                std::fs::remove_dir_all(rebuild_path)?;
+                Ok(())
+            }).await;
             return Err(error);
         }
     };
@@ -798,56 +833,67 @@ async fn rebuild_profile(
                 .await?,
             );
         }
-        writer.commit()?;
+        writer.commit().await?;
         Ok(())
     }
     .await;
     if let Err(error) = build_result {
-        let _ = writer.rollback();
-        let _ = tokio::task::spawn_blocking(move || writer.finish()).await;
-        let _ = std::fs::remove_dir_all(&rebuild_path);
+        let _ = writer.rollback().await;
+        let _ = writer.finish().await;
+        let _ = writers.execute(move |_| {
+            std::fs::remove_dir_all(rebuild_path)?;
+            Ok(())
+        }).await;
         return Err(error);
     }
-    tokio::task::spawn_blocking(move || writer.finish()).await??;
+    writer.finish().await?;
 
     let database_oid: i64 = sqlx::query_scalar(
         "SELECT oid::BIGINT FROM pg_database WHERE datname = current_database()",
     )
     .fetch_one(&mut *tx)
     .await?;
-    std::fs::write(
-        rebuild_path.join("postgresql_snapshot_complete"),
-        format!(
-            "{}:{database_oid}:{profile_id}\n",
-            common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
-        ),
-    )?;
-
-    search_ready.store(false, Ordering::Release);
-    let swap_result = searcher.replace_profile_index(profile_name, || {
-        if index_path.exists() {
-            std::fs::rename(&index_path, &previous_path)?;
-        }
-        if let Err(error) = std::fs::rename(&rebuild_path, &index_path) {
-            if previous_path.exists() {
-                let _ = std::fs::rename(&previous_path, &index_path);
+    let ready = search_ready.clone();
+    let backend = searcher.clone();
+    let swapped_profile = profile_name.to_string();
+    let old_path = previous_path.clone();
+    writers.execute(move |_| {
+        std::fs::write(
+            rebuild_path.join("postgresql_snapshot_complete"),
+            format!(
+                "{}:{database_oid}:{profile_id}\n",
+                common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
+            ),
+        )?;
+        ready.store(false, Ordering::Release);
+        let result = backend.replace_profile_index(&swapped_profile, || {
+            if index_path.exists() {
+                std::fs::rename(&index_path, &old_path)?;
             }
-            return Err(error.into());
-        }
-        Ok(())
-    });
-    search_ready.store(true, Ordering::Release);
-    swap_result?;
+            if let Err(error) = std::fs::rename(&rebuild_path, &index_path) {
+                if old_path.exists() {
+                    let _ = std::fs::rename(&old_path, &index_path);
+                }
+                return Err(error.into());
+            }
+            Ok(())
+        });
+        ready.store(true, Ordering::Release);
+        result
+    }).await?;
 
     sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1")
         .bind(profile_name)
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    if previous_path.exists() {
-        if let Err(error) = std::fs::remove_dir_all(previous_path) {
-            warn!(%error, %profile_name, "Failed to remove previous search-index generation");
+    if let Err(error) = writers.execute(move |_| {
+        if previous_path.exists() {
+            std::fs::remove_dir_all(previous_path)?;
         }
+        Ok(())
+    }).await {
+        warn!(%error, %profile_name, "Failed to remove previous search-index generation");
     }
     Ok(RebuildResult {
         row_count,
@@ -890,7 +936,7 @@ async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
 async fn drain_search_index_outbox(
     pool: &PgPool,
     wait_for_worker_lock: bool,
-    writers: &mut IndexWriterRegistry,
+    writers: &mut WriterThread,
     scheduler: &mut IndexScheduler,
     shutdown_receiver: Option<&Receiver<IndexCommand>>,
 ) -> anyhow::Result<()> {
@@ -971,6 +1017,9 @@ async fn drain_search_index_outbox(
                 scheduler.record_batch(first_priority);
             }
             Err(batch_error) => {
+                if writers.is_closed() {
+                    return Err(batch_error);
+                }
                 sqlx::query("ROLLBACK TO SAVEPOINT search_index_batch")
                     .execute(&mut *tx)
                     .await?;
@@ -1017,6 +1066,9 @@ async fn drain_search_index_outbox(
                             delete_outbox_jobs(&mut tx, std::slice::from_ref(&job)).await?;
                         }
                         Err(job_error) => {
+                            if writers.is_closed() {
+                                return Err(job_error);
+                            }
                             sqlx::query("ROLLBACK TO SAVEPOINT search_index_job")
                                 .execute(&mut *tx)
                                 .await?;
@@ -1050,7 +1102,7 @@ async fn drain_search_index_outbox(
 /// Drains all currently available durable jobs. Primarily useful for
 /// deterministic tests and administrative synchronization.
 pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
-    let mut writers = IndexWriterRegistry::default();
+    let mut writers = WriterThread::start()?;
     let mut scheduler = IndexScheduler::default();
     let result = drain_search_index_outbox(
         pool,
@@ -1060,7 +1112,7 @@ pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
         None,
     )
     .await;
-    let finish_result = tokio::task::spawn_blocking(move || writers.finish()).await?;
+    let finish_result = writers.finish().await;
     result?;
     finish_result
 }
@@ -1068,61 +1120,39 @@ pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
 async fn process_outbox_jobs(
     connection: &mut PgConnection,
     jobs: &[SearchIndexOutboxJob],
-    writers: &mut IndexWriterRegistry,
+    writers: &mut WriterThread,
 ) -> anyhow::Result<()> {
     let first = jobs
         .first()
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
-    let writer = writers.get_or_open(&first.profile_name).await?;
     let result = match first.operation.as_str() {
-        "upsert" if row_ids.len() == 1 => {
-            handle_add_or_update(
-                connection,
-                writer,
-                IndexCommandData {
-                    profile_name: first.profile_name.clone(),
-                    table_name: first.table_name.clone(),
-                    row_id: row_ids[0],
-                },
-            )
-            .await
-        }
         "upsert" => {
-            handle_bulk_add_or_update(
+            let batch = prepare_index_batch(
                 connection,
-                writer,
                 BulkIndexCommandData {
                     profile_name: first.profile_name.clone(),
                     table_name: first.table_name.clone(),
                     row_ids,
                 },
-            )
-            .await
+            ).await?;
+            writers.apply_and_commit(&first.profile_name, move |writer| batch.apply(writer)).await
         }
-        "delete" => handle_bulk_delete(writer, &first.table_name, &row_ids),
+        "delete" => {
+            let table_name = first.table_name.clone();
+            writers.apply_and_commit(&first.profile_name, move |writer| {
+                handle_bulk_delete(writer, &table_name, &row_ids)
+            }).await
+        }
         operation => Err(anyhow::anyhow!(
             "Unknown search-index operation '{operation}'"
         )),
     };
-    let result = result.and_then(|()| writer.commit());
-    match result {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            if let Err(rollback_error) = writers.rollback(&first.profile_name).await {
-                return Err(anyhow::anyhow!(
-                    "Search-index job for profile '{}' and table '{}' failed: {error}; writer rollback also failed: {rollback_error}",
-                    first.profile_name,
-                    first.table_name,
-                ));
-            }
-            Err(anyhow::anyhow!(
-                "Search-index job for profile '{}' and table '{}' failed: {error}",
-                first.profile_name,
-                first.table_name,
-            ))
-        }
-    }
+    result.map_err(|error| anyhow::anyhow!(
+        "Search-index job for profile '{}' and table '{}' failed: {error}",
+        first.profile_name,
+        first.table_name,
+    ))
 }
 
 async fn delete_outbox_jobs(
@@ -1169,97 +1199,23 @@ async fn defer_outbox_jobs(
     Ok(())
 }
 
-/// Handles adding or updating a document in a Tantivy index.
-async fn handle_add_or_update(
-    connection: &mut PgConnection,
-    index_writer: &mut ProfileIndexWriter,
-    data: IndexCommandData,
-) -> anyhow::Result<()> {
-    let qualified_table =
-        qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
-    let temporal_columns =
-        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
-            .await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
-        &mut *connection,
-        &data.profile_name,
-        &data.table_name,
-    )
-    .await?;
-    let internal_columns =
-        load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
-    let public_columns =
-        load_indexed_public_columns(&mut *connection, resolved.table_definition_id).await?;
-    let account_paths =
-        load_indexed_account_paths(&mut *connection, &data.profile_name, &public_columns).await?;
-    let query_str = format!(
-        "SELECT {} FROM {} t WHERE id = $1",
-        index_result_columns(&temporal_columns, false),
-        qualified_table,
-    );
-    let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
-        .bind(data.row_id)
-        .fetch_optional(&mut *connection)
-        .await?;
-
-    let indexed = if let Some(row) = row {
-        let raw_json: Value = row.try_get("data")?;
-        let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
-        let raw_json = remove_internal_columns(raw_json, &internal_columns);
-        let raw_json = project_account_path(raw_json, &account_paths);
-        add_row_to_writer(
-            &mut index_writer.writer,
-            &index_writer.fields,
-            &data.table_name,
-            data.row_id,
-            &raw_json,
-            &public_columns,
-        )?
-    } else {
-        delete_row_from_writer(
-            &mut index_writer.writer,
-            &index_writer.fields,
-            &data.table_name,
-            data.row_id,
-        );
-        false
-    };
-    synchronize_archived_rows(
-        &mut *connection,
-        &mut index_writer.writer,
-        &index_writer.fields,
-        resolved.table_definition_id,
-        &data.table_name,
-        data.row_id,
-        &public_columns,
-        &account_paths,
-    )
-    .await?;
-    if !indexed {
-        info!(
-            "Removed stale search document for {}:{} because the row is missing, deleted, or has no indexable cells.",
-            data.table_name, data.row_id
-        );
-    }
-
-    debug!(
-        "Successfully indexed document id:{} for table:{}",
-        data.row_id, data.table_name
-    );
-    Ok(())
-}
-
 async fn handle_bulk_add_or_update(
     connection: &mut PgConnection,
-    index_writer: &mut ProfileIndexWriter,
+    index_writer: &mut WriterHandle,
     data: BulkIndexCommandData,
 ) -> anyhow::Result<()> {
     if data.row_ids.is_empty() {
         return Ok(());
     }
+    let batch = prepare_index_batch(connection, data).await?;
+    index_writer.execute(move |writer| batch.apply(writer)).await
+}
 
-    let start = Instant::now();
-    let requested_rows = data.row_ids.len();
+async fn prepare_index_batch(
+    connection: &mut PgConnection,
+    data: BulkIndexCommandData,
+) -> anyhow::Result<PreparedIndexBatch> {
+    let started = Instant::now();
     let qualified_table =
         qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
     let temporal_columns =
@@ -1287,63 +1243,82 @@ async fn handle_bulk_add_or_update(
         .fetch_all(&mut *connection)
         .await?;
 
-    let fetched_rows = rows.len();
-    let mut indexed_rows = 0;
-    let mut removed_rows = requested_rows - fetched_rows;
-
-    for row_id in &data.row_ids {
-        delete_row_from_writer(
-            &mut index_writer.writer,
-            &index_writer.fields,
-            &data.table_name,
-            *row_id,
-        );
-    }
-
+    let mut prepared_rows = Vec::with_capacity(rows.len());
     for row in rows {
         let row_id: i64 = row.try_get("id")?;
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         let raw_json = remove_internal_columns(raw_json, &internal_columns);
         let raw_json = project_account_path(raw_json, &account_paths);
-        if add_row_to_writer(
-            &mut index_writer.writer,
-            &index_writer.fields,
-            &data.table_name,
-            row_id,
-            &raw_json,
-            &public_columns,
-        )? {
-            indexed_rows += 1;
-        } else {
-            removed_rows += 1;
-        }
+        prepared_rows.push((row_id, raw_json));
     }
-
-    synchronize_archived_rows_bulk(
+    let archives = load_archived_rows(
         &mut *connection,
-        &mut index_writer.writer,
-        &index_writer.fields,
         resolved.table_definition_id,
-        &data.table_name,
         &data.row_ids,
-        &public_columns,
         &account_paths,
-    )
-    .await?;
+    ).await?;
+    Ok(PreparedIndexBatch {
+        profile_name: data.profile_name,
+        table_name: data.table_name,
+        table_definition_id: resolved.table_definition_id,
+        row_ids: data.row_ids,
+        rows: prepared_rows,
+        archives,
+        public_columns,
+        started,
+    })
+}
 
-    info!(
-        profile_name = %data.profile_name,
-        table_name = %data.table_name,
-        requested_rows,
-        fetched_rows,
-        indexed_rows,
-        removed_rows,
-        elapsed_ms = start.elapsed().as_millis(),
-        "Bulk search index update completed"
-    );
+struct PreparedIndexBatch {
+    profile_name: String,
+    table_name: String,
+    table_definition_id: i64,
+    row_ids: Vec<i64>,
+    rows: Vec<(i64, Value)>,
+    archives: Vec<(i64, i64, Value)>,
+    public_columns: HashSet<String>,
+    started: Instant,
+}
 
-    Ok(())
+impl PreparedIndexBatch {
+    fn apply(self, index_writer: &mut ProfileIndexWriter) -> anyhow::Result<()> {
+        let requested_rows = self.row_ids.len();
+        let fetched_rows = self.rows.len();
+        let mut indexed_rows = 0;
+        let writer = &mut index_writer.writer;
+        let fields = &index_writer.fields;
+        for row_id in &self.row_ids {
+            delete_row_from_writer(writer, fields, &self.table_name, *row_id);
+            writer.delete_query(Box::new(RegexQuery::from_pattern(
+                &format!("__archive__:{}:{row_id}:.*", self.table_definition_id),
+                fields.row_key,
+            )?))?;
+        }
+        for (row_id, raw_json) in self.rows {
+            if add_row_to_writer(writer, fields, &self.table_name, row_id, &raw_json, &self.public_columns)? {
+                indexed_rows += 1;
+            }
+        }
+        for (row_id, version, snapshot) in self.archives {
+            let row_key = archived_search_row_key(self.table_definition_id, row_id, version);
+            writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
+            add_document_to_writer(
+                writer, fields, &self.table_name, row_id, &row_key, &snapshot, &self.public_columns,
+            )?;
+        }
+        info!(
+            profile_name = %self.profile_name,
+            table_name = %self.table_name,
+            requested_rows,
+            fetched_rows,
+            indexed_rows,
+            removed_rows = requested_rows - indexed_rows,
+            elapsed_ms = self.started.elapsed().as_millis(),
+            "Bulk search index update completed"
+        );
+        Ok(())
+    }
 }
 
 fn handle_bulk_delete(
@@ -1434,67 +1409,12 @@ fn add_document_to_writer(
     Ok(true)
 }
 
-async fn synchronize_archived_rows(
+async fn load_archived_rows(
     connection: &mut PgConnection,
-    writer: &mut IndexWriter,
-    fields: &SchemaFields,
     table_definition_id: i64,
-    table_name: &str,
-    row_id: i64,
-    public_columns: &HashSet<String>,
-    account_paths: &HashMap<i64, String>,
-) -> anyhow::Result<()> {
-    writer.delete_query(Box::new(RegexQuery::from_pattern(
-        &format!("__archive__:{table_definition_id}:{row_id}:.*"),
-        fields.row_key,
-    )?))?;
-    let archives = sqlx::query(
-        r#"SELECT version_number, snapshot
-           FROM table_row_archives
-           WHERE table_definition_id = $1 AND source_row_id = $2
-           ORDER BY version_number"#,
-    )
-    .bind(table_definition_id)
-    .bind(row_id)
-    .fetch_all(connection)
-    .await?;
-
-    for archive in archives {
-        let version_number: i64 = archive.try_get("version_number")?;
-        let snapshot: Value = archive.try_get("snapshot")?;
-        let snapshot = project_account_path(snapshot, account_paths);
-        let row_key = archived_search_row_key(table_definition_id, row_id, version_number);
-        writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
-        add_document_to_writer(
-            writer,
-            fields,
-            table_name,
-            row_id,
-            &row_key,
-            &snapshot,
-            public_columns,
-        )?;
-    }
-    Ok(())
-}
-
-async fn synchronize_archived_rows_bulk(
-    connection: &mut PgConnection,
-    writer: &mut IndexWriter,
-    fields: &SchemaFields,
-    table_definition_id: i64,
-    table_name: &str,
     row_ids: &[i64],
-    public_columns: &HashSet<String>,
     account_paths: &HashMap<i64, String>,
-) -> anyhow::Result<()> {
-    for row_id in row_ids {
-        writer.delete_query(Box::new(RegexQuery::from_pattern(
-            &format!("__archive__:{table_definition_id}:{row_id}:.*"),
-            fields.row_key,
-        )?))?;
-    }
-
+) -> anyhow::Result<Vec<(i64, i64, Value)>> {
     let archives = sqlx::query(
         r#"SELECT source_row_id, version_number, snapshot
            FROM table_row_archives
@@ -1506,24 +1426,12 @@ async fn synchronize_archived_rows_bulk(
     .fetch_all(&mut *connection)
     .await?;
 
-    for archive in archives {
+    archives.into_iter().map(|archive| {
         let source_row_id: i64 = archive.try_get("source_row_id")?;
         let version_number: i64 = archive.try_get("version_number")?;
         let snapshot: Value = archive.try_get("snapshot")?;
-        let snapshot = project_account_path(snapshot, account_paths);
-        let row_key = archived_search_row_key(table_definition_id, source_row_id, version_number);
-        writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
-        add_document_to_writer(
-            writer,
-            fields,
-            table_name,
-            source_row_id,
-            &row_key,
-            &snapshot,
-            public_columns,
-        )?;
-    }
-    Ok(())
+        Ok((source_row_id, version_number, project_account_path(snapshot, account_paths)))
+    }).collect()
 }
 
 fn delete_row_from_writer(
