@@ -1,13 +1,20 @@
 use crate::common::{resolve_db_column_name, setup_test_db, test_profile_name};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+    AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
+    MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest,
 };
-use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
+use common::proto::komp_ac::tables_data::{
+    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    ResolvedTableLinkStatus,
+};
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
 use server::search::IndexCommand;
-use server::table_definition::post_table_definition;
-use server::tables_data::{get_table_data, post_table_data};
+use server::table_definition::{add_table_columns, get_profile_details, post_table_definition, set_column_required};
+use server::tables_data::{
+    archive_table_data, get_table_data, post_table_data, put_table_data,
+    put_table_data_confirmed_for_timezone,
+};
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -26,6 +33,18 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         boolean_ledger: 0,
         currency: String::new(),
         required: false,
+        linked_value: None,
+    }
+}
+
+fn linked_value(name: &str, link: &str, source: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.into(),
+        linked_value: Some(LinkedValueDefinition {
+            link_column: link.into(),
+            source_column: source.into(),
+        }),
+        ..Default::default()
     }
 }
 
@@ -82,8 +101,8 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
             table_name: "orders".into(),
             columns: vec![
                 column("customer", "link(customers)"),
-                column("customer_name", "from(customer.name)"),
-                column("customer_credit_limit", "from(customer.credit_limit)"),
+                linked_value("customer_name", "customer", "name"),
+                linked_value("customer_credit_limit", "customer", "credit_limit"),
             ],
             indexes: Vec::new(),
             profile_name: profile.clone(),
@@ -169,4 +188,190 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert!(error.message().contains("read-only"));
+}
+
+#[tokio::test]
+async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() {
+    let pool = crate::common::setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(32);
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "warehouses".into(),
+        columns: vec![column("name", "text"), column("address.v2", "text")],
+        row_display_columns: vec!["name".into()],
+        ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "orders".into(),
+        columns: vec![
+            column("primary.link", "link(warehouses)"),
+            column("secondary.link", "link(warehouses)"),
+            linked_value("primary_address", "primary.link", "address.v2"),
+            linked_value("primary_name", "primary.link", "name"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let source = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "warehouses".into(),
+        data: HashMap::from([
+            ("name".into(), text("Main")),
+            ("address.v2".into(), text("Old address")),
+        ]),
+    }, &indexer).await.unwrap();
+    let owner = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "orders".into(),
+        data: HashMap::from([
+            ("primary.link".into(), row_id(source.inserted_id)),
+            ("secondary.link".into(), row_id(source.inserted_id)),
+        ]),
+    }, &indexer).await.unwrap();
+
+    let confirmed = put_table_data_confirmed_for_timezone(&pool, PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "warehouses".into(),
+        id: source.inserted_id,
+        expected_revision: source.row_revision,
+        data: HashMap::from([("address.v2".into(), text("Must archive first"))]),
+    }, &indexer, "UTC", None, vec![profile.clone()]).await.unwrap_err();
+    assert_eq!(confirmed.code(), tonic::Code::FailedPrecondition);
+    assert!(confirmed.message().contains("archive"));
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "warehouses".into(),
+        id: source.inserted_id,
+        expected_revision: source.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    let updated_source = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: "warehouses".into(),
+        id: source.inserted_id,
+        expected_revision: archived.row_revision,
+        data: HashMap::from([("address.v2".into(), text("New address"))]),
+    }, &indexer).await.unwrap();
+    let load = GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+    };
+    let saved = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(saved.data["primary_address"], "Old address");
+    let primary = &saved.resolved_links["primary.link"];
+    assert_eq!(primary.status, ResolvedTableLinkStatus::Superseded as i32);
+    assert_eq!(primary.saved.as_ref().unwrap().data["address.v2"], "Old address");
+    assert_eq!(primary.newer.as_ref().unwrap().data["address.v2"], "New address");
+
+    add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        columns: vec![
+            linked_value("secondary_address", "secondary.link", "address.v2"),
+            column("third.link", "link(warehouses)"),
+            linked_value("third_address", "third.link", "address.v2"),
+        ],
+        ..Default::default()
+    }).await.unwrap();
+    let backfilled = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(backfilled.data["secondary_address"], "Old address");
+    assert_eq!(backfilled.data["third_address"], "");
+    let details = get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile.clone() },
+    )).await.unwrap().into_inner();
+    let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
+    let definition = orders.columns.iter().find(|column| column.name == "secondary_address").unwrap();
+    assert_eq!(definition.linked_value.as_ref().unwrap().link_column, "secondary.link");
+    assert_eq!(definition.linked_value.as_ref().unwrap().source_column, "address.v2");
+    assert!(orders.column_behaviors["secondary_address"].read_only);
+    let required = set_column_required(&pool, SetColumnRequiredRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        column_id: orders.column_behaviors["secondary_address"].column_id,
+        required: true, expected_row_version: orders.row_version,
+    }).await.unwrap_err();
+    assert_eq!(required.code(), tonic::Code::InvalidArgument);
+
+    let mut revision = backfilled.data["row_revision"].parse::<i64>().unwrap();
+    let unchanged = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+        expected_revision: revision,
+        data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap();
+    revision = unchanged.row_revision;
+    assert_eq!(get_table_data(&pool, load.clone()).await.unwrap().data["primary_address"], "Old address");
+
+    let archived_again = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(), table_name: "warehouses".into(), id: source.inserted_id,
+        expected_revision: updated_source.row_revision,
+    }, uuid::Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "warehouses".into(), id: source.inserted_id,
+        expected_revision: archived_again.row_revision,
+        data: HashMap::from([
+            ("address.v2".into(), text("Newest address")),
+            ("name".into(), text("Renamed warehouse")),
+        ]),
+    }, &indexer).await.unwrap();
+    let request = PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+        expected_revision: revision,
+        data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 2))]),
+    };
+    assert_eq!(put_table_data(&pool, request.clone(), &indexer).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let after_stale = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(after_stale.data["primary_address"], "Old address");
+    assert_eq!(after_stale.resolved_links["primary.link"].newer.as_ref().unwrap().data["address.v2"], "Newest address");
+
+    let accepted = put_table_data(&pool, PutTableDataRequest {
+        data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 3))]),
+        ..request.clone()
+    }, &indexer).await.unwrap();
+    let refreshed = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(refreshed.data["primary_address"], "Newest address");
+    assert_eq!(refreshed.data["primary_name"], "Renamed warehouse");
+    assert_eq!(refreshed.data["secondary_address"], "Old address");
+    assert_eq!(refreshed.resolved_links["primary.link"].saved.as_ref().unwrap().version, 3);
+    assert_eq!(refreshed.resolved_links["secondary.link"].saved.as_ref().unwrap().version, 1);
+
+    let spoofed = put_table_data(&pool, PutTableDataRequest {
+        expected_revision: accepted.row_revision,
+        data: HashMap::from([("primary_address".into(), text("spoofed"))]),
+        ..request.clone()
+    }, &indexer).await.unwrap_err();
+    assert_eq!(spoofed.code(), tonic::Code::InvalidArgument);
+    put_table_data(&pool, PutTableDataRequest {
+        expected_revision: accepted.row_revision,
+        data: HashMap::from([("primary.link".into(), Value { kind: Some(Kind::NullValue(0)) })]),
+        ..request
+    }, &indexer).await.unwrap();
+    let cleared = get_table_data(&pool, load.clone()).await.unwrap();
+    assert_eq!(cleared.data["primary_address"], "");
+    assert_eq!(cleared.data["primary_name"], "");
+    assert_eq!(cleared.data["secondary_address"], "Old address");
+
+    let other = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "warehouses".into(),
+        data: HashMap::from([
+            ("name".into(), text("Other warehouse")),
+            ("address.v2".into(), text("Other address")),
+        ]),
+    }, &indexer).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+        expected_revision: cleared.data["row_revision"].parse().unwrap(),
+        data: HashMap::from([("primary.link".into(), row_id(other.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let switched = get_table_data(&pool, load).await.unwrap();
+    assert_eq!(switched.data["primary_address"], "Other address");
+    assert_eq!(switched.data["primary_name"], "Other warehouse");
+    assert_eq!(switched.data["secondary_address"], "Old address");
+}
+
+fn text(value: &str) -> Value {
+    Value { kind: Some(Kind::StringValue(value.into())) }
+}
+
+fn selection(id: i64, version: i64) -> Value {
+    Value { kind: Some(Kind::StructValue(prost_types::Struct {
+        fields: [("id".into(), row_id(id)), ("version".into(), row_id(version))].into(),
+    })) }
 }

@@ -564,6 +564,12 @@ async fn post_table_data_attempt(
             .await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
+    for projection in &projection_writes {
+        string_data_for_scripts.insert(
+            projection.output_display_name.clone(),
+            projection.value.clone().unwrap_or_default(),
+        );
+    }
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
             r#"INSERT INTO table_data_post_idempotency

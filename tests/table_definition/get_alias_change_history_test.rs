@@ -34,6 +34,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             table_name: table_name.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -43,6 +44,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

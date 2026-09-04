@@ -160,6 +160,36 @@ struct IncomingLink {
     source_is_global: bool,
     link_column: String,
     version_column: String,
+    has_linked_values: bool,
+}
+
+pub(crate) async fn require_archive_for_linked_values(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &ResolvedTable,
+    row_id: i64,
+    version: i64,
+) -> Result<(), Status> {
+    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    for link in links.into_iter().filter(|link| link.has_linked_values) {
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2)",
+            qualified(&link.schema, &link.table),
+            quote(&link.link_column),
+            quote(&link.version_column),
+        );
+        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+            .bind(row_id)
+            .bind(version)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal("check stored linked values"))?
+        {
+            return Err(Status::failed_precondition(
+                "This row version supplies stored linked values; archive it before editing",
+            ));
+        }
+    }
+    Ok(())
 }
 
 async fn load_incoming_links(
@@ -168,7 +198,9 @@ async fn load_incoming_links(
 ) -> Result<Vec<IncomingLink>, Status> {
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name,
-                  source.is_global, source_column.physical_name, link.version_column_name
+                  source.is_global, source_column.physical_name, link.version_column_name,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections projection
+                          WHERE projection.link_column_id = link.column_id) AS has_linked_values
            FROM table_definition_links link
            JOIN table_definitions source ON source.id = link.source_table_id
            JOIN schemas source_schema ON source_schema.id = source.schema_id
@@ -185,6 +217,7 @@ async fn load_incoming_links(
         source_is_global: row.try_get("is_global").map_err(row_error)?,
         link_column: row.try_get("physical_name").map_err(row_error)?,
         version_column: row.try_get("version_column_name").map_err(row_error)?,
+        has_linked_values: row.try_get("has_linked_values").map_err(row_error)?,
     })).collect()
 }
 

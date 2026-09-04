@@ -39,6 +39,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
             table_name,
             vec![
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -48,6 +49,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,

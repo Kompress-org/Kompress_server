@@ -1097,6 +1097,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
             global: false,
             table_name: "period_transfers".to_string(),
             columns: vec![ColumnDefinition {
+                linked_value: None,
                 required: false,
                 name: "accounting_transfer".to_string(),
                 field_type: "accounting_transfer".to_string(),

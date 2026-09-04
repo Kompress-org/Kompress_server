@@ -2,7 +2,7 @@
 use crate::script_support::naming::ScriptNaming;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
-    ScriptInfo, TableDetail,
+    LinkedValueDefinition, ScriptInfo, TableDetail,
 };
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -313,7 +313,7 @@ pub async fn get_profile_details(
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
             let table_name = rec.table_name;
-            let columns: Vec<ColumnDefinition> =
+            let mut columns: Vec<ColumnDefinition> =
                 serde_json::from_value(rec.columns).map_err(|e| {
                     crate::error::internal(format!(
                         "Failed to parse columns for table '{}': {}",
@@ -346,6 +346,12 @@ pub async fn get_profile_details(
                 }
             }
             for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
+                if let Some(column) = columns.iter_mut().find(|column| column.name == output) {
+                    column.linked_value = Some(LinkedValueDefinition {
+                        link_column: link.clone(),
+                        source_column: source.clone(),
+                    });
+                }
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
                     semantics.generated = true;
                     semantics.read_only = true;

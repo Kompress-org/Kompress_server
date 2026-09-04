@@ -40,6 +40,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition {
+            linked_value: None,
             required: false,
             quantity_ledger: false,
             boolean_ledger: 0,

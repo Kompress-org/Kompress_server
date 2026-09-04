@@ -7,6 +7,7 @@ use crate::table_definition::models::map_field_type;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
+    pub(crate) output_display_name: String,
     pub(crate) output_physical_name: String,
     pub(crate) sql_type: String,
     pub(crate) value: Option<String>,
@@ -39,6 +40,47 @@ pub(crate) async fn resolve_writes(
     data: &HashMap<String, ProtoValue>,
     current_values: Option<&HashMap<String, String>>,
 ) -> Result<LinkWrites, Status> {
+    resolve_writes_with_versions(tx, table_definition_id, data, current_values, &HashMap::new()).await
+}
+
+pub(crate) fn extract_accepted_versions(
+    data: &mut HashMap<String, ProtoValue>,
+    columns: &[common::proto::komp_ac::table_definition::ColumnDefinition],
+) -> Result<HashMap<String, i64>, Status> {
+    let mut accepted = HashMap::new();
+    for column in columns {
+        if crate::table_definition::models::link_target(&column.field_type).is_none() {
+            continue;
+        }
+        let Some(value) = data.get_mut(&column.name) else { continue };
+        let Some(Kind::StructValue(selection)) = &value.kind else { continue };
+        if selection.fields.len() != 2
+            || !selection.fields.contains_key("id")
+            || !selection.fields.contains_key("version")
+        {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' selection must contain exactly id and version", column.name
+            )));
+        }
+        let id = proto_i64(&selection.fields["id"], &column.name)?
+            .filter(|id| *id > 0)
+            .ok_or_else(|| Status::invalid_argument("Selected link id must be positive"))?;
+        let version = proto_i64(&selection.fields["version"], &column.name)?
+            .filter(|version| *version > 0)
+            .ok_or_else(|| Status::invalid_argument("Selected link version must be positive"))?;
+        accepted.insert(column.name.clone(), version);
+        value.kind = Some(Kind::StringValue(id.to_string()));
+    }
+    Ok(accepted)
+}
+
+pub(crate) async fn resolve_writes_with_versions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    data: &HashMap<String, ProtoValue>,
+    current_values: Option<&HashMap<String, String>>,
+    accepted_versions: &HashMap<String, i64>,
+) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
     if links.is_empty() {
         return Ok(LinkWrites {
@@ -68,7 +110,7 @@ pub(crate) async fn resolve_writes(
                 .and_then(|value| value.parse::<i64>().ok())
                 == Some(id)
         });
-        if unchanged {
+        if unchanged && !accepted_versions.contains_key(&link.display_name) {
             continue;
         }
 
@@ -89,9 +131,14 @@ pub(crate) async fn resolve_writes(
                 let projection_clause = (!selections.is_empty())
                     .then(|| format!(", {}", selections.join(", ")))
                     .unwrap_or_default();
+                let lock = if link.projections.is_empty() && !accepted_versions.contains_key(&link.display_name) {
+                    "FOR KEY SHARE"
+                } else {
+                    "FOR SHARE"
+                };
                 let sql = format!(
                     "SELECT version{projection_clause} FROM {}.{} \
-                     WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
+                     WHERE id = $1 AND deleted = FALSE {lock}",
                     quote(&link.target_schema),
                     quote(&link.target_table),
                 );
@@ -106,8 +153,16 @@ pub(crate) async fn resolve_writes(
                         "Link '{}' points to a missing row",
                         link.display_name
                     )))?;
+                let version: i64 = row.try_get("version").map_err(row_error)?;
+                if accepted_versions.get(&link.display_name).is_some_and(|expected| *expected != version) {
+                    return Err(Status::failed_precondition(format!(
+                        "Link '{}' target version changed; reload and accept its current version",
+                        link.display_name
+                    )));
+                }
                 for (index, projection) in link.projections.into_iter().enumerate() {
                     projection_writes.push(ProjectionWrite {
+                        output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value: row
@@ -115,11 +170,12 @@ pub(crate) async fn resolve_writes(
                             .map_err(row_error)?,
                     });
                 }
-                Some(row.try_get("version").map_err(row_error)?)
+                Some(version)
             }
             None => {
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
                     ProjectionWrite {
+                        output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value: None,
@@ -340,6 +396,34 @@ mod tests {
 
     fn value(kind: Kind) -> ProtoValue {
         ProtoValue { kind: Some(kind) }
+    }
+
+    #[test]
+    fn explicit_link_selection_preserves_identity_and_checks_its_shape() {
+        let columns = vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            name: "primary.link".into(), field_type: "link(customers)".into(),
+            ..Default::default()
+        }];
+        let selection = |fields| value(Kind::StructValue(prost_types::Struct { fields }));
+        let mut data = HashMap::from([("primary.link".into(), selection([
+            ("id".into(), value(Kind::StringValue(i64::MAX.to_string()))),
+            ("version".into(), value(Kind::NumberValue(2.0))),
+        ].into()))]);
+        let accepted = extract_accepted_versions(&mut data, &columns).unwrap();
+        assert_eq!(accepted["primary.link"], 2);
+        assert_eq!(proto_i64(&data["primary.link"], "primary.link").unwrap(), Some(i64::MAX));
+        assert!(extract_accepted_versions(&mut data, &columns).unwrap().is_empty());
+
+        for fields in [
+            [("id".into(), value(Kind::NumberValue(42.0)))].into(),
+            [("id".into(), value(Kind::NullValue(0))), ("version".into(), value(Kind::NumberValue(2.0)))].into(),
+            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(0.0)))].into(),
+            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(1.5)))].into(),
+            [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(2.0))), ("extra".into(), value(Kind::NullValue(0)))].into(),
+        ] {
+            let mut data = HashMap::from([("primary.link".into(), selection(fields))]);
+            assert_eq!(extract_accepted_versions(&mut data, &columns).unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
     }
 
     #[test]

@@ -29,7 +29,7 @@ async fn linked_tables() -> LinkedTables {
     let parent_table = "categories";
     let child_table = "products";
 
-    let column = |name: &str, field_type: &str| ColumnDefinition { required: false,
+    let column = |name: &str, field_type: &str| ColumnDefinition { linked_value: None, required: false,
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,

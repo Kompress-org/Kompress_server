@@ -122,6 +122,45 @@ checks and scope.
 Changing the bundled PostgreSQL major version does not upgrade an existing data
 directory; perform an explicit dump-and-restore upgrade instead.
 
+## Stored linked values
+
+A table can declare a read-only column copied through one specific LINK column:
+
+```json
+{
+  "name": "extra_value",
+  "linked_value": {
+    "link_column": "a_link",
+    "source_column": "column2"
+  }
+}
+```
+
+The server infers the physical type and money metadata from the source. Do not
+provide `field_type`, rounding, currency, required, or ledger settings on this
+declaration. Link and source names are separate fields, so names containing dots
+are unambiguous. Multiple links to the same table remain independent.
+
+On insertion or a change of FK row id, the server stores the source value and
+the FK's target version together. Clearing the FK clears its linked values.
+Direct writes to linked-value columns are rejected. Adding linked values to a
+populated table fills them from each FK's saved version, including archived rows.
+Table details return `linked_value` alongside the inferred type and read-only
+behavior; this returned type is descriptive and must be omitted in declarations.
+
+Archive a referenced source row before editing it. Reads keep the copied value
+in `data` and expose the source's saved and latest values separately under
+`resolved_links[a_link].saved.data[column2]` and, when superseded,
+`resolved_links[a_link].newer.data[column2]`, subject to target read permissions.
+The latest value never silently overwrites the stored copy. In-place edits of
+versions supplying stored linked values are refused, even with confirmation.
+
+To accept a newer version, send a normal `PutTableData` with the owning row's
+`expected_revision` and `data: {"a_link": {"id": "42", "version": "2"}}`.
+The server verifies that version 2 is still current, then updates the FK version
+and all its linked values atomically. Sending only the unchanged id preserves
+the saved version. Accepting a newer version for one FK does not refresh others.
+
 ## Benchmarking
 
 The reproducible load-test suite, methodology, and Typst report generator are

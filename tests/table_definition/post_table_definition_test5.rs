@@ -176,7 +176,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         profile_name: test_profile_name(&pool).await,
         table_name: "orders_test".into(),
         columns: vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             name: "customers_146053".into(),
             field_type: "link(customers_146053)".into(),
             rounding: 0,
@@ -184,7 +184,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             name: "suppliers_146053".into(),
             field_type: "link(suppliers_146053)".into(),
             rounding: 0,
@@ -238,7 +238,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         profile_name: profile_b.into(),
         table_name: "orders".into(),
         columns: vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             name: "users".into(),
             field_type: "link(users)".into(),
             rounding: 0,
@@ -277,7 +277,7 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
                 accounting_currency: "EUR".into(),
                 profile_name,
                 table_name: "test_table".into(),
-                columns: vec![ColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_column".into(),
+                columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_column".into(),
                     field_type: "text".into(),
                     currency: String::new(),
                 }],
@@ -319,7 +319,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     }
 
     let columns = (0..5)
-        .map(|i| ColumnDefinition { required: false,
+        .map(|i| ColumnDefinition { linked_value: None, required: false,
             name: format!("target_{}", i),
             field_type: format!("link(target_table_{})", i),
             rounding: 0,
@@ -505,7 +505,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "test_table".into(),
-        columns: vec![ColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test column".into(),
+        columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test column".into(),
             field_type: "text".into(),
             currency: String::new(),
         }],
@@ -530,7 +530,7 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
         accounting_currency: "EUR".into(),
         profile_name: "default ".into(),
         table_name: " strict_table".into(),
-        columns: vec![ColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),
+        columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),
             field_type: "text".into(),
             currency: String::new(),
         }],

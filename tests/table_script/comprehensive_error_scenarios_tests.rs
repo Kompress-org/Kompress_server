@@ -159,7 +159,7 @@ async fn test_comprehensive_error_scenarios(
 
     // Create comprehensive error test table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -167,7 +167,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -175,7 +175,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "INTEGER".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -183,7 +183,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "TEXT".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -191,7 +191,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "BOOLEAN".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -199,7 +199,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "BIGINT".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -207,7 +207,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "DATE".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -215,7 +215,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "TIMESTAMPTZ".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -223,7 +223,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "BIGINT".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -231,7 +231,7 @@ async fn test_comprehensive_error_scenarios(
             field_type: "DATE".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -277,7 +277,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         rounding: 0,
@@ -310,7 +310,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         rounding: 0,
@@ -398,7 +398,7 @@ async fn test_circular_dependency_is_recorded() {
 
     // Create table_b first
     let table_b_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -406,7 +406,7 @@ async fn test_circular_dependency_is_recorded() {
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -419,7 +419,7 @@ async fn test_circular_dependency_is_recorded() {
 
     // Create table_a
     let table_a_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -427,7 +427,7 @@ async fn test_circular_dependency_is_recorded() {
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -483,7 +483,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         rounding: 0,
@@ -528,7 +528,7 @@ async fn test_sql_injection_prevention() {
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         rounding: 0,
@@ -586,7 +586,7 @@ async fn test_performance_with_deeply_nested_expressions() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -594,7 +594,7 @@ async fn test_performance_with_deeply_nested_expressions() {
             field_type: "NUMERIC(15, 8)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -650,7 +650,7 @@ async fn test_concurrent_script_creation() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -658,7 +658,7 @@ async fn test_concurrent_script_creation() {
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -666,7 +666,7 @@ async fn test_concurrent_script_creation() {
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -674,7 +674,7 @@ async fn test_concurrent_script_creation() {
             field_type: "NUMERIC(10, 2)".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -746,7 +746,7 @@ async fn test_error_message_localization_and_clarity() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -754,7 +754,7 @@ async fn test_error_message_localization_and_clarity() {
             field_type: "TEXT".into(),
             currency: String::new(),
         },
-        ColumnDefinition { required: false,
+        ColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,

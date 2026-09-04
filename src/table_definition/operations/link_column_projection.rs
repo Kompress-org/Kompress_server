@@ -144,12 +144,20 @@ pub(crate) async fn execute_add_table_columns_with_projections(
     .await?;
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in projection_columns {
-        let item = resolve_for_existing_table(
-            tx,
-            source.table_definition_id,
-            projection_from_column(column)?,
-        )
-        .await?;
+        let projection = projection_from_column(column)?;
+        let item = if request.columns.iter().any(|column| {
+            canonical_alias(&column.name) == canonical_alias(&projection.link_column)
+        }) {
+            let definition = PostTableDefinitionRequest {
+                profile_name: request.profile_name.clone(),
+                columns: request.columns.clone(),
+                global: source.is_global,
+                ..Default::default()
+            };
+            resolve_for_new_table(tx, &definition, projection).await?
+        } else {
+            resolve_for_existing_table(tx, source.table_definition_id, projection).await?
+        };
         request.columns.push(item.column.clone());
         resolved.push(item);
     }
@@ -545,6 +553,35 @@ mod tests {
 
         assert_eq!(projection.link_column, "C.Skladu");
         assert_eq!(projection.source_column, "Nazov skladu.v2");
+    }
+
+    #[test]
+    fn linked_values_reject_missing_sources_and_independent_type_options() {
+        let valid = ColumnDefinition {
+            name: "address".into(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "customer".into(), source_column: "address".into(),
+            }),
+            ..Default::default()
+        };
+        let mut invalid = vec![ColumnDefinition { linked_value: None, ..valid.clone() }];
+        invalid.push(ColumnDefinition { field_type: "text".into(), ..valid.clone() });
+        invalid.push(ColumnDefinition { rounding: 1, ..valid.clone() });
+        invalid.push(ColumnDefinition { currency: "EUR".into(), ..valid.clone() });
+        invalid.push(ColumnDefinition { required: true, ..valid.clone() });
+        invalid.push(ColumnDefinition { quantity_ledger: true, ..valid.clone() });
+        invalid.push(ColumnDefinition { boolean_ledger: 1, ..valid.clone() });
+        for (link, source) in [("", "address"), ("customer", "")] {
+            invalid.push(ColumnDefinition {
+                linked_value: Some(LinkedValueDefinition {
+                    link_column: link.into(), source_column: source.into(),
+                }),
+                ..valid.clone()
+            });
+        }
+        for column in invalid {
+            assert_eq!(projection_from_column(column).err().unwrap().code(), tonic::Code::InvalidArgument);
+        }
     }
 
     #[test]

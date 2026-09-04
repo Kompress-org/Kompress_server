@@ -27,6 +27,7 @@ async fn create_text_script_table(pool: &PgPool) {
             table_name: "documents".to_string(),
             columns: vec![
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -36,6 +37,7 @@ async fn create_text_script_table(pool: &PgPool) {
                     currency: String::new(),
                 },
                 ColumnDefinition {
+                    linked_value: None,
                     required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
@@ -88,6 +90,7 @@ async fn create_money_script_table(pool: &PgPool) {
             profile_name: "money_script_profile".to_string(),
             table_name: "invoices".to_string(),
             columns: vec![ColumnDefinition {
+                linked_value: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

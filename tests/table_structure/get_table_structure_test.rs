@@ -39,7 +39,7 @@ async fn create_table(
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -213,6 +213,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             columns: vec![ColumnDefinition {
+                linked_value: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

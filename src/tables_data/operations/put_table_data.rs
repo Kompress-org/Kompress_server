@@ -245,6 +245,10 @@ async fn put_table_data_attempt(
             .map(|column| column.name.clone())
             .chain(std::iter::once("deleted".to_string())),
     )?;
+    let accepted_link_versions = super::link_projections::extract_accepted_versions(
+        &mut request.data,
+        &stored_columns,
+    )?;
     if let Some(account_column) =
         crate::accounting::account_column_display_name(db_pool, table_def.id).await?
         && request.data.contains_key(&account_column)
@@ -481,6 +485,9 @@ async fn put_table_data_attempt(
         let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
             crate::error::internal(format!("Failed to read current row version: {}", e))
         })?;
+        super::row_versioning::require_archive_for_linked_values(
+            &mut tx, &resolved, record_id, row_version,
+        ).await?;
         let affected = super::row_versioning::affected_profiles_for_put(
             &mut tx,
             &resolved,
@@ -545,11 +552,12 @@ async fn put_table_data_attempt(
         };
         current_row_data.insert(col_name.clone(), value);
     }
-    let link_writes = super::link_projections::resolve_writes(
+    let link_writes = super::link_projections::resolve_writes_with_versions(
         &mut tx,
         table_def.id,
         &request.data,
         Some(&current_row_data),
+        &accepted_link_versions,
     )
     .await?;
     let link_version_writes = link_writes.versions;
@@ -596,6 +604,12 @@ async fn put_table_data_attempt(
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(update_data.clone());
+    for projection in &projection_writes {
+        final_context_data.insert(
+            projection.output_display_name.clone(),
+            projection.value.clone().unwrap_or_default(),
+        );
+    }
     for (phone_name, field_type) in &logical_types {
         if !field_type.eq_ignore_ascii_case("phone") {
             continue;

@@ -44,7 +44,7 @@ fn text_value(value: &str) -> Value {
 }
 
 fn text_column(name: &str) -> ColumnDefinition {
-    ColumnDefinition { required: false,
+    ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),
@@ -61,7 +61,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 }
 
 fn int_column(name: &str) -> ColumnDefinition {
-    ColumnDefinition { required: false,
+    ColumnDefinition { linked_value: None, required: false,
         quantity_ledger: false,
         boolean_ledger: 0,
         name: name.to_string(),
@@ -129,7 +129,7 @@ async fn invoice_and_lines(pool: &PgPool) {
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition { linked_value: None, required: false,
                     name: "patri_k".into(),
                     field_type: "link(invoice)".into(),
                     rounding: 0,
