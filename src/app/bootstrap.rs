@@ -72,8 +72,11 @@ pub async fn run_server(
     let search_ready_for_init = search_ready.clone();
     let initialization_pool = db_pool.clone();
     let indexer_pool = db_pool.clone();
-    tokio::spawn(async move {
+    let indexer_worker = tokio::spawn(async move {
         loop {
+            if indexer_rx.is_closed() {
+                break;
+            }
             if let Err(error) = initialize_search_indexes(&initialization_pool).await {
                 tracing::error!(
                     %error,
@@ -94,6 +97,9 @@ pub async fn run_server(
                 continue;
             }
 
+            if indexer_rx.is_closed() {
+                break;
+            }
             search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
             indexer_task(indexer_pool, indexer_rx).await;
             break;
@@ -161,7 +167,7 @@ pub async fn run_server(
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
 
-    Server::builder()
+    let server_result = Server::builder()
         .add_service(
             auth_layer.wrap(TableStructureServiceServer::new(TableStructureHandler {
                 db_pool: db_pool.clone(),
@@ -191,7 +197,13 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(reflection_service)
         .serve_with_shutdown(addr, shutdown_signal())
-        .await?;
+        .await;
+
+    drop(indexer_tx);
+    if let Err(error) = indexer_worker.await {
+        tracing::error!(%error, "Search indexer task failed during shutdown");
+    }
+    server_result?;
 
     Ok(())
 }

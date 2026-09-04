@@ -11,5 +11,6 @@ pub use fulltext::{
 };
 pub use health::{SearchHealthService, SearchHealthServiceServer};
 pub use outbox::{
-    SearchIndexOperation, enqueue_search_index_job, enqueue_table_search_reindex,
+    SearchIndexOperation, SearchIndexPriority, enqueue_search_index_job,
+    enqueue_table_search_reindex, with_search_index_priority,
 };

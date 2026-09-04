@@ -14,14 +14,21 @@ use common::system_column::ACCOUNT_REFERENCE_COLUMN;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
-use tantivy::schema::{OwnedValue, Schema, Term};
+use tantivy::schema::{OwnedValue, Term};
 use tantivy::query::RegexQuery;
+use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
 use tantivy::{IndexWriter, TantivyDocument};
 use tokio::sync::mpsc::Receiver;
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
-const MAX_OUTBOX_BATCH_ROWS: i64 = 1024;
+const MAX_OUTBOX_BATCH_ROWS: i64 = 256;
+const INTERACTIVE_BATCHES_BEFORE_BACKGROUND: usize = 8;
+const INDEX_WRITER_MEMORY_BYTES: usize = 50_000_000;
+const INDEX_WRITER_THREADS: usize = 1;
+const INDEX_MERGE_THREADS: usize = 1;
+const MAX_ACTIVE_INDEX_WRITERS: usize = 8;
+const DELETED_DOCS_RATIO_BEFORE_MERGE: f32 = 0.25;
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const OUTBOX_HEALTH_INTERVAL: Duration = Duration::from_secs(60);
 const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
@@ -48,7 +55,10 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             &profile_name,
         );
         let ready_marker = index_path.join("postgresql_snapshot_complete");
-        let expected_marker = format!("v4:{database_oid}:{profile_id}\n");
+        let expected_marker = format!(
+            "{}:{database_oid}:{profile_id}\n",
+            common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
+        );
         if std::fs::read_to_string(&ready_marker)
             .is_ok_and(|marker| marker == expected_marker)
         {
@@ -57,7 +67,7 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
         if index_path.exists() {
             std::fs::remove_dir_all(&index_path)?;
         }
-        search_schema::get_or_create_index(&profile_name)?;
+        let mut profile_writer = ProfileIndexWriter::open(&profile_name)?;
         let table_names = sqlx::query_scalar::<_, String>(
             r#"SELECT DISTINCT definition.table_name
                FROM table_definitions definition
@@ -104,6 +114,7 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             for row_id_chunk in row_ids.chunks(MAX_OUTBOX_BATCH_ROWS as usize) {
                 handle_bulk_add_or_update(
                     &mut *connection,
+                    &mut profile_writer,
                     BulkIndexCommandData {
                         profile_name: profile_name.clone(),
                         table_name: table_name.clone(),
@@ -111,8 +122,10 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
                     },
                 )
                 .await?;
+                profile_writer.commit()?;
             }
         }
+        tokio::task::spawn_blocking(move || profile_writer.finish()).await??;
         std::fs::write(ready_marker, expected_marker)?;
         info!(%profile_name, "Initialized search index from PostgreSQL");
     }
@@ -142,6 +155,123 @@ pub struct BulkIndexCommandData {
     pub profile_name: String,
     pub table_name: String,
     pub row_ids: Vec<i64>,
+}
+
+struct ProfileIndexWriter {
+    writer: IndexWriter,
+    fields: SchemaFields,
+}
+
+impl ProfileIndexWriter {
+    fn open(profile_name: &str) -> anyhow::Result<Self> {
+        let index = search_schema::get_or_create_index(profile_name)?;
+        let schema = index.schema();
+        let fields = SchemaFields::from(&schema)
+            .map_err(|e| anyhow::anyhow!("Search index schema mismatch. Reindex required: {}", e))?;
+        let options = IndexWriterOptions::builder()
+            .memory_budget_per_thread(INDEX_WRITER_MEMORY_BYTES)
+            .num_worker_threads(INDEX_WRITER_THREADS)
+            .num_merge_threads(INDEX_MERGE_THREADS)
+            .build();
+        let writer = index.writer_with_options(options)?;
+        Self::configure_merge_policy(&writer);
+        Ok(Self { writer, fields })
+    }
+
+    fn configure_merge_policy(writer: &IndexWriter) {
+        let mut merge_policy = LogMergePolicy::default();
+        merge_policy.set_del_docs_ratio_before_merge(DELETED_DOCS_RATIO_BEFORE_MERGE);
+        writer.set_merge_policy(Box::new(merge_policy));
+    }
+
+    fn commit(&mut self) -> anyhow::Result<()> {
+        self.writer.commit()?;
+        Ok(())
+    }
+
+    fn rollback(&mut self) -> anyhow::Result<()> {
+        self.writer.rollback()?;
+        Self::configure_merge_policy(&self.writer);
+        Ok(())
+    }
+
+    fn finish(self) -> anyhow::Result<()> {
+        self.writer.wait_merging_threads()?;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct IndexWriterRegistry {
+    writers: HashMap<String, (ProfileIndexWriter, u64)>,
+    usage_clock: u64,
+}
+
+impl IndexWriterRegistry {
+    async fn get_or_open(
+        &mut self,
+        profile_name: &str,
+    ) -> anyhow::Result<&mut ProfileIndexWriter> {
+        self.usage_clock = self.usage_clock.wrapping_add(1);
+        if !self.writers.contains_key(profile_name) {
+            if self.writers.len() >= MAX_ACTIVE_INDEX_WRITERS {
+                let least_recently_used = self
+                    .writers
+                    .iter()
+                    .min_by_key(|(_, (_, last_used))| *last_used)
+                    .map(|(name, _)| name.clone())
+                    .expect("a full writer registry cannot be empty");
+                if let Some((writer, _)) = self.writers.remove(&least_recently_used) {
+                    tokio::task::spawn_blocking(move || writer.finish()).await??;
+                }
+            }
+            self.writers.insert(
+                profile_name.to_string(),
+                (ProfileIndexWriter::open(profile_name)?, self.usage_clock),
+            );
+        }
+        let (writer, last_used) = self
+            .writers
+            .get_mut(profile_name)
+            .expect("writer was just inserted");
+        *last_used = self.usage_clock;
+        Ok(writer)
+    }
+
+    fn finish(self) -> anyhow::Result<()> {
+        let mut first_error = None;
+        for (_, (writer, _)) in self.writers {
+            if let Err(error) = writer.finish()
+                && first_error.is_none()
+            {
+                first_error = Some(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct IndexScheduler {
+    consecutive_interactive_batches: usize,
+}
+
+impl IndexScheduler {
+    fn prefer_background(&self) -> bool {
+        self.consecutive_interactive_batches >= INTERACTIVE_BATCHES_BEFORE_BACKGROUND
+    }
+
+    fn record_batch(&mut self, priority: i16) {
+        if priority == crate::search::SearchIndexPriority::Interactive.value() {
+            self.consecutive_interactive_batches =
+                self.consecutive_interactive_batches.saturating_add(1);
+        } else {
+            self.consecutive_interactive_batches = 0;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -312,17 +442,29 @@ struct SearchIndexOutboxJob {
     table_name: String,
     row_id: i64,
     operation: String,
+    priority: i16,
+    generation: i64,
 }
 
 /// The main loop for the background indexer task.
 pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
     info!("Background indexer task started.");
+    let mut writers = IndexWriterRegistry::default();
+    let mut scheduler = IndexScheduler::default();
     let mut poll = tokio::time::interval(OUTBOX_POLL_INTERVAL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut health = tokio::time::interval(OUTBOX_HEALTH_INTERVAL);
     health.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        if let Err(error) = drain_search_index_outbox(&pool, false).await {
+        if let Err(error) = drain_search_index_outbox(
+            &pool,
+            false,
+            &mut writers,
+            &mut scheduler,
+            Some(&receiver),
+        )
+        .await
+        {
             error!(%error, "Failed to drain durable search-index outbox");
         }
 
@@ -339,6 +481,15 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
                     warn!(%error, "Failed to inspect search-index outbox health");
                 }
             }
+        }
+    }
+    match tokio::task::spawn_blocking(move || writers.finish()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            error!(%error, "Failed to finish Tantivy merge threads during indexer shutdown");
+        }
+        Err(error) => {
+            error!(%error, "Tantivy merge shutdown task failed");
         }
     }
     warn!("Indexer channel closed. Task is shutting down.");
@@ -376,8 +527,17 @@ async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) -> anyhow::Result<()> {
+async fn drain_search_index_outbox(
+    pool: &PgPool,
+    wait_for_worker_lock: bool,
+    writers: &mut IndexWriterRegistry,
+    scheduler: &mut IndexScheduler,
+    shutdown_receiver: Option<&Receiver<IndexCommand>>,
+) -> anyhow::Result<()> {
     loop {
+        if shutdown_receiver.is_some_and(Receiver::is_closed) {
+            return Ok(());
+        }
         let mut tx = pool.begin().await?;
         let owns_worker_lock = if wait_for_worker_lock {
             sqlx::query("SELECT pg_advisory_xact_lock($1)")
@@ -396,51 +556,56 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
         }
 
         let jobs = sqlx::query_as::<_, SearchIndexOutboxJob>(
-            r#"SELECT job.id, job.profile_name, job.table_name, job.row_id, job.operation
+            r#"WITH next_bucket AS MATERIALIZED (
+                   SELECT profile_name, table_name, operation, priority
+                   FROM search_index_outbox
+                   WHERE available_at <= CURRENT_TIMESTAMP
+                   ORDER BY
+                       CASE
+                           WHEN $2 AND priority > 0 THEN 0
+                           WHEN $2 THEN 1
+                           ELSE 0
+                       END,
+                       priority,
+                       id
+                   LIMIT 1
+               )
+               SELECT job.id, job.profile_name, job.table_name, job.row_id,
+                      job.operation, job.priority, job.generation
                FROM search_index_outbox job
+               JOIN next_bucket bucket
+                 ON bucket.profile_name = job.profile_name
+                AND bucket.table_name = job.table_name
+                AND bucket.operation = job.operation
+                AND bucket.priority = job.priority
                WHERE job.available_at <= CURRENT_TIMESTAMP
-                 AND NOT EXISTS (
-                     SELECT 1
-                     FROM search_index_outbox earlier
-                     WHERE earlier.profile_name = job.profile_name
-                       AND earlier.table_name = job.table_name
-                       AND earlier.row_id = job.row_id
-                       AND earlier.id < job.id
-                 )
                ORDER BY job.id
                LIMIT $1"#,
         )
         .bind(MAX_OUTBOX_BATCH_ROWS)
+        .bind(scheduler.prefer_background())
         .fetch_all(&mut *tx)
         .await?;
-        let Some(first) = jobs.first() else {
+        if jobs.is_empty() {
             tx.commit().await?;
             return Ok(());
-        };
-        let prefix_len = jobs
-            .iter()
-            .take_while(|job| {
-                job.profile_name == first.profile_name
-                    && job.table_name == first.table_name
-                    && job.operation == first.operation
-            })
-            .count();
-        let jobs = &jobs[..prefix_len];
-        let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+        }
+        let first = &jobs[0];
         sqlx::query("SAVEPOINT search_index_batch")
             .execute(&mut *tx)
             .await?;
         // Tantivy commits before this PostgreSQL transaction commits. A crash can replay
         // successful jobs, so every index operation must remain idempotent.
-        let result = process_outbox_jobs(&mut tx, jobs).await;
+        let result = process_outbox_jobs(&mut tx, &jobs, writers).await;
 
         match result {
             Ok(()) => {
                 sqlx::query("RELEASE SAVEPOINT search_index_batch")
                     .execute(&mut *tx)
                     .await?;
-                delete_outbox_jobs(&mut tx, &job_ids).await?;
+                delete_outbox_jobs(&mut tx, &jobs).await?;
                 tx.commit().await?;
+                scheduler.record_batch(first.priority);
             }
             Err(batch_error) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT search_index_batch")
@@ -451,7 +616,7 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
                     .await?;
 
                 if jobs.len() == 1 {
-                    defer_outbox_jobs(&mut tx, &job_ids, &batch_error.to_string()).await?;
+                    defer_outbox_jobs(&mut tx, &jobs, &batch_error.to_string()).await?;
                     error!(
                         job_id = first.id,
                         profile_name = %first.profile_name,
@@ -475,12 +640,18 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
                     sqlx::query("SAVEPOINT search_index_job")
                         .execute(&mut *tx)
                         .await?;
-                    match process_outbox_jobs(&mut tx, std::slice::from_ref(job)).await {
+                    match process_outbox_jobs(
+                        &mut tx,
+                        std::slice::from_ref(job),
+                        writers,
+                    )
+                    .await
+                    {
                         Ok(()) => {
                             sqlx::query("RELEASE SAVEPOINT search_index_job")
                                 .execute(&mut *tx)
                                 .await?;
-                            delete_outbox_jobs(&mut tx, &[job.id]).await?;
+                            delete_outbox_jobs(&mut tx, std::slice::from_ref(job)).await?;
                         }
                         Err(job_error) => {
                             sqlx::query("ROLLBACK TO SAVEPOINT search_index_job")
@@ -489,7 +660,12 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
                             sqlx::query("RELEASE SAVEPOINT search_index_job")
                                 .execute(&mut *tx)
                                 .await?;
-                            defer_outbox_jobs(&mut tx, &[job.id], &job_error.to_string()).await?;
+                            defer_outbox_jobs(
+                                &mut tx,
+                                std::slice::from_ref(job),
+                                &job_error.to_string(),
+                            )
+                            .await?;
                             error!(
                                 job_id = job.id,
                                 profile_name = %job.profile_name,
@@ -502,6 +678,7 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
                     }
                 }
                 tx.commit().await?;
+                scheduler.record_batch(first.priority);
             }
         }
     }
@@ -510,21 +687,36 @@ async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) ->
 /// Drains all currently available durable jobs. Primarily useful for
 /// deterministic tests and administrative synchronization.
 pub async fn synchronize_search_index(pool: &PgPool) -> anyhow::Result<()> {
-    drain_search_index_outbox(pool, true).await
+    let mut writers = IndexWriterRegistry::default();
+    let mut scheduler = IndexScheduler::default();
+    let result = drain_search_index_outbox(
+        pool,
+        true,
+        &mut writers,
+        &mut scheduler,
+        None,
+    )
+    .await;
+    let finish_result = tokio::task::spawn_blocking(move || writers.finish()).await?;
+    result?;
+    finish_result
 }
 
 async fn process_outbox_jobs(
     connection: &mut PgConnection,
     jobs: &[SearchIndexOutboxJob],
+    writers: &mut IndexWriterRegistry,
 ) -> anyhow::Result<()> {
     let first = jobs
         .first()
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
+    let writer = writers.get_or_open(&first.profile_name).await?;
     let result = match first.operation.as_str() {
         "upsert" if row_ids.len() == 1 => {
             handle_add_or_update(
                 connection,
+                writer,
                 IndexCommandData {
                     profile_name: first.profile_name.clone(),
                     table_name: first.table_name.clone(),
@@ -536,6 +728,7 @@ async fn process_outbox_jobs(
         "upsert" => {
             handle_bulk_add_or_update(
                 connection,
+                writer,
                 BulkIndexCommandData {
                     profile_name: first.profile_name.clone(),
                     table_name: first.table_name.clone(),
@@ -544,26 +737,45 @@ async fn process_outbox_jobs(
             )
             .await
         }
-        "delete" => handle_bulk_delete(&first.profile_name, &first.table_name, &row_ids).await,
+        "delete" => handle_bulk_delete(writer, &first.table_name, &row_ids),
         operation => Err(anyhow::anyhow!(
             "Unknown search-index operation '{operation}'"
         )),
     };
-    result.map_err(|error| {
-        anyhow::anyhow!(
-            "Search-index job for profile '{}' and table '{}' failed: {error}",
-            first.profile_name,
-            first.table_name,
-        )
-    })
+    let result = result.and_then(|()| writer.commit());
+    match result {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Err(rollback_error) = writer.rollback() {
+                return Err(anyhow::anyhow!(
+                    "Search-index job for profile '{}' and table '{}' failed: {error}; writer rollback also failed: {rollback_error}",
+                    first.profile_name,
+                    first.table_name,
+                ));
+            }
+            Err(anyhow::anyhow!(
+                "Search-index job for profile '{}' and table '{}' failed: {error}",
+                first.profile_name,
+                first.table_name,
+            ))
+        }
+    }
 }
 
 async fn delete_outbox_jobs(
     tx: &mut Transaction<'_, Postgres>,
-    job_ids: &[i64],
+    jobs: &[SearchIndexOutboxJob],
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM search_index_outbox WHERE id = ANY($1)")
+    let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+    let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
+    sqlx::query(
+        r#"DELETE FROM search_index_outbox pending
+           USING UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)
+           WHERE pending.id = processed.id
+             AND pending.generation = processed.generation"#,
+    )
         .bind(job_ids)
+        .bind(generations)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -571,18 +783,23 @@ async fn delete_outbox_jobs(
 
 async fn defer_outbox_jobs(
     tx: &mut Transaction<'_, Postgres>,
-    job_ids: &[i64],
+    jobs: &[SearchIndexOutboxJob],
     last_error: &str,
 ) -> Result<(), sqlx::Error> {
+    let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+    let generations = jobs.iter().map(|job| job.generation).collect::<Vec<_>>();
     sqlx::query(
-        r#"UPDATE search_index_outbox
+        r#"UPDATE search_index_outbox pending
            SET attempts = attempts + 1,
-               last_error = $2,
+               last_error = $3,
                available_at = CURRENT_TIMESTAMP
                    + POWER(2, LEAST(attempts + 1, 6)) * INTERVAL '1 second'
-           WHERE id = ANY($1)"#,
+           FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS processed(id, generation)
+           WHERE pending.id = processed.id
+             AND pending.generation = processed.generation"#,
     )
     .bind(job_ids)
+    .bind(generations)
     .bind(last_error)
     .execute(&mut **tx)
     .await?;
@@ -592,6 +809,7 @@ async fn defer_outbox_jobs(
 /// Handles adding or updating a document in a Tantivy index.
 async fn handle_add_or_update(
     connection: &mut PgConnection,
+    index_writer: &mut ProfileIndexWriter,
     data: IndexCommandData,
 ) -> anyhow::Result<()> {
     let qualified_table =
@@ -621,28 +839,32 @@ async fn handle_add_or_update(
         .fetch_optional(&mut *connection)
         .await?;
 
-    let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let indexed = if let Some(row) = row {
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         let raw_json = remove_internal_columns(raw_json, &internal_columns);
         let raw_json = project_account_path(raw_json, &account_paths);
         add_row_to_writer(
-            &mut writer,
-            &fields,
+            &mut index_writer.writer,
+            &index_writer.fields,
             &data.table_name,
             data.row_id,
             &raw_json,
             &public_columns,
         )?
     } else {
-        delete_row_from_writer(&mut writer, &fields, &data.table_name, data.row_id);
+        delete_row_from_writer(
+            &mut index_writer.writer,
+            &index_writer.fields,
+            &data.table_name,
+            data.row_id,
+        );
         false
     };
     synchronize_archived_rows(
         &mut *connection,
-        &mut writer,
-        &fields,
+        &mut index_writer.writer,
+        &index_writer.fields,
         resolved.table_definition_id,
         &data.table_name,
         data.row_id,
@@ -650,7 +872,6 @@ async fn handle_add_or_update(
         &account_paths,
     )
     .await?;
-    writer.commit()?;
     if !indexed {
         info!(
             "Removed stale search document for {}:{} because the row is missing, deleted, or has no indexable cells.",
@@ -667,6 +888,7 @@ async fn handle_add_or_update(
 
 async fn handle_bulk_add_or_update(
     connection: &mut PgConnection,
+    index_writer: &mut ProfileIndexWriter,
     data: BulkIndexCommandData,
 ) -> anyhow::Result<()> {
     if data.row_ids.is_empty() {
@@ -703,12 +925,16 @@ async fn handle_bulk_add_or_update(
         .await?;
 
     let fetched_rows = rows.len();
-    let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let mut indexed_rows = 0;
     let mut removed_rows = requested_rows - fetched_rows;
 
     for row_id in &data.row_ids {
-        delete_row_from_writer(&mut writer, &fields, &data.table_name, *row_id);
+        delete_row_from_writer(
+            &mut index_writer.writer,
+            &index_writer.fields,
+            &data.table_name,
+            *row_id,
+        );
     }
 
     for row in rows {
@@ -718,8 +944,8 @@ async fn handle_bulk_add_or_update(
         let raw_json = remove_internal_columns(raw_json, &internal_columns);
         let raw_json = project_account_path(raw_json, &account_paths);
         if add_row_to_writer(
-            &mut writer,
-            &fields,
+            &mut index_writer.writer,
+            &index_writer.fields,
             &data.table_name,
             row_id,
             &raw_json,
@@ -733,8 +959,8 @@ async fn handle_bulk_add_or_update(
 
     synchronize_archived_rows_bulk(
         &mut *connection,
-        &mut writer,
-        &fields,
+        &mut index_writer.writer,
+        &index_writer.fields,
         resolved.table_definition_id,
         &data.table_name,
         &data.row_ids,
@@ -742,8 +968,6 @@ async fn handle_bulk_add_or_update(
         &account_paths,
     )
     .await?;
-
-    writer.commit()?;
 
     info!(
         profile_name = %data.profile_name,
@@ -759,31 +983,21 @@ async fn handle_bulk_add_or_update(
     Ok(())
 }
 
-async fn handle_bulk_delete(
-    profile_name: &str,
+fn handle_bulk_delete(
+    index_writer: &mut ProfileIndexWriter,
     table_name: &str,
     row_ids: &[i64],
 ) -> anyhow::Result<()> {
     if row_ids.is_empty() {
         return Ok(());
     }
-    let (mut writer, _schema, fields) = get_index_writer(profile_name)?;
     for row_id in row_ids {
         let row_key = search_schema::search_row_key(table_name, *row_id);
-        writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
+        index_writer
+            .writer
+            .delete_term(Term::from_field_text(index_writer.fields.row_key, &row_key));
     }
-    writer.commit()?;
     Ok(())
-}
-
-/// Helper to get or create an index and return its writer and schema.
-fn get_index_writer(profile_name: &str) -> anyhow::Result<(IndexWriter, Schema, SchemaFields)> {
-    let index = search_schema::get_or_create_index(profile_name)?;
-    let schema = index.schema();
-    let fields = SchemaFields::from(&schema)
-        .map_err(|e| anyhow::anyhow!("Search index schema mismatch. Reindex required: {}", e))?;
-    let writer = index.writer(100_000_000)?; // 100MB heap
-    Ok((writer, schema, fields))
 }
 
 fn add_row_to_writer(
@@ -1037,6 +1251,18 @@ mod tests {
     use common::search::{create_search_schema, json_path_term, register_tokenizers};
     use serde_json::json;
     use tantivy::Term;
+
+    #[test]
+    fn scheduler_prioritizes_one_background_batch_after_interactive_burst() {
+        let mut scheduler = IndexScheduler::default();
+        for _ in 0..INTERACTIVE_BATCHES_BEFORE_BACKGROUND {
+            assert!(!scheduler.prefer_background());
+            scheduler.record_batch(crate::search::SearchIndexPriority::Interactive.value());
+        }
+        assert!(scheduler.prefer_background());
+        scheduler.record_batch(crate::search::SearchIndexPriority::Import.value());
+        assert!(!scheduler.prefer_background());
+    }
 
     fn build_test_index() -> (tantivy::Index, SchemaFields) {
         let schema = create_search_schema();

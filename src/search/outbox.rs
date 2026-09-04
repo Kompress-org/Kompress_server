@@ -1,6 +1,38 @@
 use sqlx::{Postgres, Transaction};
+use std::future::Future;
 
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(i16)]
+pub enum SearchIndexPriority {
+    Interactive = 0,
+    Import = 10,
+    Rebuild = 20,
+}
+
+impl SearchIndexPriority {
+    pub const fn value(self) -> i16 {
+        self as i16
+    }
+}
+
+tokio::task_local! {
+    static CURRENT_SEARCH_INDEX_PRIORITY: SearchIndexPriority;
+}
+
+pub async fn with_search_index_priority<F>(priority: SearchIndexPriority, future: F) -> F::Output
+where
+    F: Future,
+{
+    CURRENT_SEARCH_INDEX_PRIORITY.scope(priority, future).await
+}
+
+fn current_search_index_priority() -> SearchIndexPriority {
+    CURRENT_SEARCH_INDEX_PRIORITY
+        .try_with(|priority| *priority)
+        .unwrap_or(SearchIndexPriority::Interactive)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SearchIndexOperation {
@@ -24,10 +56,29 @@ pub async fn enqueue_search_index_job(
     row_id: i64,
     operation: SearchIndexOperation,
 ) -> Result<(), sqlx::Error> {
+    enqueue_search_index_job_with_priority(
+        tx,
+        profile_name,
+        table_name,
+        row_id,
+        operation,
+        current_search_index_priority(),
+    )
+    .await
+}
+
+async fn enqueue_search_index_job_with_priority(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    operation: SearchIndexOperation,
+    priority: SearchIndexPriority,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO search_index_outbox
-               (profile_name, table_name, row_id, operation)
-           SELECT visible_profile.name, $2, $3, $4
+               (profile_name, table_name, row_id, operation, priority)
+           SELECT visible_profile.name, $2, $3, $4, $6
            FROM schemas visible_profile
            WHERE visible_profile.name <> $5
              AND EXISTS (
@@ -39,7 +90,7 @@ pub async fn enqueue_search_index_job(
                    AND definition.is_global = TRUE
              )
            UNION ALL
-           SELECT $1, $2, $3, $4
+           SELECT $1, $2, $3, $4, $6
            WHERE NOT EXISTS (
                SELECT 1
                FROM table_definitions definition
@@ -47,13 +98,21 @@ pub async fn enqueue_search_index_job(
                WHERE definition.table_name = $2
                  AND definition.deleted = FALSE
                  AND definition.is_global = TRUE
-           )"#,
+           )
+           ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+           SET operation = EXCLUDED.operation,
+               priority = LEAST(search_index_outbox.priority, EXCLUDED.priority),
+               generation = search_index_outbox.generation + 1,
+               attempts = 0,
+               available_at = LEAST(search_index_outbox.available_at, CURRENT_TIMESTAMP),
+               last_error = NULL"#,
     )
     .bind(profile_name)
     .bind(table_name)
     .bind(row_id)
     .bind(operation.as_str())
     .bind(GLOBAL_SCHEMA_NAME)
+    .bind(priority.value())
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -75,14 +134,37 @@ pub async fn enqueue_table_search_reindex(
     .fetch_all(&mut **tx)
     .await?;
     for row_id in row_ids {
-        enqueue_search_index_job(
+        enqueue_search_index_job_with_priority(
             tx,
             profile_name,
             table_name,
             row_id,
             SearchIndexOperation::Upsert,
+            SearchIndexPriority::Rebuild,
         )
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn search_index_priority_is_scoped_to_import_work() {
+        assert_eq!(
+            current_search_index_priority(),
+            SearchIndexPriority::Interactive,
+        );
+        let scoped = with_search_index_priority(SearchIndexPriority::Import, async {
+            current_search_index_priority()
+        })
+        .await;
+        assert_eq!(scoped, SearchIndexPriority::Import);
+        assert_eq!(
+            current_search_index_priority(),
+            SearchIndexPriority::Interactive,
+        );
+    }
 }

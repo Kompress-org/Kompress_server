@@ -8,7 +8,10 @@ use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::search::{BulkIndexCommandData, IndexCommand, notify_indexer};
+use crate::search::{
+    BulkIndexCommandData, IndexCommand, SearchIndexPriority, notify_indexer,
+    with_search_index_priority,
+};
 use crate::steel::execution;
 use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::post_table_data::insert_table_data_row_in_transaction;
@@ -181,15 +184,18 @@ async fn commit_attempt(
         rows.push((table_name, decoded));
     }
 
-    let responses = apply_rows_in_transaction(
-        pool,
-        &mut transaction,
-        &profile_name,
-        &rows,
-        actor_id,
-        indexer_tx,
-        user_timezone,
-        phone_country,
+    let responses = with_search_index_priority(
+        SearchIndexPriority::Import,
+        apply_rows_in_transaction(
+            pool,
+            &mut transaction,
+            &profile_name,
+            &rows,
+            actor_id,
+            indexer_tx,
+            user_timezone,
+            phone_country,
+        ),
     )
     .await?;
     let inserted_rows = i64::try_from(responses.len())

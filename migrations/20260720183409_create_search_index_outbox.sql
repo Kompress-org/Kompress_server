@@ -4,6 +4,8 @@ CREATE TABLE search_index_outbox (
     table_name TEXT NOT NULL,
     row_id BIGINT NOT NULL,
     operation TEXT NOT NULL CHECK (operation IN ('upsert', 'delete')),
+    priority SMALLINT NOT NULL DEFAULT 0 CHECK (priority IN (0, 10, 20)),
+    generation BIGINT NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0,
     available_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     last_error TEXT,
@@ -11,7 +13,7 @@ CREATE TABLE search_index_outbox (
 );
 
 CREATE INDEX search_index_outbox_available
-    ON search_index_outbox (available_at, id);
+    ON search_index_outbox (priority, available_at, id);
 
-CREATE INDEX search_index_outbox_record_order
-    ON search_index_outbox (profile_name, table_name, row_id, id);
+CREATE UNIQUE INDEX search_index_outbox_pending_row
+    ON search_index_outbox (profile_name, table_name, row_id);
