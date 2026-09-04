@@ -21,7 +21,7 @@ use tonic::{Request, Response, Status};
 use crate::auth::rbac;
 
 pub struct AuthorizedSearchService {
-    inner: SearcherService,
+    inner: Arc<SearcherService>,
     db_pool: PgPool,
     search_ready: Arc<AtomicBool>,
 }
@@ -29,15 +29,19 @@ pub struct AuthorizedSearchService {
 impl AuthorizedSearchService {
     pub fn new(db_pool: PgPool) -> Self {
         Self {
-            inner: SearcherService::new(db_pool.clone()),
+            inner: Arc::new(SearcherService::new(db_pool.clone())),
             db_pool,
             search_ready: Arc::new(AtomicBool::new(true)),
         }
     }
 
-    pub fn with_readiness(db_pool: PgPool, search_ready: Arc<AtomicBool>) -> Self {
+    pub fn with_readiness(
+        db_pool: PgPool,
+        search_ready: Arc<AtomicBool>,
+        inner: Arc<SearcherService>,
+    ) -> Self {
         Self {
-            inner: SearcherService::new(db_pool.clone()),
+            inner,
             db_pool,
             search_ready,
         }

@@ -10,14 +10,18 @@ use common::proto::komp_ac::search::searcher_server::Searcher;
 pub use common::proto::komp_ac::search::searcher_server::SearcherServer;
 use common::proto::komp_ac::search::{SearchCountResponse, SearchRequest, SearchResponse};
 use sqlx::PgPool;
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::{mpsc::Receiver, oneshot};
 use tonic::{Request, Response, Status};
 
 #[derive(Clone)]
 pub struct AuthorizedSearchService;
 
 impl AuthorizedSearchService {
-    pub fn with_readiness(_db_pool: PgPool, _search_ready: Arc<AtomicBool>) -> Self {
+    pub fn with_readiness(
+        _db_pool: PgPool,
+        _search_ready: Arc<AtomicBool>,
+        _inner: Arc<search::SearcherService>,
+    ) -> Self {
         Self
     }
 }
@@ -48,6 +52,21 @@ pub enum IndexCommand {
     AddOrUpdate(IndexCommandData),
     BulkAddOrUpdate(BulkIndexCommandData),
     Delete(IndexCommandData),
+    RebuildTable {
+        profile_name: String,
+        table_name: String,
+        completion: oneshot::Sender<Result<RebuildResult, String>>,
+    },
+    RebuildProfile {
+        profile_name: String,
+        completion: oneshot::Sender<Result<RebuildResult, String>>,
+    },
+}
+
+#[derive(Debug)]
+pub struct RebuildResult {
+    pub row_count: u64,
+    pub table_count: u64,
 }
 
 #[derive(Debug)]
@@ -74,6 +93,11 @@ pub async fn synchronize_search_index(_pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn indexer_task(_pool: PgPool, mut receiver: Receiver<IndexCommand>) {
+pub async fn indexer_task(
+    _pool: PgPool,
+    mut receiver: Receiver<IndexCommand>,
+    _search_ready: Arc<AtomicBool>,
+    _searcher: Arc<search::SearcherService>,
+) {
     while receiver.recv().await.is_some() {}
 }

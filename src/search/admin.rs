@@ -1,0 +1,147 @@
+use common::proto::komp_ac::search::{
+    ReindexProfileRequest, ReindexResponse, ReindexTableChunkRequest, ReindexTableRequest,
+};
+use common::proto::komp_ac::search::search_admin_server::{SearchAdmin, SearchAdminServer};
+use sqlx::PgPool;
+use tokio::sync::{mpsc, oneshot};
+use tonic::{Request, Response, Status};
+
+use crate::auth::rbac;
+
+const MAX_REINDEX_CHUNK_ROWS: usize = 10_000;
+
+#[derive(Clone)]
+pub struct SearchAdminService {
+    db_pool: PgPool,
+    indexer_tx: mpsc::Sender<crate::search::IndexCommand>,
+}
+
+impl SearchAdminService {
+    pub fn new(
+        db_pool: PgPool,
+        indexer_tx: mpsc::Sender<crate::search::IndexCommand>,
+    ) -> Self {
+        Self { db_pool, indexer_tx }
+    }
+
+    fn require_search_enabled(&self) -> Result<(), Status> {
+        if cfg!(feature = "tantivy") {
+            Ok(())
+        } else {
+            Err(Status::failed_precondition(
+                "Full-text search indexing is disabled on this server",
+            ))
+        }
+    }
+
+    async fn wait_for_rebuild(
+        &self,
+        command: impl FnOnce(oneshot::Sender<Result<crate::search::RebuildResult, String>>) -> crate::search::IndexCommand,
+    ) -> Result<crate::search::RebuildResult, Status> {
+        let (completion_tx, completion_rx) = oneshot::channel();
+        self.indexer_tx
+            .send(command(completion_tx))
+            .await
+            .map_err(|_| Status::unavailable("Search indexer is not running"))?;
+        completion_rx
+            .await
+            .map_err(|_| Status::unavailable("Search indexer stopped during rebuild"))?
+            .map_err(|error| crate::error::internal(format!("Search rebuild failed: {error}")))
+    }
+}
+
+#[tonic::async_trait]
+impl SearchAdmin for SearchAdminService {
+    async fn reindex_table_chunk(
+        &self,
+        request: Request<ReindexTableChunkRequest>,
+    ) -> Result<Response<ReindexResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        self.require_search_enabled()?;
+        let mut request = request.into_inner();
+        if request.row_ids.is_empty() {
+            return Err(Status::invalid_argument("row_ids must not be empty"));
+        }
+        if request.row_ids.len() > MAX_REINDEX_CHUNK_ROWS {
+            return Err(Status::invalid_argument(format!(
+                "A reindex chunk may contain at most {MAX_REINDEX_CHUNK_ROWS} row IDs"
+            )));
+        }
+        if request.row_ids.iter().any(|row_id| *row_id <= 0) {
+            return Err(Status::invalid_argument("row_ids must all be positive"));
+        }
+        request.row_ids.sort_unstable();
+        request.row_ids.dedup();
+
+        let resolved = crate::catalog::table_resolution::resolve_visible_table(
+            &self.db_pool,
+            &request.profile_name,
+            &request.table_name,
+        )
+        .await?;
+        let mut tx = self.db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to begin search reindex request: {error}"))
+        })?;
+        let queued_rows = crate::search::enqueue_search_index_rows_for_profile(
+            &mut tx,
+            &request.profile_name,
+            &resolved.table_name,
+            &request.row_ids,
+        )
+        .await
+        .map_err(|error| crate::error::internal(format!(
+            "Failed to queue search reindex chunk: {error}"
+        )))?;
+        tx.commit().await.map_err(|error| crate::error::internal(format!(
+            "Failed to commit search reindex request: {error}"
+        )))?;
+        Ok(Response::new(ReindexResponse {
+            row_count: queued_rows,
+            affected_tables: 1,
+        }))
+    }
+
+    async fn reindex_table(
+        &self,
+        request: Request<ReindexTableRequest>,
+    ) -> Result<Response<ReindexResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        self.require_search_enabled()?;
+        let request = request.into_inner();
+        let profile_name = request.profile_name;
+        let table_name = request.table_name;
+        let result = self.wait_for_rebuild(move |completion| {
+            crate::search::IndexCommand::RebuildTable {
+                profile_name,
+                table_name,
+                completion,
+            }
+        }).await?;
+        Ok(Response::new(ReindexResponse {
+            row_count: result.row_count,
+            affected_tables: result.table_count,
+        }))
+    }
+
+    async fn reindex_profile(
+        &self,
+        request: Request<ReindexProfileRequest>,
+    ) -> Result<Response<ReindexResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        self.require_search_enabled()?;
+        let request = request.into_inner();
+        let profile_name = request.profile_name;
+        let result = self.wait_for_rebuild(move |completion| {
+            crate::search::IndexCommand::RebuildProfile {
+                profile_name,
+                completion,
+            }
+        }).await?;
+        Ok(Response::new(ReindexResponse {
+            row_count: result.row_count,
+            affected_tables: result.table_count,
+        }))
+    }
+}
+
+pub type SearchAdminServiceServer = SearchAdminServer<SearchAdminService>;

@@ -269,6 +269,13 @@ async fn apply_rows_in_transaction(
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;
+        crate::tables_data::operations::link_projections::verify_import_assertions(
+            &mut *transaction,
+            table_definition_id,
+            &mut data,
+        )
+        .await
+        .map_err(|status| import_row_failure(status, row_index))?;
         let request = PostTableDataRequest {
             profile_name: profile_name.to_string(),
             table_name: table_name.clone(),

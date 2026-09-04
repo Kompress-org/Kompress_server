@@ -118,6 +118,34 @@ async fn enqueue_search_index_job_with_priority(
     Ok(())
 }
 
+pub async fn enqueue_search_index_rows_for_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    row_ids: &[i64],
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        r#"INSERT INTO search_index_outbox
+               (profile_name, table_name, row_id, operation, priority)
+           SELECT $1, $2, requested.row_id, 'upsert', $4
+           FROM UNNEST($3::BIGINT[]) AS requested(row_id)
+           ON CONFLICT (profile_name, table_name, row_id) DO UPDATE
+           SET operation = EXCLUDED.operation,
+               priority = LEAST(search_index_outbox.priority, EXCLUDED.priority),
+               generation = search_index_outbox.generation + 1,
+               attempts = 0,
+               available_at = LEAST(search_index_outbox.available_at, CURRENT_TIMESTAMP),
+               last_error = NULL"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .bind(row_ids)
+    .bind(SearchIndexPriority::Rebuild.value())
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected())
+}
+
 pub async fn enqueue_table_search_reindex(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,

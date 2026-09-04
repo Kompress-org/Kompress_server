@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Instant;
 
 use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
@@ -18,7 +20,7 @@ use tantivy::schema::{OwnedValue, Term};
 use tantivy::query::RegexQuery;
 use tantivy::indexer::{IndexWriterOptions, LogMergePolicy};
 use tantivy::{IndexWriter, TantivyDocument};
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::{mpsc::Receiver, oneshot};
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
@@ -141,6 +143,21 @@ pub enum IndexCommand {
     BulkAddOrUpdate(BulkIndexCommandData),
     /// Remove a document from the index.
     Delete(IndexCommandData),
+    RebuildTable {
+        profile_name: String,
+        table_name: String,
+        completion: oneshot::Sender<Result<RebuildResult, String>>,
+    },
+    RebuildProfile {
+        profile_name: String,
+        completion: oneshot::Sender<Result<RebuildResult, String>>,
+    },
+}
+
+#[derive(Debug)]
+pub struct RebuildResult {
+    pub row_count: u64,
+    pub table_count: u64,
 }
 
 #[derive(Debug)]
@@ -165,6 +182,17 @@ struct ProfileIndexWriter {
 impl ProfileIndexWriter {
     fn open(profile_name: &str) -> anyhow::Result<Self> {
         let index = search_schema::get_or_create_index(profile_name)?;
+        Self::from_index(index)
+    }
+
+    fn create_at(path: &Path) -> anyhow::Result<Self> {
+        std::fs::create_dir_all(path)?;
+        let index = tantivy::Index::create_in_dir(path, common::search::create_search_schema())?;
+        common::search::register_tokenizers(&index)?;
+        Self::from_index(index)
+    }
+
+    fn from_index(index: tantivy::Index) -> anyhow::Result<Self> {
         let schema = index.schema();
         let fields = SchemaFields::from(&schema)
             .map_err(|e| anyhow::anyhow!("Search index schema mismatch. Reindex required: {}", e))?;
@@ -249,6 +277,13 @@ impl IndexWriterRegistry {
         }
         if let Some(error) = first_error {
             return Err(error);
+        }
+        Ok(())
+    }
+
+    async fn close(&mut self, profile_name: &str) -> anyhow::Result<()> {
+        if let Some((writer, _)) = self.writers.remove(profile_name) {
+            tokio::task::spawn_blocking(move || writer.finish()).await??;
         }
         Ok(())
     }
@@ -447,7 +482,12 @@ struct SearchIndexOutboxJob {
 }
 
 /// The main loop for the background indexer task.
-pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
+pub async fn indexer_task(
+    pool: PgPool,
+    mut receiver: Receiver<IndexCommand>,
+    search_ready: Arc<AtomicBool>,
+    searcher: Arc<search::SearcherService>,
+) {
     info!("Background indexer task started.");
     let mut writers = IndexWriterRegistry::default();
     let mut scheduler = IndexScheduler::default();
@@ -471,6 +511,24 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
         tokio::select! {
             command = receiver.recv() => {
                 match command {
+                    Some(IndexCommand::RebuildTable { profile_name, table_name, completion }) => {
+                        let result = rebuild_table(&pool, &mut writers, &profile_name, &table_name)
+                            .await
+                            .map_err(|error| error.to_string());
+                        let _ = completion.send(result);
+                    }
+                    Some(IndexCommand::RebuildProfile { profile_name, completion }) => {
+                        let result = rebuild_profile(
+                            &pool,
+                            &mut writers,
+                            &search_ready,
+                            &searcher,
+                            &profile_name,
+                        )
+                        .await
+                        .map_err(|error| error.to_string());
+                        let _ = completion.send(result);
+                    }
                     Some(_) => debug!("Indexer wake-up received"),
                     None => break,
                 }
@@ -493,6 +551,296 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
         }
     }
     warn!("Indexer channel closed. Task is shutting down.");
+}
+
+async fn lock_rebuild_catalog(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
+    sqlx::query("LOCK TABLE schemas, table_definitions, table_row_archives IN SHARE MODE")
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn lock_data_table(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+) -> anyhow::Result<(String, i64, String)> {
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut **tx,
+        profile_name,
+        table_name,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let qualified = format!(
+        "\"{}\".\"{}\"",
+        resolved.schema_name.replace('"', "\"\""),
+        resolved.table_name.replace('"', "\"\"")
+    );
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "LOCK TABLE {qualified} IN SHARE MODE"
+    )))
+    .execute(&mut **tx)
+    .await?;
+    Ok((qualified, resolved.table_definition_id, resolved.table_name))
+}
+
+async fn lock_profile_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> anyhow::Result<Vec<(String, i64, String)>> {
+    let table_names = sqlx::query_scalar::<_, String>(
+        r#"SELECT DISTINCT definition.table_name
+           FROM table_definitions definition
+           JOIN schemas owner ON owner.id = definition.schema_id
+           WHERE definition.deleted = FALSE
+             AND (owner.name = $1 OR definition.is_global = TRUE)
+           ORDER BY definition.table_name"#,
+    )
+    .bind(profile_name)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut tables = Vec::with_capacity(table_names.len());
+    for table_name in table_names {
+        tables.push(lock_data_table(tx, profile_name, &table_name).await?);
+    }
+    Ok(tables)
+}
+
+async fn next_rebuild_row_ids(
+    connection: &mut PgConnection,
+    qualified_table: &str,
+    table_definition_id: i64,
+    after_row_id: i64,
+) -> anyhow::Result<Vec<i64>> {
+    Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT source.row_id
+           FROM (
+               SELECT id AS row_id FROM {qualified_table} WHERE id > $1
+               UNION
+               SELECT source_row_id
+               FROM table_row_archives
+               WHERE table_definition_id = $2 AND source_row_id > $1
+           ) source
+           ORDER BY source.row_id
+           LIMIT $3"#,
+    )))
+    .bind(after_row_id)
+    .bind(table_definition_id)
+    .bind(MAX_OUTBOX_BATCH_ROWS)
+    .fetch_all(connection)
+    .await?)
+}
+
+async fn add_complete_table_to_writer(
+    connection: &mut PgConnection,
+    writer: &mut ProfileIndexWriter,
+    profile_name: &str,
+    table_name: &str,
+    qualified_table: &str,
+    table_definition_id: i64,
+) -> anyhow::Result<u64> {
+    let mut after_row_id = 0_i64;
+    let mut row_count = 0_u64;
+    loop {
+        let row_ids = next_rebuild_row_ids(
+            connection,
+            qualified_table,
+            table_definition_id,
+            after_row_id,
+        )
+        .await?;
+        let Some(last_row_id) = row_ids.last().copied() else {
+            break;
+        };
+        row_count = row_count.saturating_add(row_ids.len() as u64);
+        handle_bulk_add_or_update(
+            connection,
+            writer,
+            BulkIndexCommandData {
+                profile_name: profile_name.to_string(),
+                table_name: table_name.to_string(),
+                row_ids,
+            },
+        )
+        .await?;
+        after_row_id = last_row_id;
+    }
+    Ok(row_count)
+}
+
+async fn rebuild_table(
+    pool: &PgPool,
+    writers: &mut IndexWriterRegistry,
+    profile_name: &str,
+    table_name: &str,
+) -> anyhow::Result<RebuildResult> {
+    let mut tx = pool.begin().await?;
+    lock_rebuild_catalog(&mut tx).await?;
+    let resolved_table_name = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *tx,
+        profile_name,
+        table_name,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?
+    .table_name;
+    let (qualified, table_definition_id, _) = lock_profile_tables(&mut tx, profile_name)
+        .await?
+        .into_iter()
+        .find(|(_, _, candidate)| candidate == &resolved_table_name)
+        .ok_or_else(|| anyhow::anyhow!("Resolved table disappeared during rebuild"))?;
+    let writer = writers.get_or_open(profile_name).await?;
+    writer.writer.delete_term(Term::from_field_text(
+        writer.fields.table_name,
+        &resolved_table_name,
+    ));
+    let result = add_complete_table_to_writer(
+        &mut *tx,
+        writer,
+        profile_name,
+        &resolved_table_name,
+        &qualified,
+        table_definition_id,
+    )
+    .await;
+    let row_count = match result {
+        Ok(row_count) => row_count,
+        Err(error) => {
+            writer.rollback()?;
+            return Err(error);
+        }
+    };
+    if let Err(error) = writer.commit() {
+        writer.rollback()?;
+        return Err(error);
+    }
+    sqlx::query(
+        "DELETE FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2",
+    )
+    .bind(profile_name)
+    .bind(&resolved_table_name)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(RebuildResult {
+        row_count,
+        table_count: 1,
+    })
+}
+
+fn rebuild_paths(profile_name: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let root = common::search::search_index_root();
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    (
+        common::search::search_index_path(&root, profile_name),
+        root.join(format!(".{profile_name}.rebuild-{}-{nonce}", std::process::id())),
+        root.join(format!(".{profile_name}.previous-{}-{nonce}", std::process::id())),
+    )
+}
+
+async fn rebuild_profile(
+    pool: &PgPool,
+    writers: &mut IndexWriterRegistry,
+    search_ready: &AtomicBool,
+    searcher: &search::SearcherService,
+    profile_name: &str,
+) -> anyhow::Result<RebuildResult> {
+    let mut tx = pool.begin().await?;
+    lock_rebuild_catalog(&mut tx).await?;
+    let profile_id = crate::catalog::table_resolution::require_data_scope(
+        &mut *tx,
+        profile_name,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let tables = lock_profile_tables(&mut tx, profile_name).await?;
+
+    writers.close(profile_name).await?;
+    let (index_path, rebuild_path, previous_path) = rebuild_paths(profile_name);
+    let mut writer = match ProfileIndexWriter::create_at(&rebuild_path) {
+        Ok(writer) => writer,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&rebuild_path);
+            return Err(error);
+        }
+    };
+    let mut row_count = 0_u64;
+    let build_result: anyhow::Result<()> = async {
+        for (qualified, definition_id, table_name) in &tables {
+            row_count = row_count.saturating_add(
+                add_complete_table_to_writer(
+                    &mut *tx,
+                    &mut writer,
+                    profile_name,
+                    table_name,
+                    qualified,
+                    *definition_id,
+                )
+                .await?,
+            );
+        }
+        writer.commit()?;
+        Ok(())
+    }
+    .await;
+    if let Err(error) = build_result {
+        let _ = writer.rollback();
+        let _ = tokio::task::spawn_blocking(move || writer.finish()).await;
+        let _ = std::fs::remove_dir_all(&rebuild_path);
+        return Err(error);
+    }
+    tokio::task::spawn_blocking(move || writer.finish()).await??;
+
+    let database_oid: i64 = sqlx::query_scalar(
+        "SELECT oid::BIGINT FROM pg_database WHERE datname = current_database()",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    std::fs::write(
+        rebuild_path.join("postgresql_snapshot_complete"),
+        format!(
+            "{}:{database_oid}:{profile_id}\n",
+            common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
+        ),
+    )?;
+
+    search_ready.store(false, Ordering::Release);
+    let swap_result: anyhow::Result<()> = (|| {
+        if index_path.exists() {
+            std::fs::rename(&index_path, &previous_path)?;
+        }
+        if let Err(error) = std::fs::rename(&rebuild_path, &index_path) {
+            if previous_path.exists() {
+                let _ = std::fs::rename(&previous_path, &index_path);
+            }
+            return Err(error.into());
+        }
+        searcher
+            .invalidate_profile(profile_name)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        Ok(())
+    })();
+    search_ready.store(true, Ordering::Release);
+    swap_result?;
+
+    sqlx::query("DELETE FROM search_index_outbox WHERE profile_name = $1")
+        .bind(profile_name)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    if previous_path.exists() {
+        if let Err(error) = std::fs::remove_dir_all(previous_path) {
+            warn!(%error, %profile_name, "Failed to remove previous search-index generation");
+        }
+    }
+    Ok(RebuildResult {
+        row_count,
+        table_count: tables.len() as u64,
+    })
 }
 
 async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
@@ -535,7 +883,9 @@ async fn drain_search_index_outbox(
     shutdown_receiver: Option<&Receiver<IndexCommand>>,
 ) -> anyhow::Result<()> {
     loop {
-        if shutdown_receiver.is_some_and(Receiver::is_closed) {
+        if shutdown_receiver.is_some_and(|receiver| {
+            receiver.is_closed() || !receiver.is_empty()
+        }) {
             return Ok(());
         }
         let mut tx = pool.begin().await?;
@@ -591,6 +941,7 @@ async fn drain_search_index_outbox(
             return Ok(());
         }
         let first = &jobs[0];
+        let first_priority = first.priority;
         sqlx::query("SAVEPOINT search_index_batch")
             .execute(&mut *tx)
             .await?;
@@ -605,7 +956,7 @@ async fn drain_search_index_outbox(
                     .await?;
                 delete_outbox_jobs(&mut tx, &jobs).await?;
                 tx.commit().await?;
-                scheduler.record_batch(first.priority);
+                scheduler.record_batch(first_priority);
             }
             Err(batch_error) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT search_index_batch")
@@ -642,7 +993,7 @@ async fn drain_search_index_outbox(
                         .await?;
                     match process_outbox_jobs(
                         &mut tx,
-                        std::slice::from_ref(job),
+                        std::slice::from_ref(&job),
                         writers,
                     )
                     .await
@@ -651,7 +1002,7 @@ async fn drain_search_index_outbox(
                             sqlx::query("RELEASE SAVEPOINT search_index_job")
                                 .execute(&mut *tx)
                                 .await?;
-                            delete_outbox_jobs(&mut tx, std::slice::from_ref(job)).await?;
+                            delete_outbox_jobs(&mut tx, std::slice::from_ref(&job)).await?;
                         }
                         Err(job_error) => {
                             sqlx::query("ROLLBACK TO SAVEPOINT search_index_job")
@@ -662,7 +1013,7 @@ async fn drain_search_index_outbox(
                                 .await?;
                             defer_outbox_jobs(
                                 &mut tx,
-                                std::slice::from_ref(job),
+                                std::slice::from_ref(&job),
                                 &job_error.to_string(),
                             )
                             .await?;
@@ -678,7 +1029,7 @@ async fn drain_search_index_outbox(
                     }
                 }
                 tx.commit().await?;
-                scheduler.record_batch(first.priority);
+                scheduler.record_batch(first_priority);
             }
         }
     }

@@ -5,6 +5,8 @@ use tonic::Status;
 
 use crate::table_definition::models::map_field_type;
 
+use super::computed_value::{ComparedValueSource, values_match};
+
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
@@ -22,6 +24,10 @@ struct ProjectionMetadata {
     output_physical_name: String,
     source_physical_name: String,
     sql_type: String,
+    field_type: String,
+    rounding: String,
+    currency: Option<String>,
+    source_display_name: String,
 }
 
 struct LinkMetadata {
@@ -136,6 +142,116 @@ pub(crate) async fn resolve_writes(
     })
 }
 
+/// Removes linked-projection values supplied by an import after checking that
+/// each is the value the selected target row would project. Ordinary writes
+/// never call this function and continue to reject projection columns as
+/// read-only.
+pub(crate) async fn verify_import_assertions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    data: &mut HashMap<String, ProtoValue>,
+) -> Result<(), Status> {
+    let links = load_links(tx, table_definition_id).await?;
+    for link in links {
+        let assertions = link
+            .projections
+            .into_iter()
+            .filter_map(|projection| {
+                data.remove(&projection.output_display_name)
+                    .map(|value| (projection, value))
+            })
+            .collect::<Vec<_>>();
+        if assertions.is_empty() {
+            continue;
+        }
+
+        let target_row_id = data
+            .get(&link.display_name)
+            .ok_or_else(|| Status::invalid_argument(format!(
+                "Projection verification requires link '{}'",
+                link.display_name
+            )))
+            .and_then(|value| proto_i64(value, &link.display_name))?;
+        let expected = match target_row_id {
+            Some(row_id) => {
+                let selections = assertions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (projection, _))| {
+                        format!(
+                            "{}::TEXT AS {}",
+                            quote(&projection.source_physical_name),
+                            quote(&format!("assertion_{index}")),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let sql = format!(
+                    // Keep the verified source values unchanged until the
+                    // normal projection write below has copied them.
+                    "SELECT {} FROM {}.{} WHERE id = $1 AND deleted = FALSE FOR NO KEY UPDATE",
+                    selections.join(", "),
+                    quote(&link.target_schema),
+                    quote(&link.target_table),
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(row_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(|error| crate::error::internal(format!(
+                        "Failed to verify linked projection values: {error}"
+                    )))?
+                    .ok_or_else(|| Status::invalid_argument(format!(
+                        "Link '{}' points to a missing row",
+                        link.display_name
+                    )))?;
+                assertions
+                    .iter()
+                    .enumerate()
+                    .map(|(index, _)| {
+                        row.try_get(format!("assertion_{index}").as_str())
+                            .map_err(row_error)
+                    })
+                    .collect::<Result<Vec<Option<String>>, _>>()?
+            }
+            None => vec![None; assertions.len()],
+        };
+
+        for ((projection, supplied), expected) in assertions.into_iter().zip(expected) {
+            let supplied = proto_text(&supplied, &projection.output_display_name)?;
+            let expected = expected.unwrap_or_default();
+            let mapping = crate::catalog::column_mapping::TableColumnMapping {
+                id: 0,
+                ordinal: 0,
+                physical_name: projection.output_physical_name,
+                display_name: projection.output_display_name.clone(),
+                field_type: projection.field_type,
+                rounding: projection.rounding,
+                currency: projection.currency,
+                generated_from_physical_column: None,
+                generated_role: None,
+            };
+            if !values_match(
+                &supplied,
+                &expected,
+                &projection.sql_type,
+                &mapping,
+                ComparedValueSource::Request,
+            )? {
+                return Err(Status::invalid_argument(format!(
+                    "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
+                    projection.output_display_name,
+                    link.target_table,
+                    projection.source_display_name,
+                    link.display_name,
+                    expected,
+                    supplied,
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn load_links(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -148,7 +264,10 @@ async fn load_links(
                   output.display_name AS output_display,
                   output.physical_name AS output_physical,
                   output.field_type AS output_field_type,
-                  source_column.physical_name AS source_physical
+                  output.rounding AS output_rounding,
+                  output.currency AS output_currency,
+                  source_column.physical_name AS source_physical,
+                  source_column.display_name AS source_display
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
@@ -192,11 +311,27 @@ async fn load_links(
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
+                    field_type,
+                    rounding: row.try_get("output_rounding").map_err(row_error)?,
+                    currency: row.try_get("output_currency").map_err(row_error)?,
+                    source_display_name: row.try_get("source_display").map_err(row_error)?,
                 },
             );
         }
     }
     Ok(links)
+}
+
+fn proto_text(value: &ProtoValue, column: &str) -> Result<String, Status> {
+    match &value.kind {
+        Some(Kind::StringValue(value)) => Ok(value.clone()),
+        Some(Kind::NumberValue(value)) if value.is_finite() => Ok(value.to_string()),
+        Some(Kind::BoolValue(value)) => Ok(value.to_string()),
+        Some(Kind::NullValue(_)) | None => Ok(String::new()),
+        _ => Err(Status::invalid_argument(format!(
+            "Unsupported import verification value for column '{column}'"
+        ))),
+    }
 }
 
 fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {

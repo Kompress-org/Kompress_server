@@ -15,8 +15,9 @@ use crate::exchange_rates::ecb::spawn_ecb_importer;
 use crate::exchange_rates::grpc::ExchangeRateServiceImpl;
 use crate::search::structured::Search2Service;
 use crate::search::{
-    AuthorizedSearchService, IndexCommand, SearchHealthService, SearchHealthServiceServer,
-    SearcherServer, indexer_task, initialize_search_indexes, synchronize_search_index,
+    AuthorizedSearchService, IndexCommand, SearchAdminService, SearchAdminServiceServer,
+    SearchHealthService, SearchHealthServiceServer, SearcherServer, indexer_task,
+    initialize_search_indexes, synchronize_search_index,
 };
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
@@ -69,7 +70,10 @@ pub async fn run_server(
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
 
     let search_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let search_backend = std::sync::Arc::new(search::SearcherService::new(db_pool.clone()));
     let search_ready_for_init = search_ready.clone();
+    let search_ready_for_worker = search_ready.clone();
+    let search_backend_for_worker = search_backend.clone();
     let initialization_pool = db_pool.clone();
     let indexer_pool = db_pool.clone();
     let indexer_worker = tokio::spawn(async move {
@@ -101,7 +105,13 @@ pub async fn run_server(
                 break;
             }
             search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
-            indexer_task(indexer_pool, indexer_rx).await;
+            indexer_task(
+                indexer_pool,
+                indexer_rx,
+                search_ready_for_worker,
+                search_backend_for_worker,
+            )
+            .await;
             break;
         }
     });
@@ -143,8 +153,13 @@ pub async fn run_server(
     let exchange_rate_service = ExchangeRateServiceImpl {
         db_pool: db_pool.clone(),
     };
+    let search_admin_service = SearchAdminService::new(db_pool.clone(), indexer_tx.clone());
     let search_health_service = SearchHealthService::new(db_pool.clone(), search_ready.clone());
-    let search_service = AuthorizedSearchService::with_readiness(db_pool.clone(), search_ready);
+    let search_service = AuthorizedSearchService::with_readiness(
+        db_pool.clone(),
+        search_ready,
+        search_backend,
+    );
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
@@ -192,6 +207,7 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)))
         .add_service(auth_layer.wrap(SearcherServer::new(search_service)))
+        .add_service(auth_layer.wrap(SearchAdminServiceServer::new(search_admin_service)))
         .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
