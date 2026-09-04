@@ -105,9 +105,9 @@ pub async fn put_table_definition(
                 indexes: request.add_indexes,
                 generated_aliases: request.generated_aliases,
             };
-            if additions.columns.iter().any(|column| {
-                super::link_column_projection::has_projection_type(&column.field_type)
-            }) {
+            if additions.columns.iter().any(
+                super::link_column_projection::has_linked_value,
+            ) {
                 Some(PreparedPutAdditions::WithProjections(additions))
             } else {
                 Some(PreparedPutAdditions::Ordinary(prepare_add_columns(

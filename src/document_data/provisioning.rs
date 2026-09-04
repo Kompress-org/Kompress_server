@@ -106,6 +106,7 @@ fn managed_enabled_templates_table(
             boolean_ledger: 0,
             currency: String::new(),
             required: true,
+            linked_value: None,
         })
         .collect();
     let columns = ENABLED_TEMPLATE_COLUMNS

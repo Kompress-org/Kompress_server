@@ -91,6 +91,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         boolean_ledger: 0,
         currency: String::new(),
         required: false,
+        linked_value: None,
     };
     // The default names, which is what this catalog reports: an alias is the
     // declaring client's choice, made per table rather than per type.

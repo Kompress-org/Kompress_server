@@ -217,6 +217,7 @@ mod tests {
             boolean_ledger: 0,
             currency: String::new(),
             required: false,
+            linked_value: None,
         }
     }
 

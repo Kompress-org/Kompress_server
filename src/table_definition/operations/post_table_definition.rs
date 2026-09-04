@@ -537,6 +537,7 @@ fn prepare_table_definition_with_scope(
             currency: col_def.currency,
             required,
             boolean_ledger: col_def.boolean_ledger,
+            linked_value: None,
         });
     }
 
@@ -645,7 +646,7 @@ pub async fn post_table_definition(
     if request
         .columns
         .iter()
-        .any(|column| super::link_column_projection::has_projection_type(&column.field_type))
+        .any(super::link_column_projection::has_linked_value)
     {
         return super::link_column_projection::post_table_definition(db_pool, request).await;
     }
@@ -989,6 +990,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         }
@@ -1005,6 +1007,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                linked_value: None,
             }],
             ..money_request()
         })
@@ -1053,6 +1056,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: true,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1075,6 +1079,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1251,6 +1256,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..money_request()
         })
@@ -1309,6 +1315,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                linked_value: None,
             }],
             generated_aliases: vec![
                 GeneratedColumnAlias {
@@ -1374,6 +1381,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                linked_value: None,
             }],
             generated_aliases: vec![GeneratedColumnAlias {
                 generated_name: "balance".into(),
@@ -1405,6 +1413,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1448,6 +1457,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1481,6 +1491,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: currency.into(),
                     required: false,
+                    linked_value: None,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1509,6 +1520,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: "EUR".to_string(),
                     required: false,
+                    linked_value: None,
                 },
                 ColumnDefinition {
                     name: "ucet".into(),
@@ -1518,6 +1530,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    linked_value: None,
                 },
             ],
             ..Default::default()
@@ -1544,6 +1557,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1567,6 +1581,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    linked_value: None,
                 },
                 ColumnDefinition {
                     name: "name".into(),
@@ -1576,6 +1591,7 @@ mod tests {
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    linked_value: None,
                 },
             ],
             ..Default::default()
@@ -1600,6 +1616,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1622,6 +1639,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1647,6 +1665,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1683,6 +1702,7 @@ mod tests {
                 boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
+                linked_value: None,
             }],
             ..Default::default()
         })
@@ -1703,6 +1723,7 @@ mod tests {
             boolean_ledger: 0,
             currency: String::new(),
             required: false,
+            linked_value: None,
         }
     }
 

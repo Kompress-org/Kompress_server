@@ -1,6 +1,6 @@
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
-    TableDefinitionResponse,
+    AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
+    PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -28,33 +28,38 @@ struct ProjectionDefinition {
     source_column: String,
 }
 
-pub(crate) fn has_projection_type(field_type: &str) -> bool {
-    field_type.trim().to_ascii_lowercase().starts_with("from(")
+pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
+    column.linked_value.is_some()
 }
 
-fn projection_from_column(column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
-    let raw = column.field_type.trim();
-    if !raw
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("from("))
-        || !raw.ends_with(')')
+fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
+    let LinkedValueDefinition { link_column, source_column } = column.linked_value.take()
+        .ok_or_else(|| Status::invalid_argument(format!(
+            "Linked value column '{}' must define link_column and source_column",
+            column.name
+        )))?;
+    if !column.field_type.trim().is_empty()
+        || column.rounding != MoneyRounding::None as i32
+        || column.quantity_ledger
+        || !column.currency.trim().is_empty()
+        || column.required
+        || column.boolean_ledger != 0
     {
         return Err(Status::invalid_argument(format!(
-            "Projection column '{}' must use FROM(link_column.source_column)",
+            "Linked value column '{}' cannot define field type, rounding, currency, required, or ledger options",
             column.name
         )));
     }
-    let inner = &raw[5..raw.len() - 1];
-    let (link_column, source_column) = inner.split_once('.').ok_or_else(|| {
-        Status::invalid_argument(format!(
-            "Projection column '{}' must name one link and one source column",
+    if link_column.is_empty() || source_column.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "Linked value column '{}' must define link_column and source_column",
             column.name
-        ))
-    })?;
+        )));
+    }
     Ok(ProjectionDefinition {
         name: column.name,
-        link_column: link_column.to_string(),
-        source_column: source_column.to_string(),
+        link_column,
+        source_column,
     })
 }
 
@@ -64,7 +69,7 @@ pub(crate) async fn post_table_definition(
 ) -> Result<TableDefinitionResponse, Status> {
     let projection_columns = definition
         .columns
-        .extract_if(.., |column| has_projection_type(&column.field_type))
+        .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
     let mut tx = db_pool
         .begin()
@@ -129,7 +134,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
 ) -> Result<TableDefinitionResponse, Status> {
     let projection_columns = request
         .columns
-        .extract_if(.., |column| has_projection_type(&column.field_type))
+        .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
     let source = crate::catalog::table_resolution::resolve_visible_table(
         &mut **tx,
@@ -167,8 +172,9 @@ pub(crate) async fn execute_add_table_columns_with_projections(
 async fn resolve_for_new_table(
     tx: &mut Transaction<'_, Postgres>,
     request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
-    mut projection: ProjectionDefinition,
+    projection: ProjectionDefinition,
 ) -> Result<ResolvedProjection, Status> {
+    let mut projection = projection;
     validate_projection_names(&projection)?;
     let link = request
         .columns
@@ -201,8 +207,9 @@ async fn resolve_for_new_table(
 async fn resolve_for_existing_table(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
-    mut projection: ProjectionDefinition,
+    projection: ProjectionDefinition,
 ) -> Result<ResolvedProjection, Status> {
+    let mut projection = projection;
     validate_projection_names(&projection)?;
     projection.link_column = resolve_stored_display_name(tx, source_table_id, &projection.link_column)
         .await?
@@ -363,6 +370,7 @@ async fn resolve_source_column(
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: false,
+            linked_value: None,
         },
     })
 }
@@ -521,7 +529,23 @@ fn row_error(error: sqlx::Error) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use super::is_atomic_projection_source_type;
+    use super::{is_atomic_projection_source_type, projection_from_column};
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, LinkedValueDefinition};
+
+    #[test]
+    fn linked_value_keeps_dotted_column_names_separate() {
+        let projection = projection_from_column(ColumnDefinition {
+            name: "Sklad".to_string(),
+            linked_value: Some(LinkedValueDefinition {
+                link_column: "C.Skladu".to_string(),
+                source_column: "Nazov skladu.v2".to_string(),
+            }),
+            ..Default::default()
+        }).unwrap();
+
+        assert_eq!(projection.link_column, "C.Skladu");
+        assert_eq!(projection.source_column, "Nazov skladu.v2");
+    }
 
     #[test]
     fn only_explicitly_atomic_types_can_source_a_projection() {

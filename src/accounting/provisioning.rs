@@ -346,6 +346,7 @@ fn managed_accounting_table(
             boolean_ledger: 0,
             currency: String::new(),
             required: false,
+            linked_value: None,
         })
         .collect::<Vec<_>>();
     let columns = columns

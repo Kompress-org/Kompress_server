@@ -527,6 +527,7 @@ pub fn expand_generated_columns(
                         String::new()
                     },
                     required: generated_name == ACCOUNT_API_COLUMN,
+                    linked_value: None,
                 }));
             }
             continue;
@@ -599,6 +600,7 @@ pub fn expand_generated_columns(
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    linked_value: None,
                 }));
             }
             continue;
@@ -637,6 +639,7 @@ pub fn expand_generated_columns(
                     boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
+                    linked_value: None,
                 },
                 generated_from: Some(source_name.clone()),
                 generated_role: Some(role),
@@ -722,6 +725,7 @@ mod tests {
             boolean_ledger: 0,
             currency: String::new(),
         required: false,
+            linked_value: None,
         }
     }
 

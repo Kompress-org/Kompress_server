@@ -72,7 +72,7 @@ pub async fn add_table_columns(
     if request
         .columns
         .iter()
-        .any(|column| super::link_column_projection::has_projection_type(&column.field_type))
+        .any(super::link_column_projection::has_linked_value)
     {
         return super::link_column_projection::add_table_columns(db_pool, request).await;
     }
@@ -395,6 +395,7 @@ pub(crate) async fn execute_add_columns(
             currency: column.currency.clone().unwrap_or_default(),
             required: column.required,
             boolean_ledger: column.boolean_ledger,
+            linked_value: None,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
