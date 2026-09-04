@@ -15,7 +15,9 @@ pub async fn delete_profile(
     request: DeleteProfileRequest,
 ) -> Result<DeleteProfileResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
-    if is_reserved_schema(&profile_name) {
+    if is_reserved_schema(&profile_name)
+        || profile_name.eq_ignore_ascii_case(crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME)
+    {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be deleted",
         ));

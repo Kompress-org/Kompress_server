@@ -8,6 +8,9 @@ CREATE TABLE schemas (
     accounting_currency TEXT CHECK (accounting_currency ~ '^[A-Z]{3}$')
 );
 
+INSERT INTO schemas (name) VALUES ('global');
+CREATE SCHEMA "global";
+
 CREATE TABLE profile_enabled_rate_sources (
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),

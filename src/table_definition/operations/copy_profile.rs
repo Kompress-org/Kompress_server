@@ -87,7 +87,7 @@ pub async fn copy_profile(
     let source_profile_name =
         validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
     let target_profile_name =
-        validate_exact_identifier(&request.target_profile_name, "Target profile name")?;
+        super::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let selected_table_names = validate_selected_table_names(request.table_names)?;
 
     if is_reserved_schema(&target_profile_name) {

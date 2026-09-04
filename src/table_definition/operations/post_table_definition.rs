@@ -148,6 +148,14 @@ pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
     lower == "public" || lower == "information_schema" || lower.starts_with("pg_")
 }
 
+pub(crate) fn validate_user_profile(s: &str) -> Result<String, Status> {
+    let name = validate_exact_identifier(s, "Profile name")?;
+    if name.eq_ignore_ascii_case(GLOBAL_SCHEMA_NAME) || is_reserved_schema(&name) {
+        return Err(Status::invalid_argument("Profile name is reserved and cannot be used"));
+    }
+    Ok(name)
+}
+
 pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
     if s != s.trim() {
         return Err(Status::invalid_argument(format!(
@@ -302,7 +310,7 @@ fn prepare_table_definition_with_scope(
     let profile_name = if global {
         GLOBAL_SCHEMA_NAME.to_string()
     } else {
-        validate_exact_identifier(&request.profile_name, "Profile name")?
+        validate_user_profile(&request.profile_name)?
     };
 
     if is_reserved_schema(&profile_name) {
@@ -975,6 +983,19 @@ mod tests {
         );
         assert_eq!(validate_profile_scope("billing").unwrap(), "billing");
         assert!(validate_profile_scope("_private").is_err());
+    }
+
+    #[test]
+    fn user_profiles_cannot_claim_the_builtin_global_name() {
+        for name in ["global", "Global", "GLOBAL"] {
+            assert!(validate_user_profile(name).is_err());
+        }
+        assert_eq!(validate_user_profile("billing").unwrap(), "billing");
+        let mut request = money_request();
+        request.profile_name = "global".into();
+        assert!(prepare_table_definition(request.clone()).is_err());
+        request.global = true;
+        assert!(prepare_table_definition(request).is_ok());
     }
 
     fn money_request() -> PostTableDefinitionRequest {

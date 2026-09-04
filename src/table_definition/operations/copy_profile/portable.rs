@@ -229,7 +229,7 @@ pub async fn plan_profile_blueprint_import(
     db: &PgPool,
     request: PlanProfileBlueprintImportRequest,
 ) -> Result<PlanProfileBlueprintImportResponse, Status> {
-    let target = validate_exact_identifier(&request.target_profile_name, "Target profile name")?;
+    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint preflight"))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -245,7 +245,7 @@ pub async fn import_profile_blueprint(
     db: &PgPool,
     request: ImportProfileBlueprintRequest,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
-    let target = validate_exact_identifier(&request.target_profile_name, "Target profile name")?;
+    let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint import"))?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")

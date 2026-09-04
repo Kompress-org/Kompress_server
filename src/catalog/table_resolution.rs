@@ -1,7 +1,7 @@
 use sqlx::{PgExecutor, Row};
 use tonic::Status;
 
-pub const GLOBAL_SCHEMA_NAME: &str = "__global";
+pub const GLOBAL_SCHEMA_NAME: &str = "global";
 
 #[derive(Clone, Debug)]
 pub struct ResolvedTable {

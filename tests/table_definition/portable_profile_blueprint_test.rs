@@ -47,10 +47,18 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
     let target_pool = setup_isolated_db().await;
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
+    let global_profile_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM schemas WHERE name = 'global'",
+    ).fetch_one(&target_pool).await.expect("built-in global profile");
+    assert_eq!(global_profile_count, 1);
+    let global_schema_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'global')",
+    ).fetch_one(&target_pool).await.expect("built-in global schema");
+    assert!(global_schema_exists);
     create_source_contract(&source_pool, &source_profile).await;
 
     let global_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO "__global"."portable_tax_codes" ("1") VALUES ('VAT') RETURNING id"#,
+        r#"INSERT INTO "global"."portable_tax_codes" ("1") VALUES ('VAT') RETURNING id"#,
     ).fetch_one(&source_pool).await.expect("source global row");
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO \"{}\".\"{}\" (\"1\", \"2\") VALUES ($1, 'source-only')",
@@ -74,7 +82,7 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
         "SELECT COUNT(*) FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
     ))).fetch_one(&target_pool).await.expect("target local rows");
     let global_rows: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*) FROM "__global"."portable_tax_codes""#,
+        r#"SELECT COUNT(*) FROM "global"."portable_tax_codes""#,
     ).fetch_one(&target_pool).await.expect("target global rows");
     assert_eq!(local_rows, 0);
     assert_eq!(global_rows, 0);
