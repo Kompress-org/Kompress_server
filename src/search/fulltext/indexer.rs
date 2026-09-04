@@ -287,6 +287,21 @@ impl IndexWriterRegistry {
         }
         Ok(())
     }
+
+    async fn rollback(&mut self, profile_name: &str) -> anyhow::Result<()> {
+        let Some((writer, _)) = self.writers.get_mut(profile_name) else {
+            return Ok(());
+        };
+        if let Err(error) = writer.rollback() {
+            if let Err(close_error) = self.close(profile_name).await {
+                return Err(anyhow::anyhow!(
+                    "{error}; failed to close discarded search-index writer: {close_error}"
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -707,12 +722,12 @@ async fn rebuild_table(
     let row_count = match result {
         Ok(row_count) => row_count,
         Err(error) => {
-            writer.rollback()?;
+            writers.rollback(profile_name).await?;
             return Err(error);
         }
     };
     if let Err(error) = writer.commit() {
-        writer.rollback()?;
+        writers.rollback(profile_name).await?;
         return Err(error);
     }
     sqlx::query(
@@ -809,7 +824,7 @@ async fn rebuild_profile(
     )?;
 
     search_ready.store(false, Ordering::Release);
-    let swap_result: anyhow::Result<()> = (|| {
+    let swap_result = searcher.replace_profile_index(profile_name, || {
         if index_path.exists() {
             std::fs::rename(&index_path, &previous_path)?;
         }
@@ -819,11 +834,8 @@ async fn rebuild_profile(
             }
             return Err(error.into());
         }
-        searcher
-            .invalidate_profile(profile_name)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         Ok(())
-    })();
+    });
     search_ready.store(true, Ordering::Release);
     swap_result?;
 
@@ -1097,7 +1109,7 @@ async fn process_outbox_jobs(
     match result {
         Ok(()) => Ok(()),
         Err(error) => {
-            if let Err(rollback_error) = writer.rollback() {
+            if let Err(rollback_error) = writers.rollback(&first.profile_name).await {
                 return Err(anyhow::anyhow!(
                     "Search-index job for profile '{}' and table '{}' failed: {error}; writer rollback also failed: {rollback_error}",
                     first.profile_name,
