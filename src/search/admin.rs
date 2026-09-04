@@ -34,6 +34,16 @@ impl SearchAdminService {
         }
     }
 
+    fn require_search_profile(profile_name: &str) -> Result<(), Status> {
+        if profile_name == crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME {
+            Err(Status::invalid_argument(
+                "Global tables must be reindexed through a concrete profile",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
     async fn wait_for_rebuild(
         &self,
         command: impl FnOnce(oneshot::Sender<Result<crate::search::RebuildResult, String>>) -> crate::search::IndexCommand,
@@ -59,6 +69,7 @@ impl SearchAdmin for SearchAdminService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         self.require_search_enabled()?;
         let mut request = request.into_inner();
+        Self::require_search_profile(&request.profile_name)?;
         if request.row_ids.is_empty() {
             return Err(Status::invalid_argument("row_ids must not be empty"));
         }
@@ -108,6 +119,7 @@ impl SearchAdmin for SearchAdminService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         self.require_search_enabled()?;
         let request = request.into_inner();
+        Self::require_search_profile(&request.profile_name)?;
         let profile_name = request.profile_name;
         let table_name = request.table_name;
         let result = self.wait_for_rebuild(move |completion| {
@@ -130,6 +142,7 @@ impl SearchAdmin for SearchAdminService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         self.require_search_enabled()?;
         let request = request.into_inner();
+        Self::require_search_profile(&request.profile_name)?;
         let profile_name = request.profile_name;
         let result = self.wait_for_rebuild(move |completion| {
             crate::search::IndexCommand::RebuildProfile {

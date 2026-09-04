@@ -5,8 +5,6 @@ use tonic::Status;
 
 use crate::table_definition::models::map_field_type;
 
-use super::computed_value::{ComparedValueSource, values_match};
-
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
@@ -24,9 +22,6 @@ struct ProjectionMetadata {
     output_physical_name: String,
     source_physical_name: String,
     sql_type: String,
-    field_type: String,
-    rounding: String,
-    currency: Option<String>,
     source_display_name: String,
 }
 
@@ -143,9 +138,9 @@ pub(crate) async fn resolve_writes(
 }
 
 /// Removes linked-projection values supplied by an import after checking that
-/// each is the value the selected target row would project. Ordinary writes
-/// never call this function and continue to reject projection columns as
-/// read-only.
+/// each exactly matches the PostgreSQL text of the value the selected target
+/// row would project. Ordinary writes never call this function and continue to
+/// reject projection columns as read-only.
 pub(crate) async fn verify_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -218,25 +213,9 @@ pub(crate) async fn verify_import_assertions(
 
         for ((projection, supplied), expected) in assertions.into_iter().zip(expected) {
             let supplied = proto_text(&supplied, &projection.output_display_name)?;
-            let expected = expected.unwrap_or_default();
-            let mapping = crate::catalog::column_mapping::TableColumnMapping {
-                id: 0,
-                ordinal: 0,
-                physical_name: projection.output_physical_name,
-                display_name: projection.output_display_name.clone(),
-                field_type: projection.field_type,
-                rounding: projection.rounding,
-                currency: projection.currency,
-                generated_from_physical_column: None,
-                generated_role: None,
-            };
-            if !values_match(
-                &supplied,
-                &expected,
-                &projection.sql_type,
-                &mapping,
-                ComparedValueSource::Request,
-            )? {
+            if supplied != expected {
+                let supplied = supplied.as_deref().unwrap_or("NULL");
+                let expected = expected.as_deref().unwrap_or("NULL");
                 return Err(Status::invalid_argument(format!(
                     "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
                     projection.output_display_name,
@@ -264,8 +243,6 @@ async fn load_links(
                   output.display_name AS output_display,
                   output.physical_name AS output_physical,
                   output.field_type AS output_field_type,
-                  output.rounding AS output_rounding,
-                  output.currency AS output_currency,
                   source_column.physical_name AS source_physical,
                   source_column.display_name AS source_display
            FROM table_definition_links link
@@ -311,9 +288,6 @@ async fn load_links(
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
-                    field_type,
-                    rounding: row.try_get("output_rounding").map_err(row_error)?,
-                    currency: row.try_get("output_currency").map_err(row_error)?,
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
                 },
             );
@@ -322,14 +296,12 @@ async fn load_links(
     Ok(links)
 }
 
-fn proto_text(value: &ProtoValue, column: &str) -> Result<String, Status> {
+fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status> {
     match &value.kind {
-        Some(Kind::StringValue(value)) => Ok(value.clone()),
-        Some(Kind::NumberValue(value)) if value.is_finite() => Ok(value.to_string()),
-        Some(Kind::BoolValue(value)) => Ok(value.to_string()),
-        Some(Kind::NullValue(_)) | None => Ok(String::new()),
+        Some(Kind::StringValue(value)) => Ok(Some(value.clone())),
+        Some(Kind::NullValue(_)) | None => Ok(None),
         _ => Err(Status::invalid_argument(format!(
-            "Unsupported import verification value for column '{column}'"
+            "Import verification value for column '{column}' must be exact text"
         ))),
     }
 }
