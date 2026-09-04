@@ -26,6 +26,7 @@ struct ProjectionDefinition {
     name: String,
     link_column: String,
     source_column: String,
+    required: bool,
 }
 
 pub(crate) fn has_linked_value(column: &ColumnDefinition) -> bool {
@@ -42,11 +43,10 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
         || !column.currency.trim().is_empty()
-        || column.required
         || column.boolean_ledger != 0
     {
         return Err(Status::invalid_argument(format!(
-            "Linked value column '{}' cannot define field type, rounding, currency, required, or ledger options",
+            "Linked value column '{}' cannot define field type, rounding, currency, or ledger options",
             column.name
         )));
     }
@@ -60,6 +60,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
         name: column.name,
         link_column,
         source_column,
+        required: column.required,
     })
 }
 
@@ -377,7 +378,7 @@ async fn resolve_source_column(
             quantity_ledger: false,
             boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
-            required: false,
+            required: projection.required,
             linked_value: None,
         },
     })
@@ -520,6 +521,27 @@ async fn backfill_projection(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to backfill link projection: {error}")))?;
+    if projection.column.required {
+        let empty_text = if map_field_type(&projection.column.field_type)? == "TEXT" {
+            format!(" OR {} = ''", quote(&output))
+        } else {
+            String::new()
+        };
+        let sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {source_qualified} WHERE deleted = FALSE AND ({} IS NULL{empty_text}))",
+            quote(&output),
+        );
+        if sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to validate linked values: {error}")))?
+        {
+            return Err(Status::failed_precondition(format!(
+                "Column '{}' cannot be required while an active row has no value",
+                projection.definition.name
+            )));
+        }
+    }
     Ok(())
 }
 
@@ -568,7 +590,7 @@ mod tests {
         invalid.push(ColumnDefinition { field_type: "text".into(), ..valid.clone() });
         invalid.push(ColumnDefinition { rounding: 1, ..valid.clone() });
         invalid.push(ColumnDefinition { currency: "EUR".into(), ..valid.clone() });
-        invalid.push(ColumnDefinition { required: true, ..valid.clone() });
+        assert!(projection_from_column(ColumnDefinition { required: true, ..valid.clone() }).unwrap().required);
         invalid.push(ColumnDefinition { quantity_ledger: true, ..valid.clone() });
         invalid.push(ColumnDefinition { boolean_ledger: 1, ..valid.clone() });
         for (link, source) in [("", "address"), ("customer", "")] {

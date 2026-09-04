@@ -562,6 +562,11 @@ async fn put_table_data_attempt(
     .await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
+    validate_put_input(
+        &validations,
+        &column_types,
+        &super::link_projections::validation_values(&projection_writes),
+    )?;
 
     let current_revision = current_row_data
         .get("row_revision")

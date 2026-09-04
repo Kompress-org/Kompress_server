@@ -240,10 +240,10 @@ pub async fn get_table_structure(
             let source: String = projection.try_get("source_name")
                 .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
             if let Some(behavior) = behaviors.get_mut(&output) {
-                behavior.generated = true;
+                behavior.generated = false;
                 behavior.read_only = true;
                 behavior.generated_from = format!("{link}.{source}");
-                behavior.renameable = false;
+                behavior.renameable = true;
             }
         }
         let accounting_columns = sqlx::query_scalar::<_, String>(

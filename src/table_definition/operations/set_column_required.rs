@@ -139,17 +139,6 @@ pub async fn set_column_required(
             ))
         })?;
 
-    if request.required && sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $1)",
-    )
-    .bind(request.column_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Linked value lookup failed: {error}")))?
-    {
-        return Err(Status::invalid_argument("Linked value columns cannot be made required"));
-    }
-
     let validation_rule = sqlx::query_as::<_, ValidationRule>(
         r#"SELECT config, locked
            FROM table_validation_rules

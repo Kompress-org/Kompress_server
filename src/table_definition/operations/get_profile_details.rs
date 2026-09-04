@@ -353,10 +353,10 @@ pub async fn get_profile_details(
                     });
                 }
                 if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
-                    semantics.generated = true;
+                    semantics.generated = false;
                     semantics.read_only = true;
                     semantics.generated_from = format!("{link}.{source}");
-                    semantics.renameable = false;
+                    semantics.renameable = true;
                 }
             }
             // A user-maintained system table is filled in by the profile itself, so its

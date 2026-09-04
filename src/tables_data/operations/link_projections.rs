@@ -18,6 +18,16 @@ pub(crate) struct LinkWrites {
     pub(crate) projections: Vec<ProjectionWrite>,
 }
 
+pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, ProtoValue> {
+    projections.iter().map(|projection| (
+        projection.output_display_name.clone(),
+        ProtoValue { kind: Some(match &projection.value {
+            Some(value) => Kind::StringValue(value.clone()),
+            None => Kind::NullValue(0),
+        }) },
+    )).collect()
+}
+
 struct ProjectionMetadata {
     output_display_name: String,
     output_physical_name: String,

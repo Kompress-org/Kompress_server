@@ -287,8 +287,25 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         profile_name: profile.clone(), table_name: "orders".into(),
         column_id: orders.column_behaviors["secondary_address"].column_id,
         required: true, expected_row_version: orders.row_version,
-    }).await.unwrap_err();
-    assert_eq!(required.code(), tonic::Code::InvalidArgument);
+    }).await.unwrap();
+    assert!(required.required);
+    assert!(orders.column_behaviors["secondary_address"].renameable);
+    assert!(!orders.column_behaviors["secondary_address"].generated);
+    let missing_required = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap_err();
+    assert_eq!(missing_required.code(), tonic::Code::InvalidArgument);
+    let required_insert = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(),
+        data: HashMap::from([("secondary.link".into(), row_id(source.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let clear_required = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: required_insert.inserted_id,
+        expected_revision: required_insert.row_revision,
+        data: HashMap::from([("secondary.link".into(), Value { kind: Some(Kind::NullValue(0)) })]),
+    }, &indexer).await.unwrap_err();
+    assert_eq!(clear_required.code(), tonic::Code::InvalidArgument);
 
     let mut revision = backfilled.data["row_revision"].parse::<i64>().unwrap();
     let unchanged = put_table_data(&pool, PutTableDataRequest {
@@ -364,6 +381,66 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     assert_eq!(switched.data["primary_address"], "Other address");
     assert_eq!(switched.data["primary_name"], "Other warehouse");
     assert_eq!(switched.data["secondary_address"], "Old address");
+
+    for (table, old, new) in [
+        ("orders", "primary_address", "Warehouse address"),
+        ("orders", "primary.link", "Warehouse FK.v2"),
+        ("warehouses", "address.v2", "Street.v3"),
+    ] {
+        crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+            profile_name: profile.clone(), table_name: table.into(),
+            old_column_name: old.into(), new_column_name: new.into(),
+        }).await.unwrap();
+    }
+    let renamed = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
+    }).await.unwrap();
+    assert_eq!(renamed.data["Warehouse address"], "Other address");
+    assert!(!renamed.data.contains_key("primary_address"));
+    assert_eq!(renamed.resolved_links["Warehouse FK.v2"].saved.as_ref().unwrap().data["Street.v3"], "Other address");
+    let details = get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile.clone() },
+    )).await.unwrap().into_inner();
+    let orders = details.tables.iter().find(|table| table.name == "orders").unwrap();
+    let linked = orders.columns.iter().find(|column| column.name == "Warehouse address").unwrap().linked_value.as_ref().unwrap();
+    assert_eq!(linked.link_column, "Warehouse FK.v2");
+    assert_eq!(linked.source_column, "Street.v3");
+    assert!(orders.column_behaviors["Warehouse address"].renameable);
+    let structure = server::table_structure::get_table_structure(&pool,
+        common::proto::komp_ac::table_structure::GetTableStructureRequest {
+            profile_name: profile.clone(), table_names: vec!["orders".into()],
+        },
+    ).await.unwrap();
+    let structure_column = structure.table_structures["orders"].columns.iter().find(|column| column.name == "Warehouse address").unwrap();
+    assert!(structure_column.read_only);
+    assert!(structure_column.renameable);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "empty_orders".into(),
+        columns: vec![column("warehouse", "link(warehouses)"), linked_value("address", "warehouse", "Street.v3")],
+        ..Default::default()
+    }).await.unwrap();
+    let details = get_profile_details(&pool, crate::common::superadmin_request(
+        GetProfileDetailsRequest { profile_name: profile.clone() },
+    )).await.unwrap().into_inner();
+    let empty = details.tables.iter().find(|table| table.name == "empty_orders").unwrap();
+    server::table_definition::put_table_definition(&pool,
+        common::proto::komp_ac::table_definition::PutTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: "empty_orders".into(),
+            expected_row_version: empty.row_version,
+            remove_column_ids: vec![empty.column_behaviors["address"].column_id],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let remaining = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "empty_orders".into(),
+        data: HashMap::from([("warehouse".into(), row_id(other.inserted_id))]),
+    }, &indexer).await.unwrap();
+    let remaining = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "empty_orders".into(), id: remaining.inserted_id,
+    }).await.unwrap();
+    assert!(remaining.resolved_links.contains_key("warehouse"));
+    assert!(!remaining.data.contains_key("address"));
 }
 
 fn text(value: &str) -> Value {

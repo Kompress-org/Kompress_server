@@ -505,7 +505,6 @@ async fn post_table_data_attempt(
     }
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
-    validate_post_input(&validations, &validation_column_types, &request.data)?;
 
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
@@ -564,6 +563,9 @@ async fn post_table_data_attempt(
             .await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
+    let mut validation_data = request.data.clone();
+    validation_data.extend(super::link_projections::validation_values(&projection_writes));
+    validate_post_input(&validations, &validation_column_types, &validation_data)?;
     for projection in &projection_writes {
         string_data_for_scripts.insert(
             projection.output_display_name.clone(),

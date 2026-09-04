@@ -137,9 +137,14 @@ A table can declare a read-only column copied through one specific LINK column:
 ```
 
 The server infers the physical type and money metadata from the source. Do not
-provide `field_type`, rounding, currency, required, or ledger settings on this
+provide `field_type`, rounding, currency, or ledger settings on this
 declaration. Link and source names are separate fields, so names containing dots
 are unambiguous. Multiple links to the same table remain independent.
+
+Linked-value columns support ordinary aliases, presentation, indexes, required
+settings, validation rules, and removal under the same table-edit restrictions
+as other columns. Their values are read-only, not their column definitions.
+Validation checks the copied value; callers must not submit it themselves.
 
 On insertion or a change of FK row id, the server stores the source value and
 the FK's target version together. Clearing the FK clears its linked values.
