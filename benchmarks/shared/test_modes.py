@@ -46,7 +46,7 @@ class EvidenceTests(TemporaryTest):
             json_write(Path(command[command.index('--output') + 1]), {**raw_sample(), 'average': 15000000})
             return SimpleNamespace(returncode=0), io.StringIO('')
         runtime = SimpleNamespace(work=self.directory, output=self.directory, target='localhost:50052',
-                                  stage=lambda message: None, spawn=spawn, wait=lambda processes, timeout: None,
+                                  stage=lambda message, **kwargs: None, spawn=spawn, wait=lambda processes, timeout: None,
                                   save=lambda name, value: None)
         fixture = SimpleNamespace(runtime=runtime, tokens={'data': 'secret'},
                                   account=lambda case, count: None, verify=lambda: None)
@@ -71,3 +71,36 @@ class EvidenceTests(TemporaryTest):
         self.assertIn('FAIL:', source)
         self.assertIn('#text(' + literal(metadata['limitations'][0]) + ')', source)
         self.assertNotIn('PASS:', source)
+
+
+class ProgressTests(unittest.TestCase):
+    def test_phase_bar_and_remaining_time(self):
+        from progress import status_text
+        status = {'state': 'running', 'phase_started_at': 100, 'updated_at': 160,
+                  'started_at': 100, 'phase_duration_s': 240}
+        with patch('progress.time.time', return_value=160):
+            text = status_text(status)
+        self.assertIn('[#####---------------] 25%', text)
+        self.assertIn('phase remaining ~3:00', text)
+        status['updated_at'] = 345
+        with patch('progress.time.time', return_value=345):
+            text = status_text(status)
+        self.assertIn('100%', text)
+        self.assertIn('waiting for outstanding requests', text)
+        status['updated_at'] = 0
+        with patch('progress.time.time', return_value=345):
+            text = status_text(status)
+        self.assertIn('STALE', text)
+        self.assertNotIn('phase remaining', text)
+
+
+class ProgressStateTests(TemporaryTest):
+    def test_next_stage_clears_old_timer_but_resource_updates_preserve_it(self):
+        from progress import write_status, status_text
+        write_status(self.directory, state='running', phase='measurement', phase_duration_s=240,
+                     phase_started_at=100)
+        status = write_status(self.directory, resources={})
+        self.assertEqual(status['phase_duration_s'], 240)
+        status = write_status(self.directory, phase='Verifying integrity')
+        self.assertIsNone(status['phase_duration_s'])
+        self.assertIn('phase ETA unknown', status_text(status))

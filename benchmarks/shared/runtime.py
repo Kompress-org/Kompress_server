@@ -97,8 +97,9 @@ class Runtime:
     def save(self, name, value):
         json_write(self.output / name, value)
 
-    def stage(self, message):
-        write_status(self.args.output, state="running", phase=message, phase_started_at=time.time())
+    def stage(self, message, duration=None):
+        write_status(self.args.output, state="running", phase=message, phase_started_at=time.time(),
+                     phase_duration_s=duration)
         print(f"  {message}", flush=True)
 
     def save_logs(self):

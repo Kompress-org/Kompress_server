@@ -48,7 +48,7 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual([call[1]["data"]["account"] for call in calls[:-1]], ["311", "601"])
             return {"id": "7"}
 
-        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None), SIZES["small"])
         fixture.tokens["data"] = "data-token"
         fixture.prepare_journal()
         self.assertEqual(fixture.journal_id, 7)
@@ -66,7 +66,7 @@ class WorkloadTests(unittest.TestCase):
                 return {"tables": [{"name": name, "id": str(i)} for i, name in enumerate(definitions(), 1)]}
             return {}
 
-        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None), SIZES["small"])
         def load():
             self.assertEqual(fixture.tokens["data"], "data-token")
             self.assertIn(("komp_ac.auth.AuthService/GrantPermission",
@@ -300,7 +300,7 @@ class PipelineTests(TemporaryTest):
                 return {"stagedRows": 0}
             return {"success": True}
 
-        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None), SIZES["small"])
         fixture.tokens.update({"admin": "admin-token", "data": "data-token"})
         with self.assertRaisesRegex(RuntimeError, "Incomplete staging"):
             fixture.load()
@@ -339,7 +339,7 @@ class PipelineTests(TemporaryTest):
                 return {"allJournalsBalanced": True}
             self.fail(method)
 
-        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None,
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message, **kwargs: None,
                                           save=lambda name, value: saved.update({name: value})),
                           {"customers": 1, "products": 1, "orders": 1, "lines": 1})
         fixture.tokens.update({"admin": "admin-token", "data": "data-token"})
@@ -372,7 +372,7 @@ class PipelineTests(TemporaryTest):
             json_write(Path(command[command.index("--output") + 1]), raw_sample())
             return SimpleNamespace(returncode=0), io.StringIO("")
 
-        runtime = SimpleNamespace(work=self.directory, output=output, spawn=spawn, target="127.0.0.1:50052", stage=lambda message: None,
+        runtime = SimpleNamespace(work=self.directory, output=output, spawn=spawn, target="127.0.0.1:50052", stage=lambda message, **kwargs: None,
                                   wait=lambda processes, timeout: None,
                                   save=lambda name, value: json_write(output / name, value))
         fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"},
@@ -397,7 +397,7 @@ class PipelineTests(TemporaryTest):
             return SimpleNamespace(returncode=0), io.StringIO("")
 
         runtime = SimpleNamespace(work=self.directory, output=output, target="localhost:50052",
-                                  stage=lambda message: None, spawn=spawn, wait=lambda processes, timeout: None,
+                                  stage=lambda message, **kwargs: None, spawn=spawn, wait=lambda processes, timeout: None,
                                   save=lambda name, value: None)
         fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"},
                                   account=lambda case, count: None, verify=lambda: None)
@@ -413,7 +413,7 @@ class PipelineTests(TemporaryTest):
         case = cases(SIZES["small"], 42, {}, 1)["customer-read"]
         output = self.directory / "output"
         output.mkdir()
-        runtime = SimpleNamespace(work=self.directory, output=output, target="127.0.0.1:50052", stage=lambda message: None,
+        runtime = SimpleNamespace(work=self.directory, output=output, target="127.0.0.1:50052", stage=lambda message, **kwargs: None,
                                   spawn=lambda command, name: (SimpleNamespace(returncode=1),
                                       io.StringIO("invalid request; authorization: Bearer secret")),
                                   wait=lambda processes, timeout: None)

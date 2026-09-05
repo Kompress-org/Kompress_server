@@ -67,7 +67,7 @@ def public_raw(raw):
 def measure(fixture, selected, args, label, duration, rates=None, concurrency=None):
     runtime = fixture.runtime
     runtime.stage(f"{label}: {', '.join(case.name for case in selected)} for {duration}s"
-                  + (f" at {sum(rates.values())} total RPC/s" if rates else ""))
+                  + (f" at {sum(rates.values())} total RPC/s" if rates else ""), duration=duration)
     before = api_snapshot(fixture)
     processes = []
     start = time.monotonic()

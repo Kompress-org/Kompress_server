@@ -8,6 +8,8 @@ import time
 def write_status(directory, **changes):
     path = Path(directory) / "status.json"
     status = json.loads(path.read_text()) if path.exists() else {}
+    if "phase" in changes:
+        status["phase_duration_s"] = None
     status.update(changes)
     status["updated_at"] = time.time()
     temporary = path.with_suffix(".json.tmp")
@@ -26,9 +28,22 @@ def status_text(status):
     state = status.get("state", "unknown").upper()
     if state in ("RUNNING", "STARTING") and time.time() - status.get("updated_at", 0) > 15:
         state = "STALE — runner may have stopped"
+    duration = status.get("phase_duration_s")
+    progress = ""
+    if state in ("RUNNING", "STARTING"):
+        if duration:
+            fraction = min(1, phase_elapsed / duration)
+            filled = int(fraction * 20)
+            bar = "#" * filled + "-" * (20 - filled)
+            remaining = max(0, int(duration - phase_elapsed + 0.999))
+            estimate = (f"phase remaining ~{remaining // 60}:{remaining % 60:02d}"
+                        if remaining else "waiting for outstanding requests")
+            progress = f" | [{bar}] {fraction * 100:.0f}% | {estimate}"
+        else:
+            progress = " | [....................] phase ETA unknown"
     return (f"{state} | trial {status.get('trial', 0)}/{status.get('trials', '?')}"
             f" | elapsed {(time.time() - status.get('started_at', time.time())) / 60:.1f} min"
-            f" | {status.get('suite', '')} | {status.get('phase', '')} ({phase_elapsed:.0f}s){usage}"
+            f" | {status.get('suite', '')} | {status.get('phase', '')} ({phase_elapsed:.0f}s){progress}{usage}"
             + (f"\n{status['error']}" if status.get("error") else "")
             + f"\nResults: {status.get('output', '')}")
 
