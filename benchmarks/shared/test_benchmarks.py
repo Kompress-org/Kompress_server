@@ -55,6 +55,25 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(fixture.expected["chart"], 2)
         self.assertTrue(all(call[2] == "data-token" for call in calls))
 
+    def test_setup_grants_import_to_data_role_before_loading(self):
+        calls = []
+
+        def rpc(method, data, token):
+            calls.append((method, data, token))
+            if method.endswith("/Login"):
+                return {"accessToken": "data-token" if data["identifier"] == "bench_user" else "admin-token"}
+            if method.endswith("/GetTableCatalog"):
+                return {"tables": [{"name": name, "id": str(i)} for i, name in enumerate(definitions(), 1)]}
+            return {}
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        def load():
+            self.assertEqual(fixture.tokens["data"], "data-token")
+            self.assertIn(("komp_ac.auth.AuthService/GrantPermission",
+                           {"role": "accountant", "object": "data:bench/*", "action": "import"}, "admin-token"), calls)
+        with patch.object(fixture, "load", side_effect=load), patch.object(fixture, "prepare_journal"), patch.object(fixture, "verify"):
+            fixture.prepare()
+
     def test_mix_preserves_total_and_all_operations(self):
         self.assertEqual(allocate_rates(100), {"customer-read": 40, "sql-indexed": 30,
                                              "line-insert": 20, "customer-insert": 10})
@@ -63,7 +82,7 @@ class WorkloadTests(unittest.TestCase):
                 allocate_rates(invalid)
 
     def test_cases_use_existing_rpc_methods(self):
-        proto = Path(__file__).resolve().parents[2] / "common/proto"
+        proto = Path(__file__).resolve().parents[3] / "common/proto"
         services = {}
         for path in proto.glob("*.proto"):
             source = path.read_text()
@@ -237,9 +256,15 @@ class PipelineTests(TemporaryTest):
 
         def rpc(method, data, token):
             calls.append((method.rsplit("/", 1)[1], data))
+            if method.endswith("/GetTableImportDescriptor"):
+                self.assertEqual(token, "data-token")
+                return {"tableRevision": "7"}
+            if "TableDataImport" in method:
+                self.assertEqual(token, "data-token")
             if method.endswith("/BeginTableDataImport"):
                 return {"importId": "session"}
             if method.endswith("/StageTableDataImport"):
+                self.assertEqual(data["expectedTableRevision"], "7")
                 pending[:] = data["rows"]
                 return {"stagedRows": str(len(pending)), "totalStagedRows": str(len(pending))}
             if method.endswith("/CommitTableDataImport"):
@@ -250,10 +275,12 @@ class PipelineTests(TemporaryTest):
 
         fixture = Fixture(SimpleNamespace(rpc=rpc, stage=stages.append,
                                           save=lambda name, value: saved.update({name: value})), sizes)
+        fixture.tokens.update({"admin": "admin-token", "data": "data-token"})
         fixture.load()
         chunks = [data for method, data in calls if method == "StageTableDataImport"]
         self.assertEqual([len(chunk["rows"]) for chunk in chunks], [100, 1, 1, 1, 1])
         self.assertEqual(chunks[1]["rows"][0]["data"]["name"], "Customer 101")
+        self.assertNotIn("stock", chunks[2]["rows"][0]["data"])
         self.assertEqual(chunks[-1]["rows"][0]["data"]["product"], "1")
         self.assertEqual(chunks[-1]["rows"][0]["data"]["order"], "1")
         self.assertTrue(any("101" in stage for stage in stages))
@@ -264,6 +291,9 @@ class PipelineTests(TemporaryTest):
 
         def rpc(method, data, token):
             calls.append(method.rsplit("/", 1)[1])
+            self.assertEqual(token, "data-token")
+            if calls[-1] == "GetTableImportDescriptor":
+                return {"tableRevision": "7"}
             if calls[-1] == "BeginTableDataImport":
                 return {"importId": "session"}
             if calls[-1] == "StageTableDataImport":
@@ -271,9 +301,10 @@ class PipelineTests(TemporaryTest):
             return {"success": True}
 
         fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        fixture.tokens.update({"admin": "admin-token", "data": "data-token"})
         with self.assertRaisesRegex(RuntimeError, "Incomplete staging"):
             fixture.load()
-        self.assertEqual(calls, ["BeginTableDataImport", "StageTableDataImport", "AbortTableDataImport"])
+        self.assertEqual(calls, ["GetTableImportDescriptor", "BeginTableDataImport", "StageTableDataImport", "AbortTableDataImport"])
 
     def test_verification_pages_use_public_aliases_and_reject_missing_rows(self):
         requests = []
@@ -300,6 +331,8 @@ class PipelineTests(TemporaryTest):
         def rpc(method, data, token):
             if method.endswith("/GetTableDataCount"):
                 return {"count": str(fixture.expected[data["tableName"]])}
+            if method.endswith(("/SearchJournals", "/GetAccountingStatus")):
+                self.assertEqual(token, "data-token")
             if method.endswith("/SearchJournals"):
                 return {"journals": [journal]}
             if method.endswith("/GetAccountingStatus"):
@@ -309,6 +342,7 @@ class PipelineTests(TemporaryTest):
         fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None,
                                           save=lambda name, value: saved.update({name: value})),
                           {"customers": 1, "products": 1, "orders": 1, "lines": 1})
+        fixture.tokens.update({"admin": "admin-token", "data": "data-token"})
         fixture.journal_id = 7
         fixture.expected["deliveries"] = 1
         fixture.rows = lambda table: iter(values[table])
@@ -400,6 +434,7 @@ class PipelineTests(TemporaryTest):
         with patch("subprocess.run", side_effect=AssertionError("Report must not inspect current host")):
             render(self.directory)
         html = (self.directory / "report.html").read_text()
+        self.assertTrue((self.directory / "report.typ").exists())
         self.assertIn("saved-time", html)
         self.assertIn("Incomplete run", html)
         self.assertIn("not confirmed sustained capacity", html)

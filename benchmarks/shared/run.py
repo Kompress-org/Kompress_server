@@ -22,7 +22,7 @@ from suites import SIZES, SUITES, allocate_rates, cases
 from progress import show_status, status_text, write_status
 
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 WORKSPACE = HERE.parent.parent
 
 
@@ -51,7 +51,7 @@ def parser():
     result.add_argument("--binary", type=Path, default=WORKSPACE / "target/release/server")
     result.add_argument("--features", required=False, help="Actual build features, e.g. default or full; recorded as operator declaration")
     result.add_argument("--output", type=Path)
-    result.add_argument("--report", type=Path, help="Regenerate HTML/SVG from an existing result directory")
+    result.add_argument("--report", type=Path, help="Regenerate HTML/SVG/Typst from an existing result directory")
     result.add_argument("--execute", action="store_true")
     result.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     return result
@@ -73,6 +73,10 @@ def jobs(args):
                     for rate in ([min(args.rates)] if suite.mode == "soak" else args.rates):
                         result.append({"suite": name, "size": size, "repetition": repetition,
                                        "cases": list(suite.cases), "rate": rate, "concurrency": args.concurrency[-1]})
+                elif suite.mode == "heavy":
+                    for concurrency in args.concurrency:
+                        result.append({"suite": name, "size": size, "repetition": repetition,
+                                       "cases": list(suite.cases), "rate": None, "concurrency": concurrency})
                 elif suite.mode == "smoke":
                     result.append({"suite": name, "size": size, "repetition": 1,
                                    "cases": list(suite.cases), "rate": None, "concurrency": 1})
@@ -120,7 +124,7 @@ def metadata(args, allowed, reserved, memory):
             "source_dirty_at_run": bool(read(["git", "status", "--porcelain"], HERE.parent)),
             "workspace_revision_at_run": read(["git", "rev-parse", "HEAD"], WORKSPACE),
             "workspace_dirty_at_run": bool(read(["git", "status", "--porcelain"], WORKSPACE)),
-            "harness_sha256": {path.name: digest(path) for path in sorted(HERE.glob("*.py"))},
+            "harness_sha256": {str(path.relative_to(HERE)): digest(path) for path in sorted(HERE.rglob("*.py"))},
             "source_provenance": "Source state is recorded separately; binary-to-source correspondence is not attested.",
             "cpu_topology": read(["lscpu", "-e=CPU,CORE,SOCKET"]), "cpu_model": read(["lscpu"]),
             "allowed_cpus": allowed, "reserved_cpus": reserved, "memory_max_bytes": memory,
@@ -192,6 +196,10 @@ def execute_worker(args):
         except Exception as failure:
             phase = json.loads((output / "status.json").read_text()).get("phase", "unknown stage")
             error = f"{phase}: {failure}"
+            if not rows:
+                for path in sorted(runtime.output.glob("*-summary.json")):
+                    if path.name != "warmup-summary.json":
+                        rows.extend(json.loads(path.read_text()))
         finally:
             runtime.close()
             # Resolve and check each exact child before removing disposable data.
@@ -248,7 +256,7 @@ def launch_locked(args):
                  phase="Launching resource scope", phase_started_at=time.time())
     json_write(HERE.parent / "benchmark-results/latest.json", {"output": str(args.output)})
     print(f"Starting {len(jobs(args))} trials. Ctrl+C stops the run and cleans up owned processes.\n"
-          "Monitor from another terminal: python3 -B run.py --watch", flush=True)
+          "Monitor from another terminal: python3 -B server/benchmarks/shared/run.py --watch", flush=True)
     timed_seconds = sum(10 + args.duration if job["suite"] == "stress" else
                         len(job["cases"]) if job["suite"] == "smoke" else
                         args.warmup + args.duration * (args.soak_windows if job["suite"] == "soak" else 1)
@@ -263,7 +271,7 @@ def launch_locked(args):
         command = ["systemd-run", "--user", "--scope", "--quiet", "--unit", unit,
                    "--property", f"AllowedCPUs={' '.join(map(str, allowed))}",
                    "--property", f"MemoryMax={memory}", "--property", "MemorySwapMax=0",
-                   "taskset", "-c", ",".join(map(str, allowed)), sys.executable, "-B", str(HERE / "run.py"),
+                   "taskset", "-c", ",".join(map(str, allowed)), sys.executable, "-B", str(HERE / "shared/run.py"),
                    *original, "--worker", str(work), "--output", str(args.output), "--binary", str(args.binary)]
         code = subprocess.call(command)
         result_file = args.output / "results.json"

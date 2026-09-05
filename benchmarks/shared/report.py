@@ -82,6 +82,8 @@ def render(directory):
     completion_file = directory / "completion.json"
     completed = completion_file.exists() and json.loads(completion_file.read_text()).get("completed")
     confirmed = capacity(results, metadata) if completed else []
+    from report_typst import render_typst
+    render_typst(directory, metadata, results, completed)
     charts = directory / "charts"
     charts.mkdir(exist_ok=True)
     groups = defaultdict(list)

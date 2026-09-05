@@ -51,6 +51,7 @@ def summarize(raw, target_rate, duration, returncode, p95, p99, performance_gate
             "successful_rps": successful_rps, "target_rps": target_rate,
             "measurement_s": duration, "p50_ms": percentiles.get(50),
             "p95_ms": percentiles.get(95), "p99_ms": percentiles.get(99),
+            "average_ms": float(raw["average"]) / 1e6 if "average" in raw else None,
             "valid": valid, "rate_met": rate_met, "passed": passed,
             "exit_code": returncode, "performance_gates": performance_gates}
 

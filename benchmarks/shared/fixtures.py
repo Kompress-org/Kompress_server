@@ -63,6 +63,7 @@ class Fixture:
         for obj in ("data:bench/*", "journal:bench"):
             for action in ("read", "insert"):
                 self.rpc(auth, "GrantPermission", {"role": "accountant", "object": obj, "action": action})
+        self.rpc(auth, "GrantPermission", {"role": "accountant", "object": "data:bench/*", "action": "import"})
         self.tokens["data"] = self.rpc(auth, "Login", {"identifier": "bench_user", "password": password})["accessToken"]
         catalog = self.rpc("table_definition.TableDefinition", "GetTableCatalog", {"profileName": "bench"})
         self.table_ids = {table["name"]: int(table["id"]) for table in catalog["tables"]}
@@ -93,7 +94,7 @@ class Fixture:
         sizes = self.size
         builders = {
             "customers": lambda n: {"name": f"Customer {n}", "number": n, "active": True},
-            "products": lambda n: {"name": f"Product {n}", "unit_price": "19.99", "stock": 0},
+            "products": lambda n: {"name": f"Product {n}", "unit_price": "19.99"},
             "orders": lambda n: {"name": f"Order {n}", "customer": str(1 + (n - 1) % sizes["customers"])},
             "lines": lambda n: {"quantity": 2, "unit_price": "19.99", "line_total": "39.98",
                                  "description": f"Line class {n % 1000}",
@@ -102,23 +103,29 @@ class Fixture:
         }
         measurements = []
         for table, build in builders.items():
+            descriptor = self.rpc("table_structure.TableStructureService", "GetTableImportDescriptor",
+                                  {"profileName": "bench", "tableName": table}, "data")
+            revision = int(descriptor["tableRevision"])
+            if revision <= 0:
+                raise RuntimeError(f"Invalid import-contract revision for {table}")
             started = time.monotonic()
             for first in range(1, sizes[table] + 1, 100):
                 last = min(first + 99, sizes[table])
                 self.runtime.stage(f"Loading {table} through gRPC: rows {first:,}–{last:,} of {sizes[table]:,}")
-                session = self.rpc("tables_data.TablesData", "BeginTableDataImport", {"profileName": "bench"})
+                session = self.rpc("tables_data.TablesData", "BeginTableDataImport", {"profileName": "bench"}, "data")
                 request = {"importId": session["importId"]}
                 try:
                     staged = self.rpc("tables_data.TablesData", "StageTableDataImport", {
-                        **request, "tableName": table, "rows": [{"data": build(n)} for n in range(first, last + 1)]})
+                        **request, "tableName": table, "expectedTableRevision": str(revision),
+                        "rows": [{"data": build(n)} for n in range(first, last + 1)]}, "data")
                     count = last - first + 1
                     if int(staged.get("stagedRows", 0)) != count or int(staged.get("totalStagedRows", 0)) != count:
                         raise RuntimeError(f"Incomplete staging for {table}")
-                    committed = self.rpc("tables_data.TablesData", "CommitTableDataImport", request)
+                    committed = self.rpc("tables_data.TablesData", "CommitTableDataImport", request, "data")
                     if not committed.get("success") or int(committed.get("insertedRows", 0)) != count:
                         raise RuntimeError(f"Incomplete import for {table}")
                 except Exception:
-                    self.rpc("tables_data.TablesData", "AbortTableDataImport", request)
+                    self.rpc("tables_data.TablesData", "AbortTableDataImport", request, "data")
                     raise
             elapsed = time.monotonic() - started
             measurements.append({"table": table, "rows": sizes[table], "elapsed_s": elapsed,
@@ -174,7 +181,7 @@ class Fixture:
             for row in self.rows(table):
                 if Decimal(str(row["line_total"])) != Decimal(str(row["quantity"])) * Decimal(str(row["unit_price"])):
                     raise RuntimeError(f"Invalid calculated totals in {table}")
-        journals = self.rpc("accounting.Accounting", "SearchJournals", {"profileName": "bench", "pageSize": 2})
+        journals = self.rpc("accounting.Accounting", "SearchJournals", {"profileName": "bench", "pageSize": 2}, "data")
         entries = journals.get("journals", [])
         if len(entries) != 1 or int(entries[0]["journalId"]) != self.journal_id:
             raise RuntimeError("Expected exactly the benchmark journal")
@@ -183,7 +190,7 @@ class Fixture:
         balance = Decimal(journal["balance"])
         if actual["journal_lines"] != self.expected["journal_lines"] or balance != 0:
             raise RuntimeError("Journal line count or balance does not reconcile")
-        status = self.rpc("accounting.Accounting", "GetAccountingStatus", {"profileName": "bench"})
+        status = self.rpc("accounting.Accounting", "GetAccountingStatus", {"profileName": "bench"}, "data")
         if not status.get("allJournalsBalanced"):
             raise RuntimeError("Accounting status reports unbalanced journals")
         self.runtime.save("verification.json", {"passed": True, "expected": self.expected,
