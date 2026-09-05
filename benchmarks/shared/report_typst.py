@@ -34,6 +34,11 @@ def render_typst(directory, metadata, results, completed):
         if fixture_path.exists():
             fixture = json.loads(fixture_path.read_text())
             parts.append('#text(' + literal('Starting fixture rows: ' + json.dumps(fixture['rows'])) + ')')
+        policy = directory / trial['directory'] / 'fixture-policy.json'
+        if policy.exists():
+            value = json.loads(policy.read_text())
+            parts.append('#text(' + literal('Fixture reused across cases: ' + str(value['shared'])
+                                           + '. Starting counts: ' + json.dumps(value['starting_rows'])) + ')')
         phases = defaultdict(list)
         for row in trial['rows']:
             phases[row['phase']].append(row)

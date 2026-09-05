@@ -26,12 +26,13 @@ def validate_response(case, value):
         raise RuntimeError(f"{case.name}: expected a positive count")
 
 
-def preflight(fixture, selected):
+def preflight(fixture, selected, verify=True):
     for case in selected:
         value = fixture.runtime.rpc(case.rpc, case.sample, fixture.tokens[case.role])
         validate_response(case, value)
         fixture.account(case, 1)
-    fixture.verify()
+    if verify:
+        fixture.verify()
 
 
 def summarize(raw, target_rate, duration, returncode, p95, p99, performance_gates=True):
@@ -64,7 +65,7 @@ def public_raw(raw):
     return {key: raw[key] for key in keys if key in raw}
 
 
-def measure(fixture, selected, args, label, duration, rates=None, concurrency=None):
+def measure(fixture, selected, args, label, duration, rates=None, concurrency=None, verify=True):
     runtime = fixture.runtime
     runtime.stage(f"{label}: {', '.join(case.name for case in selected)} for {duration}s"
                   + (f" at {sum(rates.values())} total RPC/s" if rates else ""), duration=duration)
@@ -120,7 +121,8 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
         metadata_file.unlink()
     runtime.save(label + "-summary.json", rows)
     runtime.save(label + "-health.json", {"before": before, "after": api_snapshot(fixture)})
-    fixture.verify()
+    if verify:
+        fixture.verify()
     if label == "warmup" and not all(row["valid"] for row in rows):
         raise RuntimeError("Warm-up had failed RPCs; fixture is not valid for measurement")
     return rows

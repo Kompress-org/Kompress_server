@@ -25,25 +25,19 @@ This measures responsiveness at the chosen load, not maximum throughput.
 python3 -B server/benchmarks/heavy/run.py --features full --execute
 ```
 
-One small fixture, 20 seconds of warm-up, one 240-second measurement. Four ghz
-processes each have 32 workers: 128 total workers continuously send reads,
-searches, linked inserts, and customer inserts with no request-rate cap.
-Each worker waits for a response before sending another request, so slow
-responses naturally reduce arrivals. The resulting operation mix depends on
-operation speed; it is not the controlled test's fixed 40/30/20/10 distribution.
+Each of the 32 API cases runs independently with 128 workers and no rate cap:
+3 seconds of warm-up and 10 seconds of measurement. One shared fixture is
+created once. There are no repetitions. Timed work is about 7 minutes; setup
+and verification add time. Starting counts are recorded for every case because
+writes grow the fixture. Verification runs after write groups and at the end.
 
-To increase pressure, use `--concurrency 64` (256 total workers). A single
-concurrency value still means one trial. Several values explicitly request
-separate trials. The server connection pool defaults to 32. These measurements
-establish behavior at the configured pressure, not an absolute maximum or a
-claim that arbitrary traffic can be sustained.
+For fresh fixtures and both original concurrency levels, add
+`--fresh-fixtures --concurrency 8 128 --warmup 10 --duration 30`.
+This thorough mode is substantially slower. See [heavy/README.md](heavy/README.md).
 
-Both presets print a plan without starting anything if `--execute` is omitted.
-Override `--duration`, `--warmup`, `--size`, or `--repetitions` explicitly if needed.
-Setup and full integrity verification add time beyond the 260 timed seconds.
-Use `shared/run.py` for advanced suite selection; the two family entry points
-already select their workload and should not be combined with `--suite`,
-`--full`, or `--stress`.
+Omit `--execute` to print the plan. Both presets show a compact terminal progress
+bar, save detailed output to `runner.log`, and automatically compile `report.pdf`
+at completion and print its path. Typst must already be installed.
 
 ## Results
 

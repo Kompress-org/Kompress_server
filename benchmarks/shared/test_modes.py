@@ -35,11 +35,13 @@ class ModeTests(unittest.TestCase):
             else:
                 from suites import SUITES
                 names = SUITES['heavy'].cases
-                self.assertEqual(len(plan), len(names) * 2)
-                self.assertEqual(args.duration, 30)
+                self.assertEqual(len(plan), len(names))
+                self.assertEqual(args.duration, 10)
+                self.assertEqual(args.warmup, 3)
+                self.assertFalse(args.fresh_fixtures)
                 self.assertTrue(all(job['rate'] is None and len(job['cases']) == 1 for job in plan))
                 for name in names:
-                    self.assertEqual([job['concurrency'] for job in plan if job['cases'] == [name]], [8, 128])
+                    self.assertEqual([job['concurrency'] for job in plan if job['cases'] == [name]], [128])
 
 
 class EvidenceTests(TemporaryTest):
@@ -179,3 +181,51 @@ class CombinedWriteTests(unittest.TestCase):
             self.assertEqual(case.data['data']['order'], '1')
         self.assertEqual(catalog['order-line-hot'].data['data']['product'], '1')
         self.assertIn('{{', catalog['order-line-distributed'].data['data']['product'])
+
+
+class SharedFixtureTests(TemporaryTest):
+    def test_heavy_reuses_fixture_and_verifies_at_write_group_end(self):
+        from run import execute_worker
+        from suites import SIZES
+        worker = self.directory / 'worker'
+        worker.mkdir()
+        output = self.directory / 'output'
+        output.mkdir()
+        (self.directory / 'memory.max').write_text('1000000000')
+        args = parser().parse_args(['--suite', 'heavy', '--features', 'full'])
+        args.worker, args.output = worker, output
+        events = []
+        class Runtime:
+            def __init__(self, args, work, output):
+                self.work, self.output = work, output
+                output.mkdir()
+            def start(self): events.append('start')
+            def close(self): events.append('close')
+            def save_logs(self): pass
+            def save(self, name, value): json_write(self.output / name, value)
+        class Fixture:
+            def __init__(self, runtime, size):
+                self.runtime, self.size = runtime, size
+                self.table_ids, self.journal_id = {}, 1
+                self.expected = dict(size)
+            def prepare(self): events.append('prepare')
+            def rpc(self, *args): return {}
+            def verify(self): events.append('verify')
+        plan = [{'suite': 'heavy', 'size': 'small', 'repetition': 1, 'rate': None,
+                 'concurrency': 128, 'cases': [name]} for name in ('customer-read', 'customer-insert', 'line-insert')]
+        def measure(fixture, selected, args, label, *values, **options):
+            self.assertFalse(options['verify'])
+            for case in selected:
+                if case.table:
+                    fixture.expected[case.table] += 1
+            return [{'passed': True}]
+        with patch('run.cgroup_path', return_value=self.directory), patch('run.jobs', return_value=plan), \
+             patch('run.Runtime', Runtime), patch('run.Fixture', Fixture), \
+             patch('run.preflight') as preflight, patch('run.measure', side_effect=measure), \
+             patch('report.render'), patch('builtins.print'):
+            self.assertEqual(execute_worker(args), 0)
+        self.assertEqual(events, ['start', 'prepare', 'verify', 'close'])
+        self.assertTrue(all(call.kwargs == {'verify': False} for call in preflight.call_args_list))
+        last = json.loads((output / '0003-heavy-small-r1/starting-counts.json').read_text())
+        self.assertEqual(last['customers'], SIZES['small']['customers'] + 2)
+        self.assertEqual(list(worker.iterdir()), [])

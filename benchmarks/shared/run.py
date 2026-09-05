@@ -52,6 +52,7 @@ def parser():
     result.add_argument("--features", required=False, help="Actual build features, e.g. default or full; recorded as operator declaration")
     result.add_argument("--output", type=Path)
     result.add_argument("--report", type=Path, help="Regenerate HTML/SVG/Typst from an existing result directory")
+    result.add_argument("--fresh-fixtures", action="store_true", help="Rebuild the heavy fixture for every case/concurrency")
     result.add_argument("--execute", action="store_true")
     result.add_argument("--worker", type=Path, help=argparse.SUPPRESS)
     return result
@@ -145,18 +146,34 @@ def execute_worker(args):
     summary = []
     output = args.output
     plan = jobs(args)
+    runtime = None
+    fixture = None
     for number, job in enumerate(plan, 1):
         write_status(output, state="running", trial=number, trials=len(plan), suite=job["suite"])
         name = f"{number:04d}-{job['suite']}-{job['size']}-r{job['repetition']}"
-        work = Path(tempfile.mkdtemp(prefix="trial-", dir=args.worker))
-        runtime = Runtime(args, work, output / name)
+        reuse = job["suite"] == "heavy" and not args.fresh_fixtures
+        if runtime is None:
+            work = Path(tempfile.mkdtemp(prefix="trial-", dir=args.worker))
+            runtime = Runtime(args, work, output / name)
+            fixture = None
+        else:
+            runtime.save_logs()
+            runtime.output = output / name
+            runtime.output.mkdir()
+        next_job = plan[number] if number < len(plan) else None
+        keep_fixture = reuse and next_job is not None and all(
+            next_job[key] == job[key] for key in ("suite", "size", "repetition"))
         print(f"{name}: {', '.join(job['cases'])}, rate={job['rate']}, workers={job['concurrency']}", flush=True)
         rows = []
         error = None
         try:
-            runtime.start()
-            fixture = Fixture(runtime, SIZES[job["size"]])
-            fixture.prepare()
+            if fixture is None:
+                runtime.start()
+                fixture = Fixture(runtime, SIZES[job["size"]])
+                fixture.prepare()
+            runtime.save("starting-counts.json", dict(fixture.expected))
+            runtime.save("fixture-policy.json", {"shared": reuse, "order": number,
+                                                 "starting_rows": dict(fixture.expected)})
             runtime.save("initial-health.json", fixture.rpc("search.SearchHealth", "GetHealth", {}, "data"))
             selected = [cases(fixture.size, args.seed, fixture.table_ids, fixture.journal_id)[case]
                         for case in job["cases"]]
@@ -164,7 +181,7 @@ def execute_worker(args):
                                            "role": case.role} for case in selected])
             if any(case.name.startswith("fulltext-") for case in selected):
                 fixture.enable_fulltext()
-            preflight(fixture, selected)
+            preflight(fixture, selected, verify=not reuse)
             rates = allocate_rates(job["rate"]) if job["rate"] else None
             if job["suite"] == "stress":
                 for phase, seconds, phase_rates, workers in (
@@ -183,12 +200,17 @@ def execute_worker(args):
                 for case in selected:
                     rows.extend(measure(fixture, [case], args, "smoke", 1, {case.name: 10}, 1))
             else:
-                measure(fixture, selected, args, "warmup", args.warmup, rates, job["concurrency"])
+                measure(fixture, selected, args, "warmup", args.warmup, rates, job["concurrency"], verify=not reuse)
                 windows = args.soak_windows if job["suite"] == "soak" else 1
                 for window in range(1, windows + 1):
                     rows.extend(measure(fixture, selected, args, f"window-{window}", args.duration,
-                                        rates, job["concurrency"]))
+                                        rates, job["concurrency"], verify=not reuse))
                     runtime.save(f"health-{window}.json", fixture.rpc("search.SearchHealth", "GetHealth", {}, "data"))
+            if reuse:
+                catalog = cases(fixture.size, args.seed, fixture.table_ids, fixture.journal_id)
+                next_writes = keep_fixture and any(catalog[name].table for name in next_job["cases"])
+                if not keep_fixture or (any(case.table for case in selected) and not next_writes):
+                    fixture.verify()
         except Exception as failure:
             phase = json.loads((output / "status.json").read_text()).get("phase", "unknown stage")
             error = f"{phase}: {failure}"
@@ -197,11 +219,13 @@ def execute_worker(args):
                     if path.name != "warmup-summary.json":
                         rows.extend(json.loads(path.read_text()))
         finally:
-            runtime.close()
-            # Resolve and check each exact child before removing disposable data.
-            if work.resolve().parent != args.worker.resolve() or not work.name.startswith("trial-"):
-                raise RuntimeError("Refusing unexpected temporary cleanup path")
-            shutil.rmtree(work)
+            if error is not None or not keep_fixture:
+                runtime.close()
+                # Resolve and check each exact child before removing disposable data.
+                if work.resolve().parent != args.worker.resolve() or not work.name.startswith("trial-"):
+                    raise RuntimeError("Refusing unexpected temporary cleanup path")
+                shutil.rmtree(work)
+                runtime = None
         record = {**job, "directory": name, "rows": rows, "error": error,
                   "passed": error is None and bool(rows) and all(row["passed"] for row in rows)}
         summary.append(record)

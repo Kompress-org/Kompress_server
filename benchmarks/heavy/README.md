@@ -1,19 +1,26 @@
 # Heavy load
 
-`run.py` selects one unpaced mixed trial for 240 seconds after a 20-second
-warm-up. `workloads.py` defines the heavy workload and the optional shorter
-baseline/stress comparison. Shared infrastructure is in `../shared`.
-
 From the repository root:
 
 ```sh
 python3 -B server/benchmarks/heavy/run.py --features full --execute
 ```
 
-The default is 32 workers per operation (128 total), not 32 total workers.
-There is no arrival-rate cap. Increase to `--concurrency 64` for 256 total workers.
-No repetitions or concurrency sweeps run unless explicitly requested.
+Quick default: one shared fixture, each API case separately at 128 workers,
+3-second warm-up and 10-second measurement, with no rate cap or repetitions.
+The 32 cases take about 7 minutes of timed work, plus one setup and verification.
+Writes grow the dataset; every case records its starting counts and runs in a
+fixed order. Full integrity verification occurs after groups of writes and at
+the end, rather than around every read or warm-up.
 
-Read throughput alongside mean/p95/p99, errors and integrity in `report.typ`
-or `report.html`. A failed latency gate does not erase the observed measurements.
-See [the benchmark guide](../README.md) for scope and resource limits.
+For the thorough version with fresh fixtures and two concurrency levels:
+
+```sh
+python3 -B server/benchmarks/heavy/run.py --features full --execute \
+  --fresh-fixtures --concurrency 8 128 --warmup 10 --duration 30
+```
+
+Terminal output is a compact progress bar followed by the final PDF path.
+Detailed output is retained in `runner.log`. The report includes successful
+throughput, latency, errors, fixture reuse and starting counts. The quick mode
+is an exploratory run, not independent confirmation of a capacity limit.
