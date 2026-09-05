@@ -110,7 +110,7 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
         raw = json.loads(raw_file.read_text())
         json_write(runtime.output / (stem + ".json"), public_raw(raw))
         summary = summarize(raw, rate, duration, process.returncode, args.p95_ms, args.p99_ms,
-                            performance_gates=label not in ("smoke", "baseline", "stress"))
+                            performance_gates=label != "smoke")
         summary.update({"case": case.name, "phase": label, "concurrency": concurrency or args.concurrency[0],
                         "launch_offset_s": offset, "raw_file": stem + ".json"})
         fixture.account(case, summary["ok"])

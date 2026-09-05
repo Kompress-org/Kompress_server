@@ -162,14 +162,28 @@ class ResultTests(unittest.TestCase):
         self.assertEqual(public_raw(raw)["count"], 1000)
 
     def test_capacity_needs_complete_independent_confirmation(self):
-        metadata = {"config": {"repetitions": 3, "duration": 300, "warmup": 60}}
-        trials = [{"suite": "mixed", "size": "small", "rate": 100, "repetition": i,
-                   "passed": True, "rows": [{"successful_rps": 25}] * 4} for i in range(1, 4)]
-        self.assertEqual(len(capacity(trials, metadata)), 1)
+        metadata = {"config": {"repetitions": 3, "duration": 300, "warmup": 60, "p95_ms": 250, "p99_ms": 1000}}
+        trials = [{"suite": "mixed", "size": "small", "rate": 100, "repetition": i, "error": None,
+                   "passed": True, "rows": [
+                       {**summarize({**raw_sample(), "count": rate * 300, "total": 300000000000,
+                                     "statusCodeDistribution": {"OK": rate * 300}}, rate, 300, 0, 250, 1000),
+                        "case": name, "phase": "window-1", "launch_offset_s": 1}
+                       for name, rate in allocate_rates(100).items()]} for i in range(1, 4)]
+        result = capacity(trials, metadata)
+        self.assertEqual(len(result), 1)
+        self.assertAlmostEqual(result[0]["minimum_successful_rps"], 30000 / 301)
+        self.assertEqual(result[0]["worst_operation_p99_ms"], 30)
         self.assertEqual(capacity(trials[:2], metadata), [])
         trials[-1]["passed"] = False
         self.assertEqual(capacity(trials, metadata), [])
         trials[-1]["passed"] = True
+        for key, value in (("performance_gates", False), ("errors", 1), ("p99_ms", 1001),
+                           ("elapsed_s", 10), ("case", "customer-insert")):
+            row = trials[-1]["rows"][0]
+            original = row[key]
+            row[key] = value
+            self.assertEqual(capacity(trials, metadata), [], key)
+            row[key] = original
         metadata["config"]["duration"] = 60
         self.assertEqual(capacity(trials, metadata), [])
 
@@ -339,6 +353,28 @@ class PipelineTests(TemporaryTest):
         self.assertTrue(all("--async" in command for command in commands))
         self.assertEqual(list(self.directory.glob("*-metadata.json")), [])
 
+    def test_stress_and_baseline_fail_when_latency_exceeds_threshold(self):
+        case = cases(SIZES["small"], 42, {}, 1)["customer-read"]
+        output = self.directory / "output"
+        output.mkdir()
+
+        def spawn(command, name):
+            json_write(Path(command[command.index("--output") + 1]), raw_sample())
+            return SimpleNamespace(returncode=0), io.StringIO("")
+
+        runtime = SimpleNamespace(work=self.directory, output=output, target="localhost:50052",
+                                  stage=lambda message: None, spawn=spawn, wait=lambda processes, timeout: None,
+                                  save=lambda name, value: None)
+        fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"},
+                                  account=lambda case, count: None, verify=lambda: None)
+        args = parser().parse_args(["--p95-ms", "1"])
+        with patch("measurement.api_snapshot", return_value={}):
+            for phase in ("baseline", "stress"):
+                row = measure(fixture, [case], args, phase, 10)[0]
+                self.assertTrue(row["valid"])
+                self.assertTrue(row["performance_gates"])
+                self.assertFalse(row["passed"])
+
     def test_missing_result_preserves_redacted_ghz_error(self):
         case = cases(SIZES["small"], 42, {}, 1)["customer-read"]
         output = self.directory / "output"
@@ -366,6 +402,8 @@ class PipelineTests(TemporaryTest):
         html = (self.directory / "report.html").read_text()
         self.assertIn("saved-time", html)
         self.assertIn("Incomplete run", html)
+        self.assertIn("not confirmed sustained capacity", html)
+        self.assertIn("including generator launch offsets and drain time", html)
         self.assertNotIn("<script>", html)
         self.assertEqual(json.loads((self.directory / "metadata.json").read_text()), metadata)
 

@@ -22,8 +22,9 @@ The dataset grows through the two phases; starting from a fresh snapshot between
 phases would require additional setup. Phase timings and row checks are saved.
 
 Counts, errors, successful RPC/s, and p50/p95 latency print after each phase and
-are included in the HTML report. Performance thresholds do not fail this short
-comparison; RPC failures and integrity failures still do. Use `--duration` to
+are included in the HTML report. Both phases must meet the configured p95/p99 latency thresholds as well as
+RPC and integrity checks. A short stress PASS is still an observation, not
+confirmation of sustained capacity. Use `--duration` to
 change stress duration and `--concurrency` to change stress workers per operation.
 
 ## Start and monitor
@@ -294,8 +295,12 @@ its short probes are exempt from throughput and latency acceptance gates.
 A confirmed mixed-workload headline additionally requires at least three
 complete independent repetitions, each with at least 60 seconds of warm-up and
 300 seconds of measurement. A short smoke/exploratory run cannot become a
-capacity headline. All confirmed rates are shown with dataset size; they are
-tested passing rates, not an exact maximum or a user count. Inspect generator
+capacity headline. Confirmed headlines show the minimum achieved aggregate successful RPC/s across
+repetitions, the worst per-operation p95/p99, zero RPC errors, trial duration,
+repetition count, and dataset size. Aggregate throughput uses the full phase span
+including generator launch offsets and drain time. The requested rate is shown
+as context, not substituted for achieved throughput. These are tested passing
+rates, not an exact maximum or a user count. Inspect generator
 resource use and indexing backlog before making a sustainability claim.
 
 The charts and table use medians across repetitions of each metric. A median

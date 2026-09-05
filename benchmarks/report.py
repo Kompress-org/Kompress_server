@@ -7,6 +7,7 @@ from pathlib import Path
 import statistics
 
 from runtime import json_write
+from suites import allocate_rates
 
 
 def capacity(results, metadata):
@@ -19,15 +20,34 @@ def capacity(results, metadata):
     candidates = []
     for (size, rate), trials in sorted(groups.items()):
         repetitions = {trial["repetition"] for trial in trials}
+        rates = allocate_rates(rate)
+        def eligible(trial):
+            rows = trial["rows"]
+            return (trial["passed"] and not trial["error"] and len(rows) == len(rates)
+                    and {row["case"] for row in rows} == set(rates)
+                    and all(row["performance_gates"] and row["valid"] and row["passed"]
+                            and row["errors"] == 0 and row["ok"] == row["count"]
+                            and row["phase"] == "window-1"
+                            and row["measurement_s"] >= 300 and row["elapsed_s"] >= 300 * 0.99
+                            and row["target_rps"] == rates[row["case"]]
+                            and row["successful_rps"] >= rates[row["case"]] * 0.99
+                            and 0 <= row["p95_ms"] <= config["p95_ms"]
+                            and 0 <= row["p99_ms"] <= config["p99_ms"] for row in rows))
         confirmed = (expected_repetitions >= 3 and config["duration"] >= 300
                      and config["warmup"] >= 60
                      and len(trials) == expected_repetitions
                      and repetitions == set(range(1, expected_repetitions + 1))
-                     and all(trial["passed"] and len(trial["rows"]) == 4 for trial in trials))
+                     and all(eligible(trial) for trial in trials))
         if confirmed:
             candidates.append({"size": size, "target_rps": rate,
-                               "minimum_successful_rps": min(sum(row["successful_rps"] for row in trial["rows"])
-                                                              for trial in trials)})
+                               "minimum_successful_rps": min(
+                                   sum(row["ok"] for row in trial["rows"]) /
+                                   max(row["launch_offset_s"] + row["elapsed_s"] for row in trial["rows"])
+                                   for trial in trials),
+                               "worst_operation_p95_ms": max(row["p95_ms"] for trial in trials for row in trial["rows"]),
+                               "worst_operation_p99_ms": max(row["p99_ms"] for trial in trials for row in trial["rows"]),
+                               "errors": 0, "repetitions": expected_repetitions,
+                               "measurement_s": config["duration"]})
     return candidates
 
 
@@ -77,7 +97,8 @@ def render(directory):
         suite, size, case, workers, rate, phase = key
         entry = {"suite": suite, "size": size, "case": case, "workers": workers, "target_rps": rate,
                  "phase": phase, "samples": len(rows), "errors": sum(row["errors"] for row in rows),
-                 "passed": all(row["passed"] for row in rows)}
+                 "passed": all(row["passed"] for row in rows),
+                 "performance_gates": all(row["performance_gates"] for row in rows)}
         for metric in ("successful_rps", "p50_ms", "p95_ms", "p99_ms"):
             values = [row[metric] for row in rows if row[metric] is not None]
             entry[metric] = statistics.median(values) if len(values) == len(rows) else None
@@ -100,7 +121,10 @@ def render(directory):
     headline = "No confirmed mixed-workload capacity result yet."
     if confirmed:
         headline = "Confirmed mixed-workload rates: " + "; ".join(
-            f"{item['target_rps']} requested RPC/s ({item['size']} dataset)" for item in confirmed)
+            f"{item['minimum_successful_rps']:.1f} successful RPC/s minimum across {item['repetitions']} trials "
+            f"of {item['measurement_s']}s ({item['size']} dataset; target {item['target_rps']} RPC/s); "
+            f"worst operation p95 {item['worst_operation_p95_ms']:.2f} ms, "
+            f"p99 {item['worst_operation_p99_ms']:.2f} ms; zero RPC errors" for item in confirmed)
     status = "Completed" if completed else "Incomplete run — partial measurements only"
     cells = []
     for entry in table:
@@ -108,7 +132,7 @@ def render(directory):
                   entry["target_rps"] or "—", entry["samples"],
                   *[f"{entry[key]:.2f}" if entry[key] is not None else "missing"
                     for key in ("successful_rps", "p50_ms", "p95_ms", "p99_ms")],
-                  entry["errors"], "PASS" if entry["passed"] else "FAIL"]
+                  entry["errors"], ("PASS" if entry["performance_gates"] else "CORRECTNESS ONLY") if entry["passed"] else "FAIL"]
         cells.append("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in values) + "</tr>")
     limitations = "".join(f"<li>{escape(item)}</li>" for item in metadata["limitations"])
     failure_html = "".join(f"<li>{escape(item)}</li>" for item in failures)
@@ -124,8 +148,11 @@ table{{border-collapse:collapse;font-size:13px;width:100%}}td,th{{padding:8px;bo
 These results do not represent a count of users. Capacity confirmation requires all configured trials
 (at least three), each with 60 seconds of warm-up and five minutes of measurement.</p>
 <p>Latency values below are medians of per-trial percentiles, not pooled percentiles.
+Stress is a short saturation observation, not confirmed sustained capacity. Smoke results check correctness only.
 Errors remain visible. PASS uses the saved response-time targets, successful throughput and integrity checks.
-Rates use the ghz total time including draining outstanding calls.</p>
+Per-operation rates use ghz total time including draining outstanding calls. Confirmed aggregate throughput
+uses successful request counts over the full phase span, including generator launch offsets and drain time.
+Headline latency is the worst per-operation percentile across all qualifying trials, not a pooled percentile.</p>
 <h2>Measurements</h2><div class="scroll"><table><thead><tr>
 <th>Suite</th><th>Size</th><th>Case</th><th>Window</th><th>Workers</th><th>Mixed target RPC/s</th><th>Trials</th>
 <th>OK RPC/s</th><th>p50 ms</th><th>p95 ms</th><th>p99 ms</th><th>Errors</th><th>Result</th>
