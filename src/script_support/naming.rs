@@ -196,8 +196,7 @@ impl ScriptNaming {
         direction: Direction,
     ) -> Result<String, Status> {
         match role {
-            ArgumentRole::OptionalOwnColumn => self.column(self.links.source_table(), written, direction)
-                .or_else(|_| Ok(written.to_string())),
+            ArgumentRole::OwnColumn => self.column(self.links.source_table(), written, direction),
             ArgumentRole::LinkAnchor => self.anchor(written, direction).map(|(_, anchor)| anchor),
             ArgumentRole::ColumnOfAnchor { anchor } => {
                 let (anchor_name, _) = literal_at(list, anchor)?;
@@ -384,12 +383,27 @@ mod tests {
 
     #[test]
     fn variable_presence_uses_physical_column_names() {
-        let names = naming();
-        let public = r#"(if (has-var? "total") (has-var? "missing") #false)"#;
+        let mut names = naming();
+        let public = r#"(has-var? "total")"#;
         let stored = names.to_stored(public).unwrap();
-        assert_eq!(stored, r#"(if (has-var? "3") (has-var? "missing") #false)"#);
+        assert_eq!(stored, r#"(has-var? "3")"#);
         assert_eq!(names.to_alias(&stored).unwrap(), public);
+        let present = crate::steel::builtins::functions::SteelContext::new(
+            HashMap::new(), HashMap::new(), std::collections::HashSet::from(["3".to_string()]), None,
+        );
+        let absent = crate::steel::builtins::functions::SteelContext::new(
+            HashMap::new(), HashMap::new(), std::collections::HashSet::new(), None,
+        );
+        assert!(present.has_variable("3"));
+        assert!(!absent.has_variable("3"));
+        for unknown in ["3", "missing"] {
+            let script = format!(r#"(has-var? "{unknown}")"#);
+            assert!(names.to_display(&script).is_err());
+            assert!(names.to_stored(&script).is_err());
+        }
         assert!(names.to_stored(r#"(has-var? (string-append "to" "tal"))"#).is_err());
+        names.by_table.get_mut("faktura").unwrap().insert("3", "4").unwrap();
+        assert_eq!(names.to_stored(r#"(has-var? "3")"#).unwrap(), r#"(has-var? "4")"#);
     }
 
     #[test]
