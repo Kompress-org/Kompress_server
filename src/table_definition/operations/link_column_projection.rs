@@ -85,6 +85,7 @@ pub(crate) async fn post_table_definition(
         .columns
         .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -121,7 +122,7 @@ pub(crate) async fn post_table_definition(
     for projection in &resolved {
         register_projection(&mut tx, source_table.table_definition_id, projection).await?;
     }
-    tx.commit()
+    schema_change.commit(tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
     Ok(response)
@@ -131,12 +132,13 @@ pub(crate) async fn add_table_columns(
     db_pool: &PgPool,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let response = execute_add_table_columns_with_projections(&mut tx, request).await?;
-    tx.commit()
+    schema_change.commit(tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
     Ok(response)

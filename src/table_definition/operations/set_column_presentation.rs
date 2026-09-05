@@ -53,6 +53,7 @@ pub(crate) async fn set_column_presentation_for_actor(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -66,7 +67,7 @@ pub(crate) async fn set_column_presentation_for_actor(
         actor_id,
     )
     .await?;
-    tx.commit().await.map_err(|error| {
+    schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
     Ok(response)

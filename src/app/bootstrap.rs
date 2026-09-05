@@ -53,6 +53,7 @@ pub async fn run_server(
     database_mode: DatabaseMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
+    let _read_plan_cache = crate::catalog::read_plan_cache::register(&db_pool);
 
     // Initialize JWT for authentication
     crate::auth::jwt::init_jwt()?;

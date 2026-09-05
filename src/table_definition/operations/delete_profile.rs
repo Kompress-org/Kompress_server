@@ -23,6 +23,7 @@ pub async fn delete_profile(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool
         .begin()
         .await
@@ -242,8 +243,7 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Profile metadata deletion failed: {error}")))?;
 
-    transaction
-        .commit()
+    schema_change.commit(transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Transaction commit failed: {error}")))?;
     if removed_profile_grants {

@@ -7,6 +7,8 @@ use server::table_definition::{
     get_profile_details, post_table_definition, set_row_display_columns,
 };
 use tonic::Code;
+use common::proto::komp_ac::tables_data::GetTableDataRequest;
+use server::tables_data::operations::get_table_data;
 
 async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
     post_table_definition(
@@ -40,16 +42,27 @@ async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
 #[parallel(db)]
 async fn changes_row_display_columns_after_rows_have_been_stored() {
     let pool = setup_isolated_db().await;
+    let _read_plan_cache = server::catalog::read_plan_cache::register(&pool);
     let profile_name = unique_profile_name();
     create_table(&pool, &profile_name).await;
 
     let insert = format!(
-        r#"INSERT INTO "{profile_name}"."records" ("1", "2") VALUES ('C-1', 'First')"#
+        r#"INSERT INTO "{profile_name}"."records" ("1", "2") VALUES ('C-1', 'First') RETURNING id"#
     );
-    sqlx::query(sqlx::AssertSqlSafe(insert))
-        .execute(&pool)
+    let row_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert))
+        .fetch_one(&pool)
         .await
         .expect("a row should be stored before the presentation change");
+
+    let read_request = GetTableDataRequest {
+        profile_name: profile_name.clone(),
+        table_name: "records".to_string(),
+        id: row_id,
+    };
+    for _ in 0..2 {
+        let row = get_table_data(&pool, read_request.clone()).await.unwrap();
+        assert_eq!(row.row_display_values, ["C-1"]);
+    }
 
     let updated = set_row_display_columns(
         &pool,
@@ -64,6 +77,8 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
     .expect("row display metadata should be editable on a populated table");
     assert_eq!(updated.row_display_columns, ["name", "code"]);
     assert_eq!(updated.row_version, 2);
+    let row = get_table_data(&pool, read_request.clone()).await.unwrap();
+    assert_eq!(row.row_display_values, ["First", "C-1"]);
 
     let details = get_profile_details(
         &pool,
@@ -113,6 +128,8 @@ async fn changes_row_display_columns_after_rows_have_been_stored() {
     .await
     .expect_err("a stale display edit should be refused");
     assert_eq!(stale.code(), Code::FailedPrecondition);
+    let row = get_table_data(&pool, read_request).await.unwrap();
+    assert_eq!(row.row_display_values, ["First", "C-1"]);
 }
 
 #[tokio::test]

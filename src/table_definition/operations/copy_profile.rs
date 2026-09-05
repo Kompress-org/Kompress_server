@@ -102,6 +102,7 @@ pub async fn copy_profile(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -116,7 +117,7 @@ pub async fn copy_profile(
     .await
     {
         Ok(stats) => {
-            tx.commit()
+            schema_change.commit(tx)
                 .await
                 .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(CopyProfileResponse {

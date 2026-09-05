@@ -33,6 +33,7 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
+    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
@@ -74,6 +75,7 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
         Some(id) => {
             let mut row = super::get_table_data::load_table_data_version_with_resolved(
                 db_pool,
+                &read_plans,
                 profile_name,
                 resolved,
                 id,
@@ -109,6 +111,7 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
 
     let profile_name = request.profile_name;
     let table_name = request.table_name;
+    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
@@ -155,6 +158,7 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
         Some(id) => {
             let mut row = super::get_table_data::load_table_data_version_with_resolved(
                 db_pool,
+                &read_plans,
                 profile_name,
                 resolved,
                 id,

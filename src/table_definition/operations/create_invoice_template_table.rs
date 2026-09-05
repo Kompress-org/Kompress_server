@@ -34,6 +34,7 @@ pub async fn apply_invoice_template_table(
             "A positive Typst template version ID is required",
         ));
     }
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -167,7 +168,7 @@ pub async fn apply_invoice_template_table(
             crate::error::internal(format!("Failed to enable invoice template: {error}"))
         })?;
 
-    tx.commit()
+    schema_change.commit(tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
     Ok(CreateInvoiceTemplateTableResponse {

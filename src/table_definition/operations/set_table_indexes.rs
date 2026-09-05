@@ -57,6 +57,7 @@ pub async fn set_table_indexes(
         requested_indexes.push(index);
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -140,7 +141,7 @@ pub async fn set_table_indexes(
     }
 
     if stored_indexes == requested_indexes {
-        tx.commit().await.map_err(|error| {
+        schema_change.commit(tx).await.map_err(|error| {
             crate::error::internal(format!("Failed to commit transaction: {error}"))
         })?;
         return Ok(SetTableIndexesResponse {
@@ -202,7 +203,7 @@ pub async fn set_table_indexes(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table indexes: {error}")))?;
 
-    tx.commit().await.map_err(|error| {
+    schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
 

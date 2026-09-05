@@ -21,6 +21,7 @@ pub async fn delete_table(
     }
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool
         .begin()
         .await
@@ -190,8 +191,7 @@ pub async fn delete_table(
             .map_err(|e| crate::error::internal(format!("Schema cleanup failed: {}", e)))?;
     }
 
-    transaction
-        .commit()
+    schema_change.commit(transaction)
         .await
         .map_err(|e| crate::error::internal(format!("Transaction commit failed: {}", e)))?;
 

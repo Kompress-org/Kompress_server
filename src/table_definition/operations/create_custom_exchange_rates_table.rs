@@ -22,6 +22,7 @@ pub async fn create_custom_exchange_rates_table(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -111,7 +112,7 @@ pub async fn create_custom_exchange_rates_table(
             "Created custom exchange-rate table lookup failed: {error}"
         ))
     })?;
-    tx.commit().await.map_err(|error| {
+    schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
 

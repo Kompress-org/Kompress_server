@@ -85,6 +85,7 @@ async fn save_added_columns(
     db_pool: &PgPool,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -92,7 +93,7 @@ async fn save_added_columns(
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
-            tx.commit()
+            schema_change.commit(tx)
                 .await
                 .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(response)

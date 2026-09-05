@@ -58,6 +58,7 @@ pub async fn set_column_required(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -168,7 +169,7 @@ pub async fn set_column_required(
     })?;
 
     if definition.required == request.required && validation.required == request.required {
-        tx.commit().await.map_err(|error| {
+        schema_change.commit(tx).await.map_err(|error| {
             crate::error::internal(format!("Failed to commit transaction: {error}"))
         })?;
         return Ok(SetColumnRequiredResponse {
@@ -269,7 +270,7 @@ pub async fn set_column_required(
         crate::error::internal(format!("Failed to update column requirement: {error}"))
     })?;
 
-    tx.commit().await.map_err(|error| {
+    schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
 

@@ -931,6 +931,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
 #[tokio::test]
 async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let pool = setup_isolated_db().await;
+    let _read_plan_cache = server::catalog::read_plan_cache::register(&pool);
     let profile = test_profile_name(&pool).await;
     let suffix = Uuid::new_v4().simple().to_string();
     let companies = format!("companies_{}", &suffix[..8]);
@@ -1120,6 +1121,40 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     );
     assert!(!restricted_saved.data.contains_key("secret"));
     assert!(restricted_link.newer.is_none());
+
+    let table_revision = sqlx::query_scalar::<_, i64>(
+        "SELECT definition.row_revision FROM table_definitions definition \
+         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
+         WHERE schema_meta.name = $1 AND definition.table_name = $2",
+    )
+    .bind(&profile)
+    .bind(&companies)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    server::table_definition::set_row_display_columns(
+        &pool,
+        common::proto::komp_ac::table_definition::SetRowDisplayColumnsRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            row_display_columns: vec!["ico".to_string()],
+            expected_row_version: table_revision,
+        },
+    ).await.unwrap();
+    let refreshed_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+        },
+    ).await.unwrap();
+    for link_name in ["customer", "supplier"] {
+        let saved = refreshed_document.resolved_links[link_name].saved.as_ref().unwrap();
+        assert_eq!(saved.row_display_columns, ["ico"]);
+        assert_eq!(saved.row_display_values, ["12345678"]);
+        assert_eq!(saved.data["name"], "Old name");
+    }
 
     let new_document = post_table_data(
         &pool,

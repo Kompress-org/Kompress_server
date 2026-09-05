@@ -30,6 +30,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         ));
     }
 
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start transaction: {error}"))
     })?;
@@ -226,7 +227,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
-    tx.commit().await.map_err(|error| {
+    schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit option aliases: {error}"))
     })?;
 

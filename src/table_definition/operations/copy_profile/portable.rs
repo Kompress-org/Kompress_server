@@ -247,6 +247,7 @@ pub async fn import_profile_blueprint(
 ) -> Result<ImportProfileBlueprintResponse, Status> {
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint import"))?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
@@ -266,7 +267,7 @@ pub async fn import_profile_blueprint(
     let stats = apply_blueprint(&mut tx, &target, &blueprint).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
     verify_applied_templates(&mut tx, &target, &blueprint).await?;
-    tx.commit().await.map_err(internal("Failed to commit blueprint import"))?;
+    schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
         message: format!("Imported structure into profile '{target}' without table rows"),

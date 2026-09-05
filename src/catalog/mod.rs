@@ -2,6 +2,7 @@ pub(crate) mod aliasing;
 pub(crate) mod alias_history;
 pub mod column_mapping;
 pub mod object_naming;
+pub mod read_plan_cache;
 pub(crate) mod option_aliases;
 pub mod schema_qualifier;
 pub mod system_table;

@@ -111,6 +111,7 @@ async fn load_table_data_version_for_timezone(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
+    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
@@ -119,6 +120,7 @@ async fn load_table_data_version_for_timezone(
     ).await?;
     load_table_data_version_with_resolved(
         db_pool,
+        &read_plans,
         profile_name,
         resolved,
         record_id,
@@ -130,6 +132,7 @@ async fn load_table_data_version_for_timezone(
 
 pub(super) async fn load_table_data_version_with_resolved(
     db_pool: &PgPool,
+    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
     profile_name: String,
     resolved: ResolvedTable,
     record_id: i64,
@@ -137,7 +140,9 @@ pub(super) async fn load_table_data_version_with_resolved(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
-    let source_plan = load_table_read_plan(db_pool, resolved).await?;
+    let source_plan = read_plans.load(resolved.table_definition_id, || {
+        load_table_read_plan(db_pool, resolved)
+    }).await?;
     let source_table_id = source_plan.resolved.table_definition_id;
     let mut loaded = load_table_data_payload_with_plan(
         db_pool,
@@ -172,7 +177,9 @@ pub(super) async fn load_table_data_version_with_resolved(
         let target_plan = if target_table_id == source_table_id {
             source_plan.clone()
         } else {
-            load_table_read_plan(db_pool, target).await?
+            read_plans.load(target.table_definition_id, || {
+                load_table_read_plan(db_pool, target)
+            }).await?
         };
         let requested_rows = pending_links
             .iter()
@@ -270,7 +277,7 @@ struct LinkColumnPlan {
 }
 
 #[derive(Clone)]
-struct TableReadPlan {
+pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
     column_mappings: Vec<TableColumnMapping>,
