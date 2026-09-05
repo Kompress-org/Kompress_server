@@ -279,6 +279,31 @@ pub async fn authorize_table_for_role(
     }
 }
 
+pub(crate) async fn authorize_table_read_for_role(
+    pool: &PgPool,
+    role: &str,
+    profile: &str,
+    table: &str,
+) -> Result<crate::catalog::table_resolution::ResolvedTable, Status> {
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(pool, profile, table)
+        .await
+        .map_err(|error| {
+            if error.code() == tonic::Code::NotFound {
+                unknown_table(profile, table)
+            } else {
+                error
+            }
+        })?;
+    let Some(object) = table_definition_object(pool, resolved.table_definition_id).await? else {
+        return Err(unknown_table(profile, table));
+    };
+    if enforce(role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
+        Ok(resolved)
+    } else {
+        Err(denied(role, &object, action::READ))
+    }
+}
+
 /// Checks whether a role may perform at least one of the supplied actions on a
 /// table family. This is for table-scoped supporting operations shared by more
 /// than one data capability, such as consuming scripts while reading, inserting,

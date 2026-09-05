@@ -29,6 +29,27 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
+    validate_position_request(&request)?;
+    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &request.profile_name,
+        &request.table_name,
+    ).await?;
+    get_table_data_by_position_with_resolved(
+        db_pool,
+        &read_plans,
+        resolved,
+        request,
+        user_timezone,
+        readable_link_targets,
+    ).await
+}
+
+pub(crate) fn validate_position_request(
+    request: &GetTableDataByPositionRequest,
+) -> Result<RowNavigationMode, Status> {
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
     let requested_position = request.position;
@@ -43,16 +64,21 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
             "Position lookup requires position navigation mode",
         ));
     }
-    let profile_name = request.profile_name;
-    let table_name = request.table_name;
+    Ok(navigation_mode)
+}
 
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
-    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
-        db_pool,
-        &profile_name,
-        &table_name,
-    ).await?;
+pub(crate) async fn get_table_data_by_position_with_resolved(
+    db_pool: &DatabaseContext,
+    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
+    resolved: crate::catalog::table_resolution::ResolvedTable,
+    request: GetTableDataByPositionRequest,
+    user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
+) -> Result<GetTableDataResponse, Status> {
+    let navigation_mode = validate_position_request(&request)?;
+    let requested_position = request.position;
+    let requested_id = request.record_id;
+    let profile_name = request.profile_name;
 
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
 
@@ -97,7 +123,7 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
 
     let mut row = super::get_table_data::load_table_data_version_with_resolved(
         db_pool,
-        &read_plans,
+        read_plans,
         profile_name,
         resolved,
         id,

@@ -366,6 +366,219 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 
 #[tokio::test]
 #[parallel(db)]
+async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
+    use common::proto::komp_ac::tables_data::{
+        GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
+        GetTableDataCountRequest, GetTableDataVersionRequest, RowIdDirection, RowNavigationMode,
+    };
+
+    let context = tables_displayed_by_name().await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    let parent_id = insert_parent(&context, &[("name", "category name")]).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let inserted = post_table_data(
+        &context.pool,
+        PostTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            data: HashMap::from([
+                ("label".to_string(), text("product name")),
+                (LINK_ALIAS.to_string(), text(&parent_id.to_string())),
+            ]),
+        },
+        &indexer_tx,
+    ).await.unwrap();
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
+    let read = GetTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: CHILD_TABLE.to_uppercase(),
+        id: inserted.inserted_id,
+    };
+    let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
+    assert_eq!(expected.resolved_links[LINK_ALIAS].id, parent_id);
+
+    for allowed in [true, false] {
+        macro_rules! request {
+            ($message:expr) => {{
+                let mut request = import_request(actor_id, $message);
+                if !allowed {
+                    request.extensions_mut().insert(server::auth::middleware::AuthenticatedUser {
+                        id: actor_id,
+                        role: format!("ungranted-{actor_id}"),
+                    });
+                }
+                request
+            }};
+        }
+        macro_rules! check {
+            ($result:expr, $verify:expr) => {
+                match ($result, allowed) {
+                    (Ok(response), true) => ($verify)(response.into_inner()),
+                    (Err(error), false) => assert_eq!(error.code(), tonic::Code::PermissionDenied),
+                    (result, allowed) => panic!("unexpected read result {result:?}, allowed={allowed}"),
+                }
+            };
+        }
+        let check_row = |mut row: common::proto::komp_ac::tables_data::GetTableDataResponse| {
+            if let Some(navigation) = row.navigation.take() {
+                assert_eq!(navigation.current, 1);
+                assert_eq!(navigation.total, 1);
+            }
+            assert_eq!(row, expected);
+        };
+        check!(service.get_table_data(request!(read.clone())).await, check_row);
+        check!(service.get_table_data_version(request!(GetTableDataVersionRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            id: read.id,
+            version: expected.row_version,
+        })).await, check_row);
+        check!(service.get_table_data_by_position(request!(GetTableDataByPositionRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            position: 1,
+            navigation_mode: RowNavigationMode::Position as i32,
+            ..Default::default()
+        })).await, check_row);
+        check!(service.get_last_table_data(request!(GetLastTableDataRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            navigation_mode: RowNavigationMode::Position as i32,
+        })).await, |response: common::proto::komp_ac::tables_data::GetLastTableDataResponse| {
+            assert_eq!(response.last_id, read.id);
+            check_row(response.row.unwrap());
+        });
+        check!(service.get_adjacent_table_data(request!(GetAdjacentTableDataRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            direction: RowIdDirection::Next as i32,
+            navigation_mode: RowNavigationMode::Position as i32,
+            ..Default::default()
+        })).await, |response: common::proto::komp_ac::tables_data::GetAdjacentTableDataResponse| {
+            check_row(response.row.unwrap());
+        });
+        check!(service.get_table_data_count(request!(GetTableDataCountRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+        })).await, |response: common::proto::komp_ac::common::CountResponse| {
+            assert_eq!(response.count, 1);
+        });
+    }
+
+    let archived = server::tables_data::archive_table_data(
+        &context.pool,
+        common::proto::komp_ac::tables_data::ArchiveTableDataRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            id: read.id,
+            expected_revision: inserted.row_revision,
+        },
+        actor_id,
+    ).await.unwrap();
+    server::tables_data::put_table_data(
+        &context.pool,
+        common::proto::komp_ac::tables_data::PutTableDataRequest {
+            profile_name: read.profile_name.clone(),
+            table_name: read.table_name.clone(),
+            id: read.id,
+            data: HashMap::from([("label".to_string(), text("updated product"))]),
+            expected_revision: archived.row_revision,
+        },
+        &service.indexer_tx,
+    ).await.unwrap();
+    let old = service.get_table_data_version(import_request(actor_id, GetTableDataVersionRequest {
+        profile_name: read.profile_name.clone(),
+        table_name: read.table_name.clone(),
+        id: read.id,
+        version: expected.row_version,
+    })).await.unwrap().into_inner();
+    assert_eq!(old, expected);
+    let current = service.get_table_data(import_request(actor_id, read))
+        .await.unwrap().into_inner();
+    assert_eq!(current.data["label"], "updated product");
+    assert!(current.row_version > old.row_version);
+
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
+    use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
+
+    let context = tables_displayed_by_name().await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+    let table_name = format!("glob_{}", Uuid::new_v4().simple());
+    post_table_definition(
+        &context.pool,
+        PostTableDefinitionRequest {
+            rate_source_id: "ecb".to_string(),
+            global: true,
+            profile_name: context.profile_name.clone(),
+            table_name: table_name.clone(),
+            columns: vec![column("name", "text")],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let inserted = post_table_data(
+        &context.pool,
+        PostTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: table_name.clone(),
+            data: HashMap::from([("name".to_string(), text("global value"))]),
+        },
+        &indexer_tx,
+    ).await.unwrap();
+    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx };
+    let profile = crate::common::test_profile_name(&context.pool).await;
+    assert_ne!(profile, context.profile_name);
+    let read = GetTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.to_uppercase(),
+        id: inserted.inserted_id,
+    };
+    let expected = get_table_data(&context.pool, read.clone()).await.unwrap();
+    let actual = service.get_table_data(import_request(actor_id, read.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(actual, expected);
+    assert_eq!(actual.data["name"], "global value");
+    let count = service.get_table_data_count(import_request(actor_id, GetTableDataCountRequest {
+        profile_name: profile,
+        table_name: read.table_name.clone(),
+    })).await.unwrap().into_inner();
+    assert_eq!(count.count, 1);
+
+    let missing_profile = GetTableDataRequest {
+        profile_name: unique_profile_name(),
+        ..read.clone()
+    };
+    let error = service.get_table_data(import_request(actor_id, missing_profile))
+        .await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
+    assert_eq!(error.message(), "Profile not found");
+    let missing_table = GetTableDataRequest {
+        table_name: "missing_table".to_string(),
+        ..read
+    };
+    let error = service.get_table_data(import_request(actor_id, missing_table))
+        .await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     let context = tables_displayed_by_name().await;
     let _ = server::auth::rbac::init_rbac(&context.pool).await;

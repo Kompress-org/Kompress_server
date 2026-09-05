@@ -16,6 +16,13 @@ pub async fn get_table_data_count(
     )
     .await?;
 
+    get_table_data_count_with_resolved(db_pool, &resolved).await
+}
+
+pub(crate) async fn get_table_data_count_with_resolved(
+    db_pool: &PgPool,
+    resolved: &crate::catalog::table_resolution::ResolvedTable,
+) -> Result<CountResponse, Status> {
     let physical_table_exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1

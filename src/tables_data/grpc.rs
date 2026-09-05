@@ -10,15 +10,17 @@ use crate::auth::rbac::{self, action};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
-    archive_table_data, delete_table_data, get_adjacent_table_data_for_timezone_with_link_access,
-    get_last_table_data_for_timezone_with_link_access,
-    get_table_data_by_position_for_timezone_with_link_access, get_table_data_count,
-    get_table_data_for_timezone_with_link_access,
-    get_table_data_version_for_timezone_with_link_access,
+    archive_table_data, delete_table_data,
     post_accounting_table_data_idempotent_for_timezone, post_table_data_idempotent_for_timezone,
     put_accounting_table_data_for_actor_timezone, put_table_data_confirmed_for_actor_timezone,
     put_table_data_for_actor_timezone, table_update_impact,
 };
+use crate::tables_data::operations::get_last_table_data::{
+    get_adjacent_table_data_with_resolved, get_last_table_data_with_resolved,
+};
+use crate::tables_data::operations::get_table_data::load_table_data_version_with_resolved;
+use crate::tables_data::operations::get_table_data_by_position::get_table_data_by_position_with_resolved;
+use crate::tables_data::operations::get_table_data_count::get_table_data_count_with_resolved;
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
@@ -54,26 +56,32 @@ pub(crate) async fn read_authorized_table_data(
     request: Request<GetTableDataRequest>,
 ) -> Result<Response<GetTableDataResponse>, Status> {
     let role = rbac::role_of(db_pool, &request).await?;
-    rbac::authorize_table_for_role(
+    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
+    let resolved = rbac::guard::authorize_table_read_for_role(
         db_pool,
         &role,
         &request.get_ref().profile_name,
         &request.get_ref().table_name,
-        action::READ,
     )
     .await?;
     let readable_link_targets = readable_link_targets(
         db_pool,
         &role,
-        &request.get_ref().profile_name,
-        &request.get_ref().table_name,
+        resolved.table_definition_id,
     )
     .await?;
     let preferences = load_user_table_preferences(db_pool, &request).await?;
+    crate::catalog::table_resolution::require_data_scope(
+        db_pool, &request.get_ref().profile_name,
+    ).await?;
     let request = request.into_inner();
-    let response = get_table_data_for_timezone_with_link_access(
+    let response = load_table_data_version_with_resolved(
         db_pool,
-        request,
+        &read_plans,
+        request.profile_name,
+        resolved,
+        request.id,
+        0,
         &preferences.timezone,
         Some(&readable_link_targets),
     )
@@ -102,19 +110,15 @@ async fn authorize_table_action<T>(
 async fn readable_link_targets(
     db_pool: &DatabaseContext,
     role: &str,
-    profile_name: &str,
-    table_name: &str,
+    source_table_id: i64,
 ) -> Result<HashSet<i64>, Status> {
-    let source =
-        crate::catalog::table_resolution::resolve_visible_table(db_pool, profile_name, table_name)
-            .await?;
     let targets = sqlx::query(
         r#"SELECT DISTINCT target.id AS target_table_id
            FROM table_definition_links link
            JOIN table_definitions target ON target.id = link.linked_table_id
            WHERE link.source_table_id = $1"#,
     )
-    .bind(source.table_definition_id)
+    .bind(source_table_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
@@ -576,25 +580,32 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataVersionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        rbac::authorize_table_for_role(
+        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::READ,
         )
         .await?;
         let readable_link_targets = readable_link_targets(
             &self.db_pool,
             &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
+            resolved.table_definition_id,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let response = get_table_data_version_for_timezone_with_link_access(
+        crate::catalog::table_resolution::require_data_scope(
+            &self.db_pool, &request.get_ref().profile_name,
+        ).await?;
+        let request = request.into_inner();
+        let response = load_table_data_version_with_resolved(
             &self.db_pool,
-            request.into_inner(),
+            &read_plans,
+            request.profile_name,
+            resolved,
+            request.id,
+            request.version,
             &preferences.timezone,
             Some(&readable_link_targets),
         )
@@ -606,16 +617,18 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataCountRequest>,
     ) -> Result<Response<CountResponse>, Status> {
-        authorize_table_action(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let _read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::READ,
-        )
-        .await?;
-        let request = request.into_inner();
-        let response = get_table_data_count(&self.db_pool, request).await?;
+        ).await?;
+        crate::catalog::table_resolution::require_data_scope(
+            &self.db_pool, &request.get_ref().profile_name,
+        ).await?;
+        let response = get_table_data_count_with_resolved(&self.db_pool, &resolved).await?;
         Ok(Response::new(response))
     }
 
@@ -624,24 +637,30 @@ impl TablesData for TablesDataService {
         request: Request<GetLastTableDataRequest>,
     ) -> Result<Response<GetLastTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        rbac::authorize_table_for_role(
+        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::READ,
         )
         .await?;
         let readable_link_targets = readable_link_targets(
             &self.db_pool,
             &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
+            resolved.table_definition_id,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let response = get_last_table_data_for_timezone_with_link_access(
+        common::proto::komp_ac::tables_data::RowNavigationMode::try_from(request.get_ref().navigation_mode)
+            .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+        crate::catalog::table_resolution::require_data_scope(
+            &self.db_pool, &request.get_ref().profile_name,
+        ).await?;
+        let response = get_last_table_data_with_resolved(
             &self.db_pool,
+            &read_plans,
+            resolved,
             request.into_inner(),
             &preferences.timezone,
             Some(&readable_link_targets),
@@ -655,24 +674,29 @@ impl TablesData for TablesDataService {
         request: Request<GetAdjacentTableDataRequest>,
     ) -> Result<Response<GetAdjacentTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        rbac::authorize_table_for_role(
+        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::READ,
         )
         .await?;
         let readable_link_targets = readable_link_targets(
             &self.db_pool,
             &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
+            resolved.table_definition_id,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let response = get_adjacent_table_data_for_timezone_with_link_access(
+        crate::tables_data::operations::get_last_table_data::validate_adjacent_request(request.get_ref())?;
+        crate::catalog::table_resolution::require_data_scope(
+            &self.db_pool, &request.get_ref().profile_name,
+        ).await?;
+        let response = get_adjacent_table_data_with_resolved(
             &self.db_pool,
+            &read_plans,
+            resolved,
             request.into_inner(),
             &preferences.timezone,
             Some(&readable_link_targets),
@@ -686,25 +710,30 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        rbac::authorize_table_for_role(
+        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::READ,
         )
         .await?;
         let readable_link_targets = readable_link_targets(
             &self.db_pool,
             &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
+            resolved.table_definition_id,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        crate::tables_data::operations::get_table_data_by_position::validate_position_request(request.get_ref())?;
+        crate::catalog::table_resolution::require_data_scope(
+            &self.db_pool, &request.get_ref().profile_name,
+        ).await?;
         let request = request.into_inner();
-        let response = get_table_data_by_position_for_timezone_with_link_access(
+        let response = get_table_data_by_position_with_resolved(
             &self.db_pool,
+            &read_plans,
+            resolved,
             request,
             &preferences.timezone,
             Some(&readable_link_targets),

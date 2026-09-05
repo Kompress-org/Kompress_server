@@ -131,7 +131,7 @@ async fn load_table_data_version_for_timezone(
     ).await
 }
 
-pub(super) async fn load_table_data_version_with_resolved(
+pub(crate) async fn load_table_data_version_with_resolved(
     db_pool: &DatabaseContext,
     read_plans: &crate::catalog::read_plan_cache::ReadPlans,
     profile_name: String,
