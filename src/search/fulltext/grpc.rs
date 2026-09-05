@@ -22,7 +22,7 @@ use crate::auth::rbac;
 
 pub struct AuthorizedSearchService {
     inner: Arc<SearcherService>,
-    db_pool: PgPool,
+    db_pool: crate::db::DatabaseContext,
     search_ready: Arc<AtomicBool>,
 }
 
@@ -30,13 +30,13 @@ impl AuthorizedSearchService {
     pub fn new(db_pool: PgPool) -> Self {
         Self {
             inner: Arc::new(SearcherService::new(db_pool.clone())),
-            db_pool,
+            db_pool: crate::db::DatabaseContext::uncached(db_pool),
             search_ready: Arc::new(AtomicBool::new(true)),
         }
     }
 
     pub fn with_readiness(
-        db_pool: PgPool,
+        db_pool: crate::db::DatabaseContext,
         search_ready: Arc<AtomicBool>,
         inner: Arc<SearcherService>,
     ) -> Self {
@@ -190,6 +190,50 @@ impl Searcher for AuthorizedSearchService {
         response.get_mut().hits = visible;
         expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
 
+        Ok(response)
+    }
+
+    async fn get_filtered_row(
+        &self,
+        request: Request<SearchRequest>,
+    ) -> Result<Response<common::proto::komp_ac::tables_data::GetTableDataResponse>, Status> {
+        use common::proto::komp_ac::tables_data::{GetTableDataRequest, RowNavigation, RowNavigationMode};
+
+        let (metadata, extensions, mut query) = request.into_parts();
+        let table_name = query.table_name.clone().filter(|name| !name.is_empty())
+            .ok_or_else(|| Status::invalid_argument("Filtered navigation requires a table"))?;
+        if query.version_scope != 0 {
+            return Err(Status::invalid_argument("Filtered navigation requires current rows"));
+        }
+        if query.free_query.trim().is_empty() && query.must.is_empty() {
+            return Err(Status::invalid_argument("Filtered navigation requires text or a column constraint"));
+        }
+        let position = u64::from(query.offset.unwrap_or(0)) + 1;
+        query.limit = Some(1);
+        let mut count_query = query.clone();
+        count_query.offset = None;
+        count_query.limit = None;
+        let hits = self.search(Request::from_parts(metadata.clone(), extensions.clone(), query.clone())).await?;
+        let hit = hits.into_inner().hits.into_iter().next()
+            .ok_or_else(|| Status::not_found("Filtered form position no longer exists"))?;
+        let total = self.count(Request::from_parts(metadata.clone(), extensions.clone(), count_query))
+            .await?.into_inner().count;
+        if position > total {
+            return Err(Status::not_found("Filtered form position no longer exists"));
+        }
+        let mut response = crate::tables_data::grpc::read_authorized_table_data(
+            &self.db_pool,
+            Request::from_parts(metadata, extensions, GetTableDataRequest {
+                profile_name: query.profile_name,
+                table_name,
+                id: hit.id,
+            }),
+        ).await?;
+        response.get_mut().navigation = Some(RowNavigation {
+            mode: RowNavigationMode::Position as i32,
+            current: position,
+            total,
+        });
         Ok(response)
     }
 

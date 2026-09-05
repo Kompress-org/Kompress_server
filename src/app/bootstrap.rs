@@ -157,7 +157,7 @@ pub async fn run_server(
     let search_admin_service = SearchAdminService::new(db_pool.clone(), indexer_tx.clone());
     let search_health_service = SearchHealthService::new(db_pool.clone(), search_ready.clone());
     let search_service = AuthorizedSearchService::with_readiness(
-        db_pool.clone(),
+        database.clone(),
         search_ready,
         search_backend,
     );

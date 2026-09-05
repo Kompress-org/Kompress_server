@@ -18,7 +18,7 @@ pub struct AuthorizedSearchService;
 
 impl AuthorizedSearchService {
     pub fn with_readiness(
-        _db_pool: PgPool,
+        _db_pool: crate::db::DatabaseContext,
         _search_ready: Arc<AtomicBool>,
         _inner: Arc<search::SearcherService>,
     ) -> Self {
@@ -35,6 +35,13 @@ impl Searcher for AuthorizedSearchService {
         Err(Status::unimplemented(
             "Full-text search requires the tantivy feature",
         ))
+    }
+
+    async fn get_filtered_row(
+        &self,
+        _request: Request<SearchRequest>,
+    ) -> Result<Response<common::proto::komp_ac::tables_data::GetTableDataResponse>, Status> {
+        Err(Status::unimplemented("Filtered row loading requires the authorized full-text search service"))
     }
 
     async fn count(

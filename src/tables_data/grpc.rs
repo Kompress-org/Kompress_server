@@ -49,6 +49,38 @@ pub struct TablesDataService {
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
+pub(crate) async fn read_authorized_table_data(
+    db_pool: &DatabaseContext,
+    request: Request<GetTableDataRequest>,
+) -> Result<Response<GetTableDataResponse>, Status> {
+    let role = rbac::role_of(db_pool, &request).await?;
+    rbac::authorize_table_for_role(
+        db_pool,
+        &role,
+        &request.get_ref().profile_name,
+        &request.get_ref().table_name,
+        action::READ,
+    )
+    .await?;
+    let readable_link_targets = readable_link_targets(
+        db_pool,
+        &role,
+        &request.get_ref().profile_name,
+        &request.get_ref().table_name,
+    )
+    .await?;
+    let preferences = load_user_table_preferences(db_pool, &request).await?;
+    let request = request.into_inner();
+    let response = get_table_data_for_timezone_with_link_access(
+        db_pool,
+        request,
+        &preferences.timezone,
+        Some(&readable_link_targets),
+    )
+    .await?;
+    Ok(Response::new(response))
+}
+
 /// Authorizes one data-plane action against the table named in the request,
 /// resolved to its family root, and returns the acting user.
 async fn authorize_table_action<T>(
@@ -536,32 +568,7 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
-        let role = rbac::role_of(&self.db_pool, &request).await?;
-        rbac::authorize_table_for_role(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-            action::READ,
-        )
-        .await?;
-        let readable_link_targets = readable_link_targets(
-            &self.db_pool,
-            &role,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-        )
-        .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        let response = get_table_data_for_timezone_with_link_access(
-            &self.db_pool,
-            request,
-            &preferences.timezone,
-            Some(&readable_link_targets),
-        )
-        .await?;
-        Ok(Response::new(response))
+        read_authorized_table_data(&self.db_pool, request).await
     }
 
     async fn get_table_data_version(

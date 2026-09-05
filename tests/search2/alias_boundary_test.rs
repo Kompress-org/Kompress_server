@@ -677,3 +677,71 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
     assert_eq!(response.hits.len(), 1);
     assert_eq!(response.hits[0].id, row_id);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
+    use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
+    use common::proto::komp_ac::tables_data::RowNavigationMode;
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    sqlx::query("INSERT INTO users (id, username, role, timezone, phone_country) VALUES ($1, 'filtered_navigation', 'superadmin', 'UTC', 'SK')")
+        .bind(uuid::Uuid::nil()).execute(&pool).await.unwrap();
+    let profile = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: "records".into(),
+        accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(),
+        columns: ["category", "name", "note"].into_iter().map(|name| ColumnDefinition {
+            name: name.into(), field_type: "text".into(), ..Default::default()
+        }).collect(),
+        row_display_columns: vec!["name".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let mut ids = Vec::new();
+    for (category, name) in [("included", "Alpha"), ("included", "Beta"), ("excluded", "Gamma")] {
+        let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{profile}"."records" ("1", "2", "3") VALUES ($1, $2, 'indexed note') RETURNING id"#
+        )))
+        .bind(category).bind(name).fetch_one(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        enqueue_search_index_job(&mut tx, &profile, "records", id, SearchIndexOperation::Upsert)
+            .await.unwrap();
+        tx.commit().await.unwrap();
+        ids.push(id);
+    }
+    synchronize_search_index(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{profile}"."records" SET "3" = 'live note' WHERE id = $1"#
+    )))
+    .bind(ids[0]).execute(&pool).await.unwrap();
+
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    let query = SearchRequest {
+        profile_name: profile,
+        table_name: Some("records".into()),
+        must: vec![ColumnConstraint {
+            column: "category".into(), query: "included".into(), mode: MatchMode::Exact as i32,
+        }],
+        offset: Some(1),
+        order: Some(SearchOrder { column: "name".into(), direction: SearchOrderDirection::Desc as i32 }),
+        ..Default::default()
+    };
+    let row = service.get_filtered_row(superadmin_request(query.clone())).await.unwrap().into_inner();
+    assert_eq!(row.data.get("id"), Some(&ids[0].to_string()));
+    assert_eq!(row.data.get("note").map(String::as_str), Some("live note"));
+    assert_eq!(row.row_display_values, ["Alpha"]);
+    let navigation = row.navigation.unwrap();
+    assert_eq!(navigation.mode, RowNavigationMode::Position as i32);
+    assert_eq!((navigation.current, navigation.total), (2, 2));
+
+    let mut missing = query.clone();
+    missing.offset = Some(2);
+    assert_eq!(service.get_filtered_row(superadmin_request(missing)).await.unwrap_err().code(), Code::NotFound);
+    let mut archived = query.clone();
+    archived.version_scope = 1;
+    assert_eq!(service.get_filtered_row(superadmin_request(archived)).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(service.get_filtered_row(Request::new(query)).await.unwrap_err().code(), Code::Unauthenticated);
+}
