@@ -237,6 +237,33 @@ impl Searcher for AuthorizedSearchService {
         Ok(response)
     }
 
+    async fn batch_count(
+        &self,
+        request: Request<common::proto::komp_ac::search::BatchCountRequest>,
+    ) -> Result<Response<common::proto::komp_ac::search::BatchCountResponse>, Status> {
+        use common::proto::komp_ac::search::{BatchCountResponse, BatchCountResult, batch_count_result::Outcome};
+        use futures::{stream, StreamExt};
+
+        rbac::role_of(&self.db_pool, &request).await?;
+        if request.get_ref().requests.len() > 64 {
+            return Err(Status::invalid_argument("A count batch may contain at most 64 requests"));
+        }
+        let (metadata, extensions, batch) = request.into_parts();
+        let results = stream::iter(batch.requests.into_iter().map(|query| {
+            let request = Request::from_parts(metadata.clone(), extensions.clone(), query);
+            async move {
+                let outcome = match self.count(request).await {
+                    Ok(response) => Outcome::Count(response.into_inner().count),
+                    Err(error) => Outcome::Error(error.to_string()),
+                };
+                BatchCountResult { outcome: Some(outcome) }
+            }
+        }))
+        .buffered(8)
+        .collect().await;
+        Ok(Response::new(BatchCountResponse { results }))
+    }
+
     async fn count(
         &self,
         mut request: Request<SearchRequest>,

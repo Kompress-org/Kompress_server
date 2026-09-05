@@ -713,10 +713,7 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
         ids.push(id);
     }
     synchronize_search_index(&pool).await.unwrap();
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{profile}"."records" SET "3" = 'live note' WHERE id = $1"#
-    )))
-    .bind(ids[0]).execute(&pool).await.unwrap();
+
 
     let service = AuthorizedSearchService::new(pool.pool().clone());
     let query = SearchRequest {
@@ -729,6 +726,20 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
         order: Some(SearchOrder { column: "name".into(), direction: SearchOrderDirection::Desc as i32 }),
         ..Default::default()
     };
+    service.get_filtered_row(superadmin_request(query.clone())).await
+        .expect("both indexed rows should initially be navigable");
+    let profile_name = &query.profile_name;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{profile_name}"."records" SET "3" = 'live note' WHERE id = $1"#
+    )))
+    .bind(ids[0]).execute(&pool).await.unwrap();
+    assert_eq!(service.get_filtered_row(superadmin_request(query.clone())).await.unwrap_err().code(), Code::NotFound);
+    let mut tx = pool.begin().await.unwrap();
+    enqueue_search_index_job(&mut tx, &query.profile_name, "records", ids[0], SearchIndexOperation::Upsert)
+        .await.unwrap();
+    tx.commit().await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let service = AuthorizedSearchService::new(pool.pool().clone());
     let row = service.get_filtered_row(superadmin_request(query.clone())).await.unwrap().into_inner();
     assert_eq!(row.data.get("id"), Some(&ids[0].to_string()));
     assert_eq!(row.data.get("note").map(String::as_str), Some("live note"));
@@ -736,6 +747,25 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     let navigation = row.navigation.unwrap();
     assert_eq!(navigation.mode, RowNavigationMode::Position as i32);
     assert_eq!((navigation.current, navigation.total), (2, 2));
+
+    use common::proto::komp_ac::search::{BatchCountRequest, batch_count_result::Outcome};
+    let mut zero = query.clone();
+    zero.must[0].query = "absent".into();
+    let mut invalid = query.clone();
+    invalid.table_name = None;
+    let batch = BatchCountRequest { requests: vec![query.clone(), invalid, zero, query.clone()] };
+    let results = service.batch_count(superadmin_request(batch.clone())).await.unwrap().into_inner().results;
+    assert_eq!(results.len(), 4);
+    assert_eq!(results[0].outcome, Some(Outcome::Count(2)));
+    assert!(matches!(results[1].outcome, Some(Outcome::Error(_))));
+    assert_eq!(results[2].outcome, Some(Outcome::Count(0)));
+    assert_eq!(results[3].outcome, Some(Outcome::Count(2)));
+    assert_eq!(service.batch_count(Request::new(batch)).await.unwrap_err().code(), Code::Unauthenticated);
+    assert_eq!(service.batch_count(superadmin_request(BatchCountRequest {
+        requests: vec![query.clone(); 65],
+    })).await.unwrap_err().code(), Code::InvalidArgument);
+    assert!(service.batch_count(superadmin_request(BatchCountRequest { requests: Vec::new() }))
+        .await.unwrap().into_inner().results.is_empty());
 
     let mut missing = query.clone();
     missing.offset = Some(2);
