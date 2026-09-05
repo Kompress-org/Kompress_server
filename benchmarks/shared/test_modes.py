@@ -74,11 +74,12 @@ class EvidenceTests(TemporaryTest):
                  'passed': False, 'error': 'integrity failed', 'rate': None, 'rows': [row]}
         render_typst(self.directory, metadata, [trial], False)
         source = (self.directory / 'report.typ').read_text()
-        self.assertIn('7.50 successful RPC/s', source)
+        self.assertIn(literal('9.0'), source)
+        self.assertIn('table.header(', source)
         self.assertIn('10 RPC errors', source)
-        self.assertIn('Incomplete run', source)
-        self.assertIn('FAIL:', source)
-        self.assertIn('#text(' + literal(metadata['limitations'][0]) + ')', source)
+        self.assertIn('INCOMPLETE RUN', source)
+        self.assertIn('FAILED:', source)
+        self.assertIn('#text(size: 9pt, ' + literal(metadata['limitations'][0]) + ')', source)
         self.assertNotIn('PASS:', source)
 
 
@@ -229,3 +230,41 @@ class SharedFixtureTests(TemporaryTest):
         last = json.loads((output / '0003-heavy-small-r1/starting-counts.json').read_text())
         self.assertEqual(last['customers'], SIZES['small']['customers'] + 2)
         self.assertEqual(list(worker.iterdir()), [])
+
+
+class NavigationTests(unittest.TestCase):
+    def test_first_row_uses_explicit_position_mode(self):
+        from suites import cases, SIZES
+        request = cases(SIZES['small'], 42, {}, 1)['table-first-row'].data
+        self.assertEqual(request['position'], 1)
+        self.assertEqual(request['navigationMode'], 'ROW_NAVIGATION_MODE_POSITION')
+        self.assertNotIn('recordId', request)
+
+
+class DescriptorTests(TemporaryTest):
+    def test_commands_release_logs_and_prune_finished_processes(self):
+        from runtime import Runtime
+        runtime = object.__new__(Runtime)
+        runtime.work = self.directory
+        runtime.env = {}
+        runtime.handles, runtime.children, runtime.secrets = [], [], set()
+        runtime.wait = lambda processes, timeout: None
+        runtime.save = lambda name, value: None
+        code = [0]
+        def spawn(*args, **kwargs):
+            kwargs['stdout'].write('diagnostic')
+            kwargs['stdout'].flush()
+            return SimpleNamespace(returncode=code[0], poll=lambda: code[0])
+        with patch('runtime.subprocess.Popen', side_effect=spawn):
+            for _ in range(100):
+                self.assertEqual(runtime.command(['fake'], 'rpc'), 'diagnostic')
+                self.assertTrue(all(stream.closed for stream in runtime.handles))
+                self.assertLessEqual(len(runtime.children), 1)
+            code[0] = 1
+            with self.assertRaisesRegex(RuntimeError, 'failed'):
+                runtime.command(['fake'], 'rpc')
+            self.assertTrue(all(stream.closed for stream in runtime.handles))
+        with patch('runtime.subprocess.Popen', side_effect=OSError('spawn failed')):
+            with self.assertRaises(OSError):
+                runtime.spawn(['fake'], 'rpc')
+        self.assertEqual(runtime.handles, [])

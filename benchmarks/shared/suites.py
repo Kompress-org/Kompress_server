@@ -146,7 +146,7 @@ def cases(size, seed, table_ids, journal_id):
     ):
         add(name, service, method, data, role="data" if name == "accounting-queue" else "admin")
     add("table-first-row", "tables_data.TablesData", "GetTableDataByPosition",
-        {**profile, "tableName": "customers", "position": "1"})
+        {**profile, "tableName": "customers", "position": 1, "navigationMode": "ROW_NAVIGATION_MODE_POSITION"})
     add("journal-append", "accounting.Accounting", "PostJournal",
         {**profile, "journalId": str(journal_id), "lines": journal_lines()}, table="journal_lines")
     for name, method in (("fulltext-search", "Search"), ("fulltext-count", "Count")):

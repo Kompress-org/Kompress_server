@@ -155,28 +155,38 @@ class Runtime:
             stream.write(json.dumps(record) + "\n")
 
     def spawn(self, command, name, env=None):
+        self.handles[:] = [stream for stream in self.handles if not stream.closed]
+        self.children[:] = [process for process in self.children if process.poll() is None]
         stream = (self.work / f"{name}.log").open("w+")
         self.handles.append(stream)
-        process = subprocess.Popen(command, cwd=self.work, env=env or self.env,
-                                   stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            process = subprocess.Popen(command, cwd=self.work, env=env or self.env,
+                                       stdout=stream, stderr=subprocess.STDOUT, start_new_session=True)
+        except BaseException:
+            stream.close()
+            self.handles.remove(stream)
+            raise
         self.children.append(process)
         return process, stream
 
     def command(self, command, name, timeout=120):
         process, stream = self.spawn(command, name)
         try:
-            self.wait([process], timeout)
-        except RuntimeError as error:
-            self.save_logs()
-            raise RuntimeError(f"{name}: {error}; diagnostics: {self.output / (name + '.log')}") from error
-        stream.seek(0)
-        value = stream.read()
-        if process.returncode:
-            for secret in self.secrets:
-                value = value.replace(secret, "<redacted>")
-            self.save("command-failure.json", {"stage": name, "output": value[-8000:]})
-            raise RuntimeError(f"{name} failed (exit {process.returncode}); see private run logs")
-        return value.strip()
+            try:
+                self.wait([process], timeout)
+            except RuntimeError as error:
+                self.save_logs()
+                raise RuntimeError(f"{name}: {error}; diagnostics: {self.output / (name + '.log')}") from error
+            stream.seek(0)
+            value = stream.read()
+            if process.returncode:
+                for secret in self.secrets:
+                    value = value.replace(secret, "<redacted>")
+                self.save("command-failure.json", {"stage": name, "output": value[-8000:]})
+                raise RuntimeError(f"{name} failed (exit {process.returncode}); see private run logs")
+            return value.strip()
+        finally:
+            stream.close()
 
     def wait(self, processes, timeout):
         deadline = time.monotonic() + timeout

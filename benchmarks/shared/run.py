@@ -181,6 +181,7 @@ def execute_worker(args):
                                            "role": case.role} for case in selected])
             if any(case.name.startswith("fulltext-") for case in selected):
                 fixture.enable_fulltext()
+            runtime.stage("Preflight: " + ", ".join(case.name for case in selected))
             preflight(fixture, selected, verify=not reuse)
             rates = allocate_rates(job["rate"]) if job["rate"] else None
             if job["suite"] == "stress":

@@ -1,6 +1,5 @@
-"""Standalone Typst reports derived only from saved benchmark evidence."""
+"""Compact Typst reports derived exclusively from saved measurements."""
 
-from collections import defaultdict
 import json
 from pathlib import Path
 
@@ -11,91 +10,92 @@ def literal(value):
 
 def render_typst(directory, metadata, results, completed):
     directory = Path(directory)
-    parts = ['#set page(paper: "a4", margin: 18mm)', '#set text(size: 10pt)',
-             '= Server performance measurements',
-             '#text(' + literal('Recorded ' + metadata['started_at']) + ')',
-             '#text(' + literal('Completed run' if completed else 'Incomplete run: partial evidence only') + ')',
-             '== What we measured',
-             'Authenticated gRPC calls to the server crate, including authorization, validation, database work, '
-             'and response transport. Fixture creation and integrity verification also use public gRPC APIs. '
-             'Setup and verification are outside the timed workload. No frontend rendering or remote network is measured.',
-             'Controlled mixed traffic uses 40% customer reads, 30% indexed searches, 20% linked line inserts, '
-             'and 10% customer inserts at a specified request rate. The per-API heavy suite tests each operation independently '
-             'with identical concurrency and timing settings. Heavy traffic has no rate cap: each worker '
-             'sends another request after its previous response. Its actual operation mix depends on operation speed.',
-             '== Results and achievements']
-    for trial in results:
-        parts.append('#heading(level: 2, ' + literal(f"{trial['suite']} / {trial['size']} / trial {trial['repetition']}") + ')')
-        parts.append('#text(' + literal('PASS: configured latency, RPC and integrity checks passed.' if trial['passed']
-                                       else 'FAIL: this trial did not pass all checks; measurements remain observations.') + ')')
-        if trial['error']:
-            parts.append('#text(' + literal(trial['error']) + ')')
-        fixture_path = directory / trial['directory'] / 'fixture.json'
-        if fixture_path.exists():
-            fixture = json.loads(fixture_path.read_text())
-            parts.append('#text(' + literal('Starting fixture rows: ' + json.dumps(fixture['rows'])) + ')')
-        policy = directory / trial['directory'] / 'fixture-policy.json'
-        if policy.exists():
-            value = json.loads(policy.read_text())
-            parts.append('#text(' + literal('Fixture reused across cases: ' + str(value['shared'])
-                                           + '. Starting counts: ' + json.dumps(value['starting_rows'])) + ')')
-        phases = defaultdict(list)
-        for row in trial['rows']:
-            phases[row['phase']].append(row)
-        for phase, rows in phases.items():
-            span = max(row['launch_offset_s'] + row['elapsed_s'] for row in rows)
-            ok = sum(row['ok'] for row in rows)
-            errors = sum(row['errors'] for row in rows)
-            rate = ok / span if span > 0 else 0
-            workers = sum(row['concurrency'] for row in rows)
-            parts.append('#heading(level: 3, ' + literal(phase) + ')')
-            parts.append('#text(' + literal(
-                f"{ok:,} successful requests, {errors:,} RPC errors over {span:.3f} seconds including launch offsets and drain. "
-                f"Achieved aggregate throughput: {rate:.2f} successful RPC/s ({rate * 60:,.0f} per minute). "
-                f"Configured workers across operations: {workers}. "
-                + (f"Requested total rate: {trial['rate']} RPC/s." if trial['rate'] else 'No request-rate cap.')) + ')')
-            cells = ['Operation', 'OK RPC/s', 'Mean ms', 'p50 ms', 'p95 ms', 'p99 ms', 'Errors']
-            for row in rows:
-                average = row.get('average_ms')
-                raw_path = directory / trial['directory'] / row['raw_file']
-                if average is None and raw_path.exists():
-                    raw = json.loads(raw_path.read_text())
-                    average = float(raw['average']) / 1e6 if 'average' in raw else None
-                cells.extend([row['case'], f"{row['successful_rps']:.2f}",
-                              *[f'{value:.2f}' if value is not None else 'unavailable'
-                                for value in (average, row['p50_ms'], row['p95_ms'], row['p99_ms'])], str(row['errors'])])
-            parts.append('#table(columns: (2fr, 1fr, 1fr, 1fr, 1fr, 1fr, 1fr), inset: 5pt,\n'
-                         + ',\n'.join(literal(cell) for cell in cells) + ')')
-        verification = directory / trial['directory'] / 'verification.json'
-        if verification.exists():
-            value = json.loads(verification.read_text())
-            parts.append('#text(' + literal('Last saved integrity verification: ' + ('passed' if value['passed'] else 'failed')
-                                           + '. Final row counts: ' + json.dumps(value['actual'])) + ')')
     config = metadata['config']
-    parts.extend(['== Method and interpretation',
-                  '#text(' + literal(f"Warm-up: {config.get('warmup', 'unavailable')} s; measurement window: "
-                                     f"{config.get('duration', 'unavailable')} s; repetitions: {config['repetitions']}. "
-                                     f"Latency thresholds: p95 {config.get('p95_ms', 'unavailable')} ms; "
-                                     f"p99 {config.get('p99_ms', 'unavailable')} ms.") + ')',
-                  'Each percentile describes one operation in one measurement window. They are not pooled percentiles. '
-                  'Throughput excludes failed RPCs. A single run demonstrates observed behavior at its tested load, '
-                  'not repeatability, an absolute capacity limit, a concurrent-user count, or a production guarantee. '
-                  'Unpaced load is a closed-loop test: slow responses reduce the rate at which workers send new requests.',
-                  '== Hardware and provenance'])
+    rows = [(trial, row) for trial in results for row in trial['rows']]
+    errors = sum(row['errors'] for _, row in rows)
+    passed = sum(bool(trial['passed']) for trial in results)
+    parts = [
+        '#set page(paper: "a4", flipped: true, margin: 16mm, numbering: "1")',
+        '#set text(font: "DejaVu Sans", size: 10pt, fill: rgb("#172033"))',
+        '#set par(leading: 0.65em)',
+        '#set heading(numbering: none)',
+        '#show heading.where(level: 1): set text(size: 25pt, fill: rgb("#174c80"))',
+        '#show heading.where(level: 2): set text(size: 15pt)',
+        '= Server benchmark results',
+        '#text(size: 10pt, fill: rgb("#526070"), ' + literal(metadata['started_at'] + ' | ' + directory.name) + ')',
+    ]
+    state = 'COMPLETED' if completed else 'INCOMPLETE RUN — partial measurements only'
+    summary = f"{state}   |   {passed}/{len(results)} recorded trials passed   |   {errors:,} RPC errors in timed measurements"
+    parts.append('#block(width: 100%, inset: 10pt, fill: rgb("#eef3f8"), radius: 4pt)[#text(weight: "bold", '
+                 + literal(summary) + ')]')
+    parts.append('#text(' + literal(f"{config.get('duration', '?')} seconds measured per case; "
+                                    f"{config.get('warmup', '?')} seconds warm-up; "
+                                    f"{config['repetitions']} repetition(s). Setup and verification are excluded.") + ')')
+    parts.append('== Endpoint measurements')
+    parts.append('Each row is one operation in one measurement window. Latencies are milliseconds. '
+                 'Throughput counts successful responses only. Independent endpoint rates must not be added together.')
+    headers = ['Operation', 'Workers', 'OK RPC/s', 'Mean', 'p50', 'p95', 'p99', 'Errors', 'Result']
+    cells = []
+    for trial, row in rows:
+        average = row.get('average_ms')
+        raw_path = directory / trial['directory'] / row['raw_file']
+        if average is None and raw_path.exists():
+            raw = json.loads(raw_path.read_text())
+            average = float(raw['average']) / 1e6 if 'average' in raw else None
+        verdict = 'PASS' if trial['passed'] and row.get('passed', True) else 'FAIL'
+        values = [row['case'] + (' / ' + row['phase'] if row['phase'] != 'window-1' else ''),
+                  row['concurrency'], f"{row['successful_rps']:,.1f}",
+                  *[f'{value:.2f}' if value is not None else '—'
+                    for value in (average, row['p50_ms'], row['p95_ms'], row['p99_ms'])],
+                  row['errors'], verdict]
+        cells.extend(literal(value) for value in values)
+    if cells:
+        parts.append('#table(columns: (2.5fr, 0.8fr, 1.1fr, 0.8fr, 0.8fr, 0.8fr, 0.8fr, 0.7fr, 0.8fr), '
+                     'align: (left, right, right, right, right, right, right, right, center), '
+                     'inset: (x: 6pt, y: 6pt), stroke: 0.3pt + rgb("#d5dde5"), '
+                     'fill: (x, y) => if y == 0 { rgb("#dbe8f4") } else if calc.odd(y) { rgb("#f4f7fa") } else { white },\n'
+                     'table.header(' + ', '.join(literal(value) for value in headers) + '),\n'
+                     + ',\n'.join(cells) + ')')
+    else:
+        parts.append('No timed measurements were produced.')
+    for trial in results:
+        if trial['error']:
+            failure_file = directory / trial['directory'] / 'command-failure.json'
+            detail = json.loads(failure_file.read_text()).get('output', '').strip() if failure_file.exists() else trial['error']
+            operation = ', '.join(trial.get('cases', [])) or trial['directory']
+            parts.append('#block(width: 100%, inset: 10pt, fill: rgb("#fff0ed"))['
+                         '#text(weight: "bold", ' + literal('FAILED: ' + operation) + ')\n\n#text('
+                         + literal(detail[:1200]) + ')]')
+    parts.extend(['#pagebreak()', '= How to read these results',
+                  '== Load and acceptance',
+                  'Controlled traffic sends a fixed 40/30/20/10 mix of reads, searches, linked inserts and customer inserts. '
+                  'The per-API heavy suite tests endpoints independently with the same concurrency and timings. '
+                  'Unpaced workers send the next request after the previous response; slow responses reduce arrival rate.',
+                  '#text(' + literal(f"Configured limits: p95 ≤ {config.get('p95_ms', '?')} ms; "
+                                     f"p99 ≤ {config.get('p99_ms', '?')} ms. PASS also requires zero RPC errors and the applicable integrity checks.") + ')',
+                  'Mean is average latency. p95 and p99 describe the slowest tail of responses; they are not averages. '
+                  'A short single run is an observation at the tested load, not proof of maximum capacity or production performance.',
+                  '== Fixture and verification',
+                  'Fixtures are loaded through gRPC. With shared fixtures, writes grow the dataset between cases; '
+                  'starting-counts.json records the state before each case. Integrity is checked after write groups and at the end. '
+                  'A partial run does not establish final integrity for unfinished groups. No frontend or remote network is measured.'])
+    initial = next((directory / trial['directory'] / 'fixture.json' for trial in results
+                    if (directory / trial['directory'] / 'fixture.json').exists()), None)
+    if initial:
+        counts = json.loads(initial.read_text())['rows']
+        parts.append('#text(' + literal('Initial dataset: ' + '; '.join(f'{name}: {count:,}' for name, count in counts.items())) + ')')
+    parts.append('== Environment')
     cpu = next((line.split(':', 1)[1].strip() for line in metadata.get('cpu_model', '').splitlines()
-                if line.startswith('Model name:')), 'unavailable')
-    for label, value in [('CPU', cpu), ('Benchmark CPUs', metadata.get('allowed_cpus')),
-                         ('Memory limit bytes', metadata.get('memory_max_bytes')),
-                         ('Declared server features', metadata.get('features_declared')),
-                         ('Server binary SHA-256', metadata.get('binary_sha256')),
-                         ('Source revision at run', metadata.get('source_revision_at_run')),
-                         ('Source dirty at run', metadata.get('source_dirty_at_run')),
-                         ('PostgreSQL configuration', metadata.get('postgres_config'))]:
+                if line.startswith('Model name:')), 'not recorded')
+    for label, value in [('CPU', cpu), ('Allocated logical CPUs', metadata.get('allowed_cpus', 'not recorded')),
+                         ('Server features', metadata.get('features_declared', 'not recorded')),
+                         ('Source revision', metadata.get('source_revision_at_run', 'not recorded'))]:
         parts.append('#text(' + literal(f'{label}: {value}') + ')')
-    parts.append('== Limitations')
+    parts.append('The server, database and generators share host resources. Exact binary hash, memory limits, '
+                 'database settings and source state are recorded in metadata.json. Binary/source correspondence is not attested.')
+    parts.append('== Scope and evidence')
     for limitation in metadata['limitations']:
-        parts.append('#text(' + literal(limitation) + ')')
-    parts.append('The server, database and generator share the recorded host resource allocation. '
-                 'Source state and binary hash are recorded separately; their correspondence is not attested. '
-                 'The accompanying JSON timings, resource samples and verification files are the evidence for these results.')
+        parts.append('#text(size: 9pt, ' + literal(limitation) + ')')
+    parts.append('Raw per-request measurements, fixture policies, integrity results and diagnostics accompany this PDF. '
+                 'Detailed execution output is in runner.log. Failed measurements are retained, not hidden.')
     (directory / 'report.typ').write_text('\n\n'.join(parts) + '\n')

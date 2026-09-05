@@ -97,8 +97,11 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
     runtime.wait([item[1] for item in processes], duration + 30)
     diagnostics = {}
     for case, process, raw_file, metadata_file, stem, rate, offset, log in processes:
-        log.seek(0)
-        diagnostic = log.read()
+        try:
+            log.seek(0)
+            diagnostic = log.read()
+        finally:
+            log.close()
         for token in fixture.tokens.values():
             if token:
                 diagnostic = diagnostic.replace(token, "<redacted>")
