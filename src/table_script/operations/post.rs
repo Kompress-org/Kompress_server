@@ -5,7 +5,6 @@ use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptRe
 use common::alias::canonical_alias;
 use sqlx::{Error as SqlxError, PgPool, Row};
 use steel::parser::parser::Parser as SteelParser;
-use steel_decimal::SteelDecimal;
 use tonic::Status;
 
 use crate::script_support::link_resolution::LinkResolver;
@@ -76,8 +75,8 @@ pub async fn post_table_script(
     // parses it, so equivalent alias input follows exactly the old path.
     let expressions = SteelParser::parse(&request.script)
         .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
-    let steel_decimal = SteelDecimal::new();
-    let parsed_script = steel_decimal.transform(&request.script);
+    let parsed_script = crate::steel::decimal_transform::transform(&request.script)
+        .map_err(Status::invalid_argument)?;
     validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
 
     // Validate the target column and get its type (includes prohibited type check)

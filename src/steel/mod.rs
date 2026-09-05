@@ -2,6 +2,7 @@
 
 pub mod builtins;
 pub mod execution;
+pub(crate) mod decimal_transform;
 pub(crate) mod runtime;
 pub(crate) mod sandbox;
 pub mod snapshot;

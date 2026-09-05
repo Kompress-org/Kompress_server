@@ -414,14 +414,13 @@ fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use steel_decimal::SteelDecimal;
 
     fn engine() -> Engine {
         Engine::new()
     }
 
     fn check(script: &str) -> Result<(), String> {
-        let transformed = SteelDecimal::new().transform(script);
+        let transformed = crate::steel::decimal_transform::transform(script)?;
         validate_script_against_whitelist(&mut engine(), &transformed)
     }
 
