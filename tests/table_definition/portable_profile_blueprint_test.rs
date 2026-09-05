@@ -161,7 +161,7 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn portable_import_provisions_and_links_ledger_accounts_system_table() {
+async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let source_profile = unique_profile_name();
@@ -190,12 +190,23 @@ async fn portable_import_provisions_and_links_ledger_accounts_system_table() {
 
     let linked_table: (String, String) = sqlx::query_as(
         r#"SELECT target.table_name, target.table_kind
-           FROM table_definition_links link
-           JOIN table_definitions source ON source.id = link.source_table_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           JOIN schemas profile ON profile.id = source.schema_id
-           WHERE profile.name = $1 AND source.table_name = $2"#,
+           FROM profile_account_definitions account_definition
+           JOIN table_definitions source ON source.id = account_definition.table_definition_id
+           JOIN schemas profile ON profile.id = account_definition.schema_id
+             AND profile.id = source.schema_id
+           JOIN table_definition_columns account_column ON account_column.id = account_definition.account_column_id
+             AND account_column.table_definition_id = source.id
+           JOIN pg_catalog.pg_constraint account_fk
+             ON account_fk.conrelid = to_regclass(format('%I.%I', profile.name, source.table_name))
+             AND account_fk.contype = 'f'
+           JOIN pg_catalog.pg_attribute attribute ON attribute.attrelid = account_fk.conrelid
+             AND attribute.attname = account_column.physical_name
+             AND account_fk.conkey = ARRAY[attribute.attnum]
+           JOIN table_definitions target ON target.schema_id = profile.id
+             AND account_fk.confrelid = to_regclass(format('%I.%I', profile.name, target.table_name))
+           WHERE profile.name = $1 AND source.table_name = $2
+             AND LOWER(account_column.field_type) = 'account'"#,
     ).bind(&target_profile).bind(ACCOUNT_TABLE).fetch_one(&target_pool).await
-        .expect("imported account link");
+        .expect("imported account registration and ledger foreign key");
     assert_eq!(linked_table, ("ledger_accounts".into(), "system".into()));
 }

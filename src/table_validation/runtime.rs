@@ -306,8 +306,6 @@ fn validate_pattern_rules(
     raw_value: &str,
     pattern_rules: &common::proto::komp_ac::table_validation::PatternRules,
 ) -> Result<(), Status> {
-    let raw_chars: Vec<char> = raw_value.chars().collect();
-
     for rule in &pattern_rules.rules {
         let Some(position) = &rule.position else {
             return Err(crate::error::internal(format!(
@@ -322,12 +320,13 @@ fn validate_pattern_rules(
             )));
         };
 
-        for (index, ch) in raw_chars.iter().copied().enumerate() {
+        let mut compiled_regex = None;
+        for (index, ch) in raw_value.chars().enumerate() {
             if !position_matches(index, position)? {
                 continue;
             }
 
-            if !constraint_accepts(ch, constraint)? {
+            if !constraint_accepts(ch, constraint, &mut compiled_regex)? {
                 return Err(Status::invalid_argument(format!(
                     "Validation failed for column '{}': character '{}' at raw position {} does not satisfy the configured constraint",
                     field_name, ch, index
@@ -367,6 +366,7 @@ fn position_matches(
 fn constraint_accepts(
     ch: char,
     constraint: &common::proto::komp_ac::table_validation::CharacterConstraint,
+    compiled_regex: &mut Option<Regex>,
 ) -> Result<bool, Status> {
     Ok(
         match CharacterConstraintKind::try_from(constraint.kind).map_err(|_| {
@@ -406,14 +406,19 @@ fn constraint_accepts(
                 allowed.contains(&ch)
             }
             CharacterConstraintKind::CharacterConstraintRegex => {
-                let regex =
-                    Regex::new(constraint.regex.as_deref().unwrap_or_default()).map_err(|e| {
+                let regex = match compiled_regex {
+                    Some(regex) => regex,
+                    None => compiled_regex.insert(Regex::new(
+                        constraint.regex.as_deref().unwrap_or_default(),
+                    ).map_err(|e| {
                         crate::error::internal(format!(
                             "Stored validation pattern regex constraint is invalid: {}",
                             e
                         ))
-                    })?;
-                regex.is_match(&ch.to_string())
+                    })?),
+                };
+                let mut encoded = [0; 4];
+                regex.is_match(ch.encode_utf8(&mut encoded))
             }
         },
     )
@@ -432,6 +437,63 @@ fn single_character(value: &str) -> Option<char> {
 mod tests {
     use super::*;
     use common::proto::komp_ac::table_validation::DisplayMask;
+
+    fn regex_rule(start: u32, end: u32, regex: &str) -> common::proto::komp_ac::table_validation::PatternRule {
+        use common::proto::komp_ac::table_validation::{CharacterConstraint, PatternPosition, PatternRule};
+
+        PatternRule {
+            position: Some(PatternPosition {
+                kind: PatternPositionKind::PatternPositionRange as i32,
+                start,
+                end,
+                ..Default::default()
+            }),
+            constraint: Some(CharacterConstraint {
+                kind: CharacterConstraintKind::CharacterConstraintRegex as i32,
+                regex: Some(regex.to_string()),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn regex_rules_keep_separate_patterns_and_unicode_positions() {
+        let rules = common::proto::komp_ac::table_validation::PatternRules {
+            rules: vec![regex_rule(0, 1, "^\\p{L}$"), regex_rule(2, 3, "^[0-9]$")],
+            ..Default::default()
+        };
+
+        assert!(validate_pattern_rules("code", "éŽ12", &rules).is_ok());
+        let error = validate_pattern_rules("code", "éŽ1x", &rules).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("raw position 3"));
+    }
+
+    #[test]
+    fn regex_constraints_are_only_compiled_for_selected_characters() {
+        let rules = common::proto::komp_ac::table_validation::PatternRules {
+            rules: vec![regex_rule(2, 3, "[")],
+            ..Default::default()
+        };
+
+        assert!(validate_pattern_rules("code", "", &rules).is_ok());
+        assert!(validate_pattern_rules("code", "éŽ", &rules).is_ok());
+        assert_eq!(
+            validate_pattern_rules("code", "éŽ1", &rules).unwrap_err().code(),
+            tonic::Code::Internal,
+        );
+    }
+
+    #[test]
+    fn regex_constraints_match_four_byte_characters() {
+        let rules = common::proto::komp_ac::table_validation::PatternRules {
+            rules: vec![regex_rule(0, 1, "^😀$")],
+            ..Default::default()
+        };
+
+        assert!(validate_pattern_rules("code", "😀😀", &rules).is_ok());
+        assert!(validate_pattern_rules("code", "😀x", &rules).is_err());
+    }
 
     #[test]
     fn masked_raw_values_may_be_partial() {

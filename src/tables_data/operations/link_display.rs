@@ -23,6 +23,7 @@ use common::proto::komp_ac::table_definition::ColumnDefinition;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tonic::Status;
 
 use crate::catalog::row_data::PhysicalRow;
@@ -54,7 +55,7 @@ struct LinkTarget {
 /// two links pointing at the same table share their answers.
 #[derive(Default)]
 pub(crate) struct LinkDisplayCache {
-    links_by_table: HashMap<i64, Vec<LinkTarget>>,
+    links_by_table: HashMap<i64, Arc<Vec<LinkTarget>>>,
     ids_by_label: HashMap<(String, String, String), i64>,
 }
 
@@ -90,18 +91,26 @@ pub(crate) async fn resolve_link_display_values(
         return Ok(());
     }
 
+    let cached_links;
+    let owned_links;
     let links = match cache.as_deref_mut() {
-        Some(cache) => match cache.links_by_table.get(&table_definition_id) {
-            Some(links) => links.clone(),
-            None => {
-                let links = load_link_targets(db_pool, table_definition_id).await?;
-                cache
-                    .links_by_table
-                    .insert(table_definition_id, links.clone());
-                links
-            }
-        },
-        None => load_link_targets(db_pool, table_definition_id).await?,
+        Some(cache) => {
+            cached_links = match cache.links_by_table.get(&table_definition_id) {
+                Some(links) => links.clone(),
+                None => {
+                    let links = Arc::new(load_link_targets(db_pool, table_definition_id).await?);
+                    cache
+                        .links_by_table
+                        .insert(table_definition_id, links.clone());
+                    links
+                }
+            };
+            cached_links.as_slice()
+        }
+        None => {
+            owned_links = load_link_targets(db_pool, table_definition_id).await?;
+            owned_links.as_slice()
+        }
     };
 
     for (link_name, label) in labelled {
@@ -147,16 +156,24 @@ pub(crate) async fn resolve_import_link_display_values(
         return Ok(());
     }
 
+    let cached_links;
+    let owned_links;
     let links = match cache.as_deref_mut() {
-        Some(cache) => match cache.links_by_table.get(&table_definition_id) {
-            Some(links) => links.clone(),
-            None => {
-                let links = load_link_targets(db_pool, table_definition_id).await?;
-                cache.links_by_table.insert(table_definition_id, links.clone());
-                links
-            }
-        },
-        None => load_link_targets(db_pool, table_definition_id).await?,
+        Some(cache) => {
+            cached_links = match cache.links_by_table.get(&table_definition_id) {
+                Some(links) => links.clone(),
+                None => {
+                    let links = Arc::new(load_link_targets(db_pool, table_definition_id).await?);
+                    cache.links_by_table.insert(table_definition_id, links.clone());
+                    links
+                }
+            };
+            cached_links.as_slice()
+        }
+        None => {
+            owned_links = load_link_targets(db_pool, table_definition_id).await?;
+            owned_links.as_slice()
+        }
     };
 
     for link_name in display_columns {
