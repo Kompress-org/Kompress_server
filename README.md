@@ -177,5 +177,5 @@ the saved version. Accepting a newer version for one FK does not refresh others.
 
 ## Benchmarking
 
-The reproducible load-test suite, methodology, and Typst report generator are
+The separate load-test suites, methodology, and HTML/SVG report generator are
 documented in [`benchmarks/README.md`](benchmarks/README.md).
