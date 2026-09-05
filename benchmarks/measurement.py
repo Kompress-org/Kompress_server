@@ -34,7 +34,7 @@ def preflight(fixture, selected):
     fixture.verify()
 
 
-def summarize(raw, target_rate, duration, returncode, p95, p99):
+def summarize(raw, target_rate, duration, returncode, p95, p99, performance_gates=True):
     count = int(raw["count"])
     ok = int(raw.get("statusCodeDistribution", {}).get("OK", 0))
     seconds = float(raw["total"]) / 1e9
@@ -44,14 +44,15 @@ def summarize(raw, target_rate, duration, returncode, p95, p99):
              and all(key in percentiles for key in (50, 95, 99)))
     successful_rps = ok / seconds if seconds > 0 else 0
     rate_met = target_rate is None or successful_rps >= target_rate * 0.99
-    passed = (valid and rate_met and percentiles.get(95, float("inf")) <= p95
-              and percentiles.get(99, float("inf")) <= p99)
+    passed = valid and (not performance_gates or (
+        rate_met and percentiles.get(95, float("inf")) <= p95
+        and percentiles.get(99, float("inf")) <= p99))
     return {"count": count, "ok": ok, "errors": count - ok, "elapsed_s": seconds,
             "successful_rps": successful_rps, "target_rps": target_rate,
             "measurement_s": duration, "p50_ms": percentiles.get(50),
             "p95_ms": percentiles.get(95), "p99_ms": percentiles.get(99),
             "valid": valid, "rate_met": rate_met, "passed": passed,
-            "exit_code": returncode}
+            "exit_code": returncode, "performance_gates": performance_gates}
 
 
 def public_raw(raw):
@@ -64,6 +65,8 @@ def public_raw(raw):
 
 def measure(fixture, selected, args, label, duration, rates=None, concurrency=None):
     runtime = fixture.runtime
+    runtime.stage(f"{label}: {', '.join(case.name for case in selected)} for {duration}s"
+                  + (f" at {sum(rates.values())} total RPC/s" if rates else ""))
     before = database_snapshot(runtime)
     processes = []
     start = time.monotonic()
@@ -87,16 +90,27 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
         if rate is not None:
             command.extend(["--async", "--rps", str(rate)])
         command.append(runtime.target)
-        process, _ = runtime.spawn(command, stem)
-        processes.append((case, process, raw_file, metadata_file, stem, rate, time.monotonic() - start))
+        process, log = runtime.spawn(command, stem)
+        processes.append((case, process, raw_file, metadata_file, stem, rate, time.monotonic() - start, log))
     runtime.wait([item[1] for item in processes], duration + 30)
+    diagnostics = {}
+    for case, process, raw_file, metadata_file, stem, rate, offset, log in processes:
+        log.seek(0)
+        diagnostic = log.read()
+        for token in fixture.tokens.values():
+            if token:
+                diagnostic = diagnostic.replace(token, "<redacted>")
+        diagnostics[stem] = diagnostic[-8000:]
+        (runtime.output / (stem + "-ghz.log")).write_text(diagnostics[stem])
     rows = []
-    for case, process, raw_file, metadata_file, stem, rate, offset in processes:
+    for case, process, raw_file, metadata_file, stem, rate, offset, log in processes:
         if not raw_file.exists():
-            raise RuntimeError(f"{case.name}: ghz did not produce a result")
+            detail = diagnostics[stem].strip() or "ghz emitted no diagnostic output"
+            raise RuntimeError(f"{case.name}: ghz exited {process.returncode} without a result: {detail}")
         raw = json.loads(raw_file.read_text())
         json_write(runtime.output / (stem + ".json"), public_raw(raw))
-        summary = summarize(raw, rate, duration, process.returncode, args.p95_ms, args.p99_ms)
+        summary = summarize(raw, rate, duration, process.returncode, args.p95_ms, args.p99_ms,
+                            performance_gates=label not in ("smoke", "baseline", "stress"))
         summary.update({"case": case.name, "phase": label, "concurrency": concurrency or args.concurrency[0],
                         "launch_offset_s": offset, "raw_file": stem + ".json"})
         fixture.account(case, summary["ok"])

@@ -1,5 +1,68 @@
 # Server benchmarks
 
+## Short comparison: normal latency versus stress
+
+From `server/benchmarks`:
+
+```sh
+python3 -B run.py --stress --features full
+```
+
+One small dataset is prepared once. The runner measures ten seconds at a low
+load (10 total RPC/s), then thirty seconds with 32 workers for each of four
+operations and no rate limit. No repeated trials, concurrency sweeps, separate
+warm-up, or extra suites run. Setup and cleanup add time to the forty seconds
+of measurement. The existing resource limits and `--watch` monitor still apply.
+
+Both phases exercise customer reads, indexed SQL searches, linked line inserts,
+and customer inserts. The low-load mix is 40/30/20/10%; stress uses equal worker
+counts, so its achieved mix depends on operation speed. This compares low-load
+latency against saturated throughput, not the same fixed arrival distribution.
+The dataset grows through the two phases; starting from a fresh snapshot between
+phases would require additional setup. Phase timings and row checks are saved.
+
+Counts, errors, successful RPC/s, and p50/p95 latency print after each phase and
+are included in the HTML report. Performance thresholds do not fail this short
+comparison; RPC failures and integrity failures still do. Use `--duration` to
+change stress duration and `--concurrency` to change stress workers per operation.
+
+## Start and monitor
+
+From this directory (`server/benchmarks`), using your existing full-feature binary:
+
+```sh
+python3 -B run.py --full --features full
+```
+
+This starts all twelve suites in the foreground. It prints the active trial,
+setup/load/measurement stage, elapsed stage time, and a resource heartbeat every
+five seconds. It ends with PASS/FAIL and the report location. **Ctrl+C in this
+terminal stops the benchmark and cleans up its owned processes.**
+
+From another terminal in the same directory:
+
+```sh
+python3 -B run.py --watch
+```
+
+The monitor exits when the run finishes or fails; Ctrl+C there stops only the
+monitor. Use `--status` for a single snapshot. Status comes from the runner's
+saved heartbeat, not process-name matching. A missing heartbeat is marked stale.
+Concurrent launches are rejected while the existing runner holds its lock.
+
+The `--full` preset runs one repetition, eight workers per case, mixed rates
+50/100/200 RPC/s, and ten soak windows at the lowest rate. It retains the normal
+20-second warm-up and 60-second measurement intervals. Scale still exercises
+all three dataset sizes. This is a complete exploratory suite, not a confirmed
+maximum-capacity claim; long repeated mixed trials remain a separate publication
+confirmation step. Dataset setup can dominate runtime. Inspect the exact trials
+without starting them using `python3 -B run.py --full --plan`.
+
+Explicit flags override preset settings. The runner never builds or installs
+anything. This command requires the existing binary to actually include `full`.
+Setup inserts bulk fixtures in 10,000-row batches with visible row progress.
+Timeouts retain redacted subprocess logs and identify the failing command/stage.
+
 The benchmark harness is split into workload definitions (`suites.py`), current
 API fixtures (`fixtures.py`), process/resource management (`runtime.py`), ghz
 measurements (`measurement.py`), orchestration (`run.py`), and saved-data reports
@@ -51,7 +114,8 @@ python3 -B server/benchmarks/run.py --suite reads --suite writes --concurrency 1
 Without `--execute`, the command prints the exact trial plan and exits without
 creating files, contacting a server, or checking/launching external tools.
 Selecting several suites is supported; each retains its own measurements.
-There is deliberately no implicit command to run every expensive suite.
+The explicit `--full` preset selects every suite; ordinary invocations select
+only the requested suites.
 
 ## Prerequisites and resource limits
 
@@ -172,8 +236,10 @@ that the server has reached its capacity. See [ghz options](https://ghz.sh/docs/
 | medium | 100,000 | 50,000 | 200,000 | 1,000,000 |
 | large | 250,000 | 100,000 | 500,000 | 2,000,000 |
 
-All sizes also include initially empty calculated-line/delivery tables and one
-balanced journal. Table definitions and scripts are created through the API;
+All sizes also include initially empty calculated-line/delivery tables, an
+ACCOUNT catalogue with accounts 311 and 601, and one balanced journal. Creating
+the catalogue enables accounting; its account rows are inserted through the API
+before posting the journal. Table definitions and scripts are created through the API;
 bulk fixture rows use SQL `generate_series`, followed by `ANALYZE`. This avoids
 presenting database load speed as API throughput. It also means initial bulk
 rows bypass API history and outbox side effects. Fulltext explicitly reindexes
@@ -212,6 +278,9 @@ mixed load at least 99% of each target rate. Thresholds are experiment choices,
 configurable with `--p95-ms`/`--p99-ms`, not product guarantees. Raw observations
 remain available even when a performance gate fails. Missing responses, broken
 setup, invalid persisted state, and resource aborts stop the run.
+
+Smoke checks RPC success, valid measurements and persisted correctness only;
+its short probes are exempt from throughput and latency acceptance gates.
 
 A confirmed mixed-workload headline additionally requires at least three
 complete independent repetitions, each with at least 60 seconds of warm-up and

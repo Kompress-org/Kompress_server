@@ -10,6 +10,8 @@ import socket
 import subprocess
 import time
 
+from progress import status_text, write_status
+
 
 GIB = 1024 ** 3
 
@@ -75,6 +77,8 @@ class Runtime:
         self.handles = []
         self.next_sample = 0
         self.next_disk_sample = 0
+        self.next_display = 0
+        self.previous_cpu = None
         self.started = time.monotonic()
         self.target = f"127.0.0.1:{free_port()}"
         self.pgport = free_port()
@@ -92,6 +96,17 @@ class Runtime:
 
     def save(self, name, value):
         json_write(self.output / name, value)
+
+    def stage(self, message):
+        write_status(self.args.output, state="running", phase=message, phase_started_at=time.time())
+        print(f"  {message}", flush=True)
+
+    def save_logs(self):
+        for path in self.work.glob("*.log"):
+            value = path.read_text(errors="replace")
+            for secret in self.secrets:
+                value = value.replace(secret, "<redacted>")
+            (self.output / path.name).write_text(value)
 
     def guard(self):
         now = time.monotonic()
@@ -126,6 +141,16 @@ class Runtime:
                 pass
         record["processes"] = processes
         record["clock_ticks_per_second"] = os.sysconf("SC_CLK_TCK")
+        cpu = int(dict(line.split() for line in record["cgroup_cpu"].splitlines())["usage_usec"])
+        cores = ((cpu - self.previous_cpu[1]) / 1e6 / (now - self.previous_cpu[0])
+                 if self.previous_cpu else 0)
+        self.previous_cpu = (now, cpu)
+        status = write_status(self.args.output, resources={
+            "memory_gib": record["cgroup_memory_bytes"] / GIB, "available_gib": available / GIB,
+            "cpu_cores": cores, "disk_gib": self.disk_bytes / GIB})
+        if now >= self.next_display:
+            self.next_display = now + 5
+            print(status_text(status).split("\n")[0], flush=True)
         with (self.output / "resources.jsonl").open("a") as stream:
             stream.write(json.dumps(record) + "\n")
 
@@ -139,7 +164,11 @@ class Runtime:
 
     def command(self, command, name, timeout=120):
         process, stream = self.spawn(command, name)
-        self.wait([process], timeout)
+        try:
+            self.wait([process], timeout)
+        except RuntimeError as error:
+            self.save_logs()
+            raise RuntimeError(f"{name}: {error}; diagnostics: {self.output / (name + '.log')}") from error
         stream.seek(0)
         value = stream.read()
         if process.returncode:
@@ -154,7 +183,8 @@ class Runtime:
         while any(process.poll() is None for process in processes):
             self.guard()
             if time.monotonic() >= deadline:
-                raise RuntimeError("Benchmark subprocess exceeded its deadline")
+                self.save_logs()
+                raise RuntimeError(f"Subprocess timed out after {timeout}s; logs: {self.output}")
             time.sleep(0.2)
         self.guard()
 
@@ -194,9 +224,13 @@ class Runtime:
             item, end = decoder.raw_decode(value.lstrip())
             messages.append(item)
             value = value.lstrip()[end:]
+        for message in messages:
+            if isinstance(message, dict) and message.get("accessToken"):
+                self.secrets.add(message["accessToken"])
         return messages if method.endswith("/ExecuteAnalyticsQuery") else messages[0]
 
     def start(self):
+        self.stage("Starting isolated PostgreSQL and server")
         password = self.work / "pg-password"
         password.write_text(self.env["PGPASSWORD"] + "\n")
         password.chmod(0o600)
@@ -232,6 +266,7 @@ class Runtime:
         self.until(ready, 120)
 
     def close(self):
+        self.stage("Stopping owned processes and cleaning temporary data")
         for process in reversed(self.children):
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGTERM)
@@ -243,9 +278,4 @@ class Runtime:
                 process.wait()
         for stream in self.handles:
             stream.close()
-        # Setup logs can contain credentials. Copy only server/database logs;
-        # the enclosing launcher removes all remaining private temporary files.
-        for name in ("server.log", "postgres.log"):
-            path = self.work / name
-            if path.exists():
-                shutil.copyfile(path, self.output / name)
+        self.save_logs()

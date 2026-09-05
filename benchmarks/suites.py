@@ -20,6 +20,8 @@ class Suite:
 
 
 SUITES = {
+    "stress": Suite("One low-load baseline followed by a short unpaced mixed stress run", (
+        "customer-read", "sql-indexed", "line-insert", "customer-insert"), "stress"),
     "smoke": Suite("API/authentication/fixture correctness; no performance claim", (
         "customer-read", "sql-indexed", "customer-insert", "line-insert", "ledger-distributed"), "smoke"),
     "metadata": Suite("Authenticated schema, validation, scripts and permission lookups", (
@@ -64,9 +66,10 @@ def id_template(rows, seed, hot=False):
     while math.gcd(step, rows) != 1:
         step += 2
     common = f"(add (mul .RequestNumber {step}) {seed})"
-    return ("{{if eq (mod .RequestNumber 5) 0}}"
-            f"{{{{add 1 (mod {common} {max(1, rows // 100)})}}}}"
-            "{{else}}" + f"{{{{add 1 (mod {common} {rows})}}}}" + "{{end}}")
+    # ghz detects top-level actions, but does not descend into if branches.
+    # Keep the expression in one action so it cannot be cached as literal data.
+    modulus = f"(ternary {max(1, rows // 100)} {rows} (eq (mod .RequestNumber 5) 0))"
+    return f"{{{{add 1 (mod {common} {modulus})}}}}"
 
 
 @dataclass

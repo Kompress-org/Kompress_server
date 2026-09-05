@@ -11,12 +11,15 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
+import fcntl
 
 from fixtures import Fixture
 from measurement import measure, preflight
 from runtime import GIB, Runtime, available_memory, cgroup_path, cpu_allocation, digest, json_write
 from suites import SIZES, SUITES, allocate_rates, cases
+from progress import show_status, status_text, write_status
 
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +29,11 @@ WORKSPACE = HERE.parent.parent
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     result.add_argument("--list", action="store_true")
+    result.add_argument("--full", action="store_true", help="Execute every suite; soak uses the lowest requested rate")
+    result.add_argument("--stress", action="store_true", help="Execute one 10-second low-load baseline and one 30-second stress phase")
+    result.add_argument("--plan", action="store_true", help="Print plan without executing, including with --full")
+    result.add_argument("--status", action="store_true", help="Show status of the latest monitored run")
+    result.add_argument("--watch", action="store_true", help="Watch the latest run until it passes, fails or is cancelled")
     result.add_argument("--suite", choices=SUITES, action="append")
     result.add_argument("--size", choices=SIZES, default="small")
     result.add_argument("--duration", type=int, default=60, help="Seconds per measurement window")
@@ -55,10 +63,14 @@ def jobs(args):
         suite = SUITES[name]
         sizes = list(SIZES) if suite.mode == "scale" else [args.size]
         for size in sizes:
+            if suite.mode == "stress":
+                result.append({"suite": name, "size": size, "repetition": 1,
+                               "cases": list(suite.cases), "rate": None, "concurrency": args.concurrency[-1]})
+                continue
             repetitions = 1 if suite.mode == "smoke" else args.repetitions
             for repetition in range(1, repetitions + 1):
                 if suite.mode in ("mixed", "soak"):
-                    for rate in args.rates:
+                    for rate in ([min(args.rates)] if suite.mode == "soak" else args.rates):
                         result.append({"suite": name, "size": size, "repetition": repetition,
                                        "cases": list(suite.cases), "rate": rate, "concurrency": args.concurrency[-1]})
                 elif suite.mode == "smoke":
@@ -84,7 +96,7 @@ def validate(args):
         raise ValueError("Duplicate rates/concurrencies would mislabel independent repetitions")
     for rate in args.rates:
         allocate_rates(rate)
-    if "soak" in (args.suite or []) and len(args.rates) != 1:
+    if "soak" in (args.suite or []) and len(args.rates) != 1 and not args.full:
         raise ValueError("soak requires exactly one --rates value")
     if args.execute and not args.features:
         raise ValueError("Execution requires --features describing the actual supplied binary")
@@ -132,7 +144,9 @@ def execute_worker(args):
         raise RuntimeError("Worker must run inside the launcher's limited cgroup")
     summary = []
     output = args.output
-    for number, job in enumerate(jobs(args), 1):
+    plan = jobs(args)
+    for number, job in enumerate(plan, 1):
+        write_status(output, state="running", trial=number, trials=len(plan), suite=job["suite"])
         name = f"{number:04d}-{job['suite']}-{job['size']}-r{job['repetition']}"
         work = Path(tempfile.mkdtemp(prefix="trial-", dir=args.worker))
         runtime = Runtime(args, work, output / name)
@@ -152,7 +166,19 @@ def execute_worker(args):
                 fixture.enable_fulltext()
             preflight(fixture, selected)
             rates = allocate_rates(job["rate"]) if job["rate"] else None
-            if job["suite"] == "smoke":
+            if job["suite"] == "stress":
+                for phase, seconds, phase_rates, workers in (
+                    ("baseline", 10, allocate_rates(10), 1),
+                    ("stress", args.duration, None, job["concurrency"]),
+                ):
+                    measured = measure(fixture, selected, args, phase, seconds, phase_rates, workers)
+                    rows.extend(measured)
+                    print(f"\n{phase.upper()}: {sum(row['count'] for row in measured):,} requests, "
+                          f"{sum(row['errors'] for row in measured):,} errors", flush=True)
+                    for row in measured:
+                        print(f"  {row['case']}: {row['successful_rps']:.1f} successful RPC/s; "
+                              f"p50 {row['p50_ms']} ms; p95 {row['p95_ms']} ms", flush=True)
+            elif job["suite"] == "smoke":
                 # Validate ghz template expansion too, without creating a throughput headline.
                 for case in selected:
                     rows.extend(measure(fixture, [case], args, "smoke", 1, {case.name: 10}, 1))
@@ -165,7 +191,8 @@ def execute_worker(args):
                     runtime.save(f"health-{window}.json", fixture.rpc("search.SearchHealth", "GetHealth", {}, "data"))
             runtime.save("database-size.json", {"bytes": int(runtime.sql("SELECT pg_database_size(current_database())"))})
         except Exception as failure:
-            error = str(failure)
+            phase = json.loads((output / "status.json").read_text()).get("phase", "unknown stage")
+            error = f"{phase}: {failure}"
         finally:
             runtime.close()
             # Resolve and check each exact child before removing disposable data.
@@ -175,6 +202,7 @@ def execute_worker(args):
         record = {**job, "directory": name, "rows": rows, "error": error,
                   "passed": error is None and bool(rows) and all(row["passed"] for row in rows)}
         summary.append(record)
+        print(f"{'PASS' if record['passed'] else 'FAIL'} {name}", flush=True)
         json_write(output / "results.json", summary)
         from report import render
         render(output)
@@ -184,10 +212,22 @@ def execute_worker(args):
                                            "finished_at": datetime.now(timezone.utc).isoformat()})
     from report import render
     render(output)
+    print(f"Report: {output / 'report.html'}", flush=True)
     return 0 if all(record["passed"] for record in summary) else 1
 
 
 def launch(args):
+    root = HERE.parent / "benchmark-results"
+    root.mkdir(exist_ok=True)
+    with (root / "runner.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("A benchmark runner is already active. Use --watch to monitor it.")
+        return launch_locked(args)
+
+
+def launch_locked(args):
     for command in ("systemd-run", "systemctl", "taskset", "lscpu", "ghz", "grpcurl", "initdb", "postgres", "psql", "createdb"):
         if not shutil.which(command):
             raise RuntimeError(f"Missing {command}; no tools are installed automatically")
@@ -205,6 +245,16 @@ def launch(args):
     args.output.mkdir(parents=True, exist_ok=False)
     args.output.chmod(0o700)
     json_write(args.output / "metadata.json", metadata(args, allowed, reserved, memory))
+    write_status(args.output, state="starting", output=str(args.output), trial=0, trials=len(jobs(args)), started_at=time.time(),
+                 phase="Launching resource scope", phase_started_at=time.time())
+    json_write(HERE.parent / "benchmark-results/latest.json", {"output": str(args.output)})
+    print(f"Starting {len(jobs(args))} trials. Ctrl+C stops the run and cleans up owned processes.\n"
+          "Monitor from another terminal: python3 -B run.py --watch", flush=True)
+    timed_seconds = sum(10 + args.duration if job["suite"] == "stress" else
+                        len(job["cases"]) if job["suite"] == "smoke" else
+                        args.warmup + args.duration * (args.soak_windows if job["suite"] == "soak" else 1)
+                        for job in jobs(args))
+    print(f"Timed workload: {timed_seconds / 60:.1f} minutes, plus database setup, verification and cleanup.", flush=True)
     print(f"Results: {args.output}\nReserved CPUs: {reserved}; benchmark CPUs: {allowed}; memory limit: {memory / GIB:.2f} GiB", flush=True)
     work = Path(tempfile.mkdtemp(prefix="komp-capacity-", dir="/tmp")).resolve()
     unit = "komp-benchmark-" + uuid.uuid4().hex + ".scope"
@@ -216,7 +266,19 @@ def launch(args):
                    "--property", f"MemoryMax={memory}", "--property", "MemorySwapMax=0",
                    "taskset", "-c", ",".join(map(str, allowed)), sys.executable, "-B", str(HERE / "run.py"),
                    *original, "--worker", str(work), "--output", str(args.output), "--binary", str(args.binary)]
-        return subprocess.call(command)
+        code = subprocess.call(command)
+        result_file = args.output / "results.json"
+        results = json.loads(result_file.read_text()) if result_file.exists() else []
+        failure = next((result["error"] for result in reversed(results) if result.get("error")), None)
+        write_status(args.output, state="passed" if code == 0 else "failed",
+                     phase="Run finished" if code == 0 else "Run failed; see results.json and trial logs",
+                     exit_code=code, error=failure)
+        print(status_text(json.loads((args.output / "status.json").read_text())), flush=True)
+        return code
+    except BaseException as error:
+        write_status(args.output, state="cancelled" if isinstance(error, KeyboardInterrupt) else "failed",
+                     error=str(error), phase="Stopping run")
+        raise
     finally:
         # Stop the whole scope even if the worker was killed before its finally block.
         subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30)
@@ -231,6 +293,32 @@ def launch(args):
 
 def main():
     args = parser().parse_args()
+    if args.status or args.watch:
+        try:
+            show_status(HERE.parent / "benchmark-results", follow=args.watch)
+        except KeyboardInterrupt:
+            print("Monitoring stopped; the benchmark continues in its original terminal.")
+        return 0
+    if args.stress and args.full:
+        raise ValueError("Choose --stress or --full, not both")
+    if args.stress:
+        supplied = {argument.split("=", 1)[0] for argument in sys.argv[1:] if argument.startswith("--")}
+        args.suite = ["stress"]
+        args.repetitions = 1
+        if "--duration" not in supplied:
+            args.duration = 30
+        if "--concurrency" not in supplied:
+            args.concurrency = [32]
+        args.execute = not args.plan
+    elif args.full:
+        supplied = {argument.split("=", 1)[0] for argument in sys.argv[1:] if argument.startswith("--")}
+        for option, value in {"repetitions": 1, "concurrency": [8], "rates": [50, 100, 200], "soak_windows": 10}.items():
+            if "--" + option.replace("_", "-") not in supplied:
+                setattr(args, option, value)
+        args.suite = list(SUITES)
+        args.execute = not args.plan
+    elif args.plan:
+        args.execute = False
     if args.list:
         for name, suite in SUITES.items():
             print(f"{name:14} {suite.description}" + (f" [requires {suite.feature}]" if suite.feature else ""))

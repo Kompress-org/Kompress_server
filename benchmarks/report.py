@@ -90,7 +90,7 @@ def render(directory):
         for metric, unit in (("successful_rps", "Successful RPC/s"), ("p95_ms", "p95 latency (ms)")):
             points = [(f"{entry['case']} {entry['size']} c{entry['workers']}"
                        + (f" r{entry['target_rps']}" if entry['target_rps'] else "")
-                       + (f" {entry['phase']}" if suite == "soak" else ""), entry[metric])
+                       + (f" {entry['phase']}" if suite in ("soak", "stress") else ""), entry[metric])
                       for entry in selected if entry[metric] is not None]
             for page in range(0, len(points), 10):
                 filename = f"{suite}-{metric}-{page // 10 + 1}.svg"

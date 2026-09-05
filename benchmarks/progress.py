@@ -1,0 +1,48 @@
+"""Atomic status snapshots for the foreground runner and a second terminal."""
+
+import json
+from pathlib import Path
+import time
+
+
+def write_status(directory, **changes):
+    path = Path(directory) / "status.json"
+    status = json.loads(path.read_text()) if path.exists() else {}
+    status.update(changes)
+    status["updated_at"] = time.time()
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(status, indent=2) + "\n")
+    temporary.replace(path)
+    return status
+
+
+def status_text(status):
+    resources = status.get("resources", {})
+    memory = resources.get("memory_gib")
+    usage = (f" | RAM {memory:.1f} GiB | host available {resources['available_gib']:.1f} GiB"
+             f" | CPU {resources['cpu_cores']:.1f} cores | disk {resources['disk_gib']:.2f} GiB"
+             if memory is not None else "")
+    phase_elapsed = max(0, time.time() - status.get("phase_started_at", time.time()))
+    state = status.get("state", "unknown").upper()
+    if state in ("RUNNING", "STARTING") and time.time() - status.get("updated_at", 0) > 15:
+        state = "STALE — runner may have stopped"
+    return (f"{state} | trial {status.get('trial', 0)}/{status.get('trials', '?')}"
+            f" | elapsed {(time.time() - status.get('started_at', time.time())) / 60:.1f} min"
+            f" | {status.get('suite', '')} | {status.get('phase', '')} ({phase_elapsed:.0f}s){usage}"
+            + (f"\n{status['error']}" if status.get("error") else "")
+            + f"\nResults: {status.get('output', '')}")
+
+
+def show_status(root, follow=False):
+    latest = Path(root) / "latest.json"
+    if not latest.exists():
+        raise RuntimeError("No monitored run yet. Start a run first.")
+    directory = Path(json.loads(latest.read_text())["output"])
+    while True:
+        status = json.loads((directory / "status.json").read_text())
+        if follow:
+            print("\033[2J\033[H", end="")
+        print(status_text(status), flush=True)
+        if not follow or status.get("state") in ("passed", "failed", "cancelled"):
+            return
+        time.sleep(2)

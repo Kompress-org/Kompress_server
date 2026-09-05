@@ -1,6 +1,7 @@
 """Artifact-free tests for this benchmark harness; no server or database needed."""
 
 import json
+import io
 from pathlib import Path
 import re
 import shutil
@@ -9,12 +10,14 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fixtures import definitions, identifier
+from fixtures import Fixture, definitions, identifier
 from measurement import measure, public_raw, summarize, validate_response
 from report import capacity, render
 from run import jobs, parser, validate
 from runtime import GIB, Runtime, cpu_allocation, json_write
 from suites import SIZES, SUITES, allocate_rates, cases, id_template
+from progress import status_text, write_status
+from run import main
 
 
 def raw_sample():
@@ -34,6 +37,24 @@ class TemporaryTest(unittest.TestCase):
 
 
 class WorkloadTests(unittest.TestCase):
+    def test_journal_setup_requires_catalog_and_active_account_rows(self):
+        self.assertEqual(definitions()["chart"][0], [{"name": "account", "fieldType": "ACCOUNT"}])
+        calls = []
+
+        def rpc(method, data, token):
+            calls.append((method, data, token))
+            if method.endswith("/PostTableData"):
+                return {"success": True, "insertedId": str(len(calls))}
+            self.assertEqual([call[1]["data"]["account"] for call in calls[:-1]], ["311", "601"])
+            return {"id": "7"}
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        fixture.tokens["data"] = "data-token"
+        fixture.prepare_journal()
+        self.assertEqual(fixture.journal_id, 7)
+        self.assertEqual(fixture.expected["chart"], 2)
+        self.assertTrue(all(call[2] == "data-token" for call in calls))
+
     def test_mix_preserves_total_and_all_operations(self):
         self.assertEqual(allocate_rates(100), {"customer-read": 40, "sql-indexed": 30,
                                              "line-insert": 20, "customer-insert": 10})
@@ -100,8 +121,26 @@ class WorkloadTests(unittest.TestCase):
         self.assertNotEqual(id_template(1000, 42), id_template(1000, 43))
         self.assertEqual(id_template(1000, 42, True), "1")
 
+    def test_id_template_is_one_action_detectable_by_ghz(self):
+        for size in SIZES.values():
+            for rows in size.values():
+                template = id_template(rows, 42)
+                self.assertEqual(template.count("{{"), 1)
+                self.assertEqual(template.count("}}"), 1)
+                self.assertTrue(template.startswith("{{add "))
+                self.assertIn(f"ternary {max(1, rows // 100)} {rows}", template)
+                self.assertNotIn("{{if", template)
+
 
 class ResultTests(unittest.TestCase):
+    def test_smoke_checks_correctness_without_performance_gates(self):
+        raw = raw_sample()
+        result = summarize(raw, 200, 10, 0, 1, 1, performance_gates=False)
+        self.assertTrue(result["passed"])
+        self.assertFalse(result["rate_met"])
+        raw["statusCodeDistribution"]["OK"] -= 1
+        self.assertFalse(summarize(raw, 200, 10, 0, 1, 1, performance_gates=False)["passed"])
+
     def test_errors_do_not_inflate_successful_throughput(self):
         raw = raw_sample()
         raw["statusCodeDistribution"] = {"OK": 500, "Internal": 500}
@@ -162,6 +201,43 @@ class ResourceTests(unittest.TestCase):
 
 
 class PipelineTests(TemporaryTest):
+    def test_status_preserves_trial_while_updating_resources(self):
+        write_status(self.directory, state="running", trial=2, trials=10, phase="Loading customers")
+        status = write_status(self.directory, resources={"memory_gib": 2, "available_gib": 20,
+                                                       "cpu_cores": 1.5, "disk_gib": 0.2})
+        self.assertIn("trial 2/10", status_text(status))
+        self.assertIn("Loading customers", status_text(status))
+        self.assertIn("RAM 2.0 GiB", status_text(status))
+        self.assertFalse((self.directory / "status.json.tmp").exists())
+        status["updated_at"] = 0
+        self.assertIn("STALE", status_text(status))
+        status["state"] = "failed"
+        self.assertIn("FAILED", status_text(status))
+
+    def test_full_starts_all_suites_with_bounded_preset(self):
+        with patch("sys.argv", ["run.py", "--full", "--features", "full"]), patch("run.launch", return_value=0) as launch:
+            self.assertEqual(main(), 0)
+        args = launch.call_args.args[0]
+        self.assertEqual(args.suite, list(SUITES))
+        self.assertEqual(args.repetitions, 1)
+        self.assertEqual(args.concurrency, [8])
+        self.assertEqual(args.soak_windows, 10)
+        self.assertEqual([job["rate"] for job in jobs(args) if job["suite"] == "soak"], [50])
+
+    def test_fixture_loading_is_batched_with_visible_progress(self):
+        queries, stages = [], []
+        fixture = Fixture(SimpleNamespace(sql=lambda query: queries.append(query), stage=stages.append,
+                                          save=lambda name, value: None),
+                          {"customers": 10001, "products": 1, "orders": 1, "lines": 1})
+        fixture.columns = {name: {column["name"]: str(i + 1) for i, column in enumerate(columns)}
+                           for name, (columns, _, _) in definitions().items()}
+        fixture.load()
+        customer_inserts = [query for query in queries if query.startswith('INSERT INTO bench."customers"')]
+        self.assertEqual(len(customer_inserts), 2)
+        self.assertIn("generate_series(1, 10000)", customer_inserts[0])
+        self.assertIn("generate_series(10001, 10001)", customer_inserts[1])
+        self.assertTrue(any("10,001" in stage for stage in stages))
+
     def test_parallel_measurement_reconciles_each_writer_and_removes_tokens(self):
         catalog = cases(SIZES["small"], 42, {}, 1)
         selected = [catalog["customer-insert"], catalog["line-insert"]]
@@ -172,9 +248,9 @@ class PipelineTests(TemporaryTest):
         def spawn(command, name):
             commands.append(command)
             json_write(Path(command[command.index("--output") + 1]), raw_sample())
-            return SimpleNamespace(returncode=0), None
+            return SimpleNamespace(returncode=0), io.StringIO("")
 
-        runtime = SimpleNamespace(work=self.directory, output=output, spawn=spawn, target="127.0.0.1:50052",
+        runtime = SimpleNamespace(work=self.directory, output=output, spawn=spawn, target="127.0.0.1:50052", stage=lambda message: None,
                                   wait=lambda processes, timeout: None,
                                   save=lambda name, value: json_write(output / name, value))
         fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"},
@@ -188,6 +264,23 @@ class PipelineTests(TemporaryTest):
         self.assertEqual(len(rows), 2)
         self.assertTrue(all("--async" in command for command in commands))
         self.assertEqual(list(self.directory.glob("*-metadata.json")), [])
+
+    def test_missing_result_preserves_redacted_ghz_error(self):
+        case = cases(SIZES["small"], 42, {}, 1)["customer-read"]
+        output = self.directory / "output"
+        output.mkdir()
+        runtime = SimpleNamespace(work=self.directory, output=output, target="127.0.0.1:50052", stage=lambda message: None,
+                                  spawn=lambda command, name: (SimpleNamespace(returncode=1),
+                                      io.StringIO("invalid request; authorization: Bearer secret")),
+                                  wait=lambda processes, timeout: None)
+        fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"})
+        with patch("measurement.database_snapshot", return_value={}):
+            with self.assertRaisesRegex(RuntimeError, "ghz exited 1.*invalid request") as caught:
+                measure(fixture, [case], parser().parse_args([]), "smoke", 1)
+        self.assertNotIn("secret", str(caught.exception))
+        log = (output / "smoke-customer-read-ghz.log").read_text()
+        self.assertIn("invalid request", log)
+        self.assertNotIn("secret", log)
 
     def test_report_uses_saved_metadata_and_escapes_html(self):
         metadata = {"started_at": "saved-time", "config": {"repetitions": 3, "duration": 300, "warmup": 60},

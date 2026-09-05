@@ -24,6 +24,7 @@ def definitions():
             column("description", "TEXT"), column("order", "LINK(orders)", required=True),
             column("product", "LINK(products)", required=True)]
     return {
+        "chart": ([column("account", "ACCOUNT")], [], ["account"]),
         "customers": ([column("name", "TEXT", required=True), column("number", "INT"),
                        column("active", "BOOLEAN")], ["name", "number"], ["name"]),
         "products": ([column("name", "TEXT"), money("unit_price"),
@@ -44,12 +45,13 @@ class Fixture:
         self.tokens = {}
         self.columns = {}
         self.table_ids = {}
-        self.expected = {**size, "calculated_lines": 0, "deliveries": 0, "journal_lines": 2}
+        self.expected = {**size, "chart": 2, "calculated_lines": 0, "deliveries": 0, "journal_lines": 2}
 
     def rpc(self, service, method, data, role="admin"):
         return self.runtime.rpc(f"komp_ac.{service}/{method}", data, self.tokens.get(role))
 
     def prepare(self):
+        self.runtime.stage("Creating users, grants, table definitions and scripts")
         auth = "auth.AuthService"
         self.tokens["admin"] = self.rpc(auth, "Login", {"identifier": "admin", "password": ""})["accessToken"]
         password = secrets.token_urlsafe(24)
@@ -87,11 +89,20 @@ class Fixture:
                 "tableDefinitionId": str(self.table_ids[table]), "targetColumn": target,
                 "script": script, "description": "Benchmark fixture"})
         self.load()
+        self.prepare_journal()
+        self.verify()
+
+    def prepare_journal(self):
+        self.runtime.stage("Creating account rows and seed journal")
+        for account in dict.fromkeys(line["account"] for line in journal_lines()):
+            response = self.rpc("tables_data.TablesData", "PostTableData", {
+                "profileName": "bench", "tableName": "chart", "data": {"account": account}}, "data")
+            if not response.get("success") or int(response.get("insertedId", 0)) <= 0:
+                raise RuntimeError(f"Failed to create benchmark account {account}")
         journal = self.rpc("accounting.Accounting", "PostJournal", {
             "profileName": "bench", "currency": "EUR", "journalName": "BENCH",
             "description": "Benchmark", "lines": journal_lines()}, "data")
         self.journal_id = int(journal["id"])
-        self.verify()
 
     def col(self, table, alias):
         return identifier(self.columns[table][alias])
@@ -113,8 +124,12 @@ class Fixture:
             for alias in ({"orders": ("customer",), "lines": ("order", "product",)}.get(table, ())):
                 cols.append(identifier(self.columns[table][alias] + "_version"))
                 sql_values.append("1")
-            self.runtime.sql(f"INSERT INTO bench.{identifier(table)} ({', '.join(cols)}) "
-                             f"SELECT {', '.join(sql_values)} FROM generate_series(1, {sizes[table]}) n")
+            for first in range(1, sizes[table] + 1, 10000):
+                last = min(first + 9999, sizes[table])
+                self.runtime.stage(f"Loading {table}: rows {first:,}–{last:,} of {sizes[table]:,}")
+                self.runtime.sql(f"INSERT INTO bench.{identifier(table)} ({', '.join(cols)}) "
+                                 f"SELECT {', '.join(sql_values)} FROM generate_series({first}, {last}) n")
+            self.runtime.stage(f"Analyzing {table}")
             self.runtime.sql(f"ANALYZE bench.{identifier(table)}")
         self.runtime.save("fixture.json", {"rows": sizes, "physical_columns": self.columns,
                                           "load_method": "SQL generate_series; not server ingestion"})
@@ -124,6 +139,7 @@ class Fixture:
             self.expected[case.table] += count * (2 if case.table == "journal_lines" else 1)
 
     def verify(self):
+        self.runtime.stage("Verifying row counts, calculated totals, stock and journal balance")
         actual = {}
         for table, expected in self.expected.items():
             count = int(self.runtime.sql(f"SELECT COUNT(*) FROM bench.{identifier(table)}"))
