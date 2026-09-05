@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 // src/table_definition/grpc.rs
 use crate::auth::rbac;
 use crate::table_definition::operations::{
@@ -35,16 +36,15 @@ use common::proto::komp_ac::{
         table_definition_server::TableDefinition,
     },
 };
-use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 #[derive(Debug)]
 pub struct TableDefinitionService {
-    pub db_pool: PgPool,
+    pub db_pool: DatabaseContext,
 }
 
 impl TableDefinitionService {
-    pub fn new(db_pool: PgPool) -> Self {
+    pub fn new(db_pool: DatabaseContext) -> Self {
         Self { db_pool }
     }
 }

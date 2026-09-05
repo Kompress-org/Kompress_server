@@ -41,7 +41,7 @@ fn proto_null() -> Value {
 
 #[derive(Clone)]
 struct DataTypeRetrievalContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     schema_name: String,
     table_name: String,
     record_ids: Vec<i64>, // Multiple records for testing
@@ -49,7 +49,7 @@ struct DataTypeRetrievalContext {
 
 #[derive(Clone)]
 struct ForeignKeyRetrievalContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     schema_name: String,
     category_table: String,
     product_table: String,
@@ -61,7 +61,7 @@ struct ForeignKeyRetrievalContext {
 
 #[derive(Clone)]
 struct LargeDataContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     schema_name: String,
     table_name: String,
     small_record_id: i64,
@@ -74,7 +74,7 @@ struct LargeDataContext {
 // ========================================================================
 
 // Create a table with comprehensive data types for retrieval testing
-async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
+async fn create_comprehensive_data_table(pool: &DatabaseContext, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
@@ -84,14 +84,14 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
         profile_name: schema_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "text_field".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bool_field".into(), field_type: "boolean".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_field".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_field".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "decimal_field".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "money_field".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "timestamp_field".into(), field_type: "instant".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "date_field".into(), field_type: "date".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "text_field".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bool_field".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_field".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_field".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "decimal_field".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "money_field".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "timestamp_field".into(), field_type: "instant".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "date_field".into(), field_type: "date".into(), currency: String::new(),},
         ],
         indexes: vec!["text_field".into()],
         row_display_columns: Vec::new(),
@@ -172,7 +172,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
 }
 
 // Create foreign key test setup with actual data
-async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) -> Result<ForeignKeyRetrievalContext, Box<dyn std::error::Error>> {
+async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name: &str) -> Result<ForeignKeyRetrievalContext, Box<dyn std::error::Error>> {
     let unique_id = generate_test_id();
     let category_table = format!("fk_category_{}", unique_id);
     let product_table = format!("fk_product_{}", unique_id);
@@ -188,8 +188,8 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -206,7 +206,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
         columns: vec![
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: category_table.to_string(),
             field_type: format!("link({})", category_table),
             rounding: 0,
@@ -214,8 +214,8 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+        TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
     ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -232,7 +232,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         columns: vec![
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: product_table.to_string(),
             field_type: format!("link({})", product_table),
             rounding: 0,
@@ -240,7 +240,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: category_table.to_string(),
             field_type: format!("link({})", category_table),
             rounding: 0,
@@ -248,8 +248,8 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
+        TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
     ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -314,7 +314,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 }
 
 // Create large data context for performance testing
-async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<LargeDataContext, Box<dyn std::error::Error>> {
+async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) -> Result<LargeDataContext, Box<dyn std::error::Error>> {
     let unique_id = generate_test_id();
     let table_name = format!("large_data_{}", unique_id);
 
@@ -328,9 +328,9 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_text".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "large_text".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "unicode_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "large_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "unicode_text".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -932,7 +932,7 @@ async fn test_retrieve_deleted_record() {
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),

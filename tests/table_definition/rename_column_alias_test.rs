@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{
     SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
     superadmin_request,
@@ -12,7 +13,7 @@ use server::table_definition::delete_table;
 use server::table_definition::set_column_presentation;
 use server::table_definition::{add_table_columns, post_table_definition};
 use server::table_structure::get_table_structure;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
@@ -27,7 +28,7 @@ fn unique_profile_name(prefix: &str) -> String {
     )
 }
 
-async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -610,7 +611,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     .await
     .expect("stored validation config keys should be readable");
     assert_eq!(mismatched_config_keys, 0);
-    let service = TableValidationSvc { db: pool.clone() };
+    let service = TableValidationSvc { db: pool.pool().clone() };
 
     let physical_input = service
         .update_field_validation(superadmin_request(UpdateFieldValidationRequest {
@@ -1451,7 +1452,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
     // What the outside world is handed is built from those real names, so it
     // speaks the alias the column carries now.
     let service = TableScriptService {
-        db_pool: pool.clone(),
+        db_pool: pool.pool().clone(),
     };
     let scripts = service
         .get_table_scripts(superadmin_request(GetTableScriptsRequest {

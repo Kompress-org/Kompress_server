@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -16,7 +17,6 @@ use server::tables_data::delete_table_data;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Barrier, mpsc};
@@ -34,7 +34,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     tx
 }
 
-async fn table_id(pool: &PgPool, profile: &str, table: &str) -> i64 {
+async fn table_id(pool: &DatabaseContext, profile: &str, table: &str) -> i64 {
     sqlx::query_scalar(
         r#"SELECT td.id
            FROM table_definitions td
@@ -49,7 +49,7 @@ async fn table_id(pool: &PgPool, profile: &str, table: &str) -> i64 {
 }
 
 async fn post_concurrent_deliveries(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     profile: &str,
     delivery_table: &str,
@@ -109,7 +109,8 @@ async fn post_concurrent_deliveries(
 }
 
 #[sqlx::test]
-async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: PgPool) {
+async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let profile = "quantity_ledger_column";
     let table = "products";
     let indexer_tx = indexer_channel();
@@ -244,7 +245,8 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
 
 #[sqlx::test]
 #[serial]
-async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(pool: PgPool) {
+async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     const SAME_PRODUCT_DELIVERIES: usize = 32;
     const DISTRIBUTED_PRODUCTS: usize = 8;
     const DELIVERIES_PER_DISTRIBUTED_PRODUCT: usize = 8;
@@ -476,7 +478,8 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
 }
 
 #[sqlx::test]
-async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool: PgPool) {
+async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let profile = "quantity_effect";
     let product_table = "product";
     let delivery_table = "delivery";

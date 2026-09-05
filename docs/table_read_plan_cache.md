@@ -5,17 +5,23 @@ column mappings, temporal types, display columns, linked-table identities,
 accounting bindings and option aliases. Row values, linked-row versions,
 permissions and timezone-formatted output are still read or computed per request.
 
-`run_server` owns the registration for its lifetime. Pool clones share a cache;
-separately constructed pools never share entries, even if their connection
-settings are identical. Callers using the operation functions outside
-`run_server` are uncached unless they retain their own
-`catalog::read_plan_cache::register(&pool)` registration.
+`run_server` constructs one `DatabaseContext` owning the SQL pool and read-plan
+cache, then clones it into the table-data and table-definition services. Clones
+share the same cache and schema gate. There is no global cache registry, pool
+lookup, or dependency on connection-options pointer identity.
 
-This implementation assumes one server process and one authoritative pool for
-schema writes. External schema writers, migrations on a live database, or
-multiple server processes are not coordinated by this cache. Such deployments
-must leave the cache unregistered until database-level coordination is added.
-Do not replace a registered pool's connection options during its lifetime.
+Row-read and schema-write operation APIs take `&DatabaseContext`. Construct the
+context once per database and pass clones to all such callers. SQL-only services
+can borrow `context.pool()` or clone that raw pool. Creating a second context
+around the same pool creates independent coordination state and must not be
+used to split readers from schema writers.
+
+This implementation assumes one server process and one authoritative context
+for schema writes. External schema writers, migrations on a live database, or
+multiple server processes are not coordinated by this cache. Use
+`DatabaseContext::uncached(pool)` for callers that cannot satisfy that assumption.
+Test fixtures that directly mutate schema metadata use uncached contexts; cache
+regression tests explicitly construct cached contexts.
 
 ## Reads and capacity
 
@@ -46,7 +52,7 @@ Rollback before committing leaves cached plans intact.
 Commit runs in a task that retains the guard even if its caller disconnects.
 Invalidation happens before sending COMMIT while readers are excluded. If commit
 fails or panics, its outcome may be ambiguous; retention is disabled for the
-remaining registration lifetime and reads continue uncached. A restart creates
+remaining context lifetime and reads continue uncached. A restart creates
 a fresh cache. This deliberately also invalidates on a failed commit attempt.
 
 The integrated boundaries include table creation/deletion, column addition and

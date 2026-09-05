@@ -2,6 +2,7 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
+use server::db::DatabaseContext;
 use common::proto::komp_ac::accounting::{
     EnsureAccountRequest, JournalLineInput, JournalSide, PostJournalRequest,
 };
@@ -28,7 +29,7 @@ use server::search::IndexCommand;
 use server::tables_data::{
     delete_table_data, list_conversion_evidence, post_table_data, put_table_data,
 };
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::HashMap;
 use tonic::Status;
 use uuid::Uuid;
@@ -52,7 +53,7 @@ fn ordinary(transaction_date: Date) -> DirectConversionContext {
 }
 
 async fn convert_to_eur(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     money: rusty_money::Money<'static, rusty_money::iso::Currency>,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
@@ -62,7 +63,7 @@ async fn convert_to_eur(
 }
 
 /// A profile whose administrator explicitly created the custom-rate table.
-async fn setup_profile_with_custom_rates() -> (PgPool, String) {
+async fn setup_profile_with_custom_rates() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
@@ -122,7 +123,7 @@ fn string_value(value: impl Into<String>) -> Value {
 }
 
 async fn post_custom_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     rate_date: Date,
     currency: &str,
@@ -156,7 +157,7 @@ async fn post_custom_rate(
 }
 
 async fn enter_custom_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     rate_date: Date,
     currency: &str,
@@ -169,7 +170,7 @@ async fn enter_custom_rate(
 }
 
 async fn update_custom_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     rate_id: i64,
     expected_revision: i64,
@@ -200,7 +201,7 @@ async fn update_custom_rate(
 }
 
 async fn delete_custom_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     rate_id: i64,
     expected_revision: i64,
@@ -225,7 +226,7 @@ async fn delete_custom_rate(
 /// find. `marker` must be a lowercase hex digit: it is repeated into a payload hash the
 /// database validates as SHA-256.
 async fn import_ecb_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     rate_date: Date,
     currency: &str,
     units_per_eur: Decimal,
@@ -878,7 +879,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
     }
 }
 
-async fn posted_line(pool: &PgPool, profile_name: &str, journal_id: i64) -> (Decimal, String) {
+async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64) -> (Decimal, String) {
     let line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT amount, original_amount, original_currency, conversion_evidence_id
            FROM "{profile_name}".journal_lines

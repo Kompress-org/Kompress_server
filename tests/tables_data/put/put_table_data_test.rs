@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/handlers/put_table_data_test.rs
 
 use common::proto::komp_ac::table_definition::{
@@ -7,7 +8,7 @@ use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequ
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::post_table_data;
@@ -55,7 +56,7 @@ struct CreatedTestRow {
 }
 
 async fn create_adresar_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
@@ -68,7 +69,7 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -76,7 +77,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -84,7 +85,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -92,7 +93,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -100,7 +101,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -140,7 +141,7 @@ async fn create_initial_record(context: &TestContext, initial_data: HashMap<Stri
 }
 
 async fn db_column_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_name: &str,
@@ -149,7 +150,7 @@ async fn db_column_for(
 }
 
 async fn db_columns_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_names: &[&str],
@@ -181,7 +182,7 @@ async fn db_columns(context: &TestContext, display_names: &[&str]) -> Vec<String
 
 #[derive(Clone)]
 struct TestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -690,6 +691,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![TableColumnDefinition {
+                linked_value: None,
                 required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,

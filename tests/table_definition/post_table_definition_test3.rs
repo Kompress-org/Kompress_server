@@ -1,7 +1,7 @@
 // tests/table_definition/post_table_definition_test3.rs
 
 /// Checks that a table definition does NOT exist for a given profile and table name.
-async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &str, table_name: &str) {
+async fn assert_table_definition_does_not_exist(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
     let count: i64 = sqlx::query_scalar!(
         "SELECT COUNT(*) FROM table_definitions td
          JOIN schemas p ON td.schema_id = p.id
@@ -24,7 +24,7 @@ async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &st
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
+async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let unique_id = std::time::SystemTime::now()
@@ -100,7 +100,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) {
+async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
@@ -136,7 +136,7 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
+async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
@@ -167,7 +167,7 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
+async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let table_name = "my_invoices";
@@ -222,7 +222,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
+async fn test_fail_on_true_self_referential_link(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -252,7 +252,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[serial(db)]
-async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
+async fn test_behavior_on_empty_profile_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -280,7 +280,7 @@ async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
+async fn test_race_condition_on_table_creation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let unique_id = std::time::SystemTime::now()

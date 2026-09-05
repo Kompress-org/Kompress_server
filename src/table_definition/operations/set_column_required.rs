@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use crate::table_definition::models::{
     is_accounting_transfer_generated_type, map_field_type,
     ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
@@ -11,7 +12,7 @@ use crate::table_validation::config::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, SetColumnRequiredRequest, SetColumnRequiredResponse,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use tonic::Status;
 
 #[derive(FromRow)]
@@ -39,7 +40,7 @@ struct ValidationRule {
 }
 
 pub async fn set_column_required(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnRequiredRequest,
 ) -> Result<SetColumnRequiredResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

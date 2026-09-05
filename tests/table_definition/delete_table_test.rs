@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteProfileRequest, DeleteTableRequest, PostTableDefinitionRequest,
@@ -7,12 +8,11 @@ use prost_types::{Value, value::Kind};
 use server::search::IndexCommand;
 use server::table_definition::{delete_profile, delete_table, post_table_definition};
 use server::tables_data::post_table_data;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::Code;
 use uuid::Uuid;
 
-async fn create_account_catalogue(pool: &PgPool, profile_name: &str) {
+async fn create_account_catalogue(pool: &DatabaseContext, profile_name: &str) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -33,7 +33,7 @@ async fn create_account_catalogue(pool: &PgPool, profile_name: &str) {
     .expect("account catalogue creation should succeed");
 }
 
-async fn account_catalogue_exists(pool: &PgPool, profile_name: &str) -> bool {
+async fn account_catalogue_exists(pool: &DatabaseContext, profile_name: &str) -> bool {
     sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1

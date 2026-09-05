@@ -26,7 +26,7 @@ fn create_null_value() -> Value {
 
 // Helper to create a table with various data types for comprehensive testing
 async fn create_data_type_test_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str
 ) -> Result<(), tonic::Status> {
@@ -39,12 +39,12 @@ async fn create_data_type_test_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_timestamp".into(), field_type: "instant(6)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_timestamp".into(), field_type: "instant(6)".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -55,7 +55,7 @@ async fn create_data_type_test_table(
 
 // Helper to create financial table for decimal tests
 async fn create_financial_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
@@ -68,9 +68,9 @@ async fn create_financial_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -85,7 +85,7 @@ async fn create_financial_table(
 
 #[derive(Clone)]
 struct DataTypeTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -93,7 +93,7 @@ struct DataTypeTestContext {
 
 #[derive(Clone)]
 struct FinancialTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -978,6 +978,9 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         },
         IndexCommand::Delete(_) => panic!("Expected AddOrUpdate command for PUT operation, got Delete"),
         IndexCommand::BulkAddOrUpdate(_) => panic!("Expected AddOrUpdate command for PUT operation, got BulkAddOrUpdate"),
+        IndexCommand::RebuildTable { .. } | IndexCommand::RebuildProfile { .. } => {
+            panic!("Expected a row indexing command, got a rebuild command")
+        },
     }
 }
 
@@ -1384,6 +1387,9 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             },
             IndexCommand::Delete(_) => panic!("Unexpected Delete command during updates"),
             IndexCommand::BulkAddOrUpdate(_) => panic!("Unexpected BulkAddOrUpdate command during updates"),
+            IndexCommand::RebuildTable { .. } | IndexCommand::RebuildProfile { .. } => {
+                panic!("Expected a row indexing command, got a rebuild command")
+            },
         }
     }
 

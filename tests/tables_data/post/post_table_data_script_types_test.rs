@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{
@@ -11,10 +12,9 @@ use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::post_table_data;
-use sqlx::PgPool;
 use tokio::sync::mpsc;
 
-async fn create_text_script_table(pool: &PgPool) {
+async fn create_text_script_table(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -78,7 +78,7 @@ async fn create_text_script_table(pool: &PgPool) {
     .expect("TEXT must remain a supported script target");
 }
 
-async fn create_money_script_table(pool: &PgPool) {
+async fn create_money_script_table(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -171,7 +171,8 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 }
 
 #[sqlx::test]
-async fn post_compares_text_script_values_as_text(pool: PgPool) {
+async fn post_compares_text_script_values_as_text(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     create_text_script_table(&pool).await;
     let indexer = indexer_channel();
 
@@ -201,7 +202,8 @@ async fn post_compares_text_script_values_as_text(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn post_compares_money_script_values_after_currency_rounding(pool: PgPool) {
+async fn post_compares_money_script_values_after_currency_rounding(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     create_money_script_table(&pool).await;
     let indexer = indexer_channel();
 

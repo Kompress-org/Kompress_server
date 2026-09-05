@@ -1,10 +1,11 @@
+use server::db::DatabaseContext;
 // tests/common/mod.rs
 
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
 use sqlx::{
-    Connection, Executor, PgConnection, PgPool, Row,
+    Connection, Executor, PgConnection, Row,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
 use std::collections::HashMap;
@@ -24,7 +25,7 @@ pub struct SingleColumnAliasChange {
 }
 
 pub async fn set_single_column_alias(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     request: SingleColumnAliasChange,
 ) -> Result<common::proto::komp_ac::table_definition::SetColumnPresentationResponse, tonic::Status>
 {
@@ -153,7 +154,7 @@ fn database_cleanup_sender() -> &'static tokio::sync::mpsc::UnboundedSender<Data
     })
 }
 
-fn register_database_cleanup(pool: &PgPool, database_name: String) {
+fn register_database_cleanup(pool: &DatabaseContext, database_name: String) {
     let close_event = pool.close_event();
     database_cleanup_sender()
         .send(Box::pin(async move {
@@ -175,11 +176,11 @@ fn register_database_cleanup(pool: &PgPool, database_name: String) {
 /// The primary test setup function.
 /// Creates a new, unique database and returns a connection pool scoped to that database.
 /// This is the key to test isolation.
-pub async fn setup_isolated_db() -> PgPool {
+pub async fn setup_isolated_db() -> DatabaseContext {
     setup_isolated_db_with_max_connections(5).await
 }
 
-pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgPool {
+pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> DatabaseContext {
     server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
     let mut root_conn = get_root_connection().await;
 
@@ -217,7 +218,7 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgP
         .connect_with(connect_options)
         .await;
     let pool = match pool_result {
-        Ok(pool) => pool,
+        Ok(pool) => DatabaseContext::uncached(pool),
         Err(error) => {
             root_conn
                 .execute(sqlx::AssertSqlSafe(format!(
@@ -237,7 +238,7 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgP
     register_database_cleanup(&pool, database_name);
 
     sqlx::migrate!()
-        .run(&pool)
+        .run(pool.pool())
         .await
         .expect("Migrations failed in isolated database");
 
@@ -248,11 +249,11 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgP
 
 /// Compatibility alias for the old function name
 /// This allows existing tests to continue working without modification
-pub async fn setup_test_db() -> PgPool {
+pub async fn setup_test_db() -> DatabaseContext {
     setup_isolated_db().await
 }
 
-pub async fn test_profile_name(pool: &PgPool) -> String {
+pub async fn test_profile_name(pool: &DatabaseContext) -> String {
     sqlx::query_scalar("SELECT name FROM schemas WHERE description = $1")
         .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
         .fetch_one(pool)
@@ -260,7 +261,7 @@ pub async fn test_profile_name(pool: &PgPool) -> String {
         .expect("Isolated test profile must exist")
 }
 
-pub async fn create_test_profile(pool: &PgPool) -> String {
+pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     let profile_name = unique_profile_name();
     let mut transaction = pool
         .begin()
@@ -347,7 +348,7 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
 }
 
 pub async fn load_display_to_physical_map(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
 ) -> HashMap<String, String> {
@@ -377,7 +378,7 @@ pub async fn load_display_to_physical_map(
 }
 
 pub async fn resolve_db_column_name(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_name: &str,
@@ -389,7 +390,7 @@ pub async fn resolve_db_column_name(
 }
 
 pub async fn resolve_db_column_names(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_names: &[&str],
@@ -407,7 +408,7 @@ pub async fn resolve_db_column_names(
 }
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
-pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
+pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 
     // These isolated fixtures insert profile metadata directly instead of using
@@ -500,7 +501,7 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
 /// Compatibility fixture for tests of downstream accounting behavior.
 /// Production creates accounts by posting rows to the dynamic account catalogue.
 pub async fn ensure_account(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     request: common::proto::komp_ac::accounting::EnsureAccountRequest,
 ) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
@@ -594,7 +595,7 @@ pub async fn ensure_account(
 }
 
 async fn has_active_account_row(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     account_id: i64,
 ) -> Result<bool, tonic::Status> {
@@ -628,7 +629,7 @@ async fn has_active_account_row(
 }
 
 async fn load_test_account(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     id: i64,
     account: &str,

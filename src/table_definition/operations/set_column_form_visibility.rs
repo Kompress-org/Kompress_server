@@ -1,10 +1,11 @@
+use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, SetColumnFormVisibilityRequest, SetColumnFormVisibilityResponse,
 };
-use sqlx::{FromRow, PgPool, Row};
+use sqlx::{FromRow, Row};
 use tonic::Status;
 
 #[derive(FromRow)]
@@ -17,7 +18,7 @@ struct VisibilityTable {
 }
 
 pub async fn set_column_form_visibility(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnFormVisibilityRequest,
 ) -> Result<SetColumnFormVisibilityResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

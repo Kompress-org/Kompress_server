@@ -1,13 +1,14 @@
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, test_profile_name};
 use rust_decimal_macros::dec;
 use server::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, get_current_quantity, post_quantity_entry,
     provision_quantity_ledger_system_table,
 };
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tonic::Code;
 
-async fn setup_quantity_ledger() -> (PgPool, String) {
+async fn setup_quantity_ledger() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")

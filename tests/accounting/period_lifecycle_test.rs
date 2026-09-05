@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
@@ -11,13 +12,12 @@ use server::accounting::{
     get_trial_balance, list_period_balances, post_journal, reopen_accounting_period,
     reopen_journal,
 };
-use sqlx::PgPool;
 use std::time::Duration;
 use tokio::time::timeout;
 use tonic::Code;
 use uuid::Uuid;
 
-async fn setup_accounting_db() -> (PgPool, String) {
+async fn setup_accounting_db() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;

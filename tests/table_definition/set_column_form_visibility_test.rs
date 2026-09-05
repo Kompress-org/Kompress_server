@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
@@ -8,7 +9,7 @@ use server::table_definition::{
 };
 use tonic::Code;
 
-async fn create_table(pool: &sqlx::PgPool, profile_name: &str) -> (i64, i64, i64) {
+async fn create_table(pool: &DatabaseContext, profile_name: &str) -> (i64, i64, i64) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {

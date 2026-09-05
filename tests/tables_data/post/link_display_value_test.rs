@@ -5,6 +5,7 @@
 //! -- and pin the two refusals that keep an unattended import honest: a name
 //! nothing answers to, and a name two rows answer to.
 
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -27,7 +28,7 @@ const PARENT_TABLE: &str = "categories";
 const CHILD_TABLE: &str = "products";
 
 struct LinkedTables {
-    pool: sqlx::PgPool,
+    pool: DatabaseContext,
     profile_name: String,
 }
 
@@ -51,7 +52,7 @@ fn text(value: &str) -> Value {
 }
 
 async fn import_contract_revision(
-    pool: &sqlx::PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
 ) -> i64 {
@@ -69,7 +70,7 @@ async fn import_contract_revision(
 }
 
 async fn bump_table_definition_revision(
-    pool: &sqlx::PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
 ) {

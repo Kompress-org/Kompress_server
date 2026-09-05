@@ -1,21 +1,22 @@
+use crate::db::DatabaseContext;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
 };
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 use uuid::Uuid;
 
 pub async fn set_column_option_aliases(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnOptionAliasesRequest,
 ) -> Result<SetColumnOptionAliasesResponse, Status> {
     set_column_option_aliases_for_actor(db_pool, request, None).await
 }
 
 pub(crate) async fn set_column_option_aliases_for_actor(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnOptionAliasesRequest,
     actor_id: Option<Uuid>,
 ) -> Result<SetColumnOptionAliasesResponse, Status> {

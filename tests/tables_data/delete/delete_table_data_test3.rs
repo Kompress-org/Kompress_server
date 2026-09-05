@@ -8,7 +8,7 @@
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_with_negative_record_id(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     let (pool, profile_name, _, table_name) = existing_table.await;
     let request = DeleteTableDataRequest {
@@ -25,7 +25,7 @@ async fn test_delete_with_negative_record_id(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_with_zero_record_id(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     let (pool, profile_name, _, table_name) = existing_table.await;
     let request = DeleteTableDataRequest {
@@ -42,7 +42,7 @@ async fn test_delete_with_zero_record_id(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_with_max_int64_record_id(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     let (pool, profile_name, _, table_name) = existing_table.await;
     let request = DeleteTableDataRequest {
@@ -62,7 +62,7 @@ async fn test_delete_with_max_int64_record_id(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_with_empty_profile_name(#[future] pool: PgPool) {
+async fn test_delete_with_empty_profile_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
         profile_name: "".to_string(),
@@ -78,7 +78,7 @@ async fn test_delete_with_empty_profile_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_with_whitespace_only_profile_name(#[future] pool: PgPool) {
+async fn test_delete_with_whitespace_only_profile_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
         profile_name: "   ".to_string(),
@@ -95,7 +95,7 @@ async fn test_delete_with_whitespace_only_profile_name(#[future] pool: PgPool) {
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_with_empty_table_name(
-    #[future] existing_profile: (PgPool, String, i64),
+    #[future] existing_profile: (DatabaseContext, String, i64),
 ) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
@@ -113,7 +113,7 @@ async fn test_delete_with_empty_table_name(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_with_sql_injection_attempt(
-    #[future] existing_profile: (PgPool, String, i64),
+    #[future] existing_profile: (DatabaseContext, String, i64),
 ) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
@@ -135,7 +135,7 @@ async fn test_delete_with_sql_injection_attempt(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_only_affects_target_record(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     // Arrange: Create multiple records
     let (pool, profile_name, _, table_name) = existing_table.await;
@@ -254,7 +254,7 @@ async fn test_delete_preserves_all_other_fields(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_count_verification(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     // Arrange: Create records and count them
     let (pool, profile_name, _, table_name) = existing_table.await;
@@ -505,7 +505,7 @@ async fn test_rapid_sequential_deletes(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_error_messages_are_descriptive(#[future] pool: PgPool) {
+async fn test_error_messages_are_descriptive(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     
     // Test profile not found error
@@ -526,7 +526,7 @@ async fn test_error_messages_are_descriptive(#[future] pool: PgPool) {
 #[tokio::test]
 #[parallel(db)]
 async fn test_table_not_found_error_message(
-    #[future] existing_profile: (PgPool, String, i64),
+    #[future] existing_profile: (DatabaseContext, String, i64),
 ) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {

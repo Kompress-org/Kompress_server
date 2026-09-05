@@ -53,7 +53,7 @@ pub async fn run_server(
     database_mode: DatabaseMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
-    let _read_plan_cache = crate::catalog::read_plan_cache::register(&db_pool);
+    let database = crate::db::DatabaseContext::new(db_pool.clone());
 
     // Initialize JWT for authentication
     crate::auth::jwt::init_jwt()?;
@@ -123,13 +123,13 @@ pub async fn run_server(
         .build_v1()?;
 
     let table_definition_service = TableDefinitionService {
-        db_pool: db_pool.clone(),
+        db_pool: database.clone(),
     };
     let table_validation_service = TableValidationSvc {
         db: db_pool.clone(),
     };
     let tables_data_service = TablesDataService {
-        db_pool: db_pool.clone(),
+        db_pool: database.clone(),
         indexer_tx: indexer_tx.clone(),
     };
     let accounting_service = AccountingServiceImpl {

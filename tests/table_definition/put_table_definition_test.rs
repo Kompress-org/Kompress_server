@@ -1,10 +1,10 @@
+use server::db::DatabaseContext;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
 };
 use server::table_definition::{post_table_definition, put_table_definition};
-use sqlx::PgPool;
 use tonic::Code;
 
 use crate::common::setup_isolated_db;
@@ -28,7 +28,7 @@ fn text_column(name: &str) -> ColumnDefinition {
     }
 }
 
-async fn create_table(pool: &PgPool, profile_name: &str) -> i64 {
+async fn create_table(pool: &DatabaseContext, profile_name: &str) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -57,7 +57,7 @@ async fn create_table(pool: &PgPool, profile_name: &str) -> i64 {
     .expect("table definition should exist")
 }
 
-async fn column(pool: &PgPool, table_id: i64, display_name: &str) -> (i64, String) {
+async fn column(pool: &DatabaseContext, table_id: i64, display_name: &str) -> (i64, String) {
     sqlx::query_as::<_, (i64, String)>(
         r#"SELECT id, physical_name
            FROM table_definition_columns

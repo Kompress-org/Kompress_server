@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
@@ -16,7 +17,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
 }
 
-async fn create_source_contract(pool: &sqlx::PgPool, profile: &str) {
+async fn create_source_contract(pool: &DatabaseContext, profile: &str) {
     post_table_definition(pool, PostTableDefinitionRequest {
         global: true,
         table_name: GLOBAL_TABLE.into(),
@@ -33,7 +34,7 @@ async fn create_source_contract(pool: &sqlx::PgPool, profile: &str) {
     }).await.expect("source local table");
 }
 
-async fn export(pool: &sqlx::PgPool, profile: &str) -> String {
+async fn export(pool: &DatabaseContext, profile: &str) -> String {
     export_profile_blueprint(pool, ExportProfileBlueprintRequest {
         profile_name: profile.into(),
         table_names: Vec::new(),

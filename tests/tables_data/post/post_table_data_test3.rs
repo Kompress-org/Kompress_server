@@ -31,14 +31,14 @@ fn create_null_value() -> Value {
 
 #[derive(Clone)]
 struct DataTypeTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
 }
 
 #[derive(Clone)]
 struct ForeignKeyTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     category_table: String,
     product_table: String,
@@ -46,7 +46,7 @@ struct ForeignKeyTestContext {
 }
 
 // Create a table with various data types for comprehensive testing
-async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
+async fn create_data_type_test_table(pool: &DatabaseContext, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
@@ -56,13 +56,13 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_timestamp".into(), field_type: "instant(3)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_date".into(), field_type: "date".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_timestamp".into(), field_type: "instant(3)".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_date".into(), field_type: "date".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -73,7 +73,7 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
 }
 
 // Create foreign key test tables (category -> product -> order)
-async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, category_table: &str, product_table: &str, order_table: &str) -> Result<(), tonic::Status> {
+async fn create_foreign_key_test_tables(pool: &DatabaseContext, profile_name: &str, category_table: &str, product_table: &str, order_table: &str) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -84,8 +84,8 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         profile_name: profile_name.into(),
         table_name: category_table.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -102,7 +102,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -110,8 +110,8 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
                 field_type: format!("link({})", category_table),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -128,7 +128,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: product_table.to_string(),
             field_type: format!("link({})", product_table),
             rounding: 0,
@@ -136,7 +136,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: category_table.to_string(),
             field_type: format!("link({})", category_table),
             rounding: 0,
@@ -144,8 +144,8 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
+        TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
     ],
         indexes: vec![],
         row_display_columns: Vec::new(),

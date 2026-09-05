@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
@@ -6,7 +7,6 @@ use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use server::table_definition::get_profile_details;
 use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
-use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
@@ -21,7 +21,7 @@ fn unique_profile_name(prefix: &str) -> String {
     )
 }
 
-async fn create_empty_profile(pool: &PgPool, profile_name: &str) {
+async fn create_empty_profile(pool: &DatabaseContext, profile_name: &str) {
     sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
         .bind(profile_name)
         .execute(pool)
@@ -29,7 +29,7 @@ async fn create_empty_profile(pool: &PgPool, profile_name: &str) {
         .expect("failed to create empty test profile");
 }
 
-async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {

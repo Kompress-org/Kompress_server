@@ -1,9 +1,10 @@
+use crate::db::DatabaseContext;
 use crate::catalog::table_data_state::table_has_rows_in_tx;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
 use common::proto::komp_ac::table_definition::{DeleteProfileRequest, DeleteProfileResponse};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tonic::Status;
 
 fn quote_identifier(identifier: &str) -> String {
@@ -11,7 +12,7 @@ fn quote_identifier(identifier: &str) -> String {
 }
 
 pub async fn delete_profile(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: DeleteProfileRequest,
 ) -> Result<DeleteProfileResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -12,7 +13,6 @@ use server::table_script::post_table_script;
 use server::tables_data::{
     get_table_data, post_table_data, post_table_data_idempotent_for_timezone,
 };
-use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Barrier, mpsc};
@@ -35,7 +35,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     tx
 }
 
-async fn table_id(pool: &PgPool, table: &str) -> i64 {
+async fn table_id(pool: &DatabaseContext, table: &str) -> i64 {
     sqlx::query_scalar(
         r#"SELECT td.id
            FROM table_definitions td
@@ -49,7 +49,7 @@ async fn table_id(pool: &PgPool, table: &str) -> i64 {
     .unwrap()
 }
 
-async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCommand>) -> i64 {
+async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand>) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -162,7 +162,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
     }
 }
 
-async fn assert_single_effect(pool: &PgPool, product_id: i64, expected_stock: i64) {
+async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_stock: i64) {
     let delivery_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*) FROM "post_idempotency"."delivery" WHERE deleted = FALSE"#,
     )
@@ -215,7 +215,8 @@ async fn assert_single_effect(pool: &PgPool, product_id: i64, expected_stock: i6
 
 #[sqlx::test]
 #[serial]
-async fn retry_after_lost_response_returns_original_result_without_duplicate_effect(pool: PgPool) {
+async fn retry_after_lost_response_returns_original_result_without_duplicate_effect(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -252,7 +253,8 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
 
 #[sqlx::test]
 #[serial]
-async fn concurrent_retries_with_one_key_commit_exactly_once(pool: PgPool) {
+async fn concurrent_retries_with_one_key_commit_exactly_once(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     const RETRIES: usize = 8;
 
     let indexer_tx = indexer_channel();
@@ -300,7 +302,8 @@ async fn concurrent_retries_with_one_key_commit_exactly_once(pool: PgPool) {
 
 #[sqlx::test]
 #[serial]
-async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool: PgPool) {
+async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -334,7 +337,8 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
 
 #[sqlx::test]
 #[serial]
-async fn same_key_is_isolated_between_authenticated_actors(pool: PgPool) {
+async fn same_key_is_isolated_between_authenticated_actors(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
@@ -375,7 +379,8 @@ async fn same_key_is_isolated_between_authenticated_actors(pool: PgPool) {
 
 #[sqlx::test]
 #[serial]
-async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
+async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();

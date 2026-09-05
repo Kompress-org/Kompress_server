@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
@@ -6,14 +7,13 @@ use common::proto::komp_ac::table_definition::{
     InvoiceTemplateAccountingRole, InvoiceTemplateFieldBinding,
     InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
-use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
 pub async fn create_invoice_template_table(
-    _db_pool: &PgPool,
+    _db_pool: &DatabaseContext,
     _request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     Err(Status::failed_precondition(
@@ -22,7 +22,7 @@ pub async fn create_invoice_template_table(
 }
 
 pub async fn apply_invoice_template_table(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: ApplyInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     let selected_template_name = request.template_name.trim();

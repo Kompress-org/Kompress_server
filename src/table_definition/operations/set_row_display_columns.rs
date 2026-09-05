@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use std::collections::HashSet;
 
 use crate::table_definition::operations::post_table_definition::{
@@ -6,7 +7,7 @@ use crate::table_definition::operations::post_table_definition::{
 use common::proto::komp_ac::table_definition::{
     SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use tonic::Status;
 
 #[derive(FromRow)]
@@ -24,7 +25,7 @@ struct DisplayColumn {
 }
 
 pub async fn set_row_display_columns(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetRowDisplayColumnsRequest,
 ) -> Result<SetRowDisplayColumnsResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

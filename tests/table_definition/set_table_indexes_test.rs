@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
@@ -16,7 +17,7 @@ fn text_column(name: &str) -> ColumnDefinition {
     }
 }
 
-async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
+async fn create_table(pool: &DatabaseContext, profile_name: &str) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {

@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 mod custom_rate_test;
 
 use common::proto::komp_ac::exchange_rates::{
@@ -14,7 +15,7 @@ use server::exchange_rates::{
 use server::exchange_rates::ecb::{ECB_DATA_ENDPOINT, ecb_pipeline_status,
     observation_on as ecb_observation_on, parse_ecb_csv, required_publication_date, sha256_hex};
 use server::tables_data::list_conversion_evidence;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
@@ -24,7 +25,7 @@ fn currency(code: &str) -> CurrencyCode {
 
 /// The ECB observation an ordinary transaction on `transaction_date` is entitled to.
 async fn ordinary_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     transaction_date: Date,
     currency: CurrencyCode,
 ) -> Result<OfficialRateObservation, ExchangeRateError> {
@@ -40,7 +41,7 @@ async fn ordinary_rate(
 
 /// The ECB observation a statement drawn up on `statement_date` is entitled to.
 async fn statement_rate(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     statement_date: Date,
     currency: CurrencyCode,
 ) -> Result<OfficialRateObservation, ExchangeRateError> {
@@ -55,7 +56,7 @@ async fn statement_rate(
 }
 
 async fn convert_to_eur(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     money: rusty_money::Money<'static, rusty_money::iso::Currency>,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
@@ -106,7 +107,7 @@ async fn live_ecb_response_matches_the_import_contract() {
 }
 
 async fn import_observations(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     from: Date,
     through: Date,
     payload_marker: char,

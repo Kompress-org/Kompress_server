@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest, CorrectJournalRequest,
@@ -19,11 +20,11 @@ use server::accounting::{
     reopen_accounting_period, unmap_opening_balance_account,
 };
 use server::table_definition::post_table_definition;
-use sqlx::{Executor, PgPool};
+use sqlx::Executor;
 use tonic::Code;
 use uuid::Uuid;
 
-async fn provision_profile(pool: &PgPool, profile_name: &str, create: bool) {
+async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: bool) {
     let mut tx = pool.begin().await.expect("profile transaction must start");
     if create {
         tx.execute(sqlx::AssertSqlSafe(format!(
@@ -109,7 +110,7 @@ fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
 }
 
 async fn post_closed(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     journal_name: &str,
     accounting_date: &str,
@@ -129,7 +130,7 @@ async fn post_closed(
 }
 
 async fn post_closed_in_currency(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     journal_name: &str,
     accounting_date: &str,
@@ -181,7 +182,7 @@ async fn post_closed_in_currency(
 }
 
 async fn post_closed_journal(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     journal_name: &str,
     accounting_date: &str,
@@ -231,7 +232,7 @@ async fn post_closed_journal(
     .expect("journal must close")
 }
 
-async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
+async fn import_ecb_rate(pool: &DatabaseContext, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "b".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)

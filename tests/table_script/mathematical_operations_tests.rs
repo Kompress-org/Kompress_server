@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/table_script/mathematical_operations_tests.rs
 
 use crate::common::{setup_isolated_db, test_profile_name};
@@ -5,7 +6,6 @@ use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
 use server::table_script::post_table_script; // Fixed import
-use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns.
 ///
@@ -20,7 +20,7 @@ use sqlx::PgPool;
 /// test), so logical table names are preserved and there are no
 /// cross-test collisions in the shared catalog.
 async fn create_test_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     schema_id: i64,
     table_name: &str,
     columns: Vec<ColumnDefinition>,
@@ -88,7 +88,7 @@ async fn create_test_table(
     table_id
 }
 
-async fn get_test_schema_id(pool: &PgPool) -> i64 {
+async fn get_test_schema_id(pool: &DatabaseContext) -> i64 {
     sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
         .bind(test_profile_name(pool).await)
         .fetch_one(pool)

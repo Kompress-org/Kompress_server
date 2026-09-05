@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 // src/tables_data/grpc.rs
 
 use crate::search::IndexCommand;
@@ -33,7 +34,7 @@ use common::proto::komp_ac::tables_data::{
     StageTableDataImportResponse, TableUpdateImpactRequest, TableUpdateImpactResponse,
 };
 use jiff::{SignedDuration, Timestamp};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::HashSet;
 use uuid::Uuid;
 
@@ -44,14 +45,14 @@ const MAX_FUTURE_CLOCK_SKEW: SignedDuration = SignedDuration::from_hours(1);
 
 #[derive(Debug)]
 pub struct TablesDataService {
-    pub db_pool: PgPool,
+    pub db_pool: DatabaseContext,
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
 /// Authorizes one data-plane action against the table named in the request,
 /// resolved to its family root, and returns the acting user.
 async fn authorize_table_action<T>(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: &Request<T>,
     profile_name: &str,
     table_name: &str,
@@ -67,7 +68,7 @@ async fn authorize_table_action<T>(
 }
 
 async fn readable_link_targets(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     role: &str,
     profile_name: &str,
     table_name: &str,
@@ -159,7 +160,7 @@ struct UserTablePreferences {
 }
 
 async fn load_user_table_preferences(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: &Request<impl Send + Sync>,
 ) -> Result<UserTablePreferences, Status> {
     let claims = request

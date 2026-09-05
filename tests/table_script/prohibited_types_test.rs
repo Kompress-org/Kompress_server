@@ -1,14 +1,14 @@
+use server::db::DatabaseContext;
 // tests/table_script/prohibited_types_test.rs
 
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use server::table_script::post_table_script;
-use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns
 async fn create_test_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     schema_id: i64,
     table_name: &str,
     columns: Vec<ColumnDefinition>,
@@ -81,7 +81,7 @@ async fn create_test_table(
 /// linked table. Scripts reach the link by that alias, so it has to be a column
 /// of its own rather than a data column pressed into service.
 async fn create_table_link(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     source_table_id: i64,
     linked_table_id: i64,
     alias: &str,
@@ -123,7 +123,7 @@ async fn create_table_link(
     .expect("Failed to create table link");
 }
 
-async fn get_test_schema_id(pool: &PgPool) -> i64 {
+async fn get_test_schema_id(pool: &DatabaseContext) -> i64 {
     sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
         .bind(test_profile_name(pool).await)
         .fetch_one(pool)

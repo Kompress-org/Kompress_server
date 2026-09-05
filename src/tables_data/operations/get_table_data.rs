@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data.rs
 
 use crate::catalog::column_mapping::{load_table_column_mappings, ordered_display_names};
@@ -18,7 +19,7 @@ use jiff_sqlx::{
     Timestamp as SqlxTimestamp,
 };
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
@@ -27,7 +28,7 @@ use super::{expose_account_output, load_account_binding};
 use crate::tables_data::account_binding::AccountBinding;
 
 async fn expose_managed_account_path(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     account_id: i64,
@@ -46,14 +47,14 @@ async fn expose_managed_account_path(
 }
 
 pub async fn get_table_data(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataRequest,
 ) -> Result<GetTableDataResponse, Status> {
     get_table_data_for_timezone(db_pool, request, "UTC").await
 }
 
 pub async fn get_table_data_for_timezone(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
@@ -61,7 +62,7 @@ pub async fn get_table_data_for_timezone(
 }
 
 pub async fn get_table_data_for_timezone_with_link_access(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
@@ -78,7 +79,7 @@ pub async fn get_table_data_for_timezone_with_link_access(
 }
 
 pub async fn get_table_data_version_for_timezone(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataVersionRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
@@ -86,7 +87,7 @@ pub async fn get_table_data_version_for_timezone(
 }
 
 pub async fn get_table_data_version_for_timezone_with_link_access(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataVersionRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
@@ -103,7 +104,7 @@ pub async fn get_table_data_version_for_timezone_with_link_access(
 }
 
 async fn load_table_data_version_for_timezone(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     profile_name: String,
     table_name: String,
     record_id: i64,
@@ -131,7 +132,7 @@ async fn load_table_data_version_for_timezone(
 }
 
 pub(super) async fn load_table_data_version_with_resolved(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     read_plans: &crate::catalog::read_plan_cache::ReadPlans,
     profile_name: String,
     resolved: ResolvedTable,
@@ -295,7 +296,7 @@ struct LoadedRowPayload {
 }
 
 async fn load_table_read_plan(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     resolved: ResolvedTable,
 ) -> Result<TableReadPlan, Status> {
     let definition = sqlx::query(
@@ -413,7 +414,7 @@ fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<S
 }
 
 async fn load_link_rows_batch(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     profile_name: &str,
     plan: &TableReadPlan,
     requested_rows: &[(i64, i64)],
@@ -700,7 +701,7 @@ fn decode_column_value(
 }
 
 async fn load_table_data_payload_with_plan(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     profile_name: &str,
     plan: &TableReadPlan,
     record_id: i64,

@@ -91,7 +91,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
     assert!(!rbac::enforce(rbac::GUEST, rbac::area::SCRIPT, rbac::MANAGE).unwrap());
 
     let service = TableScriptService {
-        db_pool: helper.pool.clone(),
+        db_pool: helper.pool.pool().clone(),
     };
     let user_id = Uuid::new_v4();
     let scripts = service

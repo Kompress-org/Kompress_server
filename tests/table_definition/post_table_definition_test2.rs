@@ -6,7 +6,7 @@
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
+async fn test_field_type_mapping_various_casing(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let cases = vec![
         ("text", "TEXT", "text"),
@@ -61,7 +61,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
+async fn test_fail_on_invalid_index_names(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let test_cases = vec![
         ("1col", "Index name cannot start with a number"),
@@ -103,7 +103,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
+async fn test_fail_on_more_invalid_table_names(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let valid = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -138,7 +138,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_name_sanitization(#[future] pool: PgPool) {
+async fn test_name_sanitization(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -170,7 +170,7 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_create_minimal_table(#[future] pool: PgPool) {
+async fn test_create_minimal_table(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
     let req = PostTableDefinitionRequest {
@@ -203,7 +203,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
+async fn test_nullable_and_multiple_links(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     // FIXED: Use different prefixes to avoid FK column collisions
@@ -314,7 +314,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
+async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let unique_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -378,7 +378,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_self_referential_link(#[future] pool: PgPool) {
+async fn test_self_referential_link(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     post_table_definition(
         &pool,
@@ -431,7 +431,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool) {
+async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_a = unique_profile_name();
     let profile_b = unique_profile_name();
@@ -530,7 +530,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
+async fn test_sql_injection_sanitization(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -562,7 +562,7 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
+async fn test_reserved_column_shadowing(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
@@ -587,7 +587,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_long_identifier_length(#[future] pool: PgPool) {
+async fn test_long_identifier_length(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
@@ -615,7 +615,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool) {
+async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: DatabaseContext) {
     use server::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 
     let pool = pool.await;
@@ -671,7 +671,7 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
+async fn test_repeated_profile_insertion(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let prof = unique_profile_name();
     post_table_definition(

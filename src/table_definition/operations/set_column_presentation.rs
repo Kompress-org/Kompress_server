@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope,
     validate_table_identifier,
@@ -7,7 +8,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ColumnPresentation, SetColumnPresentationRequest,
     SetColumnPresentationResponse,
 };
-use sqlx::{FromRow, PgPool, Postgres, Row, Transaction};
+use sqlx::{FromRow, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 use uuid::Uuid;
@@ -29,14 +30,14 @@ struct StoredColumn {
 }
 
 pub async fn set_column_presentation(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnPresentationRequest,
 ) -> Result<SetColumnPresentationResponse, Status> {
     set_column_presentation_for_actor(db_pool, request, None).await
 }
 
 pub(crate) async fn set_column_presentation_for_actor(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetColumnPresentationRequest,
     actor_id: Option<Uuid>,
 ) -> Result<SetColumnPresentationResponse, Status> {

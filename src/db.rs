@@ -1,4 +1,6 @@
 pub use sqlx::postgres::PgPool;
+mod context;
+pub use context::DatabaseContext;
 use sqlx::postgres::PgPoolOptions;
 use std::path::PathBuf;
 use std::time::Duration;

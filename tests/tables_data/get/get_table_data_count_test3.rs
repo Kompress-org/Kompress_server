@@ -3,7 +3,7 @@
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
+async fn test_table_with_foreign_keys(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("fk_test_{}", jiff::Timestamp::now().as_nanosecond());
     let parent_table = "parent_table";
@@ -122,7 +122,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
+async fn test_multiple_foreign_keys(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("multi_fk_test_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -254,7 +254,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_with_nullable_foreign_key(#[future] pool: PgPool) {
+async fn test_table_with_nullable_foreign_key(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("req_opt_fk_test_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -355,7 +355,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
+async fn test_performance_stress_large_dataset(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("stress_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "stress_table";
@@ -435,7 +435,7 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
+async fn test_maximum_identifier_lengths(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     // A schema and an alias may spend the whole PostgreSQL identifier limit.
@@ -494,7 +494,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
+async fn test_complex_schema_hierarchy(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("hierarchy_test_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -604,7 +604,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
+async fn test_concurrent_insert_and_count(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("concurrent_insert_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "concurrent_ops_table";
@@ -712,7 +712,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
+async fn test_edge_case_all_records_deleted(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile_name = format!("all_deleted_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "all_deleted_table";
@@ -774,7 +774,7 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_cross_schema_isolation(#[future] pool: PgPool) {
+async fn test_cross_schema_isolation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile1 = format!("schema1_{}", jiff::Timestamp::now().as_nanosecond());
     let profile2 = format!("schema2_{}", jiff::Timestamp::now().as_nanosecond());

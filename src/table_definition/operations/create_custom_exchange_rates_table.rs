@@ -1,9 +1,9 @@
+use crate::db::DatabaseContext;
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CreateCustomExchangeRatesTableRequest,
     CreateCustomExchangeRatesTableResponse, PostTableDefinitionRequest,
 };
-use sqlx::PgPool;
 use tonic::Status;
 
 use super::post_table_definition::{
@@ -12,7 +12,7 @@ use super::post_table_definition::{
 };
 
 pub async fn create_custom_exchange_rates_table(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: CreateCustomExchangeRatesTableRequest,
 ) -> Result<CreateCustomExchangeRatesTableResponse, Status> {
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;

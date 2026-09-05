@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,
     RevokeUserSessionsRequest,
@@ -34,7 +35,7 @@ struct StoredAuthEvent {
     detail: Option<String>,
 }
 
-async fn auth_events(pool: &sqlx::PgPool) -> Vec<StoredAuthEvent> {
+async fn auth_events(pool: &DatabaseContext) -> Vec<StoredAuthEvent> {
     sqlx::query_as::<_, StoredAuthEvent>(
         "SELECT event, succeeded, actor_user_id, actor_name, subject_name, detail
          FROM auth_events ORDER BY id",
@@ -440,7 +441,7 @@ fn ensure_jwt() {
     let _ = server::auth::jwt::init_jwt();
 }
 
-async fn epoch_of(pool: &sqlx::PgPool, user_id: Uuid) -> i32 {
+async fn epoch_of(pool: &DatabaseContext, user_id: Uuid) -> i32 {
     sqlx::query_scalar::<_, i32>("SELECT token_epoch FROM users WHERE id = $1")
         .bind(user_id)
         .fetch_one(pool)

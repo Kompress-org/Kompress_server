@@ -7,6 +7,7 @@
 //! nothing like its real column name, so an alias standing in for either would
 //! fail rather than pass by coincidence.
 
+use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -22,7 +23,6 @@ use server::table_script::post_table_script;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data_confirmed_for_timezone;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -71,7 +71,7 @@ fn int_column(name: &str) -> ColumnDefinition {
     }
 }
 
-async fn table_id(pool: &PgPool, table: &str) -> i64 {
+async fn table_id(pool: &DatabaseContext, table: &str) -> i64 {
     sqlx::query_scalar(
         r#"SELECT td.id
            FROM table_definitions td
@@ -85,7 +85,7 @@ async fn table_id(pool: &PgPool, table: &str) -> i64 {
     .unwrap()
 }
 
-async fn invoice_total(pool: &PgPool, row_id: i64) -> String {
+async fn invoice_total(pool: &DatabaseContext, row_id: i64) -> String {
     get_table_data(
         pool,
         GetTableDataRequest {
@@ -104,7 +104,7 @@ async fn invoice_total(pool: &PgPool, row_id: i64) -> String {
 
 /// Builds an invoice table and a line table linked to it under the alias
 /// `patri_k`, and puts a summing script on the invoice.
-async fn invoice_and_lines(pool: &PgPool) {
+async fn invoice_and_lines(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -161,7 +161,7 @@ async fn invoice_and_lines(pool: &PgPool) {
 /// Adds a line pointing at `invoice`, naming the link by whatever alias it
 /// currently carries -- data always speaks in aliases.
 async fn add_line_named(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     link_alias: &str,
     invoice: i64,
@@ -183,12 +183,13 @@ async fn add_line_named(
     .unwrap();
 }
 
-async fn add_line(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCommand>, invoice: i64, amount: f64) {
+async fn add_line(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand>, invoice: i64, amount: f64) {
     add_line_named(pool, indexer_tx, "patri_k", invoice, amount).await;
 }
 
 #[sqlx::test]
-async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool) {
+async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
 
@@ -234,7 +235,8 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool
 }
 
 #[sqlx::test]
-async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) {
+async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();
@@ -294,7 +296,8 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
 /// The point of the alias: an admin renames a column on a table full of data,
 /// and every script that reads it carries on without being touched.
 #[sqlx::test]
-async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
+async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();

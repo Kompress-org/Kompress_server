@@ -1,21 +1,21 @@
+use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data_by_position.rs
 use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
     GetTableDataByPositionRequest, GetTableDataResponse, RowNavigation, RowNavigationMode,
 };
-use sqlx::PgPool;
 use std::collections::HashSet;
 use tonic::Status;
 
 pub async fn get_table_data_by_position(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataByPositionRequest,
 ) -> Result<GetTableDataResponse, Status> {
     get_table_data_by_position_for_timezone(db_pool, request, "UTC").await
 }
 
 pub async fn get_table_data_by_position_for_timezone(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataByPositionRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
@@ -24,7 +24,7 @@ pub async fn get_table_data_by_position_for_timezone(
 }
 
 pub async fn get_table_data_by_position_for_timezone_with_link_access(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: GetTableDataByPositionRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,

@@ -2,6 +2,7 @@
 //! and may carry a negative amount, which is a contra movement on that side.
 //! Only zero is rejected, because it moves nothing.
 
+use server::db::DatabaseContext;
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
@@ -27,7 +28,7 @@ use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
 use server::tables_data::{get_table_data_by_position, get_table_data_count, post_table_data};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
@@ -60,7 +61,7 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     request
 }
 
-async fn import_contract_revision(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+async fn import_contract_revision(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     sqlx::query_scalar(
         r#"SELECT definition.import_revision
            FROM table_definitions definition
@@ -76,7 +77,7 @@ async fn import_contract_revision(pool: &PgPool, profile_name: &str, table_name:
 
 /// The account catalogue is a dynamic table, so defining one provisions the
 /// profile's books and the accounts themselves are rows in it.
-async fn setup_accounting_db(accounts: &[&str]) -> (PgPool, String) {
+async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = format!("neg_{}", Uuid::new_v4().simple());
     post_table_definition(
@@ -321,7 +322,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
     assert_eq!(replacement.navigation.unwrap().total, 1);
 }
 
-async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {
+async fn create_accountant(pool: &DatabaseContext, username: &str) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
@@ -344,7 +345,7 @@ fn line(side: JournalSide, account: &str, amount: &str) -> JournalLineInput {
 }
 
 async fn journal_totals(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     journal_id: i64,
 ) -> (String, String, String) {
@@ -366,7 +367,7 @@ async fn journal_totals(
     )
 }
 
-async fn root_account_sides(pool: &PgPool, profile_name: &str, segment: &str) -> (String, String) {
+async fn root_account_sides(pool: &DatabaseContext, profile_name: &str, segment: &str) -> (String, String) {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT AS debit, credit::TEXT AS credit
            FROM "{profile_name}".ledger_accounts

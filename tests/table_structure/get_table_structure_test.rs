@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
@@ -23,7 +24,7 @@ fn unique_profile_name(prefix: &str) -> String {
 }
 
 async fn create_table(
-    pool: &sqlx::PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     column_name: &str,

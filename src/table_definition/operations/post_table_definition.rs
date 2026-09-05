@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 // src/table_definition/operations/post_table_definition.rs
 
 use crate::accounting::{
@@ -29,7 +30,7 @@ use common::alias::{canonical_alias, canonical_table_name};
 use common::system_column::{
     ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
 };
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
@@ -643,7 +644,7 @@ fn prepare_table_definition_with_scope(
 }
 
 pub async fn post_table_definition(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     if canonical_table_name(&request.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
@@ -664,7 +665,7 @@ pub async fn post_table_definition(
 }
 
 async fn save_table_definition(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;

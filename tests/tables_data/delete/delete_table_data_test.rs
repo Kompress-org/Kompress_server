@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/handlers/delete_table_data_test.rs
 
 use futures::future::join_all;
@@ -5,7 +6,7 @@ use prost_types::{Value, value::Kind};
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc}; // Corrected import
@@ -57,7 +58,7 @@ async fn create_test_indexer_channel() -> mpsc::Sender<IndexCommand> {
 }
 
 async fn delete_table_data(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: DeleteTableDataRequest,
 ) -> Result<DeleteTableDataResponse, tonic::Status> {
     let indexer_tx = create_test_indexer_channel().await;
@@ -65,7 +66,7 @@ async fn delete_table_data(
 }
 
 async fn db_column_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_name: &str,
@@ -74,7 +75,7 @@ async fn db_column_for(
 }
 
 async fn db_columns_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_names: &[&str],
@@ -85,19 +86,19 @@ async fn db_columns_for(
 // ========= Fixtures =========
 
 #[fixture]
-async fn pool() -> PgPool {
+async fn pool() -> DatabaseContext {
     setup_test_db().await
 }
 
 #[fixture]
-async fn closed_pool(#[future] pool: PgPool) -> PgPool {
+async fn closed_pool(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     pool.close().await;
     pool
 }
 
 #[fixture]
-async fn existing_profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
+async fn existing_profile(#[future] pool: DatabaseContext) -> (DatabaseContext, String, i64) {
     let pool = pool.await;
     let profile_name = format!("testprofile_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -114,8 +115,8 @@ async fn existing_profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
 
 #[fixture]
 async fn existing_table(
-    #[future] existing_profile: (PgPool, String, i64),
-) -> (PgPool, String, i64, String) {
+    #[future] existing_profile: (DatabaseContext, String, i64),
+) -> (DatabaseContext, String, i64, String) {
     let (pool, profile_name, schema_id) = existing_profile.await;
     let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -128,7 +129,7 @@ async fn existing_table(
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![TableColumnDefinition { required: false,
+        columns: vec![TableColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -148,8 +149,8 @@ async fn existing_table(
 
 #[fixture]
 async fn existing_record(
-    #[future] existing_table: (PgPool, String, i64, String),
-) -> (PgPool, String, String, i64) {
+    #[future] existing_table: (DatabaseContext, String, i64, String),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, profile_name, _schema_id, table_name) = existing_table.await;
 
     let mut data = HashMap::new();
@@ -172,8 +173,8 @@ async fn existing_record(
 
 #[fixture]
 async fn existing_deleted_record(
-    #[future] existing_table: (PgPool, String, i64, String),
-) -> (PgPool, String, String, i64) {
+    #[future] existing_table: (DatabaseContext, String, i64, String),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, profile_name, _schema_id, table_name) = existing_table.await;
 
     // First create a record
@@ -208,7 +209,7 @@ async fn existing_deleted_record(
 // New fixture for advanced tests
 #[derive(Clone)]
 struct AdvancedDeleteContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     category_table: String,
     product_table: String,
@@ -232,7 +233,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition { required: false,
+        columns: vec![TableColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -254,7 +255,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
         columns: vec![
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             name: category_table.to_string(),
             field_type: format!("link({})", category_table),
             rounding: 0,
@@ -262,7 +263,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             boolean_ledger: 0,
             currency: String::new(),
         },
-        TableColumnDefinition { required: false,
+        TableColumnDefinition { linked_value: None, required: false,
             quantity_ledger: false,
             boolean_ledger: 0,
             rounding: 0,
@@ -292,7 +293,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_success(#[future] existing_record: (PgPool, String, String, i64)) {
+async fn test_delete_table_data_success(#[future] existing_record: (DatabaseContext, String, String, i64)) {
     let (pool, profile_name, table_name, record_id) = existing_record.await;
     let request = DeleteTableDataRequest {
         profile_name: profile_name.clone(),
@@ -318,7 +319,7 @@ async fn test_delete_table_data_success(#[future] existing_record: (PgPool, Stri
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_profile_not_found(#[future] pool: PgPool) {
+async fn test_delete_table_data_profile_not_found(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
         profile_name: "NonExistentProfile".to_string(),
@@ -334,7 +335,7 @@ async fn test_delete_table_data_profile_not_found(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_table_not_found(#[future] existing_profile: (PgPool, String, i64)) {
+async fn test_delete_table_data_table_not_found(#[future] existing_profile: (DatabaseContext, String, i64)) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
         profile_name,
@@ -351,7 +352,7 @@ async fn test_delete_table_data_table_not_found(#[future] existing_profile: (PgP
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_table_data_record_not_found(
-    #[future] existing_table: (PgPool, String, i64, String),
+    #[future] existing_table: (DatabaseContext, String, i64, String),
 ) {
     let (pool, profile_name, _, table_name) = existing_table.await;
     let request = DeleteTableDataRequest {
@@ -368,7 +369,7 @@ async fn test_delete_table_data_record_not_found(
 #[tokio::test]
 #[parallel(db)]
 async fn test_delete_table_data_already_deleted(
-    #[future] existing_deleted_record: (PgPool, String, String, i64),
+    #[future] existing_deleted_record: (DatabaseContext, String, String, i64),
 ) {
     let (pool, profile_name, table_name, record_id) = existing_deleted_record.await;
     let request = DeleteTableDataRequest {
@@ -385,7 +386,7 @@ async fn test_delete_table_data_already_deleted(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_table_data_database_error(#[future] closed_pool: PgPool) {
+async fn test_delete_table_data_database_error(#[future] closed_pool: DatabaseContext) {
     let closed_pool = closed_pool.await;
     let request = DeleteTableDataRequest {
         profile_name: "test".to_string(),

@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{
     SingleColumnAliasChange, ensure_account, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
@@ -35,31 +36,31 @@ use server::tables_data::{
     get_table_data, post_accounting_table_data_idempotent_for_timezone, post_table_data,
     put_table_data,
 };
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::sync::Arc;
 use tokio::sync::Barrier;
 use tonic::Code;
 use uuid::Uuid;
 
-async fn setup_accounting_db() -> PgPool {
+async fn setup_accounting_db() -> DatabaseContext {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_test_accounting(&pool, &profile_name).await;
     pool
 }
 
-async fn setup_single_connection_accounting_db() -> PgPool {
+async fn setup_single_connection_accounting_db() -> DatabaseContext {
     let pool = setup_isolated_db_with_max_connections(1).await;
     let profile_name = test_profile_name(&pool).await;
     provision_test_accounting(&pool, &profile_name).await;
     pool
 }
 
-async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
+async fn provision_test_accounting(pool: &DatabaseContext, profile_name: &str) {
     provision_accounting(pool, profile_name).await;
 }
 
-async fn define_accounts(pool: &PgPool, profile_name: &str, currency: &str, accounts: &[&str]) {
+async fn define_accounts(pool: &DatabaseContext, profile_name: &str, currency: &str, accounts: &[&str]) {
     for account in accounts {
         ensure_account(
             pool,
@@ -80,7 +81,7 @@ fn text_value(value: &str) -> Value {
     }
 }
 
-async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
+async fn import_ecb_rate(pool: &DatabaseContext, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "a".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
@@ -125,7 +126,7 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .expect("ECB import batch must be completed");
 }
 
-async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: &str) {
+async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
     for account in ["311", "604"] {
         ensure_account(
             pool,
@@ -1620,7 +1621,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
 }
 
 async fn assert_journal_totals(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     journal_id: i64,
     total_debit: &str,
     total_credit: &str,

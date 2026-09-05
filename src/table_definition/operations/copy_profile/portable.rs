@@ -198,7 +198,7 @@ struct ApplyStats {
 }
 
 pub async fn export_profile_blueprint(
-    db: &PgPool,
+    db: &DatabaseContext,
     request: ExportProfileBlueprintRequest,
 ) -> Result<ExportProfileBlueprintResponse, Status> {
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
@@ -226,7 +226,7 @@ pub async fn export_profile_blueprint(
 }
 
 pub async fn plan_profile_blueprint_import(
-    db: &PgPool,
+    db: &DatabaseContext,
     request: PlanProfileBlueprintImportRequest,
 ) -> Result<PlanProfileBlueprintImportResponse, Status> {
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
@@ -242,7 +242,7 @@ pub async fn plan_profile_blueprint_import(
 }
 
 pub async fn import_profile_blueprint(
-    db: &PgPool,
+    db: &DatabaseContext,
     request: ImportProfileBlueprintRequest,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;

@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
@@ -14,7 +15,6 @@ use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
 use server::tables_data::archive_table_data;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -30,7 +30,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     tx
 }
 
-async fn table_id(pool: &PgPool, profile: &str, table: &str) -> i64 {
+async fn table_id(pool: &DatabaseContext, profile: &str, table: &str) -> i64 {
     sqlx::query_scalar(
         r#"SELECT td.id
            FROM table_definitions td
@@ -44,7 +44,7 @@ async fn table_id(pool: &PgPool, profile: &str, table: &str) -> i64 {
     .unwrap()
 }
 
-async fn total(pool: &PgPool, profile: &str, row_id: i64) -> String {
+async fn total(pool: &DatabaseContext, profile: &str, row_id: i64) -> String {
     get_table_data(
         pool,
         GetTableDataRequest {
@@ -62,7 +62,8 @@ async fn total(pool: &PgPool, profile: &str, row_id: i64) -> String {
 }
 
 #[sqlx::test]
-async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: PgPool) {
+async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let profile = "script_recompute_scope";
     let indexer_tx = indexer_channel();
 

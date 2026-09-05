@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/table_definition/post_table_definition_test.rs
 
 // Keep all your normal use statements
@@ -11,18 +12,18 @@ use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
 use server::table_definition::{create_custom_exchange_rates_table, post_table_definition};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tonic::Code;
 
 // ========= Fixtures for THIS FILE ONLY =========
 
 #[fixture]
-async fn pool() -> PgPool {
+async fn pool() -> DatabaseContext {
     setup_isolated_db().await
 }
 
 #[fixture]
-async fn closed_pool(#[future] pool: PgPool) -> PgPool {
+async fn closed_pool(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     pool.close().await;
     pool
@@ -31,7 +32,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 /// This fixture now works perfectly and is also isolated,
 /// because it depends on the `pool` fixture above. No changes needed here!
 #[fixture]
-async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
+async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -62,7 +63,7 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
 
 /// Checks the PostgreSQL information_schema to verify a table and its columns exist.
 async fn assert_table_structure_is_correct(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     schema_name: &str, // ADD: schema parameter
     table_name: &str,
     expected_cols: &[(&str, &str)],
@@ -121,7 +122,7 @@ async fn assert_table_structure_is_correct(
     }
 }
 
-async fn accounting_system_table_count(pool: &PgPool, profile_name: &str) -> i64 {
+async fn accounting_system_table_count(pool: &DatabaseContext, profile_name: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)
            FROM table_definitions definition
@@ -139,7 +140,7 @@ async fn accounting_system_table_count(pool: &PgPool, profile_name: &str) -> i64
     .unwrap()
 }
 
-async fn quantity_ledger_table_count(pool: &PgPool, profile_name: &str) -> i64 {
+async fn quantity_ledger_table_count(pool: &DatabaseContext, profile_name: &str) -> i64 {
     sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)
            FROM table_definitions definition
@@ -154,7 +155,7 @@ async fn quantity_ledger_table_count(pool: &PgPool, profile_name: &str) -> i64 {
     .unwrap()
 }
 
-async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_name: &str) {
+async fn assert_table_does_not_exist(pool: &DatabaseContext, schema_name: &str, table_name: &str) {
     let table_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
             SELECT FROM information_schema.tables
@@ -179,7 +180,7 @@ async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_nam
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_create_table_success(#[future] pool: PgPool) {
+async fn test_create_table_success(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -261,7 +262,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPool) {
+async fn test_create_table_with_link(#[future] pool_with_preexisting_table: DatabaseContext) {
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
@@ -314,7 +315,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
+async fn test_fail_on_duplicate_table_name(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -348,7 +349,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
+async fn test_fail_on_invalid_table_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -371,7 +372,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
+async fn test_fail_on_invalid_column_type(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -404,7 +405,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
+async fn test_fail_on_index_for_nonexistent_column(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -439,7 +440,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
+async fn test_fail_on_link_to_nonexistent_table(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -475,7 +476,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
+async fn test_database_error_on_closed_pool(#[future] closed_pool: DatabaseContext) {
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
@@ -500,7 +501,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
+async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
     for name in bad_names {
@@ -531,7 +532,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
+async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -560,7 +561,7 @@ async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
+async fn accounting_table_rejects_user_account_column(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -604,7 +605,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
+async fn test_invalid_characters_are_rejected(#[future] pool: DatabaseContext) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
@@ -640,7 +641,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
+async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -676,7 +677,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
+async fn test_sql_injection_attempts_are_rejected(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -712,7 +713,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
 #[tokio::test]
 #[parallel(db)]
 async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
-    #[future] pool: PgPool,
+    #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
     let profile_name = test_profile_name(&pool).await;
@@ -760,7 +761,7 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
 #[tokio::test]
 #[parallel(db)]
 async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
-    #[future] pool: PgPool,
+    #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
     let profile_name = unique_profile_name();

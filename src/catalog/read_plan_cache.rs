@@ -1,15 +1,15 @@
 use crate::tables_data::operations::get_table_data::TableReadPlan;
-use sqlx::{PgPool, Postgres, Transaction, postgres::PgConnectOptions};
+use crate::db::DatabaseContext;
+use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use tokio::sync::{OnceCell, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 use tonic::Status;
 
 const READ_PLAN_CAPACITY: usize = 256;
-static CACHES: Mutex<Vec<Weak<DatabaseReadPlans>>> = Mutex::new(Vec::new());
 
 struct Entry<T> {
     cell: Arc<OnceCell<Arc<T>>>,
@@ -76,58 +76,30 @@ impl<T> PlanCache<T> {
     }
 }
 
-/// One authoritative server pool owns this cache. Keep the registration alive
-/// for the server lifetime; pools without a registration perform uncached reads.
-/// All schema writers must use this same pool and `begin_schema_change`.
-/// Independent server processes or external schema writers require distributed
-/// coordination and must not enable this in-process cache.
-pub struct DatabaseReadPlans {
-    pool_options: Arc<PgConnectOptions>,
+pub(crate) struct DatabaseReadPlans {
     gate: Arc<RwLock<()>>,
     plans: PlanCache<TableReadPlan>,
     enabled: AtomicBool,
 }
 
-/// Register once, before accepting requests. Cloned pools share their connection
-/// options Arc; separately constructed pools do not, even for the same database.
-/// Changing a live pool's connection options is unsupported with this cache.
-pub fn register(db_pool: &PgPool) -> Arc<DatabaseReadPlans> {
-    let options = db_pool.connect_options();
-    let mut caches = CACHES.lock().unwrap_or_else(|error| error.into_inner());
-    caches.retain(|cache| cache.strong_count() > 0);
-    if let Some(cache) = caches.iter().filter_map(Weak::upgrade)
-        .find(|cache| Arc::ptr_eq(&cache.pool_options, &options))
-    {
-        return cache;
+impl DatabaseReadPlans {
+    pub(crate) fn new(enabled: bool) -> Self {
+        Self {
+            gate: Arc::new(RwLock::new(())),
+            plans: PlanCache::new(READ_PLAN_CAPACITY),
+            enabled: AtomicBool::new(enabled),
+        }
     }
-    let cache = Arc::new(DatabaseReadPlans {
-        pool_options: options,
-        gate: Arc::new(RwLock::new(())),
-        plans: PlanCache::new(READ_PLAN_CAPACITY),
-        enabled: AtomicBool::new(true),
-    });
-    caches.push(Arc::downgrade(&cache));
-    cache
-}
-
-fn for_pool(db_pool: &PgPool) -> Option<Arc<DatabaseReadPlans>> {
-    let options = db_pool.connect_options();
-    CACHES.lock().unwrap_or_else(|error| error.into_inner())
-        .iter().filter_map(Weak::upgrade)
-        .find(|cache| Arc::ptr_eq(&cache.pool_options, &options))
 }
 
 pub(crate) struct ReadPlans {
-    cache: Option<Arc<DatabaseReadPlans>>,
-    _guard: Option<OwnedRwLockReadGuard<()>>,
+    cache: Arc<DatabaseReadPlans>,
+    _guard: OwnedRwLockReadGuard<()>,
 }
 
-pub(crate) async fn read(db_pool: &PgPool) -> ReadPlans {
-    let cache = for_pool(db_pool);
-    let guard = match &cache {
-        Some(cache) => Some(cache.gate.clone().read_owned().await),
-        None => None,
-    };
+pub(crate) async fn read(database: &DatabaseContext) -> ReadPlans {
+    let cache = database.read_plans.clone();
+    let guard = cache.gate.clone().read_owned().await;
     ReadPlans { cache, _guard: guard }
 }
 
@@ -137,30 +109,26 @@ impl ReadPlans {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<TableReadPlan, Status>>,
     {
-        match &self.cache {
-            Some(cache) if cache.enabled.load(Ordering::Acquire) => {
-                cache.plans.get_or_try_init(id, build).await
-            }
-            _ => build().await.map(Arc::new),
+        if self.cache.enabled.load(Ordering::Acquire) {
+            self.cache.plans.get_or_try_init(id, build).await
+        } else {
+            build().await.map(Arc::new)
         }
     }
 }
 
 pub(crate) struct SchemaChange {
-    cache: Option<Arc<DatabaseReadPlans>>,
-    _guard: Option<OwnedRwLockWriteGuard<()>>,
+    cache: Arc<DatabaseReadPlans>,
+    _guard: OwnedRwLockWriteGuard<()>,
     uncertain_commit: bool,
 }
 
 /// Acquire before beginning the SQL transaction, never while holding a database
 /// connection or a row-read guard. The gate covers resolution, plan construction
 /// and row queries, so an old in-flight builder cannot republish after a change.
-pub(crate) async fn begin_schema_change(db_pool: &PgPool) -> SchemaChange {
-    let cache = for_pool(db_pool);
-    let guard = match &cache {
-        Some(cache) => Some(cache.gate.clone().write_owned().await),
-        None => None,
-    };
+pub(crate) async fn begin_schema_change(database: &DatabaseContext) -> SchemaChange {
+    let cache = database.read_plans.clone();
+    let guard = cache.gate.clone().write_owned().await;
     SchemaChange { cache, _guard: guard, uncertain_commit: false }
 }
 
@@ -176,10 +144,8 @@ impl SchemaChange {
         // Keep the gate until COMMIT finishes even if the request is cancelled.
         tokio::spawn(async move {
             self.uncertain_commit = true;
-            if let Some(cache) = &self.cache {
-                cache.plans.clear();
-                tracing::debug!("Invalidated table read plans for schema commit");
-            }
+            self.cache.plans.clear();
+            tracing::debug!("Invalidated table read plans for schema commit");
             let result = commit.await;
             self.uncertain_commit = result.is_err();
             drop(self);
@@ -190,11 +156,11 @@ impl SchemaChange {
 
 impl Drop for SchemaChange {
     fn drop(&mut self) {
-        if self.uncertain_commit && let Some(cache) = &self.cache {
+        if self.uncertain_commit {
             // A lost acknowledgement can leave the commit outcome unknown.
             // Serve uncached reads until restart rather than retaining a plan
             // built while that database transaction might still be finishing.
-            cache.enabled.store(false, Ordering::Release);
+            self.cache.enabled.store(false, Ordering::Release);
             tracing::warn!("Disabled table read plan cache after an uncertain schema commit");
         }
     }
@@ -259,24 +225,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_plan_cache_is_scoped_to_the_registered_pool() {
-        let first = PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
-        let second = PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
-        let cache = register(&first);
-        assert!(Arc::ptr_eq(&cache, &register(&first.clone())));
-        assert!(for_pool(&second).is_none());
-        let other = register(&second);
-        assert!(!Arc::ptr_eq(&cache, &other));
-        drop(cache);
-        assert!(for_pool(&first).is_none());
+    async fn read_plan_cache_is_owned_by_the_context_and_shared_by_clones() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
+        let first = DatabaseContext::new(pool.clone());
+        let cloned = first.clone();
+        let second = DatabaseContext::new(pool);
+        assert!(Arc::ptr_eq(&first.read_plans, &cloned.read_plans));
+        assert!(!Arc::ptr_eq(&first.read_plans, &second.read_plans));
+        let weak = Arc::downgrade(&first.read_plans);
+        drop(first);
+        assert!(weak.upgrade().is_some());
+        drop(cloned);
+        assert!(weak.upgrade().is_none());
     }
 
     #[tokio::test]
     async fn read_plan_cache_schema_gate_excludes_reads_until_writer_finishes() {
-        let pool = PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
-        let cache = register(&pool);
+        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let writer_context = pool.clone();
+        let cache = pool.read_plans.clone();
         let reader = read(&pool).await;
-        let writer = begin_schema_change(&pool);
+        let writer = begin_schema_change(&writer_context);
         tokio::pin!(writer);
         assert!(matches!(futures::poll!(&mut writer), Poll::Pending));
         drop(reader);
@@ -287,9 +256,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uncached_database_context_does_not_enable_plan_retention() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
+        let context = DatabaseContext::uncached(pool);
+        assert!(!context.read_plans.enabled.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(&context.read_plans, &context.clone().read_plans));
+        let reader = read(&context).await;
+        assert!(!reader.cache.enabled.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
     async fn read_plan_cache_cancelled_request_keeps_commit_gate_until_completion() {
-        let pool = PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
-        let cache = register(&pool);
+        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let cache = pool.read_plans.clone();
         let change = begin_schema_change(&pool).await;
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
@@ -311,8 +290,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_plan_cache_commit_failure_disables_retention_but_rollback_does_not() {
-        let pool = PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap();
-        let cache = register(&pool);
+        let pool = DatabaseContext::new(sqlx::PgPool::connect_lazy("postgres://localhost/read_plan_cache_test").unwrap());
+        let cache = pool.read_plans.clone();
         drop(begin_schema_change(&pool).await);
         assert!(cache.enabled.load(Ordering::Acquire));
         let change = begin_schema_change(&pool).await;

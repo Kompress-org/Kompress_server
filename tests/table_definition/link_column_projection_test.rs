@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{resolve_db_column_name, setup_test_db, test_profile_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
@@ -15,12 +16,11 @@ use server::tables_data::{
     archive_table_data, get_table_data, post_table_data, put_table_data,
     put_table_data_confirmed_for_timezone,
 };
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 #[fixture]
-async fn pool() -> PgPool {
+async fn pool() -> DatabaseContext {
     setup_test_db().await
 }
 
@@ -54,7 +54,7 @@ fn row_id(id: i64) -> Value {
 
 #[rstest]
 #[tokio::test]
-async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool) {
+async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
     let mut credit_limit = column("credit_limit", "money");
@@ -449,10 +449,10 @@ fn text(value: &str) -> Value {
 
 #[rstest]
 #[tokio::test]
-async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_versions(#[future] pool: PgPool) {
+async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_versions(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
-    let (indexer, _receiver) = mpsc::unbounded_channel::<IndexCommand>();
+    let (indexer, _receiver) = mpsc::channel::<IndexCommand>(100);
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(), table_name: "partners".into(),
         columns: vec![column("name", "text")], row_display_columns: vec!["name".into()],

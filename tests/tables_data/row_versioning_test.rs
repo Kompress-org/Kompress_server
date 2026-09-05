@@ -72,7 +72,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     .await
     .unwrap();
     synchronize_search_index(&pool).await.unwrap();
-    let mut service = SearcherService::new(pool.clone());
+    let mut service = SearcherService::new(pool.pool().clone());
 
     assert_eq!(
         exact_versioned_search(
@@ -115,7 +115,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     .await
     .unwrap();
     synchronize_search_index(&pool).await.unwrap();
-    service = SearcherService::new(pool.clone());
+    service = SearcherService::new(pool.pool().clone());
 
     assert!(
         exact_versioned_search(
@@ -310,7 +310,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
     .await
     .unwrap();
 
-    let service = SearcherService::new(pool);
+    let service = SearcherService::new(pool.pool().clone());
     let response = service
         .search(Request::new(SearchRequest {
             profile_name: profile,
@@ -429,7 +429,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     .await
     .unwrap();
     synchronize_search_index(&pool).await.unwrap();
-    let service = SearcherService::new(pool);
+    let service = SearcherService::new(pool.pool().clone());
 
     for (alias, value) in [
         ("account", "501100".to_string()),
@@ -931,7 +931,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
 #[tokio::test]
 async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let pool = setup_isolated_db().await;
-    let _read_plan_cache = server::catalog::read_plan_cache::register(&pool);
+    let pool = server::db::DatabaseContext::new(pool.pool().clone());
     let profile = test_profile_name(&pool).await;
     let suffix = Uuid::new_v4().simple().to_string();
     let companies = format!("companies_{}", &suffix[..8]);

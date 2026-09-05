@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{setup_isolated_db, superadmin_request, unique_profile_name};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
@@ -8,9 +9,9 @@ use server::table_definition::{
 };
 use tonic::Code;
 use common::proto::komp_ac::tables_data::GetTableDataRequest;
-use server::tables_data::operations::get_table_data;
+use server::tables_data::get_table_data;
 
-async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
+async fn create_table(pool: &DatabaseContext, profile_name: &str) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -42,7 +43,17 @@ async fn create_table(pool: &sqlx::PgPool, profile_name: &str) {
 #[parallel(db)]
 async fn changes_row_display_columns_after_rows_have_been_stored() {
     let pool = setup_isolated_db().await;
-    let _read_plan_cache = server::catalog::read_plan_cache::register(&pool);
+    let pool = server::db::DatabaseContext::new(pool.pool().clone());
+    if let Err(error) = server::auth::rbac::init_rbac(&pool).await {
+        assert!(
+            server::auth::rbac::enforce(
+                server::auth::rbac::SUPERADMIN,
+                server::auth::rbac::area::TABLE,
+                server::auth::rbac::MANAGE,
+            ).expect("RBAC must be initialized before reading profile details"),
+            "Superadmin must manage table definitions after RBAC initialization: {error}",
+        );
+    }
     let profile_name = unique_profile_name();
     create_table(&pool, &profile_name).await;
 

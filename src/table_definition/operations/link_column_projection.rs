@@ -1,9 +1,10 @@
+use crate::db::DatabaseContext;
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, LinkedValueDefinition, MoneyRounding,
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::alias::{canonical_alias, canonical_table_name};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::table_definition::models::{link_target, map_field_type};
@@ -78,7 +79,7 @@ fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefi
 }
 
 pub(crate) async fn post_table_definition(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     mut definition: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     let projection_columns = definition
@@ -129,7 +130,7 @@ pub(crate) async fn post_table_definition(
 }
 
 pub(crate) async fn add_table_columns(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;

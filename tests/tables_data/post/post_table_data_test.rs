@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/handlers/post_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use common::proto::komp_ac::table_definition::{
@@ -12,7 +13,6 @@ use rstest::{fixture, rstest};
 use server::search::{IndexCommand, indexer_task};
 use server::table_definition::post_table_definition;
 use server::tables_data::post_table_data;
-use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -44,7 +44,7 @@ fn convert_to_proto_values(data: HashMap<String, String>) -> HashMap<String, Val
 
 // Create the table definition for adresar test with unique name
 async fn create_adresar_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
@@ -57,7 +57,7 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -65,7 +65,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -73,7 +73,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -81,7 +81,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -89,7 +89,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -97,7 +97,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -105,7 +105,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -113,7 +113,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -121,7 +121,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -129,7 +129,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -137,7 +137,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -145,7 +145,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -153,7 +153,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -161,7 +161,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -169,7 +169,7 @@ async fn create_adresar_table(
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            TableColumnDefinition { required: false,
+            TableColumnDefinition { linked_value: None, required: false,
                 quantity_ledger: false,
                 boolean_ledger: 0,
                 rounding: 0,
@@ -189,7 +189,7 @@ async fn create_adresar_table(
 // Test context structure to hold unique identifiers
 #[derive(Clone)]
 struct TestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -265,7 +265,7 @@ fn create_table_request(
 }
 
 async fn db_column_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_name: &str,
@@ -274,7 +274,7 @@ async fn db_column_for(
 }
 
 async fn db_columns_for(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     display_names: &[&str],

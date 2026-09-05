@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use common::proto::komp_ac::table_definition::{
@@ -14,25 +15,25 @@ use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic;
 
 #[fixture]
-async fn pool() -> PgPool {
+async fn pool() -> DatabaseContext {
     setup_test_db().await
 }
 
 #[fixture]
-async fn closed_pool(#[future] pool: PgPool) -> PgPool {
+async fn closed_pool(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     pool.close().await;
     pool
 }
 
 #[fixture]
-async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
+async fn schema(#[future] pool: DatabaseContext) -> (DatabaseContext, String, i64) {
     let pool = pool.await;
     let schema_name = format!("testschema_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -57,8 +58,8 @@ async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
 
 #[fixture]
 async fn table_definition(
-    #[future] schema: (PgPool, String, i64),
-) -> (PgPool, String, String, i64) {
+    #[future] schema: (DatabaseContext, String, i64),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, schema_name, schema_id) = schema.await;
     let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -73,7 +74,7 @@ async fn table_definition(
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                TableColumnDefinition { required: false,
+                TableColumnDefinition { linked_value: None, required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -81,7 +82,7 @@ async fn table_definition(
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { required: false,
+                TableColumnDefinition { linked_value: None, required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -89,7 +90,7 @@ async fn table_definition(
                     field_type: "int".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { required: false,
+                TableColumnDefinition { linked_value: None, required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -97,7 +98,7 @@ async fn table_definition(
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition { required: false,
+                TableColumnDefinition { linked_value: None, required: false,
                     quantity_ledger: false,
                     boolean_ledger: 0,
                     rounding: 0,
@@ -127,8 +128,8 @@ async fn table_definition(
 
 #[fixture]
 async fn regular_record(
-    #[future] table_definition: (PgPool, String, String, i64),
-) -> (PgPool, String, String, i64) {
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a record with all fields
@@ -166,8 +167,8 @@ async fn regular_record(
 
 #[fixture]
 async fn null_fields_record(
-    #[future] table_definition: (PgPool, String, String, i64),
-) -> (PgPool, String, String, i64) {
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a record with only basic fields (all others will be NULL)
@@ -189,8 +190,8 @@ async fn null_fields_record(
 
 #[fixture]
 async fn deleted_record(
-    #[future] table_definition: (PgPool, String, String, i64),
-) -> (PgPool, String, String, i64) {
+    #[future] table_definition: (DatabaseContext, String, String, i64),
+) -> (DatabaseContext, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a deleted record
@@ -213,7 +214,7 @@ async fn deleted_record(
 }
 
 async fn assert_response_matches(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     schema_name: &str,
     table_name: &str,
     id: i64,
@@ -268,7 +269,7 @@ async fn assert_response_matches(
     );
 }
 
-async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
+async fn cleanup_test_data(pool: &DatabaseContext, schema_name: &str, table_name: &str) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
     let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP TABLE IF EXISTS {} CASCADE"#,
@@ -299,7 +300,7 @@ async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_table_data_success(#[future] regular_record: (PgPool, String, String, i64)) {
+async fn test_get_table_data_success(#[future] regular_record: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
     let request = GetTableDataRequest {
@@ -326,7 +327,7 @@ async fn test_get_table_data_success(#[future] regular_record: (PgPool, String, 
 #[tokio::test]
 #[parallel(db)]
 async fn test_get_optional_fields_null(
-    #[future] null_fields_record: (PgPool, String, String, i64),
+    #[future] null_fields_record: (DatabaseContext, String, String, i64),
 ) {
     let (pool, schema_name, table_name, id) = null_fields_record.await;
 
@@ -352,7 +353,7 @@ async fn test_get_optional_fields_null(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_nonexistent_id(#[future] table_definition: (PgPool, String, String, i64)) {
+async fn test_get_nonexistent_id(#[future] table_definition: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let request = GetTableDataRequest {
@@ -372,7 +373,7 @@ async fn test_get_nonexistent_id(#[future] table_definition: (PgPool, String, St
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_deleted_record(#[future] deleted_record: (PgPool, String, String, i64)) {
+async fn test_get_deleted_record(#[future] deleted_record: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, id) = deleted_record.await;
 
     let request = GetTableDataRequest {
@@ -392,7 +393,7 @@ async fn test_get_deleted_record(#[future] deleted_record: (PgPool, String, Stri
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_database_error(#[future] closed_pool: PgPool) {
+async fn test_get_database_error(#[future] closed_pool: DatabaseContext) {
     let closed_pool = closed_pool.await;
 
     let request = GetTableDataRequest {
@@ -410,7 +411,7 @@ async fn test_get_database_error(#[future] closed_pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_special_characters(#[future] table_definition: (PgPool, String, String, i64)) {
+async fn test_get_special_characters(#[future] table_definition: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
@@ -451,7 +452,7 @@ async fn test_get_special_characters(#[future] table_definition: (PgPool, String
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String, String, i64)) {
+async fn test_get_max_length_fields(#[future] table_definition: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let long_name = "a".repeat(255);
@@ -491,7 +492,7 @@ async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String,
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_invalid_profile(#[future] pool: PgPool) {
+async fn test_get_invalid_profile(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let request = GetTableDataRequest {
@@ -509,7 +510,7 @@ async fn test_get_invalid_profile(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_invalid_table(#[future] schema: (PgPool, String, i64)) {
+async fn test_get_invalid_table(#[future] schema: (DatabaseContext, String, i64)) {
     let (pool, schema_name, _) = schema.await;
 
     let request = GetTableDataRequest {
@@ -529,7 +530,7 @@ async fn test_get_invalid_table(#[future] schema: (PgPool, String, i64)) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_get_invalid_column(#[future] regular_record: (PgPool, String, String, i64)) {
+async fn test_get_invalid_column(#[future] regular_record: (DatabaseContext, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
     let request = GetTableDataRequest {

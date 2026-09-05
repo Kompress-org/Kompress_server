@@ -1,9 +1,10 @@
+use crate::db::DatabaseContext;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, PutTableDefinitionRequest, PutTableDefinitionResponse,
 };
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, Postgres, Transaction};
 use tonic::Status;
 
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
@@ -50,7 +51,7 @@ enum PreparedPutAdditions {
 /// never interpreted as column identity. The physical table is locked before
 /// the emptiness check so a concurrent insert cannot race the structural edit.
 pub async fn put_table_definition(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: PutTableDefinitionRequest,
 ) -> Result<PutTableDefinitionResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

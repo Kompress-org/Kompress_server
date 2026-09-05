@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use std::collections::{HashMap, HashSet};
 
 use crate::catalog::object_naming::column_index_name;
@@ -8,7 +9,7 @@ use crate::table_definition::operations::post_table_definition::{
 use common::proto::komp_ac::table_definition::{
     SetTableIndexesRequest, SetTableIndexesResponse,
 };
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use tonic::Status;
 
 #[derive(FromRow)]
@@ -29,7 +30,7 @@ struct IndexedColumn {
 }
 
 pub async fn set_table_indexes(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: SetTableIndexesRequest,
 ) -> Result<SetTableIndexesResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;

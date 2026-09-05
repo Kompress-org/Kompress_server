@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
 use crate::common::{resolve_db_column_name, setup_test_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
@@ -10,22 +11,21 @@ use server::table_definition::post_table_definition;
 use server::tables_data::{
     get_adjacent_table_data, get_last_table_data, get_table_data_by_position,
 };
-use sqlx::PgPool;
 use tonic;
 
 #[fixture]
-async fn pool() -> PgPool {
+async fn pool() -> DatabaseContext {
     setup_test_db().await
 }
 
 #[fixture]
-async fn closed_pool(#[future] pool: PgPool) -> PgPool {
+async fn closed_pool(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     pool.close().await;
     pool
 }
 
-async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
+async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64) {
     // Create unique profile and table names
     let profile_name = format!("test_profile_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
@@ -64,7 +64,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     (profile_name, table_name, schema_id)
 }
 
-async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &str) {
+async fn cleanup_test_environment(pool: &DatabaseContext, schema_id: i64, profile_name: &str) {
     let mut tx = pool.begin().await.unwrap();
 
     // Cleanup order matters!
@@ -95,7 +95,7 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool: PgPool) {
+async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
@@ -198,7 +198,7 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgPool) {
+async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
@@ -225,7 +225,7 @@ async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgP
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
+async fn test_retrieves_correct_record_by_position(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
@@ -299,7 +299,7 @@ async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_excludes_deleted_records(#[future] pool: PgPool) {
+async fn test_excludes_deleted_records(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
@@ -369,7 +369,7 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_invalid_position(#[future] pool: PgPool) {
+async fn test_invalid_position(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
@@ -404,7 +404,7 @@ async fn test_invalid_position(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_position_out_of_bounds(#[future] pool: PgPool) {
+async fn test_position_out_of_bounds(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
@@ -438,7 +438,7 @@ async fn test_position_out_of_bounds(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_not_in_profile(#[future] pool: PgPool) {
+async fn test_table_not_in_profile(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let (profile_name, _, schema_id) = setup_test_environment(&pool).await;
 
@@ -460,7 +460,7 @@ async fn test_table_not_in_profile(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_profile_not_found(#[future] pool: PgPool) {
+async fn test_profile_not_found(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let request = GetTableDataByPositionRequest {
@@ -479,7 +479,7 @@ async fn test_profile_not_found(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_database_error(#[future] closed_pool: PgPool) {
+async fn test_database_error(#[future] closed_pool: DatabaseContext) {
     let closed_pool = closed_pool.await;
     let request = GetTableDataByPositionRequest {
         profile_name: "test".to_string(),

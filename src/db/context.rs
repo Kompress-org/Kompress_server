@@ -1,0 +1,77 @@
+use crate::catalog::read_plan_cache::DatabaseReadPlans;
+use futures::{future::BoxFuture, stream::BoxStream};
+use sqlx::{Describe, Either, Error, Execute, Executor, PgPool, Postgres, SqlStr};
+use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo};
+use std::ops::Deref;
+use std::sync::Arc;
+
+/// Shared owner of a server pool and its schema coordination state.
+/// Construct once for a database and clone it for all row and schema services.
+#[derive(Clone)]
+pub struct DatabaseContext {
+    pool: PgPool,
+    pub(crate) read_plans: Arc<DatabaseReadPlans>,
+}
+
+impl DatabaseContext {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool, read_plans: Arc::new(DatabaseReadPlans::new(true)) }
+    }
+
+    /// For callers that change metadata outside the guarded operation APIs.
+    pub fn uncached(pool: PgPool) -> Self {
+        Self { pool, read_plans: Arc::new(DatabaseReadPlans::new(false)) }
+    }
+
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+impl std::fmt::Debug for DatabaseContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("DatabaseContext").field("pool", &self.pool).finish_non_exhaustive()
+    }
+}
+
+impl Deref for DatabaseContext {
+    type Target = PgPool;
+
+    fn deref(&self) -> &PgPool {
+        &self.pool
+    }
+}
+
+impl<'c> Executor<'c> for &'c DatabaseContext {
+    type Database = Postgres;
+
+    fn fetch_many<'e, 'q: 'e, E>(self, query: E) -> BoxStream<'e, Result<Either<PgQueryResult, PgRow>, Error>>
+    where
+        'c: 'e,
+        E: 'q + Execute<'q, Postgres>,
+    {
+        (&self.pool).fetch_many(query)
+    }
+
+    fn fetch_optional<'e, 'q: 'e, E>(self, query: E) -> BoxFuture<'e, Result<Option<PgRow>, Error>>
+    where
+        'c: 'e,
+        E: 'q + Execute<'q, Postgres>,
+    {
+        (&self.pool).fetch_optional(query)
+    }
+
+    fn prepare_with<'e>(self, sql: SqlStr, parameters: &'e [PgTypeInfo]) -> BoxFuture<'e, Result<PgStatement, Error>>
+    where
+        'c: 'e,
+    {
+        (&self.pool).prepare_with(sql, parameters)
+    }
+
+    fn describe<'e>(self, sql: SqlStr) -> BoxFuture<'e, Result<Describe<Postgres>, Error>>
+    where
+        'c: 'e,
+    {
+        (&self.pool).describe(sql)
+    }
+}

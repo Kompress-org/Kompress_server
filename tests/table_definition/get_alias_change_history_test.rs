@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     AliasChangeKind, ColumnDefinition, DeleteTableRequest, GetAliasChangeHistoryRequest,
@@ -6,7 +7,6 @@ use common::proto::komp_ac::table_definition::{
 use server::table_definition::delete_table;
 use server::table_definition::get_alias_change_history;
 use server::table_definition::post_table_definition;
-use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
@@ -21,7 +21,7 @@ fn unique_profile_name(prefix: &str) -> String {
     )
 }
 
-async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -77,7 +77,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 }
 
 async fn rename_alias(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
     table_name: &str,
     old_column_name: &str,

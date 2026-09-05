@@ -4,6 +4,7 @@
 //! database only knows the column by its ordinal -- so these tests pin the
 //! translation back into the caller's own vocabulary.
 
+use server::db::DatabaseContext;
 use crate::common::{resolve_db_column_name, setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
@@ -18,7 +19,7 @@ const LINK_ALIAS: &str = "category";
 const MISSING_ROW_ID: i64 = 999_999;
 
 struct LinkedTables {
-    pool: sqlx::PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     child_table: String,
 }

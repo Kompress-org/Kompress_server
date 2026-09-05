@@ -411,6 +411,9 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
         },
         IndexCommand::Delete(_) => panic!("Expected AddOrUpdate command, got Delete"),
         IndexCommand::BulkAddOrUpdate(_) => panic!("Expected AddOrUpdate command, got BulkAddOrUpdate"),
+        IndexCommand::RebuildTable { .. } | IndexCommand::RebuildProfile { .. } => {
+            panic!("Expected a row indexing command, got a rebuild command")
+        },
     }
 }
 
@@ -461,7 +464,12 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     assert_eq!(operation, "upsert");
 
     let (restart_tx, restart_rx) = mpsc::channel(1);
-    let worker = tokio::spawn(indexer_task(context.pool.clone(), restart_rx));
+    let worker = tokio::spawn(indexer_task(
+        context.pool.pool().clone(),
+        restart_rx,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        std::sync::Arc::new(search::SearcherService::new(context.pool.pool().clone())),
+    ));
     let drained = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
         loop {
             let pending: i64 = sqlx::query_scalar(
@@ -514,7 +522,12 @@ async fn test_failed_index_job_remains_durable(#[future] test_context: TestConte
     .unwrap();
 
     let (indexer_tx, indexer_rx) = mpsc::channel(1);
-    let worker = tokio::spawn(indexer_task(context.pool.clone(), indexer_rx));
+    let worker = tokio::spawn(indexer_task(
+        context.pool.pool().clone(),
+        indexer_rx,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        std::sync::Arc::new(search::SearcherService::new(context.pool.pool().clone())),
+    ));
     let retried = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
         loop {
             let attempts: i32 = sqlx::query_scalar(

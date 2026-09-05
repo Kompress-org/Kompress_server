@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::column_types::money::normalize_currency_code;
@@ -16,7 +17,7 @@ use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
 use common::alias::{canonical_alias, canonical_table_name};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
@@ -66,7 +67,7 @@ pub(crate) struct PreparedAddColumns {
 }
 
 pub async fn add_table_columns(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     if request
@@ -82,7 +83,7 @@ pub async fn add_table_columns(
 }
 
 async fn save_added_columns(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;

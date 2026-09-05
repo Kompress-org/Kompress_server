@@ -76,7 +76,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     .await
     .expect("column mapping should exist");
     let service = Search2Service {
-        db_pool: pool.clone(),
+        db_pool: pool.pool().clone(),
     };
 
     service
@@ -187,7 +187,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         .expect("linked row should insert");
 
     let response = Search2Service {
-        db_pool: pool.clone(),
+        db_pool: pool.pool().clone(),
     }
     .search_table(superadmin_request(Search2Request {
         profile_name,
@@ -257,7 +257,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     .fetch_one(&pool)
     .await
     .expect("column mapping should exist");
-    let service = AuthorizedSearchService::new(pool);
+    let service = AuthorizedSearchService::new(pool.pool().clone());
     let request = |column: String| SearchRequest {
         profile_name: profile_name.clone(),
         table_name: Some(table_name.to_string()),
@@ -342,7 +342,7 @@ async fn legacy_search_omits_row_and_link_version_columns() {
         .await
         .expect("linked row should be inserted");
 
-    let response = SearcherService::new(pool)
+    let response = SearcherService::new(pool.pool().clone())
         .search(Request::new(SearchRequest {
             profile_name,
             table_name: Some("uctovnictvo".to_string()),
@@ -431,7 +431,7 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
                 .expect("filter matrix row must insert"),
         );
     }
-    let service = Search2Service { db_pool: pool };
+    let service = Search2Service { db_pool: pool.pool().clone() };
     let search = |filters: Vec<ColumnFilter>| Search2Request {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
@@ -553,7 +553,7 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
             .expect("isolated row must insert");
     }
 
-    let response = Search2Service { db_pool: pool }
+    let response = Search2Service { db_pool: pool.pool().clone() }
         .search_table(superadmin_request(Search2Request {
             profile_name: first_profile,
             table_name: table_name.to_string(),
@@ -660,7 +660,7 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
     .expect("outbox must be countable");
     assert_eq!(remaining_jobs, 0);
 
-    let response = AuthorizedSearchService::new(pool)
+    let response = AuthorizedSearchService::new(pool.pool().clone())
         .search(superadmin_request(SearchRequest {
             profile_name,
             table_name: Some(table_name.to_string()),

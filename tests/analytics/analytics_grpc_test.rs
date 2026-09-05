@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 use crate::common::{load_display_to_physical_map, setup_test_db, test_profile_name};
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
@@ -16,7 +17,6 @@ use server::auth::{jwt::Claims, middleware::AuthenticatedUser};
 use server::auth::rbac;
 use server::db::DatabaseConfig;
 use server::table_definition::post_table_definition;
-use sqlx::PgPool;
 use std::str::FromStr;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -67,7 +67,7 @@ impl Interceptor for TestAuthInterceptor {
 struct AnalyticsHarness {
     client: AnalyticsServiceClient<Channel>,
     runtime: AnalyticsRuntime,
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     shutdown: Option<oneshot::Sender<()>>,
@@ -91,7 +91,7 @@ impl AnalyticsHarness {
         let engine = AnalyticsEngine::new(&config)
             .await
             .expect("DataFusion PostgreSQL provider must connect to the test database");
-        let runtime = AnalyticsRuntime::new(pool.clone(), engine);
+        let runtime = AnalyticsRuntime::new(pool.pool().clone(), engine);
         let service = AnalyticsServiceImpl::new(runtime.clone());
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
             .expect("Analytics integration server must bind a test port");
@@ -406,7 +406,7 @@ fn unique_table_name() -> String {
     format!("analytics_{suffix}")
 }
 
-async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &str) {
+async fn create_runtime_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -441,7 +441,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
     }
 }
 
-async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str) {
+async fn insert_runtime_rows(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
     let mappings = load_display_to_physical_map(pool, profile_name, table_name).await;
     let customer = mappings
         .get("customer")

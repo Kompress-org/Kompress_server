@@ -3,7 +3,7 @@
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
+async fn test_fail_on_fk_base_name_collision(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let req1 = PostTableDefinitionRequest {
@@ -65,7 +65,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: PgPool) {
+async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: DatabaseContext) {
     // NOTE: This test confirms that the system currently allows SQL reserved keywords
     // as column names because they are correctly quoted. This is technically correct,
     // but some systems add validation to block this as a policy to prevent user confusion.
@@ -107,7 +107,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) {
+async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -133,7 +133,7 @@ async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) 
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
+async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
@@ -159,7 +159,7 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[serial(db)]
-async fn test_column_name_with_id_suffix_is_accepted(#[future] pool: PgPool) {
+async fn test_column_name_with_id_suffix_is_accepted(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -183,7 +183,7 @@ async fn test_column_name_with_id_suffix_is_accepted(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_name_with_id_suffix_is_accepted(#[future] pool: PgPool) {
+async fn test_table_name_with_id_suffix_is_accepted(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {

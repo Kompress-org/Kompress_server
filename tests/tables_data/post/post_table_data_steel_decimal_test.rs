@@ -1,3 +1,4 @@
+use server::db::DatabaseContext;
 // tests/tables_data/post/post_table_data_steel_decimal_test.rs
 
 use common::proto::komp_ac::{
@@ -7,7 +8,6 @@ use common::proto::komp_ac::{
 };
 use prost_types::Value as ProtoValue;
 use prost_types::value::Kind;
-use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -20,7 +20,7 @@ use server::tables_data::post_table_data;
 
 // Helper function to discover what steel_decimal actually produces
 async fn discover_steel_decimal_output(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     script: &str,
     input_data: HashMap<String, String>,
     column_type: &str,
@@ -68,7 +68,7 @@ async fn discover_steel_decimal_output(
     Ok(stored_value)
 }
 
-async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -151,7 +151,8 @@ async fn create_indexer_channel() -> mpsc::Sender<IndexCommand> {
 }
 
 #[sqlx::test]
-async fn test_basic_arithmetic_validation_success(pool: PgPool) {
+async fn test_basic_arithmetic_validation_success(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_arithmetic", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -203,7 +204,8 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
+async fn test_basic_arithmetic_validation_failure(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_arithmetic_fail", "invoice").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -271,7 +273,8 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_division_with_precision(pool: PgPool) {
+async fn test_division_with_precision(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_division", "calculation").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -321,7 +324,8 @@ async fn test_division_with_precision(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_complex_formula_validation(pool: PgPool) {
+async fn test_complex_formula_validation(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_complex", "order").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -369,7 +373,8 @@ async fn test_complex_formula_validation(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
+async fn test_steel_decimal_function_calls_directly(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_direct", "test").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -417,7 +422,8 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_scientific_notation_support(pool: PgPool) {
+async fn test_scientific_notation_support(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_scientific", "scientific").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -459,7 +465,8 @@ async fn test_scientific_notation_support(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_advanced_math_functions(pool: PgPool) {
+async fn test_advanced_math_functions(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -575,7 +582,8 @@ async fn test_advanced_math_functions(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_financial_calculations(pool: PgPool) {
+async fn test_financial_calculations(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
         rate_source_id: "ecb".into(),
@@ -719,7 +727,8 @@ async fn test_financial_calculations(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_precision_handling(pool: PgPool) {
+async fn test_precision_handling(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_precision", "precision_test").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -756,7 +765,8 @@ async fn test_precision_handling(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_multiple_script_validations(pool: PgPool) {
+async fn test_multiple_script_validations(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_multiple", "multi_validation").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -818,7 +828,8 @@ async fn test_multiple_script_validations(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_steel_script_error_handling(pool: PgPool) {
+async fn test_steel_script_error_handling(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_errors", "error_test").await;
     let indexer_tx = create_indexer_channel().await;
 
@@ -861,7 +872,8 @@ async fn test_steel_script_error_handling(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn test_decimal_overflow_protection(pool: PgPool) {
+async fn test_decimal_overflow_protection(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
     let table_def_id = setup_test_schema(&pool, "test_overflow", "overflow_test").await;
     let indexer_tx = create_indexer_channel().await;
 

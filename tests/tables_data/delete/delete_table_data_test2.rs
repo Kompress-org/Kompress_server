@@ -143,6 +143,9 @@ async fn test_delete_persists_and_sends_indexer_command(
         }
         IndexCommand::AddOrUpdate(_) => panic!("Expected Delete command, got AddOrUpdate"),
         IndexCommand::BulkAddOrUpdate(_) => panic!("Expected Delete command, got BulkAddOrUpdate"),
+        IndexCommand::RebuildTable { .. } | IndexCommand::RebuildProfile { .. } => {
+            panic!("Expected Delete command, got a rebuild command")
+        },
     }
 
     let operation: String = sqlx::query_scalar(

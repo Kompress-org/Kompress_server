@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::operations::post_table_definition::{
@@ -5,11 +6,11 @@ use crate::table_definition::operations::post_table_definition::{
     validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use tonic::Status;
 
 pub async fn delete_table(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: DeleteTableRequest,
     allow_profile_deletion: bool,
 ) -> Result<DeleteTableResponse, Status> {

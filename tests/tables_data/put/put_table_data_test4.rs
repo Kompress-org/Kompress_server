@@ -3,7 +3,7 @@
 
 #[derive(Clone)]
 struct ComprehensiveIntegerTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     mixed_integer_table: String,
     bigint_only_table: String,
@@ -13,7 +13,7 @@ struct ComprehensiveIntegerTestContext {
 
 #[derive(Clone)]
 struct AdvancedDecimalTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -21,7 +21,7 @@ struct AdvancedDecimalTestContext {
 
 #[derive(Clone)]
 struct PerformanceTestContext {
-    pool: PgPool,
+    pool: DatabaseContext,
     profile_name: String,
     stress_table: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
@@ -32,7 +32,7 @@ struct PerformanceTestContext {
 // ========================================================================
 
 async fn create_comprehensive_integer_tables(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     profile_name: &str,
 ) -> Result<ComprehensiveIntegerTestContext, tonic::Status> {
     let unique_id = generate_unique_id();
@@ -50,13 +50,13 @@ async fn create_comprehensive_integer_tables(
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_int".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "big_int".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_int".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "nullable_int".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "nullable_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "small_int".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "big_int".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_int".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "nullable_int".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "nullable_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -73,10 +73,10 @@ async fn create_comprehensive_integer_tables(
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "extreme_value".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "extreme_value".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -93,10 +93,10 @@ async fn create_comprehensive_integer_tables(
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "boundary_test".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value1".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "boundary_test".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -117,7 +117,7 @@ async fn create_comprehensive_integer_tables(
 }
 
 async fn create_advanced_decimal_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
@@ -130,12 +130,12 @@ async fn create_advanced_decimal_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "discount".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "ultra_precise".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "percentage".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "discount".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "ultra_precise".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "percentage".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -146,7 +146,7 @@ async fn create_advanced_decimal_table(
 }
 
 async fn create_performance_stress_table(
-    pool: &PgPool,
+    pool: &DatabaseContext,
     table_name: &str,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
@@ -159,14 +159,14 @@ async fn create_performance_stress_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_val1".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_val2".into(), field_type: "int".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_val1".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_val2".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "decimal_val".into(), field_type: "numeric".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bool_val".into(), field_type: "boolean".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "timestamp_val".into(), field_type: "instant".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_val1".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "int_val2".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_val1".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bigint_val2".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "decimal_val".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "bool_val".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "timestamp_val".into(), field_type: "instant".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),

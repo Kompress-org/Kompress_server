@@ -1,3 +1,4 @@
+use crate::db::DatabaseContext;
 use crate::accounting::{
     clone_accounting_definitions, clone_accounting_transfer_definitions,
     provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
@@ -18,7 +19,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CopyProfileRequest, CopyProfileResponse,
 };
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -81,7 +82,7 @@ struct CopyStats {
 /// `table_names` is provided, only those tables are copied. Links may point to
 /// selected copied tables or to tables that already exist in the target profile.
 pub async fn copy_profile(
-    db_pool: &PgPool,
+    db_pool: &DatabaseContext,
     request: CopyProfileRequest,
 ) -> Result<CopyProfileResponse, Status> {
     let source_profile_name =
