@@ -219,6 +219,7 @@ pub async fn hydrate_script_dependencies(
         .await?;
         let value = match value {
             ScriptValue::Plain(value) => value,
+            ScriptValue::Boolean(value) => value.to_string(),
             ScriptValue::Money(value) => value.amount().to_string(),
         };
         aggregates.push(HydratedAggregateValue {

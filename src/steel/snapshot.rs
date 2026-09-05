@@ -740,15 +740,14 @@ fn script_value(
             .map_err(Status::failed_precondition);
     }
 
-    let value = match field_type.map(normalize_data_type).as_deref() {
-        Some("BOOLEAN" | "BOOL") => match value.to_ascii_lowercase().as_str() {
-            "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
-            "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
-            _ => value.to_string(),
-        },
-        _ => value.to_string(),
-    };
-    Ok(ScriptValue::Plain(value))
+    if matches!(field_type.map(normalize_data_type).as_deref(), Some("BOOLEAN" | "BOOL")) {
+        match value.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" | "yes" | "on" => return Ok(ScriptValue::Boolean(true)),
+            "false" | "f" | "0" | "no" | "off" => return Ok(ScriptValue::Boolean(false)),
+            _ => {}
+        }
+    }
+    Ok(ScriptValue::Plain(value.to_string()))
 }
 
 fn is_prohibited_reference_type(field_type: &str) -> bool {
@@ -805,6 +804,66 @@ fn internal_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_script_inputs_preserve_their_type() {
+        for field_type in ["boolean", "BOOL"] {
+            for (raw, expected) in [
+                ("true", true), ("t", true), ("1", true), ("yes", true), ("ON", true),
+                ("false", false), ("f", false), ("0", false), ("no", false), ("OFF", false),
+            ] {
+                let value = script_value(raw, Some(field_type), None).unwrap();
+                let context = SteelContext::new(
+                    HashMap::from([(("orders".to_string(), "approved".to_string()), value)]),
+                    HashMap::new(),
+                    HashSet::new(),
+                    None,
+                );
+                assert!(matches!(
+                    context.steel_get_column("orders", "approved").unwrap(),
+                    steel::rvals::SteelVal::BoolV(actual) if actual == expected
+                ));
+            }
+        }
+        for raw in ["true", "false", "#true", "#false"] {
+            assert!(matches!(
+                script_value(raw, Some("text"), None).unwrap(),
+                ScriptValue::Plain(value) if value == raw
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn boolean_script_inputs_branch_correctly_in_all_execution_modes() {
+        use crate::steel::execution::{
+            ScriptEngineCacheSet, execute_script, execute_script_with_engine_cache,
+            execute_script_with_reused_engine,
+        };
+
+        let script = r#"(if (steel_get_column "orders" "approved") "yes" "no")"#;
+        let mut caches = ScriptEngineCacheSet::new();
+        for mode in 0..3 {
+            for (raw, expected) in [("false", "no"), ("true", "yes"), ("false", "no")] {
+                let context = SteelContext::new(
+                    HashMap::from([(
+                        ("orders".to_string(), "approved".to_string()),
+                        script_value(raw, Some("boolean"), None).unwrap(),
+                    )]),
+                    HashMap::new(),
+                    HashSet::new(),
+                    None,
+                );
+                let result = match mode {
+                    0 => execute_script(script.to_string(), "STRINGS", context).await,
+                    1 => execute_script_with_reused_engine(script.to_string(), "STRINGS", context).await,
+                    _ => execute_script_with_engine_cache(&mut caches, script.to_string(), "STRINGS", context).await,
+                }.unwrap();
+                let (values, effects) = result.into_strings_and_ledger_effects();
+                assert_eq!(values, vec![expected.to_string()], "execution mode {mode}");
+                assert!(effects.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn script_snapshot_sql_accepts_supported_table_names() {
