@@ -462,7 +462,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_whitespace_in_identifiers_rejected(#[future] pool: DatabaseContext) {
+async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
@@ -513,8 +513,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: DatabaseContext
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
+    assert!(result.unwrap().success);
 }
 
 #[rstest]

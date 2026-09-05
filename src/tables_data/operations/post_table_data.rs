@@ -479,7 +479,7 @@ async fn post_table_data_attempt(
     apply_account_balance_side_defaults(&mut data, &logical_types);
     validate_account_group_values(&mut data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        validate_custom_rate_post_input(&data)?;
+        validate_custom_rate_post_input(&data, &column_names)?;
     }
 
     // A link is a user column, named by its alias like any other, so the only

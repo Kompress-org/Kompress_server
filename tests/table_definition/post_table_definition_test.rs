@@ -496,14 +496,13 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: DatabaseConte
     assert_eq!(result.unwrap_err().code(), Code::Internal);
 }
 
-// Tests that obviously invalid column identifiers are rejected
-// (start with digit/underscore, contain space or hyphen, or are empty).
+// Invalid visible aliases are rejected independently of SQL identifier syntax.
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
 async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
     let pool = pool.await;
-    let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
+    let bad_names = vec!["", " col", "col ", "col\nname", "🙂"];
     for name in bad_names {
         let request = PostTableDefinitionRequest {
             rate_source_id: "ecb".into(),
@@ -554,7 +553,7 @@ async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     if let Err(status) = result {
-        assert!(status.message().contains("Column name"));
+        assert!(status.message().contains("Column alias cannot be a system column name"));
     }
 }
 

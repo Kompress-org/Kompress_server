@@ -317,7 +317,7 @@ async fn put_table_data_attempt(
     .await?;
     validate_account_group_values(&mut data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        validate_custom_rate_put_input(&data)?;
+        validate_custom_rate_put_input(&data, &column_names)?;
     }
     
     // A link is a user column, named by its alias like any other, so the only

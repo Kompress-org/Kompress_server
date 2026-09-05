@@ -709,9 +709,15 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         .expect("valid staged import must commit")
         .into_inner();
     assert_eq!(committed.inserted_rows, 3);
+    let label_physical: String = sqlx::query_scalar(
+        r#"SELECT column_meta.physical_name FROM table_definition_columns column_meta
+           JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2 AND column_meta.display_name = 'label'"#,
+    ).bind(&context.profile_name).bind(CHILD_TABLE).fetch_one(&context.pool).await.unwrap();
     let imported_numeric_row_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM \"{}\".\"{}\" WHERE label = 'numeric display'",
-        context.profile_name, CHILD_TABLE
+        "SELECT id FROM \"{}\".\"{}\" WHERE \"{}\" = 'numeric display'",
+        context.profile_name, CHILD_TABLE, label_physical.replace('"', "\"\"")
     )))
     .fetch_one(&context.pool)
     .await

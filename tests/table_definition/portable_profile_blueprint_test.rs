@@ -171,6 +171,7 @@ async fn portable_import_provisions_and_links_ledger_accounts_system_table() {
         table_name: ACCOUNT_TABLE.into(),
         columns: vec![column("account", "account"), column("note", "text")],
         accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(),
         ..Default::default()
     }).await.expect("source accounting table");
 

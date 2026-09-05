@@ -1040,8 +1040,8 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         .unwrap();
     assert_eq!(count, 1);
 
-    let queued_updates: i64 = sqlx::query_scalar(
-        r#"SELECT COUNT(*)
+    let (queued_updates, generation): (i64, i64) = sqlx::query_as(
+        r#"SELECT COUNT(*), MAX(generation)
            FROM search_index_outbox
            WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
              AND operation = 'upsert'"#,
@@ -1052,7 +1052,8 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
     .fetch_one(&context.pool)
     .await
     .unwrap();
-    assert_eq!(queued_updates, 2);
+    assert_eq!(queued_updates, 1);
+    assert_eq!(generation, 1);
 }
 
 // ========================================================================

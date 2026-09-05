@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
-use std::collections::HashMap;
+use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 use tonic::Status;
 
 use super::{
@@ -53,24 +53,24 @@ pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status
         })
 }
 
-pub(crate) fn validate_custom_rate_post_input(data: &HashMap<String, Value>) -> Result<(), Status> {
-    validate_date(required_string(data, "rate_date")?)?;
+pub(crate) fn validate_custom_rate_post_input(data: &PhysicalRow<Value>, names: &ColumnNames) -> Result<(), Status> {
+    validate_date(required_string(data, names, "rate_date")?)?;
     validate_currency(
-        required_string(data, "accounting_currency")?,
+        required_string(data, names, "accounting_currency")?,
         "accounting_currency",
     )?;
     validate_units(
-        required_string(data, "accounting_units")?,
+        required_string(data, names, "accounting_units")?,
         "accounting_units",
     )?;
     validate_currency(
-        required_string(data, "foreign_currency")?,
+        required_string(data, names, "foreign_currency")?,
         "foreign_currency",
     )?;
-    validate_units(required_string(data, "foreign_units")?, "foreign_units")
+    validate_units(required_string(data, names, "foreign_units")?, "foreign_units")
 }
 
-pub(crate) fn validate_custom_rate_put_input(data: &HashMap<String, Value>) -> Result<(), Status> {
+pub(crate) fn validate_custom_rate_put_input(data: &PhysicalRow<Value>, names: &ColumnNames) -> Result<(), Status> {
     for (field, validator) in [
         (
             "accounting_currency",
@@ -78,23 +78,23 @@ pub(crate) fn validate_custom_rate_put_input(data: &HashMap<String, Value>) -> R
         ),
         ("foreign_currency", validate_currency),
     ] {
-        if data.contains_key(field) {
-            validator(required_string(data, field)?, field)?;
+        if data.contains_key(names.physical(field)?) {
+            validator(required_string(data, names, field)?, field)?;
         }
     }
     for field in ["accounting_units", "foreign_units"] {
-        if data.contains_key(field) {
-            validate_units(required_string(data, field)?, field)?;
+        if data.contains_key(names.physical(field)?) {
+            validate_units(required_string(data, names, field)?, field)?;
         }
     }
-    if data.contains_key("rate_date") {
-        validate_date(required_string(data, "rate_date")?)?;
+    if data.contains_key(names.physical("rate_date")?) {
+        validate_date(required_string(data, names, "rate_date")?)?;
     }
     Ok(())
 }
 
-fn required_string<'a>(data: &'a HashMap<String, Value>, field: &str) -> Result<&'a str, Status> {
-    match data.get(field).and_then(|value| value.kind.as_ref()) {
+fn required_string<'a>(data: &'a PhysicalRow<Value>, names: &ColumnNames, field: &str) -> Result<&'a str, Status> {
+    match data.get(names.physical(field)?).and_then(|value| value.kind.as_ref()) {
         Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
         Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
             Err(Status::invalid_argument(format!(
@@ -335,4 +335,59 @@ async fn physical_columns<'e, E: sqlx::Executor<'e, Database = Postgres>>(
 }
 fn quote_identifier(value: &str) -> String {
     format!(r#""{}""#, value.replace('"', "\"\""))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn names() -> ColumnNames {
+        let mut names = ColumnNames::default();
+        for (alias, physical) in [
+            ("rate_date", "7"), ("accounting_currency", "2"),
+            ("accounting_units", "9"), ("foreign_currency", "4"),
+            ("foreign_units", "12"),
+        ] {
+            names.insert(alias, physical).unwrap();
+        }
+        names
+    }
+
+    fn row(names: &ColumnNames, values: &[(&str, &str)]) -> PhysicalRow<Value> {
+        PhysicalRow::from_public(values.iter().map(|(key, value)| (
+            key.to_string(), Value { kind: Some(Kind::StringValue(value.to_string())) },
+        )).collect(), names, &[]).unwrap()
+    }
+
+    #[test]
+    fn custom_rate_post_validates_physical_keys_and_reports_public_labels() {
+        let names = names();
+        let mut data = row(&names, &[
+            ("rate_date", "2026-09-04"), ("accounting_currency", "EUR"),
+            ("accounting_units", "1"), ("foreign_currency", "USD"),
+            ("foreign_units", "1.1"),
+        ]);
+        validate_custom_rate_post_input(&data, &names).unwrap();
+        data.remove(names.physical("rate_date").unwrap());
+        let error = validate_custom_rate_post_input(&data, &names).unwrap_err();
+        assert_eq!(error.message(), "Validation failed for column 'rate_date': value is required");
+    }
+
+    #[test]
+    fn custom_rate_put_checks_supplied_physical_fields() {
+        let names = names();
+        let empty = PhysicalRow::from_public(HashMap::new(), &names, &[]).unwrap();
+        validate_custom_rate_put_input(&empty, &names).unwrap();
+        validate_custom_rate_put_input(&row(&names, &[("foreign_units", "1.2")]), &names).unwrap();
+        for (field, value) in [
+            ("rate_date", "invalid"), ("accounting_units", "0"),
+            ("foreign_units", "-1"), ("accounting_currency", "INVALID"),
+            ("foreign_currency", "INVALID"),
+        ] {
+            let error = validate_custom_rate_put_input(&row(&names, &[(field, value)]), &names).unwrap_err();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            assert!(error.message().contains(field));
+        }
+    }
 }

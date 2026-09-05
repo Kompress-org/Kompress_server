@@ -1126,28 +1126,30 @@ async fn process_outbox_jobs(
         .first()
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
-    let result = match first.operation.as_str() {
-        "upsert" => {
-            let batch = prepare_index_batch(
-                connection,
-                BulkIndexCommandData {
-                    profile_name: first.profile_name.clone(),
-                    table_name: first.table_name.clone(),
-                    row_ids,
-                },
-            ).await?;
-            writers.apply_and_commit(&first.profile_name, move |writer| batch.apply(writer)).await
+    let result = async {
+        match first.operation.as_str() {
+            "upsert" => {
+                let batch = prepare_index_batch(
+                    connection,
+                    BulkIndexCommandData {
+                        profile_name: first.profile_name.clone(),
+                        table_name: first.table_name.clone(),
+                        row_ids,
+                    },
+                ).await?;
+                writers.apply_and_commit(&first.profile_name, move |writer| batch.apply(writer)).await
+            }
+            "delete" => {
+                let table_name = first.table_name.clone();
+                writers.apply_and_commit(&first.profile_name, move |writer| {
+                    handle_bulk_delete(writer, &table_name, &row_ids)
+                }).await
+            }
+            operation => Err(anyhow::anyhow!(
+                "Unknown search-index operation '{operation}'"
+            )),
         }
-        "delete" => {
-            let table_name = first.table_name.clone();
-            writers.apply_and_commit(&first.profile_name, move |writer| {
-                handle_bulk_delete(writer, &table_name, &row_ids)
-            }).await
-        }
-        operation => Err(anyhow::anyhow!(
-            "Unknown search-index operation '{operation}'"
-        )),
-    };
+    }.await;
     result.map_err(|error| anyhow::anyhow!(
         "Search-index job for profile '{}' and table '{}' failed: {error}",
         first.profile_name,

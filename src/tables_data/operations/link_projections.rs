@@ -38,6 +38,7 @@ struct ProjectionMetadata {
 }
 
 struct LinkMetadata {
+    display_name: String,
     physical_name: String,
     version_column: String,
     target_schema: String,
@@ -141,7 +142,7 @@ pub(crate) async fn resolve_writes_with_versions(
     while let Some(index) = pending.iter().position(|link| effective_data.contains_key(&link.physical_name)) {
         let link = pending.remove(index);
         let value = &effective_data[&link.physical_name];
-        let target_row_id = proto_i64(value, &link.physical_name)?;
+        let target_row_id = proto_i64(value, &link.display_name)?;
         let unchanged = target_row_id.is_some_and(|id| {
             current_values
                 .and_then(|values| values.get(&link.physical_name))
@@ -156,7 +157,7 @@ pub(crate) async fn resolve_writes_with_versions(
             Some(row_id) => {
                 let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
-                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.physical_name)));
+                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
                 }
                 let source_value = |column: &str| {
                     let column = quote(column);
@@ -214,13 +215,13 @@ pub(crate) async fn resolve_writes_with_versions(
                     )))?
                     .ok_or_else(|| Status::invalid_argument(format!(
                         "Link '{}' points to a missing row",
-                        link.physical_name
+                        link.display_name
                     )))?;
                 let version: i64 = row.try_get("version").map_err(row_error)?;
                 if accepted_versions.get(&link.physical_name).is_some_and(|expected| *expected != version) {
                     return Err(Status::failed_precondition(format!(
                         "Link '{}' target version changed; reload and accept its current version",
-                        link.physical_name
+                        link.display_name
                     )));
                 }
                 for (index, projection) in link.projections.into_iter().enumerate() {
@@ -312,7 +313,7 @@ async fn load_links(
 ) -> Result<Vec<LinkMetadata>, Status> {
     let rows = sqlx::query(
         r#"SELECT link.column_id, link.version_column_name,
-                  link_column.physical_name AS link_name,
+                  link_column.physical_name AS link_name, link_column.display_name AS link_display_name,
                   target.table_name AS target_table, target.id AS target_table_id,
                   target_schema.name AS target_schema,
                   output.display_name AS output_display,
@@ -351,6 +352,7 @@ async fn load_links(
         if current_link_id != Some(link_id) {
             links.push(LinkMetadata {
                 physical_name: row.try_get("link_name").map_err(row_error)?,
+                display_name: row.try_get("link_display_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
                 target_schema: row.try_get("target_schema").map_err(row_error)?,
                 target_table: row.try_get("target_table").map_err(row_error)?,

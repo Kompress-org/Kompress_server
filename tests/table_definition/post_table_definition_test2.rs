@@ -57,16 +57,16 @@ async fn test_field_type_mapping_various_casing(#[future] pool: DatabaseContext)
     }
 }
 
-// 3) Invalid index names must be rejected.
+// 3) Index aliases must reference an existing column.
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_invalid_index_names(#[future] pool: DatabaseContext) {
+async fn test_fail_on_missing_index_columns(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let test_cases = vec![
-        ("1col", "Index name cannot start with a number"),
-        ("_col", "Index name cannot start with underscore"),
-        ("col-name", "Index name contains invalid characters"),
+        ("1col", "Index column '1col' not found"),
+        ("_col", "Index column '_col' not found"),
+        ("col-name", "Index column 'col-name' not found"),
     ];
 
     for (idx, expected_error) in test_cases {
