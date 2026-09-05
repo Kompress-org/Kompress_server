@@ -1147,7 +1147,7 @@ mod tests {
         ] {
             let expressions = SteelParser::parse(script).unwrap();
             let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
-            assert!(error.contains("canonical uppercase ISO-4217"));
+            assert_eq!(error, "Unknown ISO-4217 currency: eur");
         }
     }
 

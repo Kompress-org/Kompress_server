@@ -1193,11 +1193,14 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(prepared.sql_columns.len(), 4);
-        for column in &prepared.sql_columns[..3] {
-            assert!(column.required, "{} must be required", column.display_name);
+        assert_eq!(prepared.sql_columns.len(), 6);
+        for expected in custom_rate_columns() {
+            let column = prepared.sql_columns.iter()
+                .find(|column| column.display_name == expected.name)
+                .expect("custom-rate column must exist");
+            assert_eq!(column.field_type, expected.field_type);
+            assert_eq!(column.required, expected.name != "note", "{} required flag", expected.name);
         }
-        assert!(!prepared.sql_columns[3].required);
     }
 
     #[test]

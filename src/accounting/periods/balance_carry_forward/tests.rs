@@ -41,18 +41,33 @@ fn transfer_script_output_changes_only_the_target_connector() {
 
 #[test]
 fn transfer_row_exposes_both_frozen_dimensions_to_steel() {
-    let values = transfer_row_values(1, &transfer_row()).unwrap();
+    let definition = AccountingTransferDefinition {
+        table_definition_id: 1,
+        schema_id: 1,
+        profile_name: "test_profile".to_string(),
+        table_name: "transfers".to_string(),
+        source_period_physical_column: "11".to_string(),
+        source_account_physical_column: "12".to_string(),
+        source_book_balance_physical_column: "13".to_string(),
+        source_book_currency_physical_column: "14".to_string(),
+        source_denomination_quantity_physical_column: "15".to_string(),
+        source_denomination_currency_physical_column: "16".to_string(),
+        target_period_physical_column: "21".to_string(),
+        target_account_physical_column: "22".to_string(),
+        target_book_balance_physical_column: "23".to_string(),
+        target_book_currency_physical_column: "24".to_string(),
+        target_denomination_quantity_physical_column: "25".to_string(),
+        target_denomination_currency_physical_column: "26".to_string(),
+    };
+    let values = transfer_row_values(&definition, 1, &transfer_row()).unwrap();
 
-    assert_eq!(values[TRANSFER_SOURCE_BOOK_BALANCE_COLUMN], "1000");
-    assert_eq!(
-        values[TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN],
-        "25000"
-    );
-    assert_eq!(values[TRANSFER_TARGET_BOOK_BALANCE_COLUMN], "1000");
-    assert_eq!(
-        values[TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN],
-        "25000"
-    );
+    let expected = HashMap::from([
+        ("11", "1"), ("12", r#"["311","01"]"#),
+        ("13", "1000"), ("14", "EUR"), ("15", "25000"), ("16", "CZK"),
+        ("21", "2"), ("22", r#"["311","01"]"#),
+        ("23", "1000"), ("24", "EUR"), ("25", "25000"), ("26", "CZK"),
+    ]).into_iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
+    assert_eq!(values.into_inner(), expected);
 }
 
 #[test]
@@ -93,7 +108,8 @@ fn direct_balances_reject_a_child_without_its_parent() {
     let error = direct_account_balances(&aggregates).unwrap_err();
 
     assert_eq!(error.code(), tonic::Code::Internal);
-    assert!(error.message().contains("missing its parent"));
+    assert!(error.message().starts_with("Internal server error (reference: "));
+    assert!(!error.message().contains("missing its parent"));
 }
 
 #[test]

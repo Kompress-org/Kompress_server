@@ -800,10 +800,9 @@ mod tests {
         let error = reachable_rows_sql("finance", "invoice", "payment", &path, None)
             .expect_err("wrong terminal table must be rejected");
 
-        assert_eq!(
-            error.message(),
-            "Stored aggregate path ends at the wrong table"
-        );
+        assert_eq!(error.code(), tonic::Code::Internal);
+        assert!(error.message().starts_with("Internal server error (reference: "));
+        assert!(!error.message().contains("Stored aggregate path ends at the wrong table"));
     }
 
     #[test]
