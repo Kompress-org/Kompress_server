@@ -13,7 +13,7 @@ pub(crate) use projection::{
     resolve_account_path_id,
 };
 pub(crate) use catalog::{
-    account_column_display_name, account_source_for_profile, register_account_catalog,
+    account_column_physical_name, account_source_for_profile, register_account_catalog,
     remove_account_row, require_account_catalog,
     resolve_account_definition_input,
 };

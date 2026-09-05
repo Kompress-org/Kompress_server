@@ -22,7 +22,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::catalog::column_mapping::{
-    CompanionColumns, dangling_link_status, display_to_physical_map, load_table_column_mappings,
+    CompanionColumns, dangling_link_status, load_table_column_mappings,
 };
 use crate::catalog::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
@@ -256,6 +256,11 @@ fn post_request_hash(
     Ok(hasher.finalize().to_vec())
 }
 
+enum IncomingRow {
+    Public(HashMap<String, prost_types::Value>),
+    Physical(crate::catalog::row_data::PhysicalRow<prost_types::Value>),
+}
+
 async fn post_table_data_with_script_engine(
     db_pool: &PgPool,
     request: PostTableDataRequest,
@@ -272,7 +277,9 @@ async fn post_table_data_with_script_engine(
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
             db_pool,
-            request.clone(),
+            request.profile_name.clone(),
+            request.table_name.clone(),
+            IncomingRow::Public(request.data.clone()),
             indexer_tx,
             script_engine_caches.as_deref_mut(),
             queue_index_update,
@@ -304,7 +311,9 @@ async fn post_table_data_with_script_engine(
 pub(crate) async fn insert_table_data_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
-    request: PostTableDataRequest,
+    profile_name: &str,
+    table_name: &str,
+    data: crate::catalog::row_data::PhysicalRow<prost_types::Value>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     user_timezone: &str,
@@ -314,7 +323,9 @@ pub(crate) async fn insert_table_data_row_in_transaction(
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_attempt(
         db_pool,
-        request,
+        profile_name.to_string(),
+        table_name.to_string(),
+        IncomingRow::Physical(data),
         indexer_tx,
         script_engine_caches,
         false,
@@ -331,7 +342,9 @@ pub(crate) async fn insert_table_data_row_in_transaction(
 
 async fn post_table_data_attempt(
     db_pool: &PgPool,
-    mut request: PostTableDataRequest,
+    profile_name: String,
+    table_name: String,
+    input: IncomingRow,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     queue_index_update: bool,
@@ -344,8 +357,6 @@ async fn post_table_data_attempt(
     external_transaction: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
-    let profile_name = request.profile_name;
-    let table_name = request.table_name;
 
     // Fetch schema and table metadata
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
@@ -360,11 +371,6 @@ async fn post_table_data_attempt(
     let table_name = resolved.table_name.clone();
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
-    validate_user_maintained_system_table_write(
-        &table_name,
-        request.data.keys().map(String::as_str),
-        true,
-    )?;
 
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
         r#"SELECT id, columns FROM table_definitions WHERE id = $1"#,
@@ -378,39 +384,48 @@ async fn post_table_data_attempt(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    crate::catalog::column_mapping::resolve_public_data_keys(
-        &mut request.data,
-        stored_columns
-            .iter()
-            .map(|column| column.name.clone())
-            .chain(std::iter::once("deleted".to_string())),
+    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+        .await
+        .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
+    let account_binding = load_account_binding(db_pool, table_def.id).await?;
+    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&column_mappings)?;
+    if let Some(binding) = &account_binding {
+        binding.add_input_name(&mut column_names)?;
+    }
+    let mut data = match input {
+        IncomingRow::Physical(data) => data,
+        IncomingRow::Public(data) => crate::catalog::row_data::PhysicalRow::from_public(
+            data, &column_names, &["deleted"],
+        )?,
+    };
+    validate_user_maintained_system_table_write(
+        &table_name,
+        data.keys().map(String::as_str),
+        true,
     )?;
+    let stored_columns = crate::catalog::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
     if let Some(column) = stored_columns
         .iter()
-        .find(|column| is_ledger_backed(column) && request.data.contains_key(&column.name))
+        .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
     {
         return Err(Status::invalid_argument(format!(
             "Quantity-ledger column '{}' is read-only",
-            column.name
+            column_names.alias(&column.name)?
         )));
     }
     if let Some(column) = stored_columns.iter().find(|column| {
         is_accounting_transfer_source_type(&column.field_type)
-            && request.data.contains_key(&column.name)
+            && data.contains_key(&column.name)
     }) {
         return Err(Status::invalid_argument(format!(
             "Accounting transfer source column '{}' is read-only",
-            column.name
+            column_names.alias(&column.name)?
         )));
     }
 
-    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
-        .await
-        .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    let display_to_physical = display_to_physical_map(&column_mappings);
     let money_mappings = column_mappings
         .iter()
-        .map(|mapping| (mapping.display_name.as_str(), mapping))
+        .map(|mapping| (mapping.physical_name.as_str(), mapping))
         .collect::<HashMap<_, _>>();
 
     let mut columns = Vec::new();
@@ -443,41 +458,40 @@ async fn post_table_data_attempt(
     // recorded when the columns were created -- so a renamed companion, or a
     // renamed parent, is still found.
     let companions = CompanionColumns::from_mappings(&column_mappings);
-    super::link_projections::reject_user_writes(db_pool, table_def.id, &request.data).await?;
+    super::link_projections::reject_user_writes(db_pool, table_def.id, &data).await?;
     enrich_phone_values(
-        &mut request.data,
+        &mut data,
         &logical_types,
         &companions,
         phone_country,
         true,
     )?;
-    enrich_iban_values(&mut request.data, &logical_types, &companions)?;
-    validate_credit_card_values(&mut request.data, &logical_types)?;
-    validate_email_address_values(&mut request.data, &logical_types)?;
-    validate_gtin_values(&mut request.data, &logical_types)?;
+    enrich_iban_values(&mut data, &logical_types, &companions)?;
+    validate_credit_card_values(&mut data, &logical_types)?;
+    validate_email_address_values(&mut data, &logical_types)?;
+    validate_gtin_values(&mut data, &logical_types)?;
     crate::catalog::option_aliases::resolve_option_alias_inputs(
         db_pool,
         table_def.id,
-        &mut request.data,
+        &mut data,
     )
     .await?;
-    apply_account_balance_side_defaults(&mut request.data, &logical_types);
-    validate_account_group_values(&mut request.data, &logical_types)?;
+    apply_account_balance_side_defaults(&mut data, &logical_types);
+    validate_account_group_values(&mut data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        validate_custom_rate_post_input(&request.data)?;
+        validate_custom_rate_post_input(&data)?;
     }
 
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let account_binding = load_account_binding(db_pool, table_def.id).await?;
     resolve_account_input(
         db_pool,
         &profile_name,
         table_def.id,
         account_binding.as_ref(),
         true,
-        &mut request.data,
+        &mut data,
     )
     .await?;
 
@@ -490,7 +504,7 @@ async fn post_table_data_attempt(
         db_pool,
         table_def.id,
         &stored_columns,
-        &mut request.data,
+        &mut data,
         link_display_cache,
     )
     .await?;
@@ -499,7 +513,7 @@ async fn post_table_data_attempt(
         system_columns.iter().map(|s| s.as_str()).collect();
 
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
-    for key in request.data.keys() {
+    for key in data.keys() {
         if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
             return Err(Status::invalid_argument(format!("Invalid column: {}", key)));
         }
@@ -507,8 +521,8 @@ async fn post_table_data_attempt(
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
 
-    let mut string_data_for_scripts = HashMap::new();
-    for (key, proto_value) in &request.data {
+    let mut string_data_for_scripts = crate::catalog::row_data::PhysicalRow::from_storage(HashMap::new());
+    for (key, proto_value) in data.iter() {
         let str_val = match &proto_value.kind {
             Some(Kind::StringValue(s)) => s.to_string(),
             Some(Kind::NumberValue(n)) => n.to_string(),
@@ -556,20 +570,20 @@ async fn post_table_data_attempt(
         &mut *tx,
         &profile_name,
         table_def.id,
-        &mut request.data,
+        &mut data,
     )
     .await?;
     let link_writes =
-        super::link_projections::resolve_writes(&mut *tx, table_def.id, &request.data, None)
+        super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None)
             .await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
-    let mut validation_data = request.data.clone();
+    let mut validation_data = data.clone();
     validation_data.extend(super::link_projections::validation_values(&projection_writes));
     validate_post_input(&validations, &validation_column_types, &validation_data)?;
     for projection in &projection_writes {
         string_data_for_scripts.insert(
-            projection.output_display_name.clone(),
+            projection.output_physical_name.clone(),
             projection.value.clone().unwrap_or_default(),
         );
     }
@@ -635,7 +649,7 @@ async fn post_table_data_attempt(
     }
     let phase_start = Instant::now();
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT script.id, target_column.display_name AS target_column, script.script
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = script.table_definitions_id
@@ -655,6 +669,7 @@ async fn post_table_data_attempt(
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;
+        let target_label = column_names.alias(&target_column)?;
         let target_sql_type = column_types.get(&target_column).ok_or_else(|| {
             crate::error::internal(format!(
                 "Script target column '{}' has no SQL type",
@@ -710,7 +725,7 @@ async fn post_table_data_attempt(
         .map_err(|e| {
             Status::invalid_argument(format!(
                 "Script execution failed for '{}': {}",
-                target_column, e
+                target_label, e
             ))
         })?;
         let elapsed_ms = phase_start.elapsed().as_millis();
@@ -733,7 +748,7 @@ async fn post_table_data_attempt(
         )? {
             return Err(computed_value_mismatch_status(format!(
                 "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
-                target_column, expected_value, user_value
+                target_label, expected_value, user_value
             )));
         }
     }
@@ -744,15 +759,13 @@ async fn post_table_data_attempt(
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
 
-    for (col, proto_value) in request.data {
-        let sql_column_name = if system_columns_set.contains(col.as_str()) {
+    for (col, proto_value) in data.into_inner() {
+        let column_label = if system_columns_set.contains(col.as_str()) {
             col.as_str()
         } else {
-            display_to_physical
-                .get(&col)
-                .map(|name| name.as_str())
-                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", col)))?
+            column_names.alias(&col)?
         };
+        let sql_column_name = col.as_str();
         let sql_type = if system_columns_set.contains(col.as_str()) {
             match col.as_str() {
                 "deleted" => "BOOLEAN",
@@ -764,7 +777,7 @@ async fn post_table_data_attempt(
                 .iter()
                 .find(|(name, _)| name == &col)
                 .map(|(_, sql_type)| sql_type.as_str())
-                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", col)))?
+                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", column_label)))?
         };
 
         // Handle NULL values first
@@ -775,7 +788,7 @@ async fn post_table_data_attempt(
                     "TEXT" => params.add(None::<String>),
                     sql_type if is_temporal_sql_type(sql_type) => {
                         let field_type = logical_types.get(&col).ok_or_else(|| {
-                            Status::invalid_argument(format!("Missing type for column {}", col))
+                            Status::invalid_argument(format!("Missing type for column {}", column_label))
                         })?;
                         add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
                     }
@@ -792,7 +805,7 @@ async fn post_table_data_attempt(
                 .map_err(|e| {
                     crate::error::internal(format!(
                         "Failed to add null parameter for {}: {}",
-                        col, e
+                        column_label, e
                     ))
                 })?;
 
@@ -811,13 +824,13 @@ async fn post_table_data_attempt(
                     params.add(value).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add text parameter for {}: {}",
-                            col, e
+                            column_label, e
                         ))
                     })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
                         "Expected string for column '{}'",
-                        col
+                        column_label
                     )));
                 }
             }
@@ -826,27 +839,27 @@ async fn post_table_data_attempt(
                     params.add(val).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add boolean parameter for {}: {}",
-                            col, e
+                            column_label, e
                         ))
                     })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
                         "Expected boolean for column '{}'",
-                        col
+                        column_label
                     )));
                 }
             }
             sql_type if is_temporal_sql_type(sql_type) => {
                 if let Kind::StringValue(value) = kind {
                     let field_type = logical_types.get(&col).ok_or_else(|| {
-                        Status::invalid_argument(format!("Missing type for column {}", col))
+                        Status::invalid_argument(format!("Missing type for column {}", column_label))
                     })?;
                     let temporal_type = TemporalType::parse(field_type)?;
                     let normalized =
                         parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
                             Status::invalid_argument(format!(
                                 "Invalid temporal value for {}: {}",
-                                col,
+                                column_label,
                                 error.message()
                             ))
                         })?;
@@ -858,13 +871,13 @@ async fn post_table_data_attempt(
                     normalized.add_to(&mut params).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add temporal parameter for {}: {}",
-                            col, e
+                            column_label, e
                         ))
                     })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
                         "Expected a string for temporal column '{}'",
-                        col
+                        column_label
                     )));
                 }
             }
@@ -874,14 +887,14 @@ async fn post_table_data_attempt(
                         if val.fract() != 0.0 {
                             return Err(Status::invalid_argument(format!(
                                 "Expected integer for column '{}', but got a float",
-                                col
+                                column_label
                             )));
                         }
 
                         if !val.is_finite() || val.abs() > 9_007_199_254_740_991.0 {
                             return Err(Status::invalid_argument(format!(
                                 "Integer value out of range for BIGINT column '{}'; use an integer string for values outside the exact NumberValue range",
-                                col
+                                column_label
                             )));
                         }
 
@@ -890,7 +903,7 @@ async fn post_table_data_attempt(
                         if (as_i64 as f64) != *val {
                             return Err(Status::invalid_argument(format!(
                                 "Integer value out of range for BIGINT column '{}'",
-                                col
+                                column_label
                             )));
                         }
                         as_i64
@@ -898,13 +911,13 @@ async fn post_table_data_attempt(
                     Kind::StringValue(value) => value.parse::<i64>().map_err(|_| {
                         Status::invalid_argument(format!(
                             "Expected integer string for BIGINT column '{}'",
-                            col
+                            column_label
                         ))
                     })?,
                     _ => {
                         return Err(Status::invalid_argument(format!(
                             "Expected number or integer string for column '{}'",
-                            col
+                            column_label
                         )));
                     }
                 };
@@ -912,7 +925,7 @@ async fn post_table_data_attempt(
                 params.add(value).map_err(|e| {
                     Status::invalid_argument(format!(
                         "Failed to add bigint parameter for {}: {}",
-                        col, e
+                        column_label, e
                     ))
                 })?;
             }
@@ -921,7 +934,7 @@ async fn post_table_data_attempt(
                     if val.fract() != 0.0 {
                         return Err(Status::invalid_argument(format!(
                             "Expected integer for column '{}', but got a float",
-                            col
+                            column_label
                         )));
                     }
 
@@ -930,20 +943,20 @@ async fn post_table_data_attempt(
                     if (as_i32 as f64) != *val {
                         return Err(Status::invalid_argument(format!(
                             "Integer value out of range for INTEGER column '{}'",
-                            col
+                            column_label
                         )));
                     }
 
                     params.add(as_i32).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add integer parameter for {}: {}",
-                            col, e
+                            column_label, e
                         ))
                     })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
                         "Expected number for column '{}'",
-                        col
+                        column_label
                     )));
                 }
             }
@@ -953,14 +966,14 @@ async fn post_table_data_attempt(
                     Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
                         Status::invalid_argument(format!(
                             "Invalid decimal string format for column '{}': {}",
-                            col, s
+                            column_label, s
                         ))
                     })?,
                     // Reject other types to ensure precise decimal handling
                     _ => {
                         return Err(Status::invalid_argument(format!(
                             "Expected a string representation for decimal column '{}', but received a different type.",
-                            col
+                            column_label
                         )));
                     }
                 };
@@ -971,7 +984,7 @@ async fn post_table_data_attempt(
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
                         crate::error::internal(format!(
                             "MONEY column '{}' is missing its currency",
-                            col
+                            column_label
                         ))
                     })?;
                     let rounding = stored_rounding(&mapping.rounding)?;
@@ -988,7 +1001,7 @@ async fn post_table_data_attempt(
                 params.add(Some(decimal_val)).map_err(|e| {
                     Status::invalid_argument(format!(
                         "Failed to add decimal parameter for {}: {}",
-                        col, e
+                        column_label, e
                     ))
                 })?;
             }

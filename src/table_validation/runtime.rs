@@ -40,11 +40,12 @@ pub async fn load_runtime_validations(
 
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {
+        let physical_name = rule.data_key.clone();
         let display_name = rule.display_name.ok_or_else(|| {
             Status::failed_precondition("A stored validation column has no public alias mapping")
         })?;
         let validation =
-            deserialize_field_validation(display_name.clone(), rule.config).map_err(|e| {
+            deserialize_field_validation(display_name, rule.config).map_err(|e| {
                 crate::error::internal(format!(
                     "Stored validation config for column '{}' is invalid: {}",
                     rule.data_key, e
@@ -52,7 +53,7 @@ pub async fn load_runtime_validations(
             })?;
 
         if has_meaningful_validation(&validation) {
-            validations.insert(display_name, validation);
+            validations.insert(physical_name, validation);
         }
     }
 
@@ -75,12 +76,12 @@ pub fn validate_post_input(
         if validation.required && !request_data.contains_key(field_name) {
             return Err(Status::invalid_argument(format!(
                 "Validation failed for column '{}': value is required",
-                field_name
+                validation.data_key
             )));
         }
 
         if let Some(value) = request_data.get(field_name) {
-            validate_field_value(field_name, sql_type, value, validation)?;
+            validate_field_value(&validation.data_key, sql_type, value, validation)?;
         }
     }
 
@@ -104,7 +105,7 @@ pub fn validate_put_input(
             ))
         })?;
 
-        validate_field_value(field_name, sql_type, value, validation)?;
+        validate_field_value(&validation.data_key, sql_type, value, validation)?;
     }
 
     Ok(())

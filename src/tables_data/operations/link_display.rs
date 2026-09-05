@@ -25,6 +25,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::row_data::PhysicalRow;
 use crate::table_definition::models::link_target;
 
 use super::link_projections::quote;
@@ -32,8 +33,9 @@ use super::link_projections::quote;
 /// One link column of the table being written, and how its target names rows.
 #[derive(Clone, Debug)]
 struct LinkTarget {
-    /// The link column as a request spells it, i.e. its current alias.
+    /// The physical column carrying the link.
     link_name: String,
+    display_name: String,
     target_schema: String,
     target_table: String,
     /// Physical columns behind the target's `row_display_columns`, in their
@@ -70,7 +72,7 @@ pub(crate) async fn resolve_link_display_values(
     db_pool: &PgPool,
     table_definition_id: i64,
     stored_columns: &[ColumnDefinition],
-    data: &mut HashMap<String, ProtoValue>,
+    data: &mut PhysicalRow<ProtoValue>,
     mut cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     // Established from the column definitions already in hand, so a request
@@ -115,7 +117,7 @@ pub(crate) async fn resolve_link_display_values(
         if link.display_physical_names.is_empty() {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' can only be given as a row id: table '{}' has no row display columns",
-                link.link_name, link.target_table
+                link.display_name, link.target_table
             )));
         }
 
@@ -138,7 +140,7 @@ pub(crate) async fn resolve_import_link_display_values(
     db_pool: &PgPool,
     table_definition_id: i64,
     display_columns: &[String],
-    data: &mut HashMap<String, ProtoValue>,
+    data: &mut PhysicalRow<ProtoValue>,
     mut cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     if display_columns.is_empty() {
@@ -178,7 +180,7 @@ pub(crate) async fn resolve_import_link_display_values(
         if link.display_physical_names.is_empty() {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' can only be given as a row id: table '{}' has no row display columns",
-                link.link_name, link.target_table
+                link.display_name, link.target_table
             )));
         }
 
@@ -260,13 +262,13 @@ async fn resolve_label(
         [] => {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' has no row in '{}' displayed as '{}'",
-                link.link_name, link.target_table, label
+                link.display_name, link.target_table, label
             )));
         }
         _ => {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' matches more than one row in '{}' displayed as '{}'; give the row id instead",
-                link.link_name, link.target_table, label
+                link.display_name, link.target_table, label
             )));
         }
     };
@@ -282,7 +284,7 @@ async fn load_link_targets(
     table_definition_id: i64,
 ) -> Result<Vec<LinkTarget>, Status> {
     let rows = sqlx::query(
-        r#"SELECT link_column.display_name AS link_name,
+        r#"SELECT link_column.physical_name AS link_name, link_column.display_name,
                   target.id AS target_id,
                   target.table_name AS target_table,
                   target.row_display_columns AS row_display_columns,
@@ -309,6 +311,7 @@ async fn load_link_targets(
             row.try_get("row_display_columns").map_err(row_error)?;
         links.push(LinkTarget {
             link_name: row.try_get("link_name").map_err(row_error)?,
+            display_name: row.try_get("display_name").map_err(row_error)?,
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
             display_physical_names: display_physical_names(

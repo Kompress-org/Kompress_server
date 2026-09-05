@@ -1,7 +1,6 @@
 use common::proto::komp_ac::tables_data::{
-    PostTableDataRequest, PostTableDataResponse, TableDataImportRow,
+    PostTableDataResponse, TableDataImportRow,
 };
-use prost::Message;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
@@ -178,9 +177,7 @@ async fn commit_attempt(
                 "Import table definition snapshot is missing; prepare the import again",
             ));
         }
-        let decoded = TableDataImportRow::decode(payload.as_slice()).map_err(|error| {
-            crate::error::internal(format!("Stored import row could not be decoded: {error}"))
-        })?;
+        let decoded = super::decode_row(&payload)?;
         rows.push((table_name, decoded));
     }
 
@@ -245,7 +242,7 @@ async fn apply_rows_in_transaction(
     let mut table_definition_ids = HashMap::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let mut data = row.data.clone();
+        let mut data = crate::catalog::row_data::PhysicalRow::from_storage(row.data.clone());
         let table_definition_id = match table_definition_ids.get(table_name) {
             Some(id) => *id,
             None => {
@@ -276,15 +273,12 @@ async fn apply_rows_in_transaction(
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;
-        let request = PostTableDataRequest {
-            profile_name: profile_name.to_string(),
-            table_name: table_name.clone(),
-            data,
-        };
         let response = insert_table_data_row_in_transaction(
             pool,
             &mut *transaction,
-            request,
+            profile_name,
+            table_name,
+            data,
             indexer_tx,
             Some(&mut script_engine_caches),
             user_timezone,

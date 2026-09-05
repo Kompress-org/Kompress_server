@@ -1,3 +1,4 @@
+use crate::catalog::row_data::PhysicalRow;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
@@ -7,7 +8,6 @@ use crate::table_definition::models::map_field_type;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
-    pub(crate) output_display_name: String,
     pub(crate) output_physical_name: String,
     pub(crate) sql_type: String,
     pub(crate) value: Option<String>,
@@ -20,7 +20,7 @@ pub(crate) struct LinkWrites {
 
 pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<String, ProtoValue> {
     projections.iter().map(|projection| (
-        projection.output_display_name.clone(),
+        projection.output_physical_name.clone(),
         ProtoValue { kind: Some(match &projection.value {
             Some(value) => Kind::StringValue(value.clone()),
             None => Kind::NullValue(0),
@@ -29,7 +29,6 @@ pub(crate) fn validation_values(projections: &[ProjectionWrite]) -> HashMap<Stri
 }
 
 struct ProjectionMetadata {
-    output_display_name: String,
     output_physical_name: String,
     source_physical_name: String,
     sql_type: String,
@@ -39,7 +38,7 @@ struct ProjectionMetadata {
 }
 
 struct LinkMetadata {
-    display_name: String,
+    physical_name: String,
     version_column: String,
     target_schema: String,
     target_table: String,
@@ -50,13 +49,13 @@ struct LinkMetadata {
 pub(crate) async fn reject_user_writes(
     pool: &sqlx::PgPool,
     table_definition_id: i64,
-    data: &HashMap<String, ProtoValue>,
+    data: &PhysicalRow<ProtoValue>,
 ) -> Result<(), Status> {
     let supplied = data.keys().cloned().collect::<Vec<_>>();
     let output = sqlx::query_scalar::<_, String>(
         r#"SELECT output.display_name FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id
-           WHERE output.table_definition_id = $1 AND output.display_name = ANY($2) LIMIT 1"#,
+           WHERE output.table_definition_id = $1 AND output.physical_name = ANY($2) LIMIT 1"#,
     )
     .bind(table_definition_id)
     .bind(supplied)
@@ -72,14 +71,14 @@ pub(crate) async fn reject_user_writes(
 pub(crate) async fn resolve_writes(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &HashMap<String, ProtoValue>,
-    current_values: Option<&HashMap<String, String>>,
+    data: &PhysicalRow<ProtoValue>,
+    current_values: Option<&PhysicalRow<String>>,
 ) -> Result<LinkWrites, Status> {
     resolve_writes_with_versions(tx, table_definition_id, data, current_values, &HashMap::new()).await
 }
 
 pub(crate) fn extract_accepted_versions(
-    data: &mut HashMap<String, ProtoValue>,
+    data: &mut PhysicalRow<ProtoValue>,
     columns: &[common::proto::komp_ac::table_definition::ColumnDefinition],
 ) -> Result<HashMap<String, i64>, Status> {
     let mut accepted = HashMap::new();
@@ -112,8 +111,8 @@ pub(crate) fn extract_accepted_versions(
 pub(crate) async fn resolve_writes_with_versions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &HashMap<String, ProtoValue>,
-    current_values: Option<&HashMap<String, String>>,
+    data: &PhysicalRow<ProtoValue>,
+    current_values: Option<&PhysicalRow<String>>,
     accepted_versions: &HashMap<String, i64>,
 ) -> Result<LinkWrites, Status> {
     let links = load_links(tx, table_definition_id).await?;
@@ -126,11 +125,11 @@ pub(crate) async fn resolve_writes_with_versions(
     if let Some(output) = links
         .iter()
         .flat_map(|link| link.projections.iter())
-        .find(|projection| data.contains_key(&projection.output_display_name))
+        .find(|projection| data.contains_key(&projection.output_physical_name))
     {
         return Err(Status::invalid_argument(format!(
             "Linked projection column '{}' is read-only",
-            output.output_display_name
+            output.output_physical_name
         )));
     }
 
@@ -139,25 +138,25 @@ pub(crate) async fn resolve_writes_with_versions(
     let mut effective_data = data.clone();
     let mut inherited_versions = HashMap::<String, Option<i64>>::new();
     let mut pending = links;
-    while let Some(index) = pending.iter().position(|link| effective_data.contains_key(&link.display_name)) {
+    while let Some(index) = pending.iter().position(|link| effective_data.contains_key(&link.physical_name)) {
         let link = pending.remove(index);
-        let value = &effective_data[&link.display_name];
-        let target_row_id = proto_i64(value, &link.display_name)?;
+        let value = &effective_data[&link.physical_name];
+        let target_row_id = proto_i64(value, &link.physical_name)?;
         let unchanged = target_row_id.is_some_and(|id| {
             current_values
-                .and_then(|values| values.get(&link.display_name))
+                .and_then(|values| values.get(&link.physical_name))
                 .and_then(|value| value.parse::<i64>().ok())
                 == Some(id)
         });
-        if unchanged && !accepted_versions.contains_key(&link.display_name) && !inherited_versions.contains_key(&link.display_name) {
+        if unchanged && !accepted_versions.contains_key(&link.physical_name) && !inherited_versions.contains_key(&link.physical_name) {
             continue;
         }
 
         let target_version = match target_row_id {
             Some(row_id) => {
-                let inherited = inherited_versions.get(&link.display_name).copied().flatten();
-                if inherited_versions.contains_key(&link.display_name) && inherited.is_none() {
-                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
+                let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
+                if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
+                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.physical_name)));
                 }
                 let source_value = |column: &str| {
                     let column = quote(column);
@@ -186,7 +185,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 let projection_clause = (!selections.is_empty())
                     .then(|| format!(", {}", selections.join(", ")))
                     .unwrap_or_default();
-                let lock = if link.projections.is_empty() && !accepted_versions.contains_key(&link.display_name) {
+                let lock = if link.projections.is_empty() && !accepted_versions.contains_key(&link.physical_name) {
                     "FOR KEY SHARE"
                 } else {
                     "FOR SHARE"
@@ -215,27 +214,26 @@ pub(crate) async fn resolve_writes_with_versions(
                     )))?
                     .ok_or_else(|| Status::invalid_argument(format!(
                         "Link '{}' points to a missing row",
-                        link.display_name
+                        link.physical_name
                     )))?;
                 let version: i64 = row.try_get("version").map_err(row_error)?;
-                if accepted_versions.get(&link.display_name).is_some_and(|expected| *expected != version) {
+                if accepted_versions.get(&link.physical_name).is_some_and(|expected| *expected != version) {
                     return Err(Status::failed_precondition(format!(
                         "Link '{}' target version changed; reload and accept its current version",
-                        link.display_name
+                        link.physical_name
                     )));
                 }
                 for (index, projection) in link.projections.into_iter().enumerate() {
                     if let Some(output_version) = projection.output_version_column {
                         let version = row.try_get(format!("projection_version_{index}").as_str()).map_err(row_error)?;
                         versions.insert(output_version, version);
-                        inherited_versions.insert(projection.output_display_name.clone(), version);
+                        inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
                     let value: Option<String> = row.try_get(format!("projection_{index}").as_str()).map_err(row_error)?;
-                    effective_data.insert(projection.output_display_name.clone(), ProtoValue {
+                    effective_data.insert(projection.output_physical_name.clone(), ProtoValue {
                         kind: Some(value.clone().map(Kind::StringValue).unwrap_or(Kind::NullValue(0))),
                     });
                     projection_writes.push(ProjectionWrite {
-                        output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value,
@@ -247,11 +245,10 @@ pub(crate) async fn resolve_writes_with_versions(
                 projection_writes.extend(link.projections.into_iter().map(|projection| {
                     if let Some(output_version) = projection.output_version_column {
                         versions.insert(output_version, None);
-                        inherited_versions.insert(projection.output_display_name.clone(), None);
+                        inherited_versions.insert(projection.output_physical_name.clone(), None);
                     }
-                    effective_data.insert(projection.output_display_name.clone(), ProtoValue { kind: Some(Kind::NullValue(0)) });
+                    effective_data.insert(projection.output_physical_name.clone(), ProtoValue { kind: Some(Kind::NullValue(0)) });
                     ProjectionWrite {
-                        output_display_name: projection.output_display_name,
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value: None,
@@ -276,14 +273,14 @@ pub(crate) async fn resolve_writes_with_versions(
 pub(crate) async fn verify_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    data: &mut HashMap<String, ProtoValue>,
+    data: &mut PhysicalRow<ProtoValue>,
 ) -> Result<(), Status> {
     let links = load_links(tx, table_definition_id).await?;
     let mut asserted = Vec::new();
     for link in links {
         for projection in link.projections {
-            if let Some(value) = data.remove(&projection.output_display_name) {
-                asserted.push((projection, value, link.target_table.clone(), link.display_name.clone()));
+            if let Some(value) = data.remove(&projection.output_physical_name) {
+                asserted.push((projection, value, link.target_table.clone(), link.physical_name.clone()));
             }
         }
     }
@@ -291,17 +288,17 @@ pub(crate) async fn verify_import_assertions(
         return Ok(());
     }
     let expected = resolve_writes(tx, table_definition_id, data, None).await?.projections
-        .into_iter().map(|projection| (projection.output_display_name, projection.value))
+        .into_iter().map(|projection| (projection.output_physical_name, projection.value))
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_name) in asserted {
-        let expected = expected.get(&projection.output_display_name).ok_or_else(|| {
+        let expected = expected.get(&projection.output_physical_name).ok_or_else(|| {
             Status::invalid_argument(format!("Projection verification requires link '{link_name}'"))
         })?;
-        let supplied = proto_text(&supplied, &projection.output_display_name)?;
+        let supplied = proto_text(&supplied, &projection.output_physical_name)?;
         if &supplied != expected {
             return Err(Status::invalid_argument(format!(
                 "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
-                projection.output_display_name, target_table, projection.source_display_name, link_name,
+                projection.output_physical_name, target_table, projection.source_display_name, link_name,
                 expected.as_deref().unwrap_or("NULL"), supplied.as_deref().unwrap_or("NULL"),
             )));
         }
@@ -315,7 +312,7 @@ async fn load_links(
 ) -> Result<Vec<LinkMetadata>, Status> {
     let rows = sqlx::query(
         r#"SELECT link.column_id, link.version_column_name,
-                  link_column.display_name AS link_name,
+                  link_column.physical_name AS link_name,
                   target.table_name AS target_table, target.id AS target_table_id,
                   target_schema.name AS target_schema,
                   output.display_name AS output_display,
@@ -353,7 +350,7 @@ async fn load_links(
         let link_id: i64 = row.try_get("column_id").map_err(row_error)?;
         if current_link_id != Some(link_id) {
             links.push(LinkMetadata {
-                display_name: row.try_get("link_name").map_err(row_error)?,
+                physical_name: row.try_get("link_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
                 target_schema: row.try_get("target_schema").map_err(row_error)?,
                 target_table: row.try_get("target_table").map_err(row_error)?,
@@ -363,11 +360,10 @@ async fn load_links(
             current_link_id = Some(link_id);
         }
         let output_display: Option<String> = row.try_get("output_display").map_err(row_error)?;
-        if let Some(output_display_name) = output_display {
+        if output_display.is_some() {
             let field_type: String = row.try_get("output_field_type").map_err(row_error)?;
             links.last_mut().expect("link was just inserted").projections.push(
                 ProjectionMetadata {
-                    output_display_name,
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
@@ -430,17 +426,17 @@ mod tests {
     #[test]
     fn explicit_link_selection_preserves_identity_and_checks_its_shape() {
         let columns = vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-            name: "primary.link".into(), field_type: "link(customers)".into(),
+            name: "1".into(), field_type: "link(customers)".into(),
             ..Default::default()
         }];
         let selection = |fields| value(Kind::StructValue(prost_types::Struct { fields }));
-        let mut data = HashMap::from([("primary.link".into(), selection([
+        let mut data = PhysicalRow::from_storage(HashMap::from([("1".into(), selection([
             ("id".into(), value(Kind::StringValue(i64::MAX.to_string()))),
             ("version".into(), value(Kind::NumberValue(2.0))),
-        ].into()))]);
+        ].into()))]));
         let accepted = extract_accepted_versions(&mut data, &columns).unwrap();
-        assert_eq!(accepted["primary.link"], 2);
-        assert_eq!(proto_i64(&data["primary.link"], "primary.link").unwrap(), Some(i64::MAX));
+        assert_eq!(accepted["1"], 2);
+        assert_eq!(proto_i64(&data["1"], "1").unwrap(), Some(i64::MAX));
         assert!(extract_accepted_versions(&mut data, &columns).unwrap().is_empty());
 
         for fields in [
@@ -450,7 +446,7 @@ mod tests {
             [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(1.5)))].into(),
             [("id".into(), value(Kind::NumberValue(42.0))), ("version".into(), value(Kind::NumberValue(2.0))), ("extra".into(), value(Kind::NullValue(0)))].into(),
         ] {
-            let mut data = HashMap::from([("primary.link".into(), selection(fields))]);
+            let mut data = PhysicalRow::from_storage(HashMap::from([("1".into(), selection(fields))]));
             assert_eq!(extract_accepted_versions(&mut data, &columns).unwrap_err().code(), tonic::Code::InvalidArgument);
         }
     }

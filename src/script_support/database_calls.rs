@@ -16,6 +16,7 @@
 /// vocabulary and needs no translation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArgumentRole {
+    OptionalOwnColumn,
     /// A link on the table the script belongs to, or that table itself where
     /// the script reads its own row. A link is a column, so it has an alias.
     LinkAnchor,
@@ -44,6 +45,10 @@ pub fn is_database_function(identifier: &str) -> bool {
 /// `argument_count` counts the function itself, matching `List::args`.
 pub fn roles_of(function: &str) -> Option<DatabaseCall> {
     let call = match function {
+        "has-var?" => DatabaseCall {
+            argument_count: 2,
+            named_columns: vec![(1, ArgumentRole::OptionalOwnColumn)],
+        },
         // (steel_get_column <link> <column of what the link reaches>)
         "steel_get_column" => DatabaseCall {
             argument_count: 3,

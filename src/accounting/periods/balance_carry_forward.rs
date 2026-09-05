@@ -576,7 +576,7 @@ async fn insert_transfer_rows(
 ) -> Result<(), Status> {
     let table = qualified_transfer_table(definition);
     let scripts = sqlx::query_as::<_, TransferScript>(
-        r#"SELECT script.id, target_column.display_name AS target_column, script.script
+        r#"SELECT script.id, target_column.physical_name AS target_column, script.script
            FROM table_scripts script
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = script.table_definitions_id
@@ -592,7 +592,7 @@ async fn insert_transfer_rows(
     })?;
     if let Some(script) = scripts
         .iter()
-        .find(|script| is_transfer_source_column(&script.target_column))
+        .find(|script| is_transfer_source_column(transfer_column_role(definition, &script.target_column).unwrap_or_default()))
     {
         return Err(Status::failed_precondition(format!(
             "Accounting transfer source column '{}' is read-only and cannot be a script target",
@@ -628,11 +628,11 @@ async fn insert_transfer_rows(
     );
 
     for row in rows {
-        let mut values = transfer_row_values(source.id, row)?;
+        let mut values = transfer_row_values(definition, source.id, row)?;
         let mut ledger_effects = Vec::new();
         for script in scripts
             .iter()
-            .filter(|script| is_transfer_target_column(&script.target_column))
+            .filter(|script| is_transfer_target_column(transfer_column_role(definition, &script.target_column).unwrap_or_default()))
         {
             let context = crate::steel::snapshot::prepare_script_context(
                 tx,
@@ -660,7 +660,7 @@ async fn insert_transfer_rows(
             let output = output
                 .pop()
                 .ok_or_else(|| crate::error::internal("Accounting transfer script returned no value"))?;
-            apply_transfer_script_output(row, &script.target_column, &output)?;
+            apply_transfer_script_output(row, transfer_column_role(definition, &script.target_column).ok_or_else(|| crate::error::internal("Unknown transfer script target"))?, &output)?;
             values.insert(script.target_column.clone(), output);
             ledger_effects.push((script.id, effects));
         }
@@ -721,56 +721,74 @@ async fn insert_transfer_rows(
     Ok(())
 }
 
+fn transfer_column_role(definition: &AccountingTransferDefinition, physical: &str) -> Option<&'static str> {
+    [
+        (definition.source_period_physical_column.as_str(), TRANSFER_SOURCE_PERIOD_COLUMN),
+        (definition.source_account_physical_column.as_str(), TRANSFER_SOURCE_ACCOUNT_COLUMN),
+        (definition.source_book_balance_physical_column.as_str(), TRANSFER_SOURCE_BOOK_BALANCE_COLUMN),
+        (definition.source_book_currency_physical_column.as_str(), TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN),
+        (definition.source_denomination_quantity_physical_column.as_str(), TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN),
+        (definition.source_denomination_currency_physical_column.as_str(), TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN),
+        (definition.target_period_physical_column.as_str(), TRANSFER_TARGET_PERIOD_COLUMN),
+        (definition.target_account_physical_column.as_str(), TRANSFER_TARGET_ACCOUNT_COLUMN),
+        (definition.target_book_balance_physical_column.as_str(), TRANSFER_TARGET_BOOK_BALANCE_COLUMN),
+        (definition.target_book_currency_physical_column.as_str(), TRANSFER_TARGET_BOOK_CURRENCY_COLUMN),
+        (definition.target_denomination_quantity_physical_column.as_str(), TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN),
+        (definition.target_denomination_currency_physical_column.as_str(), TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN),
+    ].into_iter().find_map(|(column, role)| (column == physical).then_some(role))
+}
+
 fn transfer_row_values(
+    definition: &AccountingTransferDefinition,
     source_period_id: i64,
     row: &TransferRow,
-) -> Result<HashMap<String, String>, Status> {
+) -> Result<crate::catalog::row_data::PhysicalRow<String>, Status> {
     let source_account = serde_json::to_string(&row.account_segments)
         .map_err(|error| crate::error::internal(format!("Failed to serialize source account: {error}")))?;
     let target_account = serde_json::to_string(&row.target_account_segments)
         .map_err(|error| crate::error::internal(format!("Failed to serialize target account: {error}")))?;
-    Ok(HashMap::from([
-        (TRANSFER_SOURCE_PERIOD_COLUMN.to_string(), source_period_id.to_string()),
-        (TRANSFER_SOURCE_ACCOUNT_COLUMN.to_string(), source_account),
+    Ok(crate::catalog::row_data::PhysicalRow::from_storage(HashMap::from([
+        (definition.source_period_physical_column.clone(), source_period_id.to_string()),
+        (definition.source_account_physical_column.clone(), source_account),
         (
-            TRANSFER_SOURCE_BOOK_BALANCE_COLUMN.to_string(),
+            definition.source_book_balance_physical_column.clone(),
             row.source_book_balance.normalize().to_string(),
         ),
         (
-            TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN.to_string(),
+            definition.source_book_currency_physical_column.clone(),
             row.source_book_currency.clone(),
         ),
         (
-            TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN.to_string(),
+            definition.source_denomination_quantity_physical_column.clone(),
             row.source_denomination_quantity
                 .map(|value| value.normalize().to_string())
                 .unwrap_or_default(),
         ),
         (
-            TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN.to_string(),
+            definition.source_denomination_currency_physical_column.clone(),
             row.source_denomination_currency.clone().unwrap_or_default(),
         ),
-        (TRANSFER_TARGET_PERIOD_COLUMN.to_string(), row.target_period_id.to_string()),
-        (TRANSFER_TARGET_ACCOUNT_COLUMN.to_string(), target_account),
+        (definition.target_period_physical_column.clone(), row.target_period_id.to_string()),
+        (definition.target_account_physical_column.clone(), target_account),
         (
-            TRANSFER_TARGET_BOOK_BALANCE_COLUMN.to_string(),
+            definition.target_book_balance_physical_column.clone(),
             row.target_book_balance.normalize().to_string(),
         ),
         (
-            TRANSFER_TARGET_BOOK_CURRENCY_COLUMN.to_string(),
+            definition.target_book_currency_physical_column.clone(),
             row.target_book_currency.clone(),
         ),
         (
-            TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN.to_string(),
+            definition.target_denomination_quantity_physical_column.clone(),
             row.target_denomination_quantity
                 .map(|value| value.normalize().to_string())
                 .unwrap_or_default(),
         ),
         (
-            TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN.to_string(),
+            definition.target_denomination_currency_physical_column.clone(),
             row.target_denomination_currency.clone().unwrap_or_default(),
         ),
-    ]))
+    ])))
 }
 
 fn apply_transfer_script_output(

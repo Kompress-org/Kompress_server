@@ -1,3 +1,4 @@
+use crate::catalog::row_data::PhysicalRow;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{BooleanLedgerOperator, ColumnDefinition};
@@ -23,7 +24,7 @@ pub(crate) async fn reconcile_script_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     script_id: i64,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     effects: &[BooleanLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
@@ -216,7 +217,7 @@ async fn resolve_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     effect: &BooleanLedgerEffect,
 ) -> Result<BooleanTarget, Status> {
     let resolved = LinkResolver::load(tx, source_table_definition_id)
@@ -230,7 +231,7 @@ async fn resolve_target(
         ))
     })?;
     let row_id = row_data
-        .get(&link.display_name)
+        .get(&link.physical_name)
         .ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Boolean ledger operation requires foreign key '{}'",

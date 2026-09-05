@@ -156,7 +156,7 @@ async fn build_search_query(
         .iter()
         .map(|mapping| {
             map_field_type(&mapping.field_type)
-                .map(|sql_type| (mapping.display_name.clone(), sql_type))
+                .map(|sql_type| (mapping.physical_name.clone(), sql_type))
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
@@ -300,12 +300,10 @@ fn build_filter_condition(
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
     let sql_column_name = resolve_public_column(&filter.column_name, display_to_physical)?;
-    let canonical = canonical_alias(&filter.column_name);
     let sql_type = column_sql_types
-        .iter()
-        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
-        .map(|(_, sql_type)| sql_type.as_str())
-        .or_else(|| match canonical.as_str() {
+        .get(&sql_column_name)
+        .map(String::as_str)
+        .or_else(|| match sql_column_name.as_str() {
             "id" | "row_revision" => Some("BIGINT"),
             "deleted" => Some("BOOLEAN"),
             "created_at" => Some("TIMESTAMPTZ"),
@@ -375,11 +373,12 @@ fn resolve_public_column(
     display_to_physical: &std::collections::HashMap<String, String>,
 ) -> Result<String, String> {
     let canonical = canonical_alias(public_name);
-    if let Some((_, physical_name)) = display_to_physical
-        .iter()
-        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
-    {
-        return Ok(physical_name.clone());
+    let mut names = crate::catalog::row_data::ColumnNames::default();
+    for (alias, physical) in display_to_physical {
+        names.insert(alias, physical).map_err(|error| error.to_string())?;
+    }
+    if let Ok(physical) = names.physical(public_name) {
+        return Ok(physical.to_string());
     }
     if display_to_physical
         .values()
@@ -555,7 +554,7 @@ mod tests {
                 value2: None,
             },
             &HashMap::from([("adresar".to_string(), "1".to_string())]),
-            &HashMap::from([("adresar".to_string(), "BIGINT".to_string())]),
+            &HashMap::from([("1".to_string(), "BIGINT".to_string())]),
             &mut values,
         )
         .expect("link filter should build");

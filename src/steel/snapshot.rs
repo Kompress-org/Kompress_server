@@ -4,7 +4,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::script_support::naming::ScriptNaming;
+use crate::catalog::row_data::PhysicalRow;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::dependencies::{
     RelationshipHop, ScriptDependencyContext,
@@ -21,7 +21,7 @@ pub async fn prepare_script_context(
     schema_name: &str,
     current_table: &str,
     current_row_id: Option<i64>,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     value_overrides: &HashMap<(String, i64, String), String>,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query_as::<_, (String, Option<String>, i64, i64)>(
@@ -46,9 +46,6 @@ pub async fn prepare_script_context(
         } else {
             None
         };
-    // The row snapshot came from outside and is keyed by alias, while every
-    // stored reference is a real column name. This names them for each other.
-    let naming = ScriptNaming::load(tx, target.3, target.2).await?;
 
     let dependencies = sqlx::query(
         r#"SELECT target.table_name,
@@ -56,7 +53,7 @@ pub async fn prepare_script_context(
                   dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, column_meta.currency,
-                  link_column.display_name AS link_column,
+                  link_column.physical_name AS link_column,
                   dependency.link_column_id
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
@@ -107,24 +104,21 @@ pub async fn prepare_script_context(
                 else {
                     return Err(crate::error::internal("Column dependency has aggregate context"));
                 };
-                // Every message below names the column the way its owner does.
-                let column_alias = naming.column_to_alias(&table, &column)?;
                 if field_type
                     .as_deref()
                     .is_some_and(is_prohibited_reference_type)
                 {
                     return Err(Status::failed_precondition(format!(
                         "Script input '{}.{}' has a prohibited type",
-                        table, column_alias
+                        table, column
                     )));
                 }
 
                 let value = if table == current_table {
-                    // The row snapshot is the caller's, so it is keyed by alias.
-                    let value = row_data.get(&column_alias).ok_or_else(|| {
+                    let value = row_data.get(&column).ok_or_else(|| {
                         Status::failed_precondition(format!(
                             "Declared script input '{}.{}' is missing from the row snapshot",
-                            table, column_alias
+                            table, column
                         ))
                     })?;
                     script_value(value, field_type.as_deref(), currency.as_deref())?
@@ -138,7 +132,7 @@ pub async fn prepare_script_context(
                         .ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' has no resolved link",
-                                table, column_alias
+                                table, column
                             ))
                         })?;
                     let row_id = row_data
@@ -146,7 +140,7 @@ pub async fn prepare_script_context(
                         .ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' requires missing foreign key '{}'",
-                                table, column_alias, foreign_key
+                                table, column, foreign_key
                             ))
                         })?
                         .parse::<i64>()
@@ -168,7 +162,7 @@ pub async fn prepare_script_context(
                         let physical_column = physical_column.ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' no longer exists",
-                                table, column_alias
+                                table, column
                             ))
                         })?;
                         ensure_identifier(&dependency_schema, "schema")?;
@@ -275,7 +269,7 @@ pub async fn prepare_script_context(
                 else {
                     return Err(crate::error::internal("Aggregate dependency has column context"));
                 };
-                let value = prepare_aggregate_value(
+                let value = aggregate_dependency_value(
                     tx,
                     schema_name,
                     current_table,
@@ -338,121 +332,18 @@ fn dependency_column_sql(
     ))
 }
 
-/// The alias a link column currently carries, for the one place a stored path
-/// has to meet data that came from outside keyed by alias.
-async fn link_column_alias(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_name: &str,
-    table_name: &str,
-    physical_name: &str,
-) -> Result<String, Status> {
-    sqlx::query_scalar::<_, String>(
-        r#"SELECT column_meta.display_name
-           FROM table_definition_columns column_meta
-           JOIN table_definitions table_meta
-             ON table_meta.id = column_meta.table_definition_id
-           JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
-           WHERE schema_meta.name = $1
-             AND table_meta.table_name = $2
-             AND column_meta.physical_name = $3"#,
-    )
-    .bind(schema_name)
-    .bind(table_name)
-    .bind(physical_name)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| {
-        // Naming the column here is what this lookup failed to do, so the
-        // physical name is the operator's to see and not the caller's.
-        tracing::error!(
-            %error,
-            table = %table_name,
-            column = %physical_name,
-            "Link column has no alias"
-        );
-        Status::failed_precondition(format!(
-            "A link on table '{table_name}' that this aggregate travels has no public alias"
-        ))
-    })
-}
-
-async fn prepare_aggregate_value(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_name: &str,
-    current_table: &str,
-    current_row_id: Option<i64>,
-    row_data: &HashMap<String, String>,
-    target_table: &str,
-    operation: &str,
-    column: Option<&str>,
-    path: &[RelationshipHop],
-    field_type: Option<&str>,
-    currency: Option<&str>,
-) -> Result<ScriptValue, Status> {
-    let physical_column = match (operation, column) {
-        ("count_rows" | "exists", None) => None,
-        (_, Some(column)) => {
-            let physical = sqlx::query_scalar::<_, String>(
-                r#"SELECT column_meta.physical_name
-                   FROM table_definition_columns column_meta
-                   JOIN table_definitions table_meta
-                     ON table_meta.id = column_meta.table_definition_id
-                   JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
-                   WHERE schema_meta.name = $1
-                     AND table_meta.table_name = $2
-                     AND column_meta.physical_name = $3"#,
-            )
-            .bind(schema_name)
-            .bind(target_table)
-            .bind(column)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                Status::failed_precondition(format!(
-                    "Failed to resolve aggregate input '{}.{}': {}",
-                    target_table, column, error
-                ))
-            })?;
-            Some(physical)
-        }
-        _ => {
-            return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' has invalid column arguments",
-                operation
-            )));
-        }
-    };
-
-    aggregate_dependency_value(
-        tx,
-        schema_name,
-        current_table,
-        current_row_id,
-        row_data,
-        target_table,
-        operation,
-        column,
-        path,
-        field_type,
-        currency,
-        physical_column.as_deref(),
-    )
-    .await
-}
-
 pub(crate) async fn aggregate_dependency_value(
     tx: &mut Transaction<'_, Postgres>,
     schema_name: &str,
     current_table: &str,
     current_row_id: Option<i64>,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     target_table: &str,
     operation: &str,
     column: Option<&str>,
     path: &[RelationshipHop],
     field_type: Option<&str>,
     currency: Option<&str>,
-    physical_column: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
@@ -460,31 +351,24 @@ pub(crate) async fn aggregate_dependency_value(
     let temporal_aggregate = field_type
         .and_then(|field_type| TemporalType::parse(field_type).ok())
         .filter(|_| matches!(operation, "min" | "max"));
-    let expression = match (operation, column, physical_column) {
-        ("count_rows" | "exists", None, None) => "COUNT(*)::TEXT",
-        ("sum", Some(_), Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
-        ("min", Some(_), Some(_)) if is_money_aggregate => "MIN(value)",
-        ("max", Some(_), Some(_)) if is_money_aggregate => "MAX(value)",
-        ("min", Some(_), Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
-        ("max", Some(_), Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
-        ("sum", Some(_), Some(_)) => "SUM(value)::TEXT",
-        ("min", Some(_), Some(_)) => "MIN(value)::TEXT",
-        ("max", Some(_), Some(_)) => "MAX(value)::TEXT",
-        ("count", Some(_), Some(_)) => "COUNT(value)::TEXT",
-        ("count_distinct", Some(_), Some(_)) => "COUNT(DISTINCT value)::TEXT",
-        ("any", Some(_), Some(_)) => "BOOL_OR(value)::TEXT",
-        ("all", Some(_), Some(_)) => "BOOL_AND(value)::TEXT",
-        ("count_rows" | "exists", _, _) => {
+    let expression = match (operation, column) {
+        ("count_rows" | "exists", None) => "COUNT(*)::TEXT",
+        ("sum", Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
+        ("min", Some(_)) if is_money_aggregate => "MIN(value)",
+        ("max", Some(_)) if is_money_aggregate => "MAX(value)",
+        ("min", Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
+        ("max", Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
+        ("sum", Some(_)) => "SUM(value)::TEXT",
+        ("min", Some(_)) => "MIN(value)::TEXT",
+        ("max", Some(_)) => "MAX(value)::TEXT",
+        ("count", Some(_)) => "COUNT(value)::TEXT",
+        ("count_distinct", Some(_)) => "COUNT(DISTINCT value)::TEXT",
+        ("any", Some(_)) => "BOOL_OR(value)::TEXT",
+        ("all", Some(_)) => "BOOL_AND(value)::TEXT",
+        ("count_rows" | "exists", _) => {
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' does not accept a column",
                 operation
-            )));
-        }
-        (_, Some(_), None) => {
-            return Err(Status::failed_precondition(format!(
-                "Aggregate input '{}.{}' has no physical column mapping",
-                target_table,
-                column.unwrap_or_default()
             )));
         }
         _ => {
@@ -520,31 +404,29 @@ pub(crate) async fn aggregate_dependency_value(
         None
     };
 
-    let (start_row_id, start_table, query_path) = if let Some(row_id) = current_row_id {
-        (row_id, current_table, path)
+    if path.is_empty()
+        && (current_row_id.is_none() || column.is_none() || column.is_some_and(|column| row_data.contains_key(column)))
+    {
+        return pending_current_row_aggregate_value(operation, column, row_data, money_currency);
+    }
+
+    let pending_link = if let Some(first) = path.first().filter(|hop| hop.fk_source_table == hop.from_table) {
+        row_data.get(&first.fk_column).map(|value| (first.fk_column.as_str(), value))
     } else {
-        let Some(first) = path.first() else {
-            return pending_current_row_aggregate_value(
-                operation,
-                column,
-                row_data,
-                money_currency,
-            );
-        };
-        if first.fk_source_table != first.from_table {
+        None
+    };
+    let (start_row_id, start_table, query_path) = if let Some((column, value)) = pending_link {
+        if value.is_empty() {
             return empty_aggregate_value(operation, money_currency);
         }
-        // The path holds real column names; the row snapshot came from outside
-        // and is keyed by alias, so the link is named back before the lookup.
-        let alias =
-            link_column_alias(tx, schema_name, &first.from_table, &first.fk_column).await?;
-        let Some(row_id) = row_data.get(&alias).filter(|value| !value.is_empty()) else {
-            return empty_aggregate_value(operation, money_currency);
-        };
-        let row_id = row_id.parse::<i64>().map_err(|_| {
-            Status::failed_precondition(format!("Foreign key '{}' is not a valid row id", alias))
+        let row_id = value.parse::<i64>().map_err(|_| {
+            Status::failed_precondition(format!("Foreign key '{}' is not a valid row id", column))
         })?;
-        (row_id, first.to_table.as_str(), &path[1..])
+        (row_id, path[0].to_table.as_str(), &path[1..])
+    } else if let Some(row_id) = current_row_id {
+        (row_id, current_table, path)
+    } else {
+        return empty_aggregate_value(operation, money_currency);
     };
 
     let reachable = reachable_rows_sql(
@@ -552,7 +434,7 @@ pub(crate) async fn aggregate_dependency_value(
         start_table,
         target_table,
         query_path,
-        physical_column.as_deref(),
+        column,
     )?;
 
     let sql = format!(
@@ -610,7 +492,7 @@ pub(crate) async fn aggregate_dependency_value(
 fn pending_current_row_aggregate_value(
     operation: &str,
     column: Option<&str>,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     money_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     if operation == "count_rows" {
@@ -926,7 +808,7 @@ mod tests {
 
     #[test]
     fn pending_current_row_aggregates_use_the_unsaved_row() {
-        let row_data = HashMap::from([("amount".to_string(), "12.50".to_string())]);
+        let row_data = PhysicalRow::from_storage(HashMap::from([("amount".to_string(), "12.50".to_string())]));
 
         let ScriptValue::Plain(sum) =
             pending_current_row_aggregate_value("sum", Some("amount"), &row_data, None)

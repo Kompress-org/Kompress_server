@@ -5,3 +5,40 @@ mod staging;
 
 pub(crate) use apply::commit;
 pub(crate) use staging::{abort, begin, profile_for_actor, stage, staged_tables_for_actor};
+
+const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v1\0";
+
+fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> Vec<u8> {
+    use prost::Message;
+    let mut payload = PHYSICAL_ROW_FORMAT.to_vec();
+    payload.extend(row.encode_to_vec());
+    payload
+}
+
+fn decode_row(payload: &[u8]) -> Result<common::proto::komp_ac::tables_data::TableDataImportRow, tonic::Status> {
+    use prost::Message;
+    let payload = payload.strip_prefix(PHYSICAL_ROW_FORMAT).ok_or_else(|| {
+        tonic::Status::failed_precondition("Import uses an unsupported column-name format; restart the import")
+    })?;
+    common::proto::komp_ac::tables_data::TableDataImportRow::decode(payload).map_err(|error| {
+        crate::error::internal(format!("Stored import row could not be decoded: {error}"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn stored_import_rows_require_the_physical_name_format() {
+        let row = common::proto::komp_ac::tables_data::TableDataImportRow {
+            data: std::collections::HashMap::from([("1".to_string(), prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("value".to_string())),
+            })]),
+            link_display_columns: Vec::new(),
+        };
+        assert_eq!(decode_row(&encode_row(&row)).unwrap(), row);
+        assert_eq!(decode_row(&row.encode_to_vec()).unwrap_err().code(), tonic::Code::FailedPrecondition);
+    }
+}

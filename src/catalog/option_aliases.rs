@@ -228,7 +228,7 @@ pub(crate) async fn resolve_option_alias_inputs(
     data: &mut HashMap<String, Value>,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
-        r#"SELECT column_definition.display_name, alias.canonical_value,
+        r#"SELECT column_definition.physical_name, alias.canonical_value,
                   alias.display_alias, alias.canonical_display_alias, column_definition.field_type,
                   column_definition.physical_name, validation.config
            FROM column_option_value_aliases alias
@@ -248,7 +248,7 @@ pub(crate) async fn resolve_option_alias_inputs(
     let mut vocabularies = HashMap::<String, OptionVocabulary>::new();
     for row in rows {
         let column: String = row
-            .try_get("display_name")
+            .try_get("physical_name")
             .map_err(|error| crate::error::internal(format!("Invalid option alias column: {error}")))?;
         let value: String = row
             .try_get("canonical_value")

@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use prost_types::{Value, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -105,12 +103,12 @@ pub(crate) async fn register_account_catalog(
     Ok(())
 }
 
-pub(crate) async fn account_column_display_name(
+pub(crate) async fn account_column_physical_name(
     executor: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<String>, Status> {
     sqlx::query_scalar(
-        r#"SELECT column_definition.display_name
+        r#"SELECT column_definition.physical_name
            FROM profile_account_definitions account_definition
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
@@ -126,10 +124,10 @@ pub(crate) async fn resolve_account_definition_input(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_definition_id: i64,
-    data: &mut HashMap<String, Value>,
+    data: &mut crate::catalog::row_data::PhysicalRow<Value>,
 ) -> Result<Option<String>, Status> {
     let metadata = sqlx::query(
-        r#"SELECT column_definition.display_name, profile.accounting_currency
+        r#"SELECT column_definition.physical_name, profile.accounting_currency
            FROM profile_account_definitions account_definition
            JOIN schemas profile ON profile.id = account_definition.schema_id
            JOIN table_definition_columns column_definition
@@ -143,53 +141,53 @@ pub(crate) async fn resolve_account_definition_input(
     let Some(metadata) = metadata else {
         return Ok(None);
     };
-    let display_name: String = metadata.try_get("display_name").map_err(row_error)?;
+    let physical_name: String = metadata.try_get("physical_name").map_err(row_error)?;
     let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
     let currency = currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
     let value = data
-        .get(&display_name)
+        .get(&physical_name)
         .ok_or_else(|| Status::invalid_argument(format!(
             "Account column '{}' is missing, but it is required",
-            display_name
+            physical_name
         )))?;
     let path = match &value.kind {
         Some(Kind::StringValue(value)) => AccountPath::parse(value).map_err(|error| {
-            Status::invalid_argument(format!("Invalid account path for '{}': {error}", display_name))
+            Status::invalid_argument(format!("Invalid account path for '{}': {error}", physical_name))
         })?,
         None => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' has no value, but it is required",
-                display_name
+                physical_name
             )));
         }
         Some(Kind::NullValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' is empty, but it is required",
-                display_name
+                physical_name
             )));
         }
         Some(Kind::NumberValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' contains a number, but an account path must be text",
-                display_name
+                physical_name
             )));
         }
         Some(Kind::BoolValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' contains a boolean, but an account path must be text",
-                display_name
+                physical_name
             )));
         }
         Some(Kind::StructValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' contains an object, but an account path must be text",
-                display_name
+                physical_name
             )));
         }
         Some(Kind::ListValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "Account column '{}' contains a list, but an account path must be text",
-                display_name
+                physical_name
             )));
         }
     };
@@ -201,7 +199,7 @@ pub(crate) async fn resolve_account_definition_input(
     let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
     let external_path = path.as_external();
     data.insert(
-        display_name,
+        physical_name,
         Value { kind: Some(Kind::StringValue(account_id.to_string())) },
     );
     Ok(Some(external_path))

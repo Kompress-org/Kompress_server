@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT sd.target_table_id, sd.dependency_type AS \"dependency_type!\", sd.context_info,\n                      td.table_name AS \"target_table!\",\n                      link_column.display_name AS \"link_column?\",\n                      column_meta.display_name AS \"column_alias?\"\n               FROM script_dependencies sd\n               JOIN table_definitions td ON sd.target_table_id = td.id\n               LEFT JOIN table_definition_columns link_column\n                 ON link_column.id = sd.link_column_id\n               LEFT JOIN table_definition_columns column_meta\n                 ON column_meta.table_definition_id = td.id\n                AND column_meta.physical_name = sd.context_info->>'column'\n               WHERE sd.script_id = ANY($1)",
+  "query": "SELECT sd.target_table_id, sd.dependency_type AS \"dependency_type!\", sd.context_info,\n                      td.table_name AS \"target_table!\",\n                      link_column.physical_name AS \"link_column?\",\n                      column_meta.physical_name AS \"physical_column?\"\n               FROM script_dependencies sd\n               JOIN table_definitions td ON sd.target_table_id = td.id\n               LEFT JOIN table_definition_columns link_column\n                 ON link_column.id = sd.link_column_id\n               LEFT JOIN table_definition_columns column_meta\n                 ON column_meta.table_definition_id = td.id\n                AND column_meta.physical_name = sd.context_info->>'column'\n               WHERE sd.script_id = ANY($1)",
   "describe": {
     "columns": [
       {
@@ -54,18 +54,18 @@
         "origin": {
           "Table": {
             "table": "table_definition_columns",
-            "name": "display_name"
+            "name": "physical_name"
           }
         }
       },
       {
         "ordinal": 5,
-        "name": "column_alias?",
+        "name": "physical_column?",
         "type_info": "Text",
         "origin": {
           "Table": {
             "table": "table_definition_columns",
-            "name": "display_name"
+            "name": "physical_name"
           }
         }
       }
@@ -84,5 +84,5 @@
       true
     ]
   },
-  "hash": "739059410d10fc1d50ce1f96037c7d01b0c596ad7db71e6047f1d3bdc9400b6d"
+  "hash": "34a1745c6c8bd52d92b6c7d25f069ce214884c895c325d9a5b6e75bc626c7048"
 }

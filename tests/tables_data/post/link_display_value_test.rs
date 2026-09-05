@@ -630,6 +630,21 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         ))
         .await
         .expect("invalid application data may be staged");
+    let payloads = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1",
+    ).bind(Uuid::parse_str(&import_id).unwrap()).fetch_all(&context.pool).await.unwrap();
+    let physical_columns = sqlx::query_scalar::<_, String>(
+        r#"SELECT column_meta.physical_name FROM table_definition_columns column_meta
+           JOIN table_definitions owner ON owner.id = column_meta.table_definition_id
+           JOIN schemas profile ON profile.id = owner.schema_id
+           WHERE profile.name = $1 AND owner.table_name = $2"#,
+    ).bind(&context.profile_name).bind(CHILD_TABLE).fetch_all(&context.pool).await.unwrap();
+    for payload in payloads {
+        let staged = <TableDataImportRow as prost::Message>::decode(payload.strip_prefix(b"physical-columns-v1\0").unwrap()).unwrap();
+        assert!(staged.data.keys().all(|column| physical_columns.contains(column)));
+        assert!(!staged.data.contains_key(LINK_ALIAS));
+    }
+
     service
         .commit_table_data_import(import_request(
             actor_id,

@@ -188,6 +188,155 @@ async fn add_line(pool: &DatabaseContext, indexer_tx: &mpsc::Sender<IndexCommand
 }
 
 #[sqlx::test]
+async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::PgPool) {
+    let pool = DatabaseContext::uncached(pool);
+    let indexer_tx = indexer_channel();
+    invoice_and_lines(&pool).await;
+    let mut invoices = Vec::new();
+    for amount in [10.0, 32.0] {
+        let invoice = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: PROFILE.to_string(),
+                table_name: "invoice".to_string(),
+                data: HashMap::from([("total".to_string(), text_value(""))]),
+            },
+            &indexer_tx,
+        ).await.unwrap();
+        add_line(&pool, &indexer_tx, invoice.inserted_id, amount).await;
+        invoices.push(invoice.inserted_id);
+    }
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
+            accounting_currency: "EUR".into(),
+            profile_name: PROFILE.to_string(),
+            table_name: "report".to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "selected_invoice".into(),
+                    field_type: "link(invoice)".into(),
+                    ..Default::default()
+                },
+                int_column("amount"),
+                text_column("total"),
+                text_column("own_total"),
+            ],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    for (target, script) in [
+        ("total", r#"(steel_related_aggregate "sum" "line" "amount" "invoice")"#),
+        ("own_total", r#"(steel_related_aggregate "sum" "report" "amount" "report")"#),
+    ] {
+        post_table_script(
+            &pool,
+            PostTableScriptRequest {
+                table_definition_id: table_id(&pool, "report").await,
+                target_column: target.to_string(),
+                script: script.to_string(),
+                description: String::new(),
+            },
+        ).await.unwrap();
+    }
+    let report = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "report".to_string(),
+            data: HashMap::from([
+                ("selected_invoice".to_string(), number_value(invoices[0] as f64)),
+                ("amount".to_string(), number_value(5.0)),
+                ("total".to_string(), text_value("10")),
+                ("own_total".to_string(), text_value("5")),
+            ]),
+        },
+        &indexer_tx,
+    ).await.unwrap();
+    for (old, new) in [("selected_invoice", "customer.invoice"), ("amount", "SUM🙂"), ("own_total", "own_sum")] {
+        crate::common::set_single_column_alias(
+            &pool,
+            crate::common::SingleColumnAliasChange {
+                profile_name: PROFILE.to_string(),
+                table_name: "report".to_string(),
+                old_column_name: old.to_string(),
+                new_column_name: new.to_string(),
+            },
+        ).await.unwrap();
+    }
+    let mut revision = report.row_revision;
+    let hydrated = server::table_script::hydrate_script_dependencies(
+        &pool,
+        common::proto::komp_ac::table_script::HydrateScriptDependenciesRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "report".to_string(),
+            row_id: report.inserted_id,
+            row_data: HashMap::from([
+                ("customer.invoice".to_string(), invoices[1].to_string()),
+                ("sum".to_string(), "7".to_string()),
+                ("total".to_string(), "10".to_string()),
+                ("own_sum".to_string(), "5".to_string()),
+            ]),
+        },
+    ).await.unwrap();
+    assert_eq!(hydrated.aggregates.iter().find(|value| value.target_table == "line").unwrap().value, "32");
+    assert_eq!(hydrated.aggregates.iter().find(|value| value.target_table == "report").unwrap().value, "7");
+    for (data, expected_total, expected_own_total, succeeds) in [
+        (HashMap::from([
+            ("customer.invoice".to_string(), number_value(invoices[1] as f64)),
+            ("total".to_string(), text_value("10")),
+        ]), "10", "5", false),
+        (HashMap::from([
+            ("customer.invoice".to_string(), number_value(invoices[1] as f64)),
+            ("total".to_string(), text_value("32")),
+        ]), "32", "5", true),
+        (HashMap::from([
+            ("sum".to_string(), number_value(7.0)),
+            ("own_sum".to_string(), text_value("5")),
+        ]), "32", "5", false),
+        (HashMap::from([
+            ("sum".to_string(), number_value(7.0)),
+            ("own_sum".to_string(), text_value("7")),
+        ]), "32", "7", true),
+        (HashMap::from([
+            ("customer.invoice".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
+            ("total".to_string(), text_value("")),
+        ]), "", "7", true),
+    ] {
+        let result = put_table_data_confirmed_for_timezone(
+            &pool,
+            PutTableDataRequest {
+                profile_name: PROFILE.to_string(),
+                table_name: "report".to_string(),
+                id: report.inserted_id,
+                data,
+                expected_revision: revision,
+            },
+            &indexer_tx,
+            "UTC",
+            None,
+            vec![PROFILE.to_string()],
+        ).await;
+        if succeeds {
+            revision = result.expect("pending aggregate must validate").row_revision;
+        } else {
+            assert!(result.unwrap_err().message().contains("Script calculated"));
+        }
+        let stored = get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: PROFILE.to_string(),
+                table_name: "report".to_string(),
+                id: report.inserted_id,
+            },
+        ).await.unwrap();
+        assert_eq!(stored.data.get("total").unwrap(), expected_total);
+        assert_eq!(stored.data.get("own_sum").unwrap(), expected_own_total);
+    }
+}
+
+#[sqlx::test]
 async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     let indexer_tx = indexer_channel();

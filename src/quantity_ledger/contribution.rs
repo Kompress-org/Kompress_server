@@ -1,3 +1,4 @@
+use crate::catalog::row_data::PhysicalRow;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -38,7 +39,7 @@ pub async fn reconcile_script_effects(
     source_table_definition_id: i64,
     source_row_id: i64,
     script_id: i64,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     effects: &[QuantityLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
@@ -249,7 +250,7 @@ async fn resolve_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
-    row_data: &HashMap<String, String>,
+    row_data: &PhysicalRow<String>,
     effect: &QuantityLedgerEffect,
 ) -> Result<ResolvedTarget, Status> {
     // A quantity effect arrives straight from the running script, which is the
@@ -268,7 +269,7 @@ async fn resolve_target(
 
     let foreign_key = link.display_name.clone();
     let row_id = row_data
-        .get(&foreign_key)
+        .get(&link.physical_name)
         .ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Quantity ledger operation requires foreign key '{foreign_key}'"

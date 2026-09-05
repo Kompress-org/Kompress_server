@@ -1,45 +1,9 @@
 use crate::catalog::object_naming::foreign_key_physical_column;
-use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
-use sqlx::{PgExecutor, PgPool, Row};
+use sqlx::{PgExecutor, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
-
-/// Resolves caller spelling to the exact display aliases stored for a table.
-/// Equivalent keys are rejected when a request supplies more than one of them.
-pub fn resolve_public_data_keys<T>(
-    data: &mut HashMap<String, T>,
-    public_names: impl IntoIterator<Item = String>,
-) -> Result<(), Status> {
-    let mut display_by_canonical = HashMap::new();
-    for display_name in public_names {
-        let canonical = canonical_alias(&display_name);
-        if let Some(existing) = display_by_canonical.insert(canonical, display_name.clone())
-            && existing != display_name
-        {
-            return Err(crate::error::internal(format!(
-                "Stored column aliases '{}' and '{}' have the same lookup key",
-                existing, display_name
-            )));
-        }
-    }
-
-    let original = std::mem::take(data);
-    for (supplied_name, value) in original {
-        let resolved_name = display_by_canonical
-            .get(&canonical_alias(&supplied_name))
-            .cloned()
-            .unwrap_or(supplied_name.clone());
-        if data.insert(resolved_name.clone(), value).is_some() {
-            return Err(Status::invalid_argument(format!(
-                "Columns '{}' and another supplied key both resolve to '{}'",
-                supplied_name, resolved_name
-            )));
-        }
-    }
-    Ok(())
-}
 
 #[derive(Debug, Clone)]
 pub struct TableColumnMapping {
@@ -60,26 +24,23 @@ pub struct TableColumnMapping {
     pub generated_role: Option<String>,
 }
 
-/// Which column plays which role for which parent, under the names they
-/// currently carry.
+/// Which physical column plays each role for a physical parent column.
 ///
 /// The answer comes from what was written when the column was created, so it
 /// stays right however either column is renamed: ask for "this phone's
 /// country", never for `format!("{parent}_country")`.
 #[derive(Debug, Default, Clone)]
 pub struct CompanionColumns {
-    /// (parent display name, role) -> companion display name.
+    /// (parent physical name, role) -> companion physical name.
     by_parent_and_role: HashMap<(String, String), String>,
-    /// Companion display name -> parent display name.
+    /// Companion physical name -> parent physical name.
     parent_by_companion: HashMap<String, String>,
 }
 
 impl CompanionColumns {
     pub fn from_mappings(mappings: &[TableColumnMapping]) -> Self {
-        let display_by_physical = mappings
-            .iter()
-            .map(|mapping| (mapping.physical_name.as_str(), mapping.display_name.as_str()))
-            .collect::<HashMap<_, _>>();
+        let physical_columns = mappings.iter()
+            .map(|mapping| mapping.physical_name.as_str()).collect::<HashSet<_>>();
 
         let relationships = mappings
             .iter()
@@ -90,11 +51,13 @@ impl CompanionColumns {
                 // relationship rather than a companion of nothing, but there is
                 // no caller here to tell: the column is simply not offered, and
                 // whatever asked for it says so in its own words.
-                let parent_display = display_by_physical.get(parent_physical)?;
+                if !physical_columns.contains(parent_physical) {
+                    return None;
+                }
                 Some((
-                    (*parent_display).to_string(),
+                    parent_physical.to_string(),
                     role.to_string(),
-                    mapping.display_name.clone(),
+                    mapping.physical_name.clone(),
                 ))
             })
             .collect::<Vec<_>>();
@@ -123,7 +86,7 @@ impl CompanionColumns {
             .map(String::as_str)
     }
 
-    /// The column that generated `companion`, under the name it carries now.
+    /// The physical column that generated `companion`.
     pub fn parent_of(&self, companion: &str) -> Option<&str> {
         self.parent_by_companion
             .get(companion)
@@ -139,8 +102,8 @@ impl CompanionColumns {
     }
 }
 
-pub async fn load_table_column_mappings(
-    db_pool: &PgPool,
+pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
+    executor: E,
     table_definition_id: i64,
     stored_columns: &[ColumnDefinition],
 ) -> Result<Vec<TableColumnMapping>, sqlx::Error> {
@@ -154,7 +117,7 @@ pub async fn load_table_column_mappings(
         "#,
     )
     .bind(table_definition_id)
-    .fetch_all(db_pool)
+    .fetch_all(executor)
     .await?;
 
     if rows.is_empty() && !stored_columns.is_empty() {
@@ -330,9 +293,7 @@ pub fn dangling_link_status(
 mod tests {
     use super::{
         CompanionColumns, TableColumnMapping, remap_row_json_to_display_names,
-        resolve_public_data_keys,
     };
-    use std::collections::HashMap;
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {
@@ -375,17 +336,17 @@ mod tests {
 
         let companions = CompanionColumns::from_mappings(&mappings);
 
-        assert_eq!(companions.of("mobil", "extension"), Some("klapka"));
-        assert_eq!(companions.of("mobil", "country"), Some("krajina"));
-        assert_eq!(companions.parent_of("klapka"), Some("mobil"));
-        assert_eq!(companions.parent_of("krajina"), Some("mobil"));
-        assert_eq!(companions.of("mobil", "bban"), None);
-        assert_eq!(companions.parent_of("unrelated"), None);
-        assert_eq!(companions.of("unrelated", "country"), None);
+        assert_eq!(companions.of("1", "extension"), Some("2"));
+        assert_eq!(companions.of("1", "country"), Some("3"));
+        assert_eq!(companions.parent_of("2"), Some("1"));
+        assert_eq!(companions.parent_of("3"), Some("1"));
+        assert_eq!(companions.of("1", "bban"), None);
+        assert_eq!(companions.parent_of("4"), None);
+        assert_eq!(companions.of("4", "country"), None);
 
-        let mut all = companions.all_of("mobil").collect::<Vec<_>>();
+        let mut all = companions.all_of("1").collect::<Vec<_>>();
         all.sort_unstable();
-        assert_eq!(all, ["klapka", "krajina"]);
+        assert_eq!(all, ["2", "3"]);
     }
 
     #[test]
@@ -410,23 +371,5 @@ mod tests {
         .unwrap_err();
 
         assert!(!error.contains("'2'"));
-    }
-
-    #[test]
-    fn public_data_keys_resolve_case_compatibility_and_emoji() {
-        let mut data = HashMap::from([("apple".to_string(), 7)]);
-        resolve_public_data_keys(&mut data, ["APPLE🙂".to_string()]).unwrap();
-
-        assert_eq!(data, HashMap::from([("APPLE🙂".to_string(), 7)]));
-    }
-
-    #[test]
-    fn equivalent_public_data_keys_are_ambiguous() {
-        let mut data = HashMap::from([
-            ("Apple".to_string(), 7),
-            ("APPLE🙂".to_string(), 8),
-        ]);
-
-        assert!(resolve_public_data_keys(&mut data, ["apple".to_string()]).is_err());
     }
 }

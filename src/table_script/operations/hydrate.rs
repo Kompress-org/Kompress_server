@@ -1,3 +1,4 @@
+use crate::catalog::row_data::PhysicalRow;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
     RelationshipHop, ScriptDependencyContext,
@@ -20,7 +21,6 @@ struct RequestedAggregate {
     column: Option<String>,
     via_table: String,
     path: Vec<RelationshipHop>,
-    physical_name: Option<String>,
     field_type: Option<String>,
     currency: Option<String>,
 }
@@ -57,6 +57,19 @@ pub async fn hydrate_script_dependencies(
     )
     .await?;
     let schema_id = resolved.schema_id;
+    let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+        &mut *transaction, resolved.table_definition_id, &[],
+    ).await.map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
+    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
+    if let Some(binding) = crate::tables_data::account_binding::load_account_binding(&mut *transaction, resolved.table_definition_id).await? {
+        binding.add_input_name(&mut column_names)?;
+    }
+    let row_data = PhysicalRow::from_public(
+        std::mem::take(&mut request.row_data), &column_names, &["id", "deleted", "row_revision", "created_at"],
+    )?;
+    let naming = crate::script_support::naming::ScriptNaming::load(
+        &mut transaction, schema_id, resolved.table_definition_id,
+    ).await?;
     request.profile_name = resolved.schema_name;
     request.table_name = resolved.table_name;
 
@@ -64,8 +77,8 @@ pub async fn hydrate_script_dependencies(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, column_meta.currency,
-                  column_meta.display_name AS column_alias,
-                  link_column.display_name AS link_column
+                  column_meta.physical_name AS physical_column,
+                  link_column.physical_name AS link_column
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id
@@ -107,10 +120,8 @@ pub async fn hydrate_script_dependencies(
         let currency: Option<String> = row
             .try_get("currency")
             .map_err(|error| crate::error::internal(format!("Invalid aggregate currency: {}", error)))?;
-        // Everything below this point is on its way to the client, which has
-        // only ever heard the alias.
-        let column_alias: Option<String> = row
-            .try_get("column_alias")
+        let physical_column: Option<String> = row
+            .try_get("physical_column")
             .map_err(|error| crate::error::internal(format!("Invalid dependency column: {}", error)))?;
         let link_column: Option<String> = row
             .try_get("link_column")
@@ -121,9 +132,9 @@ pub async fn hydrate_script_dependencies(
             ("column_access", ScriptDependencyContext::ColumnAccess { column: _, .. })
                 if target_table != request.table_name =>
             {
-                let column = column_alias.clone().ok_or_else(|| {
+                let column = physical_column.clone().ok_or_else(|| {
                     Status::failed_precondition(format!(
-                        "A stored script column in table '{}' has no public alias mapping",
+                        "A stored script column in table '{}' has no physical column mapping",
                         target_table
                     ))
                 })?;
@@ -168,9 +179,9 @@ pub async fn hydrate_script_dependencies(
                 },
             ) => {
                 let column = match column {
-                    Some(_) => Some(column_alias.clone().ok_or_else(|| {
+                    Some(_) => Some(physical_column.clone().ok_or_else(|| {
                         Status::failed_precondition(format!(
-                            "A stored aggregate column in table '{}' has no public alias mapping",
+                            "A stored aggregate column in table '{}' has no physical column mapping",
                             target_table
                         ))
                     })?),
@@ -189,7 +200,6 @@ pub async fn hydrate_script_dependencies(
                         column,
                         via_table,
                         path,
-                        physical_name,
                         field_type,
                         currency,
                     });
@@ -199,7 +209,10 @@ pub async fn hydrate_script_dependencies(
         }
     }
 
-    let columns = hydrate_column_values(&mut transaction, &request, requested_columns).await?;
+    let mut columns = hydrate_column_values(&mut transaction, &request, &row_data, requested_columns).await?;
+    for column in &mut columns {
+        column.column = naming.column_to_alias(&column.target_table, &column.column)?;
+    }
     let mut aggregates = Vec::with_capacity(requested_aggregates.len());
     for aggregate in requested_aggregates {
         let value = aggregate_dependency_value(
@@ -207,14 +220,13 @@ pub async fn hydrate_script_dependencies(
             &request.profile_name,
             &request.table_name,
             (request.row_id > 0).then_some(request.row_id),
-            &request.row_data,
+            &row_data,
             &aggregate.target_table,
             &aggregate.operation,
             aggregate.column.as_deref(),
             &aggregate.path,
             aggregate.field_type.as_deref(),
             aggregate.currency.as_deref(),
-            aggregate.physical_name.as_deref(),
         )
         .await?;
         let value = match value {
@@ -222,10 +234,12 @@ pub async fn hydrate_script_dependencies(
             ScriptValue::Boolean(value) => value.to_string(),
             ScriptValue::Money(value) => value.amount().to_string(),
         };
+        let column = aggregate.column.as_deref()
+            .map(|column| naming.column_to_alias(&aggregate.target_table, column)).transpose()?;
         aggregates.push(HydratedAggregateValue {
             operation: aggregate.operation,
             target_table: aggregate.target_table,
-            column: aggregate.column.unwrap_or_default(),
+            column: column.unwrap_or_default(),
             via_table: aggregate.via_table,
             value,
             field_type: aggregate.field_type.unwrap_or_default(),
@@ -245,13 +259,13 @@ pub async fn hydrate_script_dependencies(
 async fn hydrate_column_values(
     transaction: &mut Transaction<'_, Postgres>,
     request: &HydrateScriptDependenciesRequest,
+    row_data: &PhysicalRow<String>,
     requested: Vec<RequestedColumnDependency>,
 ) -> Result<Vec<HydratedColumnValue>, Status> {
     let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
     for column in requested {
         let foreign_key = column.link_column.clone();
-        let Some(raw_row_id) = request
-            .row_data
+        let Some(raw_row_id) = row_data
             .get(&foreign_key)
             .filter(|value| !value.is_empty())
         else {

@@ -1,20 +1,25 @@
 use std::collections::HashMap;
 
 use prost_types::{Value, value::Kind};
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
 use crate::accounting::JOURNAL_LINES_TABLE_NAME;
 
 #[derive(Clone, Debug)]
-pub(super) struct AccountBinding {
+pub(crate) struct AccountBinding {
     public_name: String,
     mapped_name: String,
+    physical_name: String,
     defines_account: bool,
 }
 
 impl AccountBinding {
-    pub(super) fn expose_name<'a>(&'a self, mapped_name: &'a str) -> &'a str {
+    pub(crate) fn add_input_name(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
+        names.insert(&self.public_name, &self.physical_name)
+    }
+
+    pub(crate) fn expose_name<'a>(&'a self, mapped_name: &'a str) -> &'a str {
         if mapped_name == self.mapped_name {
             &self.public_name
         } else {
@@ -23,19 +28,19 @@ impl AccountBinding {
     }
 }
 
-pub(super) async fn load_account_binding(
-    db_pool: &PgPool,
+pub(crate) async fn load_account_binding<'e, E: PgExecutor<'e>>(
+    executor: E,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
-    sqlx::query_as::<_, (String, String, bool)>(
-        r#"SELECT column_definition.display_name, column_definition.display_name, FALSE
+    sqlx::query_as::<_, (String, String, String, bool)>(
+        r#"SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE
            FROM table_accounting_definitions accounting
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = accounting.table_definition_id
             AND column_definition.physical_name = accounting.account_physical_column
            WHERE accounting.table_definition_id = $1
            UNION ALL
-           SELECT 'account', column_definition.display_name, FALSE
+           SELECT 'account', column_definition.display_name, column_definition.physical_name, FALSE
            FROM table_definitions definition
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = definition.id
@@ -44,7 +49,7 @@ pub(super) async fn load_account_binding(
              AND definition.table_kind = 'system'
              AND definition.table_name = $2
            UNION ALL
-           SELECT column_definition.display_name, column_definition.display_name, TRUE
+           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, TRUE
            FROM profile_account_definitions account_definition
            JOIN table_definition_columns column_definition
              ON column_definition.id = account_definition.account_column_id
@@ -53,12 +58,13 @@ pub(super) async fn load_account_binding(
     )
     .bind(table_definition_id)
     .bind(JOURNAL_LINES_TABLE_NAME)
-    .fetch_optional(db_pool)
+    .fetch_optional(executor)
     .await
     .map(|binding| {
-        binding.map(|(public_name, mapped_name, defines_account)| AccountBinding {
+        binding.map(|(public_name, mapped_name, physical_name, defines_account)| AccountBinding {
             public_name,
             mapped_name,
+            physical_name,
             defines_account,
         })
     })
@@ -71,7 +77,7 @@ pub(crate) async fn resolve_account_input(
     table_definition_id: i64,
     binding: Option<&AccountBinding>,
     account_required: bool,
-    data: &mut HashMap<String, Value>,
+    data: &mut crate::catalog::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
     let Some(binding) = binding else {
         return Ok(());
@@ -79,7 +85,7 @@ pub(crate) async fn resolve_account_input(
     if binding.defines_account {
         return Ok(());
     }
-    let Some(value) = data.remove(&binding.public_name) else {
+    let Some(value) = data.remove(&binding.physical_name) else {
         if account_required {
             return Err(Status::invalid_argument(format!(
                 "'{}' is required for an accounting-enabled table",
@@ -133,7 +139,7 @@ pub(crate) async fn resolve_account_input(
             )));
         }
     };
-    data.insert(binding.mapped_name.clone(), resolved);
+    data.insert(binding.physical_name.clone(), resolved);
     Ok(())
 }
 

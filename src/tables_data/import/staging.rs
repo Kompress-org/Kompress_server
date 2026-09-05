@@ -1,5 +1,4 @@
 use common::proto::komp_ac::tables_data::TableDataImportRow;
-use prost::Message;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tonic::Status;
 use uuid::Uuid;
@@ -162,6 +161,22 @@ pub(crate) async fn stage(
         .map_err(|error| crate::error::internal(format!("Failed to snapshot import table definition: {error}")))?;
     }
 
+    let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+        &mut *transaction, resolved.table_definition_id, &[],
+    ).await.map_err(|error| crate::error::internal(format!("Failed to load import column names: {error}")))?;
+    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
+    if let Some(binding) = crate::tables_data::account_binding::load_account_binding(&mut *transaction, resolved.table_definition_id).await? {
+        binding.add_input_name(&mut column_names)?;
+    }
+    let rows = rows.into_iter().map(|mut row| {
+        row.data = crate::catalog::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
+        let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();
+        row.link_display_columns = crate::catalog::row_data::PhysicalRow::from_public(
+            display_columns, &column_names, &[],
+        )?.into_inner().into_keys().collect();
+        Ok(row)
+    }).collect::<Result<Vec<_>, Status>>()?;
+
     let mut insert = QueryBuilder::<Postgres>::new(
         "INSERT INTO table_data_import_staged_rows (import_id, table_name, row_payload) ",
     );
@@ -169,7 +184,7 @@ pub(crate) async fn stage(
         values
             .push_bind(import_id)
             .push_bind(&resolved.table_name)
-            .push_bind(row.encode_to_vec());
+            .push_bind(super::encode_row(&row));
     });
     insert
         .build()

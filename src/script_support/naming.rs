@@ -28,24 +28,17 @@ use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
-use common::alias::canonical_alias;
+use crate::catalog::row_data::ColumnNames;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;
-
-/// One table's two vocabularies.
-#[derive(Debug, Clone, Default)]
-struct TableColumns {
-    physical_by_alias: HashMap<String, String>,
-    alias_by_physical: HashMap<String, String>,
-}
 
 /// Every column name in one profile, plus the links of the table a script
 /// belongs to.
 #[derive(Debug, Clone)]
 pub struct ScriptNaming {
     links: LinkResolver,
-    by_table: HashMap<String, TableColumns>,
+    by_table: HashMap<String, ColumnNames>,
 }
 
 impl ScriptNaming {
@@ -69,7 +62,7 @@ impl ScriptNaming {
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load column names: {}", error)))?;
 
-        let mut by_table: HashMap<String, TableColumns> = HashMap::new();
+        let mut by_table: HashMap<String, ColumnNames> = HashMap::new();
         for row in rows {
             let read = |error: sqlx::Error| {
                 crate::error::internal(format!("Failed to read a column name: {}", error))
@@ -78,8 +71,7 @@ impl ScriptNaming {
             let alias: String = row.try_get("display_name").map_err(read)?;
             let physical: String = row.try_get("physical_name").map_err(read)?;
             let entry = by_table.entry(table).or_default();
-            entry.physical_by_alias.insert(canonical_alias(&alias), physical.clone());
-            entry.alias_by_physical.insert(physical, alias);
+            entry.insert(&alias, &physical)?;
         }
 
         Ok(Self { links, by_table })
@@ -99,8 +91,8 @@ impl ScriptNaming {
     pub fn column_to_stored(&self, table: &str, alias: &str) -> Result<String, Status> {
         self.by_table
             .get(table)
-            .and_then(|columns| columns.physical_by_alias.get(&canonical_alias(alias)))
-            .cloned()
+            .and_then(|columns| columns.physical(alias).ok())
+            .map(str::to_string)
             .ok_or_else(|| {
                 Status::invalid_argument(format!("'{}' has no column '{}'", table, alias))
             })
@@ -110,8 +102,8 @@ impl ScriptNaming {
     pub fn column_to_alias(&self, table: &str, physical: &str) -> Result<String, Status> {
         self.by_table
             .get(table)
-            .and_then(|columns| columns.alias_by_physical.get(physical))
-            .cloned()
+            .and_then(|columns| columns.alias(physical).ok())
+            .map(str::to_string)
             .ok_or_else(|| {
                 crate::error::internal(format!(
                     "'{}' no longer has the column this script reads",
@@ -204,6 +196,8 @@ impl ScriptNaming {
         direction: Direction,
     ) -> Result<String, Status> {
         match role {
+            ArgumentRole::OptionalOwnColumn => self.column(self.links.source_table(), written, direction)
+                .or_else(|_| Ok(written.to_string())),
             ArgumentRole::LinkAnchor => self.anchor(written, direction).map(|(_, anchor)| anchor),
             ArgumentRole::ColumnOfAnchor { anchor } => {
                 let (anchor_name, _) = literal_at(list, anchor)?;
@@ -359,15 +353,13 @@ mod tests {
 
     fn naming() -> ScriptNaming {
         let mut by_table = HashMap::new();
-        let mut faktura = TableColumns::default();
+        let mut faktura = ColumnNames::default();
         for (alias, physical) in [("odberatel", "1"), ("dodavatel", "2"), ("total", "3")] {
-            faktura.physical_by_alias.insert(canonical_alias(alias), physical.into());
-            faktura.alias_by_physical.insert(physical.into(), alias.into());
+            faktura.insert(alias, physical).unwrap();
         }
-        let mut adresar = TableColumns::default();
+        let mut adresar = ColumnNames::default();
         for (alias, physical) in [("meno", "1"), ("zlava", "2")] {
-            adresar.physical_by_alias.insert(canonical_alias(alias), physical.into());
-            adresar.alias_by_physical.insert(physical.into(), alias.into());
+            adresar.insert(alias, physical).unwrap();
         }
         by_table.insert("faktura".to_string(), faktura);
         by_table.insert("adresar".to_string(), adresar);
@@ -391,10 +383,20 @@ mod tests {
     }
 
     #[test]
+    fn variable_presence_uses_physical_column_names() {
+        let names = naming();
+        let public = r#"(if (has-var? "total") (has-var? "missing") #false)"#;
+        let stored = names.to_stored(public).unwrap();
+        assert_eq!(stored, r#"(if (has-var? "3") (has-var? "missing") #false)"#);
+        assert_eq!(names.to_alias(&stored).unwrap(), public);
+        assert!(names.to_stored(r#"(has-var? (string-append "to" "tal"))"#).is_err());
+    }
+
+    #[test]
     fn equivalent_script_spelling_becomes_the_exact_display_alias() {
         let mut naming = naming();
         let columns = naming.by_table.get_mut("faktura").unwrap();
-        columns.alias_by_physical.insert("3".into(), "TOTAL🙂".into());
+        columns.insert("TOTAL🙂", "3").unwrap();
 
         let displayed = naming
             .to_display(r#"(steel_get_column "faktura" "total")"#)

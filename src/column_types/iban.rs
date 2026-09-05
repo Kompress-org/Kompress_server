@@ -155,7 +155,7 @@ mod tests {
         let mut mappings = vec![TableColumnMapping {
             id: 1,
             ordinal: 1,
-            physical_name: "1".to_string(),
+            physical_name: parent.to_string(),
             display_name: parent.to_string(),
             field_type: "text".to_string(),
             rounding: "none".to_string(),
@@ -167,12 +167,12 @@ mod tests {
             mappings.push(TableColumnMapping {
                 id: index as i64 + 2,
                 ordinal: index as i32 + 2,
-                physical_name: (index + 2).to_string(),
+                physical_name: (*name).to_string(),
                 display_name: (*name).to_string(),
                 field_type: "text".to_string(),
                 rounding: "none".to_string(),
                 currency: None,
-                generated_from_physical_column: Some("1".to_string()),
+                generated_from_physical_column: Some(parent.to_string()),
                 generated_role: Some((*role).to_string()),
             });
         }
