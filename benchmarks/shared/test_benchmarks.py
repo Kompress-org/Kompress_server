@@ -91,6 +91,8 @@ class WorkloadTests(unittest.TestCase):
                 for service, body in re.findall(r"service\s+(\w+)\s*\{(.*?)\n\}", source, re.S):
                     services[f"{package[1]}.{service}"] = set(re.findall(r"rpc\s+(\w+)\s*\(", body))
         catalog = cases(SIZES["small"], 42, {}, 1)
+        self.assertIn("order-line-hot", SUITES["heavy"].cases)
+        self.assertIn("order-line-distributed", SUITES["heavy"].cases)
         for suite in SUITES.values():
             for name in suite.cases:
                 service, method = catalog[name].rpc.split("/")
@@ -324,7 +326,7 @@ class PipelineTests(TemporaryTest):
 
     def test_grpc_integrity_rejects_wrong_stock_totals_and_journal_counts(self):
         values = {"products": [{"stock": "2"}], "lines": [{"quantity": 2, "unit_price": "19.99", "line_total": "39.98"}],
-                  "calculated_lines": []}
+                  "calculated_lines": [], "order_lines": []}
         journal = {"journalId": "7", "activeLineCount": "2", "balance": "0.00"}
         saved = {}
 

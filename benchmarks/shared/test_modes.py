@@ -16,7 +16,7 @@ import io
 
 
 class ModeTests(unittest.TestCase):
-    def test_presets_run_one_trial_and_heavy_has_no_rate_cap(self):
+    def test_presets_keep_controlled_mix_and_test_heavy_apis_independently(self):
         root = Path(__file__).resolve().parents[1]
         for mode in ('controlled', 'heavy'):
             captured = []
@@ -26,13 +26,20 @@ class ModeTests(unittest.TestCase):
                 execute(str(root / mode / 'run.py'), run_name='__main__')
             args = parser().parse_args(captured)
             plan = jobs(args)
-            self.assertEqual(len(plan), 1)
-            self.assertEqual(len(plan[0]['cases']), 4)
-            self.assertEqual(args.duration, 240)
             self.assertEqual(args.repetitions, 1)
-            self.assertEqual(plan[0]['rate'], 200 if mode == 'controlled' else None)
-            if mode == 'heavy':
-                self.assertEqual(plan[0]['concurrency'] * len(plan[0]['cases']), 128)
+            if mode == 'controlled':
+                self.assertEqual(len(plan), 1)
+                self.assertEqual(len(plan[0]['cases']), 4)
+                self.assertEqual(args.duration, 240)
+                self.assertEqual(plan[0]['rate'], 200)
+            else:
+                from suites import SUITES
+                names = SUITES['heavy'].cases
+                self.assertEqual(len(plan), len(names) * 2)
+                self.assertEqual(args.duration, 30)
+                self.assertTrue(all(job['rate'] is None and len(job['cases']) == 1 for job in plan))
+                for name in names:
+                    self.assertEqual([job['concurrency'] for job in plan if job['cases'] == [name]], [8, 128])
 
 
 class EvidenceTests(TemporaryTest):
@@ -104,3 +111,71 @@ class ProgressStateTests(TemporaryTest):
         status = write_status(self.directory, phase='Verifying integrity')
         self.assertIsNone(status['phase_duration_s'])
         self.assertIn('phase ETA unknown', status_text(status))
+
+
+class PdfTests(TemporaryTest):
+    def test_pdf_compiler_publishes_only_successful_output_and_saves_diagnostics(self):
+        from report import compile_pdf
+        def compile(command, **kwargs):
+            Path(command[-1]).write_bytes(b"%PDF-test")
+            kwargs['stdout'].write('compiler diagnostic')
+            return SimpleNamespace(returncode=0)
+        with patch('subprocess.run', side_effect=compile):
+            result = compile_pdf(self.directory)
+        self.assertEqual(result.read_bytes(), b'%PDF-test')
+        self.assertIn('compiler diagnostic', (self.directory / 'typst.log').read_text())
+        with patch('subprocess.run', return_value=SimpleNamespace(returncode=1)):
+            with self.assertRaisesRegex(RuntimeError, 'PDF compilation failed'):
+                compile_pdf(self.directory)
+        self.assertFalse((self.directory / 'report.pending.pdf').exists())
+
+
+class CompactTests(unittest.TestCase):
+    def test_terminal_updates_replace_one_line_without_log_spam(self):
+        from progress import display_progress
+        output = io.StringIO()
+        output.isatty = lambda: True
+        status = {'state': 'running', 'phase': 'measurement', 'trial': 2, 'trials': 64,
+                  'phase_started_at': 100, 'updated_at': 160, 'phase_duration_s': 240}
+        with patch('progress.sys.stderr', output), patch('progress.time.time', return_value=160):
+            display_progress(status)
+            display_progress(status)
+        self.assertEqual(output.getvalue().count('\r\x1b[2K'), 2)
+        self.assertNotIn('\n', output.getvalue())
+        self.assertIn('3:00 left', output.getvalue())
+        output.seek(0)
+        output.truncate(0)
+        output.isatty = lambda: False
+        with patch('progress.sys.stderr', output):
+            display_progress(status)
+        self.assertEqual(output.getvalue(), '')
+
+
+class CombinedWriteTests(unittest.TestCase):
+    def test_order_line_cases_combine_links_money_and_quantity_effects(self):
+        from fixtures import Fixture
+        from suites import cases, SIZES
+        scripts = []
+        def rpc(method, data, token):
+            if method.endswith('/Login'):
+                return {'accessToken': 'token'}
+            if method.endswith('/GetTableCatalog'):
+                return {'tables': [{'name': name, 'id': str(i)} for i, name in enumerate(
+                    ('calculated_lines', 'deliveries', 'order_lines'), 1)]}
+            if method.endswith('/PostTableScript'):
+                scripts.append(data)
+            return {}
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES['small'])
+        with patch.object(fixture, 'load'), patch.object(fixture, 'prepare_journal'), patch.object(fixture, 'verify'):
+            fixture.prepare()
+        self.assertEqual({script['targetColumn'] for script in scripts if script['tableDefinitionId'] == '3'},
+                         {'line_total', 'processed'})
+        catalog = cases(SIZES['small'], 42, {}, 1)
+        for name in ('order-line-hot', 'order-line-distributed'):
+            case = catalog[name]
+            self.assertEqual(case.table, 'order_lines')
+            self.assertEqual(case.data['data']['processed'], 2)
+            self.assertEqual(case.data['data']['line_total'], '39.98')
+            self.assertEqual(case.data['data']['order'], '1')
+        self.assertEqual(catalog['order-line-hot'].data['data']['product'], '1')
+        self.assertIn('{{', catalog['order-line-distributed'].data['data']['product'])

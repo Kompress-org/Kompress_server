@@ -20,7 +20,8 @@ def render_typst(directory, metadata, results, completed):
              'and response transport. Fixture creation and integrity verification also use public gRPC APIs. '
              'Setup and verification are outside the timed workload. No frontend rendering or remote network is measured.',
              'Controlled mixed traffic uses 40% customer reads, 30% indexed searches, 20% linked line inserts, '
-             'and 10% customer inserts at a specified request rate. Heavy traffic has no rate cap: each worker '
+             'and 10% customer inserts at a specified request rate. The per-API heavy suite tests each operation independently '
+             'with identical concurrency and timing settings. Heavy traffic has no rate cap: each worker '
              'sends another request after its previous response. Its actual operation mix depends on operation speed.',
              '== Results and achievements']
     for trial in results:

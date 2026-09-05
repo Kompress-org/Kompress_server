@@ -19,7 +19,7 @@ from fixtures import Fixture
 from measurement import measure, preflight
 from runtime import GIB, Runtime, available_memory, cgroup_path, cpu_allocation, digest, json_write
 from suites import SIZES, SUITES, allocate_rates, cases
-from progress import show_status, status_text, write_status
+from progress import show_status, status_text, write_status, display_progress, finish_progress
 
 
 HERE = Path(__file__).resolve().parent.parent
@@ -73,10 +73,6 @@ def jobs(args):
                     for rate in ([min(args.rates)] if suite.mode == "soak" else args.rates):
                         result.append({"suite": name, "size": size, "repetition": repetition,
                                        "cases": list(suite.cases), "rate": rate, "concurrency": args.concurrency[-1]})
-                elif suite.mode == "heavy":
-                    for concurrency in args.concurrency:
-                        result.append({"suite": name, "size": size, "repetition": repetition,
-                                       "cases": list(suite.cases), "rate": None, "concurrency": concurrency})
                 elif suite.mode == "smoke":
                     result.append({"suite": name, "size": size, "repetition": 1,
                                    "cases": list(suite.cases), "rate": None, "concurrency": 1})
@@ -110,7 +106,7 @@ def validate(args):
     if args.execute:
         for name in args.suite or ["smoke"]:
             feature = SUITES[name].feature
-            if feature and feature not in declared:
+            if feature and not set(feature.split(",")).issubset(declared):
                 raise ValueError(f"{name} requires {feature}; supply a matching binary and --features")
 
 
@@ -166,7 +162,7 @@ def execute_worker(args):
                         for case in job["cases"]]
             runtime.save("workload.json", [{"name": case.name, "rpc": case.rpc, "data": case.data,
                                            "role": case.role} for case in selected])
-            if job["suite"] == "fulltext":
+            if any(case.name.startswith("fulltext-") for case in selected):
                 fixture.enable_fulltext()
             preflight(fixture, selected)
             rates = allocate_rates(job["rate"]) if job["rate"] else None
@@ -235,7 +231,7 @@ def launch(args):
 
 
 def launch_locked(args):
-    for command in ("systemd-run", "systemctl", "taskset", "lscpu", "ghz", "grpcurl", "initdb", "postgres", "createdb"):
+    for command in ("systemd-run", "systemctl", "taskset", "lscpu", "ghz", "grpcurl", "initdb", "postgres", "createdb", "typst"):
         if not shutil.which(command):
             raise RuntimeError(f"Missing {command}; no tools are installed automatically")
     args.binary = args.binary.resolve(strict=True)
@@ -255,14 +251,6 @@ def launch_locked(args):
     write_status(args.output, state="starting", output=str(args.output), trial=0, trials=len(jobs(args)), started_at=time.time(),
                  phase="Launching resource scope", phase_started_at=time.time())
     json_write(HERE.parent / "benchmark-results/latest.json", {"output": str(args.output)})
-    print(f"Starting {len(jobs(args))} trials. Ctrl+C stops the run and cleans up owned processes.\n"
-          "Monitor from another terminal: python3 -B server/benchmarks/shared/run.py --watch", flush=True)
-    timed_seconds = sum(10 + args.duration if job["suite"] == "stress" else
-                        len(job["cases"]) if job["suite"] == "smoke" else
-                        args.warmup + args.duration * (args.soak_windows if job["suite"] == "soak" else 1)
-                        for job in jobs(args))
-    print(f"Timed workload: {timed_seconds / 60:.1f} minutes, plus database setup, verification and cleanup.", flush=True)
-    print(f"Results: {args.output}\nReserved CPUs: {reserved}; benchmark CPUs: {allowed}; memory limit: {memory / GIB:.2f} GiB", flush=True)
     work = Path(tempfile.mkdtemp(prefix="komp-capacity-", dir="/tmp")).resolve()
     unit = "komp-benchmark-" + uuid.uuid4().hex + ".scope"
     try:
@@ -273,20 +261,36 @@ def launch_locked(args):
                    "--property", f"MemoryMax={memory}", "--property", "MemorySwapMax=0",
                    "taskset", "-c", ",".join(map(str, allowed)), sys.executable, "-B", str(HERE / "shared/run.py"),
                    *original, "--worker", str(work), "--output", str(args.output), "--binary", str(args.binary)]
-        code = subprocess.call(command)
+        with (args.output / "runner.log").open("w") as log:
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+            while process.poll() is None:
+                display_progress(json.loads((args.output / "status.json").read_text()))
+                time.sleep(0.5)
+            code = process.returncode
+        if (args.output / "results.json").exists():
+            write_status(args.output, phase="Compiling PDF", phase_started_at=time.time())
+            display_progress(json.loads((args.output / "status.json").read_text()))
+            from report import render, compile_pdf
+            render(args.output)
+            pdf = compile_pdf(args.output)
+        else:
+            pdf = None
         result_file = args.output / "results.json"
         results = json.loads(result_file.read_text()) if result_file.exists() else []
         failure = next((result["error"] for result in reversed(results) if result.get("error")), None)
         write_status(args.output, state="passed" if code == 0 else "failed",
                      phase="Run finished" if code == 0 else "Run failed; see results.json and trial logs",
                      exit_code=code, error=failure)
-        print(status_text(json.loads((args.output / "status.json").read_text())), flush=True)
+        finish_progress()
+        print(f"{'PASS' if code == 0 else 'FAIL'} | PDF: {pdf}" if pdf else
+              f"FAIL | Results: {args.output} | Details: {args.output / 'runner.log'}", flush=True)
         return code
     except BaseException as error:
         write_status(args.output, state="cancelled" if isinstance(error, KeyboardInterrupt) else "failed",
                      error=str(error), phase="Stopping run")
         raise
     finally:
+        finish_progress()
         # Stop the whole scope even if the worker was killed before its finally block.
         subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30)
         status = subprocess.run(["systemctl", "--user", "is-active", unit],
@@ -331,8 +335,9 @@ def main():
             print(f"{name:14} {suite.description}" + (f" [requires {suite.feature}]" if suite.feature else ""))
         return 0
     if args.report:
-        from report import render
+        from report import render, compile_pdf
         render(args.report.resolve())
+        print(f"PDF: {compile_pdf(args.report)}")
         return 0
     validate(args)
     if not args.execute:

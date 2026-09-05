@@ -109,6 +109,12 @@ def cases(size, seed, table_ids, journal_id):
         add(name, "tables_data.TablesData", "PostTableData",
             {**profile, "tableName": table, "data": data},
             {**profile, "tableName": table, "data": sample}, table=table, response="insert")
+    for name, hot in (("order-line-hot", True), ("order-line-distributed", False)):
+        data = {**line, "processed": 2, "order": "1", "product": id_template(size["products"], seed, hot)}
+        add(name, "tables_data.TablesData", "PostTableData",
+            {**profile, "tableName": "order_lines", "data": data},
+            {**profile, "tableName": "order_lines", "data": {**data, "product": "1"}},
+            table="order_lines", response="insert")
     for name, hot in (("ledger-hot", True), ("ledger-distributed", False)):
         data = {"quantity": 2, "processed": 2,
                 "product": id_template(size["products"], seed, hot)}
@@ -128,6 +134,19 @@ def cases(size, seed, table_ids, journal_id):
         ("accounting-status", "accounting.Accounting", "GetAccountingStatus", profile),
     ):
         add(name, service, method, data, role="data" if name in ("authorization", "accounting-status") else "admin")
+    for name, service, method, data in (
+        ("column-types", "table_definition.TableDefinition", "ListColumnTypes", {}),
+        ("profile-details", "table_definition.TableDefinition", "GetProfileDetails", profile),
+        ("rename-history", "table_definition.TableDefinition", "GetAliasChangeHistory", {**profile, "limit": 20}),
+        ("hydrate-script", "table_script.TableScript", "HydrateScriptDependencies", {
+            **profile, "tableName": "order_lines", "rowData": {
+                "quantity": "2", "unit_price": "19.99", "line_total": "39.98", "processed": "2",
+                "order": "1", "product": "1"}}),
+        ("accounting-queue", "accounting.Accounting", "ListUnbalancedJournals", {**profile, "pageSize": 20}),
+    ):
+        add(name, service, method, data, role="data" if name == "accounting-queue" else "admin")
+    add("table-first-row", "tables_data.TablesData", "GetTableDataByPosition",
+        {**profile, "tableName": "customers", "position": "1"})
     add("journal-append", "accounting.Accounting", "PostJournal",
         {**profile, "journalId": str(journal_id), "lines": journal_lines()}, table="journal_lines")
     for name, method in (("fulltext-search", "Search"), ("fulltext-count", "Count")):

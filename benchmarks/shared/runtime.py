@@ -151,7 +151,6 @@ class Runtime:
             "cpu_cores": cores, "disk_gib": self.disk_bytes / GIB})
         if now >= self.next_display:
             self.next_display = now + 5
-            print(status_text(status).split("\n")[0], flush=True)
         with (self.output / "resources.jsonl").open("a") as stream:
             stream.write(json.dumps(record) + "\n")
 

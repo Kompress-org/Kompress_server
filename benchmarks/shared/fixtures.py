@@ -27,6 +27,7 @@ def definitions():
                    ["name"], ["name"]),
         "lines": (line, [], []),
         "calculated_lines": (line, [], []),
+        "order_lines": ([*line, column("processed", "INT")], [], []),
         "deliveries": ([column("product", "LINK(products)", required=True),
                         column("quantity", "INT"), column("processed", "INT")], [], []),
     }
@@ -38,7 +39,7 @@ class Fixture:
         self.size = size
         self.tokens = {}
         self.table_ids = {}
-        self.expected = {**size, "chart": 2, "calculated_lines": 0, "deliveries": 0, "journal_lines": 2}
+        self.expected = {**size, "chart": 2, "calculated_lines": 0, "order_lines": 0, "deliveries": 0, "journal_lines": 2}
 
     def rpc(self, service, method, data, role="admin"):
         return self.runtime.rpc(f"komp_ac.{service}/{method}", data, self.tokens.get(role))
@@ -69,6 +70,8 @@ class Fixture:
         self.table_ids = {table["name"]: int(table["id"]) for table in catalog["tables"]}
         for table, target, script in (
             ("calculated_lines", "line_total", '(money-mul (steel_get_column "calculated_lines" "unit_price") (steel_get_column "calculated_lines" "quantity"))'),
+            ("order_lines", "line_total", '(money-mul (steel_get_column "order_lines" "unit_price") (steel_get_column "order_lines" "quantity"))'),
+            ("order_lines", "processed", '(quantity-add "product" "stock" (steel_get_column "order_lines" "quantity"))'),
             ("deliveries", "processed", '(quantity-add "product" "stock" (steel_get_column "deliveries" "quantity"))'),
         ):
             self.rpc("table_script.TableScript", "PostTableScript", {
@@ -175,9 +178,9 @@ class Fixture:
             if count != expected:
                 raise RuntimeError(f"Integrity failure for {table}: expected {expected}, found {count}")
         stock = sum((Decimal(str(row["stock"])) for row in self.rows("products")), Decimal(0))
-        if stock != self.expected["deliveries"] * 2:
+        if stock != (self.expected["deliveries"] + self.expected["order_lines"]) * 2:
             raise RuntimeError("Quantity-ledger stock does not reconcile with successful deliveries")
-        for table in ("lines", "calculated_lines"):
+        for table in ("lines", "calculated_lines", "order_lines"):
             for row in self.rows(table):
                 if Decimal(str(row["line_total"])) != Decimal(str(row["quantity"])) * Decimal(str(row["unit_price"])):
                     raise RuntimeError(f"Invalid calculated totals in {table}")

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 import time
+import shutil
+import sys
 
 
 def write_status(directory, **changes):
@@ -61,3 +63,30 @@ def show_status(root, follow=False):
         if not follow or status.get("state") in ("passed", "failed", "cancelled"):
             return
         time.sleep(2)
+
+
+def compact_status(status, width=100):
+    elapsed = max(0, time.time() - status.get("phase_started_at", time.time()))
+    duration = status.get("phase_duration_s")
+    stale = time.time() - status.get("updated_at", 0) > 15
+    fraction = min(1, elapsed / duration) if duration and not stale else None
+    bar = ("#" * int(fraction * 20)).ljust(20, "-") if fraction is not None else "." * 20
+    remaining = max(0, int(duration - elapsed + 0.999)) if fraction is not None else None
+    eta = (f"{remaining // 60}:{remaining % 60:02d} left" if remaining else "draining") if remaining is not None else "ETA unknown"
+    label = "STALE" if stale else status.get("state", "running").upper()
+    prefix = f"[{bar}] {status.get('trial', 0)}/{status.get('trials', '?')} {label} {eta} | "
+    phase = status.get("phase", "Starting")
+    return (prefix + phase)[:max(1, width - 1)]
+
+
+def display_progress(status):
+    if sys.stderr.isatty():
+        width = shutil.get_terminal_size((100, 24)).columns
+        sys.stderr.write("\r\033[2K" + compact_status(status, width))
+        sys.stderr.flush()
+
+
+def finish_progress():
+    if sys.stderr.isatty():
+        sys.stderr.write("\r\033[2K")
+        sys.stderr.flush()

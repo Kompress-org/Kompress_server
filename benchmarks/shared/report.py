@@ -165,3 +165,23 @@ Headline latency is the worst per-operation percentile across all qualifying tri
 <p>Raw timings, resource samples, workload definitions and integrity results accompany this report.
 Review server/database logs before publishing them; they are not embedded here.</p></html>'''
     (directory / "report.html").write_text(page)
+
+
+def compile_pdf(directory):
+    import subprocess
+    directory = Path(directory).resolve()
+    temporary = directory / "report.pending.pdf"
+    target = directory / "report.pdf"
+    log = directory / "typst.log"
+    try:
+        with log.open("w") as output:
+            result = subprocess.run(["typst", "compile", str(directory / "report.typ"), str(temporary)],
+                                    stdout=output, stderr=subprocess.STDOUT, timeout=120)
+        if result.returncode != 0 or not temporary.exists():
+            raise RuntimeError(f"PDF compilation failed; see {log}")
+        temporary.replace(target)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"PDF compilation timed out; see {log}") from error
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target
