@@ -60,7 +60,8 @@ without starting them using `python3 -B run.py --full --plan`.
 
 Explicit flags override preset settings. The runner never builds or installs
 anything. This command requires the existing binary to actually include `full`.
-Setup inserts bulk fixtures in 10,000-row batches with visible row progress.
+Setup loads fixtures through gRPC staged imports, committing 100 rows at a time
+with visible progress and separately recorded end-to-end ingestion throughput.
 Timeouts retain redacted subprocess logs and identify the failing command/stage.
 
 The benchmark harness is split into workload definitions (`suites.py`), current
@@ -85,7 +86,7 @@ Run the new Python unit tests and then the small smoke suite before a long run.
 | `contention` | Delivery inserts whose Steel effect adds to product stock: one product versus varied products | Shared quantity-ledger contention versus distributed updates; checks projected stock |
 | `accounting` | Balanced debit/credit pair appended to one journal; accounting status lookup | Journal/account projection contention and status aggregation; not independent new invoices |
 | `mixed` | Concurrent 40% varied customer reads, 30% indexed SQL searches, 20% linked line inserts, 10% customer inserts | Main website workload: response times and successful throughput under specified incoming rates |
-| `scale` | Varied customer/line reads, count, indexed search, unindexed scan at small, medium, and large sizes | How dataset growth changes the same operations; not SQL fixture-loading speed |
+| `scale` | Varied customer/line reads, count, indexed search, unindexed scan at small, medium, and large sizes | How dataset growth changes the same operations; setup ingestion is reported separately |
 | `soak` | The mixed workload at one rate over consecutive windows, with growing data | Changes in latency, memory, and index backlog over time; not independent repetitions per window |
 | `fulltext` | Tantivy search and count after explicit customer reindex/readiness | Full-text query performance on prepared data; requires `tantivy` |
 | `analytics` | DataFusion catalog, streamed 100-row projection, grouped count over lines | Analytical execution plus complete stream receipt; requires `datafusion` |
@@ -120,7 +121,7 @@ only the requested suites.
 ## Prerequisites and resource limits
 
 Execution requires an existing release binary and existing installations of
-Python 3, `ghz`, `grpcurl`, PostgreSQL (`initdb`, `postgres`, `createdb`, `psql`),
+Python 3, `ghz`, `grpcurl`, PostgreSQL (`initdb`, `postgres`, `createdb`),
 `systemd-run`, `systemctl`, `taskset`, and `lscpu`. The host must provide cgroup
 v2 and a user systemd manager able to apply `AllowedCPUs` and `MemoryMax`.
 No fallback silently drops resource limits. Missing tools are an error.
@@ -139,9 +140,9 @@ cannot guarantee an instantaneous host-wide reserve.
 
 Each trial gets its own PostgreSQL cluster, database, sockets, server port,
 credentials, and Tantivy directory inside one tracked `mktemp`-style directory
-under `/tmp`. SQL preparation resolves physical column names from the catalog,
-including numeric names and LINK version columns. It never resets a shared
-development/test database.
+under `/tmp`. All fixture creation, catalog lookup, verification, and workload
+traffic use public gRPC APIs and column aliases. PostgreSQL tools only manage
+the disposable database lifecycle; the harness never queries its tables directly.
 
 The default disk budget is 8 GiB for active temporary files plus accumulated
 report artifacts. Sizes are sampled every ten seconds, so this is an abort
@@ -240,10 +241,18 @@ All sizes also include initially empty calculated-line/delivery tables, an
 ACCOUNT catalogue with accounts 311 and 601, and one balanced journal. Creating
 the catalogue enables accounting; its account rows are inserted through the API
 before posting the journal. Table definitions and scripts are created through the API;
-bulk fixture rows use SQL `generate_series`, followed by `ANALYZE`. This avoids
-presenting database load speed as API throughput. It also means initial bulk
-rows bypass API history and outbox side effects. Fulltext explicitly reindexes
-customers before its read-only measurement; other suites record index health.
+fixture rows use BeginTableDataImport, StageTableDataImport, and
+CommitTableDataImport, exercising server validation, persistence, history, and
+indexing side effects. Each commit contains at most 100 rows, in dependency
+order. Fixture ingestion rows/s and elapsed time are saved in `fixture.json`;
+these include grpcurl startup/reflection and are separate from ghz workload
+latency and throughput. Large fixtures can take substantially longer and use
+more disk than direct database loading. Fulltext explicitly reindexes customers
+before measurement; other suites record index health.
+
+Integrity verification uses gRPC counts and paginated SearchTable reads to check
+all product stocks and line totals, plus journal summaries and accounting status.
+It runs outside timed intervals and can be expensive for large datasets.
 
 Varied-ID requests use deterministic coprime stepping with a saved seed. Every
 fifth ID request targets the first 1% of IDs; the rest traverse the full fixture.
@@ -269,8 +278,8 @@ Each run creates `server/benchmark-results/<timestamp>-<id>/` with:
 - Per-trial workload/fixture files, raw ghz timing JSON with authentication
   options removed, separate warm-up summaries, verification, and private logs.
 - `resources.jsonl`: host memory, cgroup memory/CPU, per-process CPU/RSS, and disk
-  samples. Database snapshots bracket measurements and include statistics,
-  activity/wait states, and pending index jobs; index health is saved per window.
+  samples. SearchHealth gRPC snapshots bracket measurements and expose pending
+  index jobs; index health is also saved per window.
 
 The default acceptance gates are per-operation p95 ≤250 ms, p99 ≤1,000 ms,
 zero RPC failures, valid percentiles, successful write reconciliation, and for

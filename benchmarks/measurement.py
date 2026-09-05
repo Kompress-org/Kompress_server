@@ -67,7 +67,7 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
     runtime = fixture.runtime
     runtime.stage(f"{label}: {', '.join(case.name for case in selected)} for {duration}s"
                   + (f" at {sum(rates.values())} total RPC/s" if rates else ""))
-    before = database_snapshot(runtime)
+    before = api_snapshot(fixture)
     processes = []
     start = time.monotonic()
     for case in selected:
@@ -118,20 +118,12 @@ def measure(fixture, selected, args, label, duration, rates=None, concurrency=No
         raw_file.unlink()
         metadata_file.unlink()
     runtime.save(label + "-summary.json", rows)
-    runtime.save(label + "-database.json", {"before": before, "after": database_snapshot(runtime)})
+    runtime.save(label + "-health.json", {"before": before, "after": api_snapshot(fixture)})
     fixture.verify()
     if label == "warmup" and not all(row["valid"] for row in rows):
         raise RuntimeError("Warm-up had failed RPCs; fixture is not valid for measurement")
     return rows
 
 
-def database_snapshot(runtime):
-    return json.loads(runtime.sql("""
-        SELECT json_build_object(
-          'database', (SELECT row_to_json(d) FROM pg_stat_database d WHERE datname = current_database()),
-          'activity', (SELECT json_agg(row_to_json(a)) FROM (
-              SELECT state, wait_event_type, wait_event, COUNT(*) AS connections
-              FROM pg_stat_activity WHERE datname = current_database()
-              GROUP BY state, wait_event_type, wait_event) a),
-          'pending_index_jobs', (SELECT COUNT(*) FROM search_index_outbox))
-    """))
+def api_snapshot(fixture):
+    return fixture.rpc("search.SearchHealth", "GetHealth", {}, "data")

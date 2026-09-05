@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from fixtures import Fixture, definitions, identifier
+from fixtures import Fixture, definitions
 from measurement import measure, public_raw, summarize, validate_response
 from report import capacity, render
 from run import jobs, parser, validate
@@ -61,14 +61,6 @@ class WorkloadTests(unittest.TestCase):
         for invalid in (-10, 0, 1, 55):
             with self.assertRaises(ValueError):
                 allocate_rates(invalid)
-
-    def test_sql_identifiers_cannot_change_query_structure(self):
-        self.assertEqual(identifier("column_42"), '"column_42"')
-        self.assertEqual(identifier("42"), '"42"')
-        self.assertEqual(identifier("42_version"), '"42_version"')
-        for invalid in ('x"; DROP TABLE users;', "a.b", "a b", ""):
-            with self.assertRaises(ValueError):
-                identifier(invalid)
 
     def test_cases_use_existing_rpc_methods(self):
         proto = Path(__file__).resolve().parents[2] / "common/proto"
@@ -225,18 +217,100 @@ class PipelineTests(TemporaryTest):
         self.assertEqual([job["rate"] for job in jobs(args) if job["suite"] == "soak"], [50])
 
     def test_fixture_loading_is_batched_with_visible_progress(self):
-        queries, stages = [], []
-        fixture = Fixture(SimpleNamespace(sql=lambda query: queries.append(query), stage=stages.append,
-                                          save=lambda name, value: None),
-                          {"customers": 10001, "products": 1, "orders": 1, "lines": 1})
-        fixture.columns = {name: {column["name"]: str(i + 1) for i, column in enumerate(columns)}
-                           for name, (columns, _, _) in definitions().items()}
+        calls, stages, saved = [], [], {}
+        sizes = {"customers": 101, "products": 1, "orders": 1, "lines": 1}
+        pending = []
+
+        def rpc(method, data, token):
+            calls.append((method.rsplit("/", 1)[1], data))
+            if method.endswith("/BeginTableDataImport"):
+                return {"importId": "session"}
+            if method.endswith("/StageTableDataImport"):
+                pending[:] = data["rows"]
+                return {"stagedRows": str(len(pending)), "totalStagedRows": str(len(pending))}
+            if method.endswith("/CommitTableDataImport"):
+                return {"success": True, "insertedRows": str(len(pending))}
+            if method.endswith("/GetLastTableData"):
+                return {"lastId": str(sizes[data["tableName"]])}
+            self.fail(method)
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=stages.append,
+                                          save=lambda name, value: saved.update({name: value})), sizes)
         fixture.load()
-        customer_inserts = [query for query in queries if query.startswith('INSERT INTO bench."customers"')]
-        self.assertEqual(len(customer_inserts), 2)
-        self.assertIn("generate_series(1, 10000)", customer_inserts[0])
-        self.assertIn("generate_series(10001, 10001)", customer_inserts[1])
-        self.assertTrue(any("10,001" in stage for stage in stages))
+        chunks = [data for method, data in calls if method == "StageTableDataImport"]
+        self.assertEqual([len(chunk["rows"]) for chunk in chunks], [100, 1, 1, 1, 1])
+        self.assertEqual(chunks[1]["rows"][0]["data"]["name"], "Customer 101")
+        self.assertEqual(chunks[-1]["rows"][0]["data"]["product"], "1")
+        self.assertEqual(chunks[-1]["rows"][0]["data"]["order"], "1")
+        self.assertTrue(any("101" in stage for stage in stages))
+        self.assertEqual(len(saved["fixture.json"]["ingestion"]), 4)
+
+    def test_fixture_import_failure_aborts_without_retry(self):
+        calls = []
+
+        def rpc(method, data, token):
+            calls.append(method.rsplit("/", 1)[1])
+            if calls[-1] == "BeginTableDataImport":
+                return {"importId": "session"}
+            if calls[-1] == "StageTableDataImport":
+                return {"stagedRows": 0}
+            return {"success": True}
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None), SIZES["small"])
+        with self.assertRaisesRegex(RuntimeError, "Incomplete staging"):
+            fixture.load()
+        self.assertEqual(calls, ["BeginTableDataImport", "StageTableDataImport", "AbortTableDataImport"])
+
+    def test_verification_pages_use_public_aliases_and_reject_missing_rows(self):
+        requests = []
+
+        def rpc(method, data, token):
+            requests.append(data)
+            if len(requests) == 1:
+                return {"hits": [{"id": "1", "contentJson": '{"stock": 2}'}]}
+            return {}
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc), {"products": 1})
+        self.assertEqual(list(fixture.rows("products")), [{"stock": 2}])
+        self.assertEqual(requests[1]["columnFilters"][0]["value"], "1")
+        fixture.expected["products"] = 2
+        with self.assertRaisesRegex(RuntimeError, "Incomplete verification"):
+            list(fixture.rows("products"))
+
+    def test_grpc_integrity_rejects_wrong_stock_totals_and_journal_counts(self):
+        values = {"products": [{"stock": "2"}], "lines": [{"quantity": 2, "unit_price": "19.99", "line_total": "39.98"}],
+                  "calculated_lines": []}
+        journal = {"journalId": "7", "activeLineCount": "2", "balance": "0.00"}
+        saved = {}
+
+        def rpc(method, data, token):
+            if method.endswith("/GetTableDataCount"):
+                return {"count": str(fixture.expected[data["tableName"]])}
+            if method.endswith("/SearchJournals"):
+                return {"journals": [journal]}
+            if method.endswith("/GetAccountingStatus"):
+                return {"allJournalsBalanced": True}
+            self.fail(method)
+
+        fixture = Fixture(SimpleNamespace(rpc=rpc, stage=lambda message: None,
+                                          save=lambda name, value: saved.update({name: value})),
+                          {"customers": 1, "products": 1, "orders": 1, "lines": 1})
+        fixture.journal_id = 7
+        fixture.expected["deliveries"] = 1
+        fixture.rows = lambda table: iter(values[table])
+        fixture.verify()
+        self.assertTrue(saved["verification.json"]["passed"])
+        values["products"][0]["stock"] = "0"
+        with self.assertRaisesRegex(RuntimeError, "stock does not reconcile"):
+            fixture.verify()
+        values["products"][0]["stock"] = "2"
+        values["lines"][0]["line_total"] = "0"
+        with self.assertRaisesRegex(RuntimeError, "Invalid calculated totals"):
+            fixture.verify()
+        values["lines"][0]["line_total"] = "39.98"
+        journal["activeLineCount"] = "4"
+        with self.assertRaisesRegex(RuntimeError, "Journal line count or balance"):
+            fixture.verify()
 
     def test_parallel_measurement_reconciles_each_writer_and_removes_tokens(self):
         catalog = cases(SIZES["small"], 42, {}, 1)
@@ -257,7 +331,7 @@ class PipelineTests(TemporaryTest):
                                   account=lambda case, count: accounted.append((case.name, count)),
                                   verify=lambda: None)
         args = parser().parse_args([])
-        with patch("measurement.database_snapshot", return_value={}):
+        with patch("measurement.api_snapshot", return_value={}):
             rows = measure(fixture, selected, args, "window-1", 10,
                            {case.name: 100 for case in selected}, 8)
         self.assertEqual(accounted, [("customer-insert", 1000), ("line-insert", 1000)])
@@ -274,7 +348,7 @@ class PipelineTests(TemporaryTest):
                                       io.StringIO("invalid request; authorization: Bearer secret")),
                                   wait=lambda processes, timeout: None)
         fixture = SimpleNamespace(runtime=runtime, tokens={"data": "secret"})
-        with patch("measurement.database_snapshot", return_value={}):
+        with patch("measurement.api_snapshot", return_value={}):
             with self.assertRaisesRegex(RuntimeError, "ghz exited 1.*invalid request") as caught:
                 measure(fixture, [case], parser().parse_args([]), "smoke", 1)
         self.assertNotIn("secret", str(caught.exception))

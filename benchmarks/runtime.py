@@ -197,11 +197,6 @@ class Runtime:
             time.sleep(0.5)
         raise RuntimeError("Timed out waiting for benchmark readiness")
 
-    def sql(self, query):
-        path = self.work / "query.sql"
-        path.write_text(query)
-        return self.command(["psql", "-X", "-qAt", "-v", "ON_ERROR_STOP=1", "-f", str(path)], "sql")
-
     def rpc(self, method, data, token=None):
         # grpcurl setup calls are outside measured ghz intervals.
         for key, value in data.items():

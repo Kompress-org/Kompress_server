@@ -134,7 +134,7 @@ def metadata(args, allowed, reserved, memory):
                             "Other host applications are not stopped and can introduce noise.",
                             "ghz asynchronous target rates do not expose scheduler lag; achieved successful RPS is checked conservatively.",
                             "Read warm-up is warm-cache; fresh fixtures do not imply cold OS/database caches.",
-                            "Direct SQL bulk fixtures bypass API history/indexing; fulltext suite explicitly reindexes customers."]}
+                            "Fixtures use gRPC staged imports; setup throughput includes grpcurl process/reflection overhead."]}
 
 
 def execute_worker(args):
@@ -189,7 +189,6 @@ def execute_worker(args):
                     rows.extend(measure(fixture, selected, args, f"window-{window}", args.duration,
                                         rates, job["concurrency"]))
                     runtime.save(f"health-{window}.json", fixture.rpc("search.SearchHealth", "GetHealth", {}, "data"))
-            runtime.save("database-size.json", {"bytes": int(runtime.sql("SELECT pg_database_size(current_database())"))})
         except Exception as failure:
             phase = json.loads((output / "status.json").read_text()).get("phase", "unknown stage")
             error = f"{phase}: {failure}"
@@ -228,7 +227,7 @@ def launch(args):
 
 
 def launch_locked(args):
-    for command in ("systemd-run", "systemctl", "taskset", "lscpu", "ghz", "grpcurl", "initdb", "postgres", "psql", "createdb"):
+    for command in ("systemd-run", "systemctl", "taskset", "lscpu", "ghz", "grpcurl", "initdb", "postgres", "createdb"):
         if not shutil.which(command):
             raise RuntimeError(f"Missing {command}; no tools are installed automatically")
     args.binary = args.binary.resolve(strict=True)
