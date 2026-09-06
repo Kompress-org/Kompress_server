@@ -3,8 +3,8 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use crate::column_types::money_calculation::ExactDecimalArithmetic;
-use sqlx::{Postgres, QueryBuilder, Transaction};
+use crate::column_types::stored_money::read_money;
+use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
@@ -213,9 +213,7 @@ pub(crate) async fn calculate_period_balances(
                         &mut denomination_balances,
                         path,
                         &denomination_currency,
-                        debit.exact_sub(credit).ok_or_else(|| {
-                            crate::error::internal("Denomination opening balance overflow")
-                        })?,
+                        *subtract_money(debit, credit).map_err(money_calculation_error)?.amount(),
                     )?;
                 }
             }
@@ -300,10 +298,10 @@ async fn load_activity(
     currency: &str,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
-    let query = crate::column_types::stored_decimal::query_as::<(i64, String, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
+    let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id, journal.currency,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0),
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE journal.accounting_date {predicate}
@@ -321,12 +319,14 @@ async fn load_activity(
         crate::error::internal(format!("Failed to aggregate {}: {error}", range.context()))
     })?;
     rows.into_iter()
-        .map(|(account_id, stored_currency, debit, credit)| {
+        .map(|row| {
+            let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
+            let stored_currency: String = row.try_get("currency").map_err(balance_row_error)?;
             if stored_currency != currency { return Err(Status::data_loss("Period activity uses a different book currency")); }
             Ok((
                 account_id,
-                money_from_decimal(debit, currency).map_err(money_read_error)?,
-                money_from_decimal(credit, currency).map_err(money_read_error)?,
+                read_money(&row, "debit", currency)?,
+                read_money(&row, "credit", currency)?,
             ))
         })
         .collect()
@@ -349,15 +349,15 @@ async fn load_denomination_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     range: ActivityRange,
-) -> Result<Vec<(i64, String, Decimal, Decimal)>, Status> {
+) -> Result<Vec<(i64, String, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
-    let query = crate::column_types::stored_decimal::query_as::<(i64, String, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
+    let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id,
-                  COALESCE(line.original_currency, journal.currency),
+                  COALESCE(line.original_currency, journal.currency) AS currency,
                   COALESCE(SUM(COALESCE(line.original_amount, line.amount))
-                      FILTER (WHERE line.side = 'debit'), 0),
+                      FILTER (WHERE line.side = 'debit'), 0) AS debit,
                   COALESCE(SUM(COALESCE(line.original_amount, line.amount))
-                      FILTER (WHERE line.side = 'credit'), 0)
+                      FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE journal.accounting_date {predicate}
@@ -372,12 +372,23 @@ async fn load_denomination_activity(
         ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
         ActivityRange::Before(start) => query.bind(start.to_sqlx()),
     };
-    query.fetch_all(&mut **tx).await.map_err(|error| {
+    let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
         crate::error::internal(format!(
             "Failed to aggregate {} denomination quantities: {error}",
             range.context()
         ))
-    })
+    })?;
+    rows.into_iter().map(|row| {
+        let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
+        let currency: String = row.try_get("currency").map_err(balance_row_error)?;
+        let debit = read_money(&row, "debit", &currency)?;
+        let credit = read_money(&row, "credit", &currency)?;
+        Ok((account_id, currency, debit, credit))
+    }).collect()
+}
+
+fn balance_row_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Failed to read period balance activity: {error}"))
 }
 
 fn ensure_account_denomination(
@@ -401,11 +412,12 @@ fn add_denomination_activity(
     balances: &mut BTreeMap<DenominationKey, DenominationSnapshotAmounts>,
     account_path: &[String],
     currency: &str,
-    debit: Decimal,
-    credit: Decimal,
+    debit: IsoMoney,
+    credit: IsoMoney,
 ) -> Result<(), Status> {
-    let debit = money_from_decimal(debit, currency).map_err(money_read_error)?;
-    let credit = money_from_decimal(credit, currency).map_err(money_read_error)?;
+    let expected = money_from_decimal(Decimal::ZERO, currency).map_err(money_read_error)?;
+    ensure_same_currency(&expected, &debit)?;
+    ensure_same_currency(&expected, &credit)?;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, debit.currency());
     let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
         .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });

@@ -62,10 +62,13 @@ fn build_trial_balance(
         }
         let path = AccountPath::from_segments(balance.account_segments.clone())
             .map_err(crate::error::internal)?;
-        let opening = money_from_decimal(balance.opening_balance, &balance.currency).map_err(crate::error::internal)?;
-        let debit = money_from_decimal(balance.period_debit, &balance.currency).map_err(crate::error::internal)?;
-        let credit = money_from_decimal(balance.period_credit, &balance.currency).map_err(crate::error::internal)?;
-        let closing = money_from_decimal(balance.closing_balance, &balance.currency).map_err(crate::error::internal)?;
+        let opening = balance.opening_balance;
+        let debit = balance.period_debit;
+        let credit = balance.period_credit;
+        let closing = balance.closing_balance;
+        if [opening, debit, credit, closing].iter().any(|money| money.currency() != zero.currency()) {
+            return Err(crate::error::internal("Trial balance amount uses a different book currency"));
+        }
         let expected_closing = subtract_money(add_money(opening, debit).map_err(crate::error::internal)?, credit)
             .map_err(crate::error::internal)?;
         if expected_closing != closing {
@@ -168,10 +171,10 @@ mod tests {
                 .map(|segment| (*segment).to_string())
                 .collect(),
             currency: "EUR".to_string(),
-            opening_balance: Decimal::from(opening_balance),
-            period_debit: Decimal::from(period_debit),
-            period_credit: Decimal::from(period_credit),
-            closing_balance: Decimal::from(closing_balance),
+            opening_balance: money_from_decimal(Decimal::from(opening_balance), "EUR").unwrap(),
+            period_debit: money_from_decimal(Decimal::from(period_debit), "EUR").unwrap(),
+            period_credit: money_from_decimal(Decimal::from(period_credit), "EUR").unwrap(),
+            closing_balance: money_from_decimal(Decimal::from(closing_balance), "EUR").unwrap(),
         }
     }
 
@@ -235,6 +238,14 @@ mod tests {
         ))
         .unwrap_err();
 
+        assert_eq!(error.code(), tonic::Code::Internal);
+    }
+
+    #[test]
+    fn rejects_foreign_currency_in_a_leaf_balance() {
+        let mut row = balance(&["100", "1"], 0, 10, 0, 10);
+        row.period_debit = money_from_decimal(Decimal::from(10), "USD").unwrap();
+        let error = build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![row])).unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
     }
 }

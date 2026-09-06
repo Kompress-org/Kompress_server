@@ -1,26 +1,22 @@
 //! Consistent access to live and frozen balances shared by financial reports.
 
 use common::proto::komp_ac::accounting::{AccountingPeriod, AccountingPeriodStatus};
-use rust_decimal::Decimal;
-use sqlx::PgPool;
+use crate::column_types::money::IsoMoney;
+use crate::column_types::stored_money::read_money;
+use sqlx::{PgPool, Row};
 use tonic::Status;
 
 use crate::accounting::periods::lifecycle::{load_period, parse_accounting_date};
 use crate::accounting::periods::{CalculatedAccountBalance, calculate_period_balances};
 use crate::accounting::relations::resolve_accounting_relations_in_transaction;
 
-#[derive(sqlx::FromRow)]
 pub(super) struct AccountBalance {
     pub(super) account_segments: Vec<String>,
     pub(super) currency: String,
-    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
-    pub(super) opening_balance: Decimal,
-    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
-    pub(super) period_debit: Decimal,
-    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
-    pub(super) period_credit: Decimal,
-    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
-    pub(super) closing_balance: Decimal,
+    pub(super) opening_balance: IsoMoney,
+    pub(super) period_debit: IsoMoney,
+    pub(super) period_credit: IsoMoney,
+    pub(super) closing_balance: IsoMoney,
 }
 
 impl From<CalculatedAccountBalance> for AccountBalance {
@@ -28,10 +24,10 @@ impl From<CalculatedAccountBalance> for AccountBalance {
         Self {
             account_segments: balance.account_segments,
             currency: balance.opening.currency().iso_alpha_code.to_string(),
-            opening_balance: *balance.opening.amount(),
-            period_debit: *balance.debit.amount(),
-            period_credit: *balance.credit.amount(),
-            closing_balance: *balance.closing.amount(),
+            opening_balance: balance.opening,
+            period_debit: balance.debit,
+            period_credit: balance.credit,
+            closing_balance: balance.closing,
         }
     }
 }
@@ -129,7 +125,7 @@ async fn load_frozen_balances(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     period_id: i64,
 ) -> Result<Vec<AccountBalance>, Status> {
-    sqlx::query_as::<_, AccountBalance>(
+    let rows = sqlx::query(
         r#"SELECT account_segments, currency, opening_balance,
                   period_debit, period_credit, closing_balance
            FROM accounting_period_balances
@@ -141,5 +137,16 @@ async fn load_frozen_balances(
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load frozen account balances: {error}"))
-    })
+    })?;
+    rows.into_iter().map(|row| {
+        let currency: String = row.try_get("currency").map_err(|error| crate::error::internal(format!("Failed to read frozen balance currency: {error}")))?;
+        Ok(AccountBalance {
+            account_segments: row.try_get("account_segments").map_err(|error| crate::error::internal(format!("Failed to read frozen balance account: {error}")))?,
+            opening_balance: read_money(&row, "opening_balance", &currency)?,
+            period_debit: read_money(&row, "period_debit", &currency)?,
+            period_credit: read_money(&row, "period_credit", &currency)?,
+            closing_balance: read_money(&row, "closing_balance", &currency)?,
+            currency,
+        })
+    }).collect()
 }

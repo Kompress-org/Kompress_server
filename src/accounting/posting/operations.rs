@@ -10,7 +10,7 @@ use uuid::Uuid;
 use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-use crate::column_types::money::money_from_decimal;
+use crate::column_types::stored_money::read_optional_money;
 
 use crate::accounting::accounts::tracking::{load_account_paths, resolve_account_tracking_relation};
 use crate::accounting::definition::validate_accounting_columns;
@@ -278,10 +278,8 @@ async fn load_source_posting(
         )));
     }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
-    let debit = crate::column_types::stored_decimal::read_optional(&row, "debit")
-        .map_err(|error| crate::error::internal(format!("Failed to read accounting debit: {error}")))?;
-    let credit = crate::column_types::stored_decimal::read_optional(&row, "credit")
-        .map_err(|error| crate::error::internal(format!("Failed to read accounting credit: {error}")))?;
+    let debit = read_optional_money(&row, "debit", currency)?;
+    let credit = read_optional_money(&row, "credit", currency)?;
 
     // A row's debit and credit are two columns of one movement, so a zero typed
     // beside the amount that carries the row is not a posting on that side. Only
@@ -292,12 +290,12 @@ async fn load_source_posting(
     let line = match (debit, credit) {
         (Some(amount), None) => PostingLine::debit(
             account.clone(),
-            money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
+            amount,
             String::new(),
         ),
         (None, Some(amount)) => PostingLine::credit(
             account,
-            money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
+            amount,
             String::new(),
         ),
         (Some(_), Some(_)) => {

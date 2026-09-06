@@ -1,6 +1,7 @@
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
-use crate::column_types::money::{IsoMoney, add_money, money_from_decimal};
+use crate::column_types::money::{IsoMoney, add_money};
+use crate::column_types::stored_money::{read_money, read_optional_money_pair};
 use sqlx::PgPool;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -322,22 +323,15 @@ async fn apply_journal_lines(
     let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
     let mut denomination_changes = BTreeMap::<(i64, String), IsoMoney>::new();
     for row in lines {
-        let original_amount = crate::column_types::stored_decimal::read_optional(&row, "original_amount")
-            .map_err(row_error)?;
-        let original_currency = row
-            .try_get::<Option<String>, _>("original_currency")
-            .map_err(row_error)?;
+        let original_money = read_optional_money_pair(&row, "original_amount", "original_currency")?;
         let journal_currency: String = row.try_get("journal_currency").map_err(row_error)?;
         if journal_currency != currency {
             return Err(Status::data_loss("Account movement uses a different book currency"));
         }
-        if original_amount.is_some() != original_currency.is_some() {
-            return Err(Status::data_loss("Account movement has incomplete denomination money"));
-        }
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
             side: row.try_get("side").map_err(row_error)?,
-            amount: money_from_decimal(crate::column_types::stored_decimal::read(&row, "amount").map_err(row_error)?, &currency).map_err(crate::error::internal)?,
+            amount: read_money(&row, "amount", &currency)?,
             state: if row.try_get::<bool, _>("closed").map_err(row_error)? {
                 JournalState::Closed
             } else {
@@ -346,9 +340,8 @@ async fn apply_journal_lines(
         };
         let account_ids = account_ids_leaf_to_root(tx, &accounts, line.account_id).await?;
         accumulate_line_mutation(&mut changes, &account_ids, &line, mutation)?;
-        let denomination_amount = original_amount.unwrap_or(*line.amount.amount());
-        let denomination_currency = original_currency.unwrap_or(journal_currency);
-        let denomination_money = money_from_decimal(denomination_amount, &denomination_currency).map_err(crate::error::internal)?;
+        let denomination_money = original_money.unwrap_or(line.amount);
+        let denomination_currency = denomination_money.currency().iso_alpha_code.to_string();
         let zero = IsoMoney::from_decimal(Decimal::ZERO, denomination_money.currency());
         accumulate_amount(
             denomination_changes.entry((line.account_id, denomination_currency)).or_insert(zero),
@@ -422,11 +415,13 @@ async fn transfer_journal_state(
     from: JournalState,
 ) -> Result<(), Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account_id, side, amount
-           FROM {}
-           WHERE journal_entry_id = $1 AND deleted = FALSE
-           ORDER BY id"#,
-        accounting.journal_lines()
+        r#"SELECT line.account_id, line.side, line.amount, journal.currency AS journal_currency
+           FROM {} line
+           JOIN {} journal ON journal.id = line.journal_entry_id
+           WHERE line.journal_entry_id = $1 AND line.deleted = FALSE
+           ORDER BY line.id"#,
+        accounting.journal_lines(),
+        accounting.general_ledger()
     )))
     .bind(journal_id)
     .fetch_all(&mut **tx)
@@ -443,9 +438,13 @@ async fn transfer_journal_state(
     let mut changes = BTreeMap::<i64, (IsoMoney, IsoMoney)>::new();
 
     for row in rows {
+        let journal_currency: String = row.try_get("journal_currency").map_err(row_error)?;
+        if journal_currency != currency {
+            return Err(Status::data_loss("Journal state movement uses a different book currency"));
+        }
         let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
         let side: String = row.try_get("side").map_err(row_error)?;
-        let amount = money_from_decimal(crate::column_types::stored_decimal::read(&row, "amount").map_err(row_error)?, &currency).map_err(crate::error::internal)?;
+        let amount = read_money(&row, "amount", &currency)?;
         let signed_amount = match side.as_str() {
             "debit" => amount,
             "credit" => amount.negated(),

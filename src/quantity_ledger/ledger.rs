@@ -1,5 +1,6 @@
 use rust_decimal::Decimal;
 use crate::column_types::money_calculation::ExactDecimalArithmetic;
+use crate::column_types::stored_money::{read_money, read_optional_money};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -66,9 +67,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
                 entry.name, previous_type, previous_unit
             )));
         }
-        crate::column_types::stored_decimal::read(&previous, "balance").map_err(|error| {
-            crate::error::internal(format!("Failed to read quantity balance: {error}"))
-        })?
+        read_quantity_amount(&previous, "balance", previous_type, &previous_unit)?
     } else {
         Decimal::ZERO
     };
@@ -147,6 +146,12 @@ fn entry_from_row(
     let stored_type: i16 = row
         .try_get("type")
         .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
+    let quantity_type = QuantityType::from_code(stored_type)?;
+    let unit: String = row.try_get("unit")
+        .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?;
+    let subtract = read_optional_quantity_amount(row, "sub", quantity_type, &unit)?;
+    let add = read_optional_quantity_amount(row, "add", quantity_type, &unit)?;
+    let balance = read_quantity_amount(row, "balance", quantity_type, &unit)?;
     let entry = QuantityLedgerEntry {
         id: row
             .try_get("id")
@@ -155,19 +160,11 @@ fn entry_from_row(
         name: row
             .try_get("name")
             .map_err(|error| crate::error::internal(format!("Failed to read quantity name: {error}")))?,
-        quantity_type: QuantityType::from_code(stored_type)?,
-        unit: row
-            .try_get("unit")
-            .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?,
-        subtract: crate::column_types::stored_decimal::read_optional(&row, "sub").map_err(|error| {
-            crate::error::internal(format!("Failed to read quantity subtraction: {error}"))
-        })?,
-        add: crate::column_types::stored_decimal::read_optional(&row, "add").map_err(|error| {
-            crate::error::internal(format!("Failed to read quantity addition: {error}"))
-        })?,
-        balance: crate::column_types::stored_decimal::read(&row, "balance").map_err(|error| {
-            crate::error::internal(format!("Failed to read quantity balance: {error}"))
-        })?,
+        quantity_type,
+        unit,
+        subtract,
+        add,
+        balance,
         created_at: row
             .try_get::<jiff_sqlx::Timestamp, _>("created_at")
             .map_err(|error| {
@@ -176,8 +173,36 @@ fn entry_from_row(
             .to_jiff()
             .to_string(),
     };
-    if entry.quantity_type == QuantityType::Money {
-        crate::column_types::money::money_from_decimal(entry.balance, &entry.unit).map_err(crate::error::internal)?;
-    }
     Ok(entry)
+}
+
+pub(super) fn read_quantity_amount(row: &sqlx::postgres::PgRow, column: &str, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
+    if quantity_type == QuantityType::Money {
+        return read_money(row, column, unit).map(|money| *money.amount());
+    }
+    crate::column_types::stored_decimal::read(row, column)
+        .map_err(|error| crate::error::internal(format!("Failed to read quantity amount: {error}")))
+}
+
+fn read_optional_quantity_amount(row: &sqlx::postgres::PgRow, column: &str, quantity_type: QuantityType, unit: &str) -> Result<Option<Decimal>, Status> {
+    if quantity_type == QuantityType::Money {
+        return read_optional_money(row, column, unit).map(|money| money.map(|money| *money.amount()));
+    }
+    crate::column_types::stored_decimal::read_optional(row, column)
+        .map_err(|error| crate::error::internal(format!("Failed to read optional quantity amount: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn quantity_storage_validates_money_units_including_null_changes(pool: sqlx::PgPool) {
+        let row = sqlx::query("SELECT 1.25::numeric AS balance, NULL::numeric AS change")
+            .fetch_one(&pool).await.unwrap();
+        assert!(read_quantity_amount(&row, "balance", QuantityType::Money, "kg").is_err());
+        assert!(read_optional_quantity_amount(&row, "change", QuantityType::Money, "kg").is_err());
+        assert_eq!(read_quantity_amount(&row, "balance", QuantityType::Decimal, "kg").unwrap(), Decimal::new(125, 2));
+        assert_eq!(read_quantity_amount(&row, "balance", QuantityType::Money, "EUR").unwrap(), Decimal::new(125, 2));
+    }
 }

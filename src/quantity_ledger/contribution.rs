@@ -539,6 +539,9 @@ fn negate(value: Decimal) -> Result<Decimal, Status> {
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {
+    let quantity_type = QuantityType::from_code(row.try_get("quantity_type").map_err(internal_row_error)?)?;
+    let unit: String = row.try_get("unit").map_err(internal_row_error)?;
+    let signed_amount = super::ledger::read_quantity_amount(&row, "signed_amount", quantity_type, &unit)?;
     Ok(StoredContribution {
         effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
         target_table_definition_id: row
@@ -548,11 +551,9 @@ fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredCont
         target_physical_column: row
             .try_get("target_physical_column")
             .map_err(internal_row_error)?,
-        quantity_type: QuantityType::from_code(
-            row.try_get("quantity_type").map_err(internal_row_error)?,
-        )?,
-        unit: row.try_get("unit").map_err(internal_row_error)?,
-        signed_amount: crate::column_types::stored_decimal::read(&row, "signed_amount").map_err(internal_row_error)?,
+        quantity_type,
+        unit,
+        signed_amount,
     })
 }
 

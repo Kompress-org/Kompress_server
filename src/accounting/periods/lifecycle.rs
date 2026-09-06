@@ -9,7 +9,7 @@ use common::proto::komp_ac::accounting::{
 };
 use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use jiff_sqlx::ToSqlx;
-use rust_decimal::Decimal;
+use crate::column_types::stored_money::read_money;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -604,10 +604,10 @@ pub async fn list_period_balances(
             .map_err(crate::error::internal)?
             .as_external(),
             currency: currency.clone(),
-            opening_balance: decimal_text(&row, "opening_balance")?,
-            period_debit: decimal_text(&row, "period_debit")?,
-            period_credit: decimal_text(&row, "period_credit")?,
-            closing_balance: decimal_text(&row, "closing_balance")?,
+            opening_balance: money_text(&row, "opening_balance", &currency)?,
+            period_debit: money_text(&row, "period_debit", &currency)?,
+            period_credit: money_text(&row, "period_credit", &currency)?,
+            closing_balance: money_text(&row, "closing_balance", &currency)?,
         });
     }
     let denomination_rows = sqlx::query(
@@ -628,6 +628,7 @@ pub async fn list_period_balances(
     })?;
     let mut denomination_balances = Vec::with_capacity(denomination_rows.len());
     for row in denomination_rows {
+        let currency: String = row.try_get("denomination_currency").map_err(period_row_error)?;
         denomination_balances.push(PeriodDenominationBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
             account: AccountPath::from_segments(
@@ -635,13 +636,11 @@ pub async fn list_period_balances(
             )
             .map_err(crate::error::internal)?
             .as_external(),
-            denomination_currency: row
-                .try_get("denomination_currency")
-                .map_err(period_row_error)?,
-            opening_quantity: decimal_text(&row, "opening_quantity")?,
-            period_debit_quantity: decimal_text(&row, "period_debit_quantity")?,
-            period_credit_quantity: decimal_text(&row, "period_credit_quantity")?,
-            closing_quantity: decimal_text(&row, "closing_quantity")?,
+            denomination_currency: currency.clone(),
+            opening_quantity: money_text(&row, "opening_quantity", &currency)?,
+            period_debit_quantity: money_text(&row, "period_debit_quantity", &currency)?,
+            period_credit_quantity: money_text(&row, "period_credit_quantity", &currency)?,
+            closing_quantity: money_text(&row, "closing_quantity", &currency)?,
         });
     }
     Ok(ListPeriodBalancesResponse {
@@ -950,9 +949,8 @@ fn configure_period_error(error: sqlx::Error) -> Status {
     }
 }
 
-fn decimal_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, Status> {
-    let amount: Decimal = row.try_get(column).map_err(period_row_error)?;
-    Ok(amount.normalize().to_string())
+fn money_text(row: &sqlx::postgres::PgRow, column: &str, currency: &str) -> Result<String, Status> {
+    Ok(read_money(row, column, currency)?.amount().normalize().to_string())
 }
 
 fn period_row_error(error: sqlx::Error) -> Status {

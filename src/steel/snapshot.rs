@@ -5,6 +5,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::catalog::row_data::PhysicalRow;
+use crate::column_types::stored_money::read_optional_money;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::dependencies::{
     RelationshipHop, ScriptDependencyContext,
@@ -188,7 +189,7 @@ pub async fn prepare_script_context(
                                 &dependency_schema, &table, &physical_column,
                                 false, false,
                             )?;
-                            let amount = sqlx::query_scalar::<_, Option<crate::column_types::stored_decimal::StoredDecimal>>(sqlx::AssertSqlSafe(sql))
+                            let money_row = sqlx::query(sqlx::AssertSqlSafe(sql))
                                     .bind(row_id)
                                     .fetch_optional(&mut **tx)
                                     .await
@@ -204,11 +205,8 @@ pub async fn prepare_script_context(
                                             table, row_id
                                         ))
                                     })?;
-                            match amount {
-                                Some(amount) => ScriptValue::Money(
-                                    money_from_decimal(amount.0, currency)
-                                        .map_err(Status::failed_precondition)?,
-                                ),
+                            match read_optional_money(&money_row, &physical_column, currency)? {
+                                Some(money) => ScriptValue::Money(money),
                                 None => ScriptValue::Plain(String::new()),
                             }
                         } else if let Some(temporal_type) = field_type
@@ -454,15 +452,13 @@ pub(crate) async fn aggregate_dependency_value(
         expression, reachable
     );
     if let Some(currency_code) = money_currency {
-        let amount = sqlx::query_scalar::<_, Option<crate::column_types::stored_decimal::StoredDecimal>>(sqlx::AssertSqlSafe(sql))
+        let money_row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(start_row_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
-        return match amount {
-            Some(amount) => money_from_decimal(amount.0, currency_code)
-                .map(ScriptValue::Money)
-                .map_err(Status::failed_precondition),
+        return match read_optional_money(&money_row, "value", currency_code)? {
+            Some(money) => Ok(ScriptValue::Money(money)),
             None => Ok(ScriptValue::Plain(String::new())),
         };
     }

@@ -1,5 +1,7 @@
 //! Journal lifecycle and operations.
 
+use crate::column_types::stored_money::{read_money, read_optional_money_pair};
+
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
     GetJournalRequest, Journal, JournalLine, JournalLineInput, JournalSide, JournalSummary,
@@ -19,7 +21,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::{
-    IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
+    IsoMoney, add_money, money_from_strings, require_iso_currency_code,
 };
 use crate::exchange_rates::{
     DirectConversion, ExchangeRateError, PostedValueReference,
@@ -1110,11 +1112,7 @@ pub(super) async fn refresh_journal_totals(
         .map_err(|_| Status::out_of_range("Journal line count overflow"))?;
     for line in lines {
         let side: String = line.try_get("side").map_err(row_error)?;
-        let money = money_from_decimal(
-            crate::column_types::stored_decimal::read(&line, "amount").map_err(row_error)?,
-            &currency,
-        )
-        .map_err(crate::error::internal)?;
+        let money = read_money(&line, "amount", &currency)?;
         match side.as_str() {
             "debit" => total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?,
             "credit" => {
@@ -1349,13 +1347,8 @@ async fn load_journal(
             "credit" => JournalSide::Credit,
             _ => return Err(crate::error::internal("Stored journal side is invalid")),
         };
-        let amount = money_from_decimal(
-            crate::column_types::stored_decimal::read(&row, "amount").map_err(|error| {
-                crate::error::internal(format!("Failed to read journal amount: {}", error))
-            })?,
-            &currency,
-        )
-        .map_err(crate::error::internal)?;
+        let amount = read_money(&row, "amount", &currency)?;
+        let original_money = read_optional_money_pair(&row, "original_amount", "original_currency")?;
         let deleted: bool = row.try_get("deleted").map_err(|error| {
             crate::error::internal(format!("Failed to read journal deletion: {}", error))
         })?;
@@ -1399,14 +1392,8 @@ async fn load_journal(
                 .try_get::<Option<String>, _>("corrected_by_user_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
-            original_amount: crate::column_types::stored_decimal::read_optional(&row, "original_amount")
-                .map_err(row_error)?
-                .map(|amount| amount.to_string())
-                .unwrap_or_default(),
-            original_currency: row
-                .try_get::<Option<String>, _>("original_currency")
-                .map_err(row_error)?
-                .unwrap_or_default(),
+            original_amount: original_money.map(|money| money.amount().to_string()).unwrap_or_default(),
+            original_currency: original_money.map(|money| money.currency().iso_alpha_code.to_string()).unwrap_or_default(),
             conversion_evidence_id: row
                 .try_get::<Option<i64>, _>("conversion_evidence_id")
                 .map_err(row_error)?
@@ -1422,9 +1409,9 @@ async fn load_journal(
         description: header.try_get("description").map_err(row_error)?,
         created_at: timestamp_text(&header, "created_at", row_error)?,
         lines,
-        total_debit: journal_money_text(&header, "total_debit", &currency, row_error)?,
-        total_credit: journal_money_text(&header, "total_credit", &currency, row_error)?,
-        balance: journal_money_text(&header, "balance", &currency, row_error)?,
+        total_debit: journal_money_text(&header, "total_debit", &currency)?,
+        total_credit: journal_money_text(&header, "total_credit", &currency)?,
+        balance: journal_money_text(&header, "balance", &currency)?,
         closed: header.try_get("closed").map_err(row_error)?,
         closed_at: optional_timestamp_text(&header, "closed_at", row_error)?,
         closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
@@ -1490,21 +1477,18 @@ fn unbalanced_journal_from_row(
             &row,
             "total_debit",
             &currency,
-            unbalanced_journal_row_error,
         )?,
         total_credit: journal_money_text(
             &row,
             "total_credit",
             &currency,
-            unbalanced_journal_row_error,
         )?,
-        balance: journal_money_text(&row, "balance", &currency, unbalanced_journal_row_error)?,
+        balance: journal_money_text(&row, "balance", &currency)?,
         missing_side: missing_side.into(),
         missing_amount: journal_money_text(
             &row,
             "missing_amount",
             &currency,
-            unbalanced_journal_row_error,
         )?,
         active_line_count: row
             .try_get("active_line_count")
@@ -1527,14 +1511,13 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
         description: row
             .try_get("description")
             .map_err(journal_search_row_error)?,
-        total_debit: journal_money_text(&row, "total_debit", &currency, journal_search_row_error)?,
+        total_debit: journal_money_text(&row, "total_debit", &currency)?,
         total_credit: journal_money_text(
             &row,
             "total_credit",
             &currency,
-            journal_search_row_error,
         )?,
-        balance: journal_money_text(&row, "balance", &currency, journal_search_row_error)?,
+        balance: journal_money_text(&row, "balance", &currency)?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
@@ -1718,12 +1701,8 @@ fn journal_money_text(
     row: &sqlx::postgres::PgRow,
     column: &str,
     currency: &str,
-    row_error: fn(sqlx::Error) -> Status,
 ) -> Result<String, Status> {
-    let amount = crate::column_types::stored_decimal::read(&row, column).map_err(row_error)?;
-    money_from_decimal(amount, currency)
-        .map(|money| money.amount().to_string())
-        .map_err(crate::error::internal)
+    read_money(row, column, currency).map(|money| money.amount().to_string())
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {

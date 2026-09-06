@@ -30,6 +30,15 @@ Decimal is constructed. Named row reads, numeric aggregate tuples, money script
 inputs, conversion observations/evidence and frozen balance records use this
 boundary.
 
+`stored_money::read_money` combines strict numeric decoding, ISO currency
+validation and error mapping. Posting, account tracking, frozen financial report
+balances, period-balance responses, script money inputs and conversion evidence
+use this reader. Optional original money uses a paired reader that rejects an
+amount without its currency or a currency without its amount. Quantity storage
+routes money through the same reader while retaining decimal adapters for its
+generic quantity representation. Journal state movements verify the journal's
+currency against the profile before moving balances.
+
 Money quantity effects must carry the target currency. Transfer money script
 inputs obtain their currency from the physical row's companion columns, and
 money targets require money results. Transfer references without row currency
@@ -59,6 +68,9 @@ Using your existing server package/features/profile/target configuration, run:
 
 - Unit tests in `column_types::money`, `column_types::money_calculation` and
   `column_types::stored_decimal`.
+- Tests in `column_types::stored_money`, including PostgreSQL reads of physical
+  column names, incomplete currency pairs and unrepresentable stored numbers.
+- `quantity_storage_validates_money_units_including_null_changes`.
 - `account_tracking_rejects_precision_loss_and_currency_mismatch` and
   `journal_totals_cannot_hide_a_four_cent_imbalance`.
 - `money_script_rounding_is_selected_at_the_target_boundary` and

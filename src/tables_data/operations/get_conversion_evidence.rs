@@ -7,7 +7,7 @@ use sqlx::{PgPool, Row};
 use tonic::Status;
 
 use crate::accounting::JOURNAL_LINES_TABLE_NAME;
-use crate::column_types::money::money_from_decimal;
+use crate::column_types::stored_money::read_money;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
 const MAX_EVIDENCE_LIMIT: i32 = 500;
@@ -187,19 +187,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         .to_string();
 
     let original_currency: String = row.try_get("original_currency").map_err(row_read_error)?;
-    let original_money = money_from_decimal(
-        crate::column_types::stored_decimal::read(&row, "original_amount")
-            .map_err(row_read_error)?,
-        &original_currency,
-    )
-    .map_err(crate::error::internal)?;
+    let original_money = read_money(&row, "original_amount", &original_currency)?;
     let accounting_currency: String = row.try_get("accounting_currency").map_err(row_read_error)?;
-    let accounting_money = money_from_decimal(
-        crate::column_types::stored_decimal::read(&row, "accounting_amount")
-            .map_err(row_read_error)?,
-        &accounting_currency,
-    )
-    .map_err(crate::error::internal)?;
+    let accounting_money = read_money(&row, "accounting_amount", &accounting_currency)?;
 
     let rounding_method: String = row.try_get("rounding_method").map_err(row_read_error)?;
     crate::column_types::money::stored_rounding(&rounding_method)?;

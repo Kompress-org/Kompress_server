@@ -2570,8 +2570,8 @@ async fn period_activity(
         return Err(Status::data_loss("Account activity uses a different book currency"));
     }
     Ok((
-        crate::column_types::stored_decimal::read(&row, "debit").map_err(row_error)?,
-        crate::column_types::stored_decimal::read(&row, "credit").map_err(row_error)?,
+        *crate::column_types::stored_money::read_money(&row, "debit", &period.currency)?.amount(),
+        *crate::column_types::stored_money::read_money(&row, "credit", &period.currency)?.amount(),
     ))
 }
 
@@ -2626,8 +2626,8 @@ async fn period_denomination_activity(
         )));
     }
     Ok((
-        crate::column_types::stored_decimal::read(&row, "debit").map_err(row_error)?,
-        crate::column_types::stored_decimal::read(&row, "credit").map_err(row_error)?,
+        *crate::column_types::stored_money::read_money(&row, "debit", denomination_currency)?.amount(),
+        *crate::column_types::stored_money::read_money(&row, "credit", denomination_currency)?.amount(),
     ))
 }
 
