@@ -11,6 +11,25 @@ pub(crate) fn read_money(row: &PgRow, amount_column: &str, currency: &str) -> Re
     money_from_decimal(amount, currency).map_err(crate::error::internal)
 }
 
+/// Uses the stored currency and rejects a mismatch with the expected currency.
+pub(crate) fn read_money_in_currency(
+    row: &PgRow,
+    amount_column: &str,
+    currency_column: &str,
+    expected_currency: &str,
+) -> Result<IsoMoney, Status> {
+    let stored_currency: String = row.try_get(currency_column).map_err(read_error)?;
+    let money = read_money(row, amount_column, &stored_currency)?;
+    let expected = require_iso_currency_code(expected_currency).map_err(crate::error::internal)?;
+    if money.currency() != expected {
+        return Err(Status::data_loss(format!(
+            "Stored money uses {}, but expected {}",
+            money.currency().iso_alpha_code, expected.iso_alpha_code
+        )));
+    }
+    Ok(money)
+}
+
 pub(crate) fn read_optional_money(row: &PgRow, amount_column: &str, currency: &str) -> Result<Option<IsoMoney>, Status> {
     let currency = require_iso_currency_code(currency).map_err(crate::error::internal)?;
     stored_decimal::read_optional(row, amount_column).map_err(read_error)
@@ -76,5 +95,32 @@ mod tests {
             assert!(read_money(&row, "amount", "EUR").is_err());
             assert!(read_optional_money(&row, "amount", "EUR").is_err());
         }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn stored_money_checks_actual_currency_without_relabeling(pool: sqlx::PgPool) {
+        let row = sqlx::query(r#"SELECT 12.345::numeric AS "13", 'CZK'::text AS "14", 0::numeric AS zero"#)
+            .fetch_one(&pool).await.unwrap();
+        let money = read_money_in_currency(&row, "13", "14", "CZK").unwrap();
+        assert_eq!(*money.amount(), Decimal::from_str_exact("12.345").unwrap());
+        assert_eq!(money.currency().iso_alpha_code, "CZK");
+        for column in ["13", "zero"] {
+            let error = read_money_in_currency(&row, column, "14", "EUR").unwrap_err();
+            assert_eq!(error.code(), tonic::Code::DataLoss);
+        }
+        assert!(read_money_in_currency(&row, "13", "display_alias", "CZK").is_err());
+        assert!(read_money_in_currency(&row, "13", "14", "AAA").is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn stored_money_expected_currency_does_not_mask_invalid_storage(pool: sqlx::PgPool) {
+        for currency in [Some("AAA"), Some("eur"), Some(" EUR"), None] {
+            let row = sqlx::query("SELECT 1::numeric AS amount, $1::text AS currency")
+                .bind(currency).fetch_one(&pool).await.unwrap();
+            assert!(read_money_in_currency(&row, "amount", "currency", "EUR").is_err());
+        }
+        let row = sqlx::query("SELECT 792281625142643375935439503.36::numeric AS amount, 'EUR'::text AS currency")
+            .fetch_one(&pool).await.unwrap();
+        assert!(read_money_in_currency(&row, "amount", "currency", "EUR").is_err());
     }
 }

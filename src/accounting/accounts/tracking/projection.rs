@@ -1,7 +1,7 @@
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
 use crate::column_types::money::{IsoMoney, add_money};
-use crate::column_types::stored_money::{read_money, read_optional_money_pair};
+use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
 use sqlx::PgPool;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,11 @@ struct TrackedLine {
     side: AccountSide,
     amount: IsoMoney,
     state: JournalState,
+}
+
+struct JournalStateChanges {
+    from_change: IsoMoney,
+    to_change: IsoMoney,
 }
 
 // Debit and credit are consolidated totals. The subaccount columns retain the
@@ -325,14 +330,10 @@ async fn apply_journal_lines(
     let mut denomination_changes = BTreeMap::<(i64, String), IsoMoney>::new();
     for row in lines {
         let original_money = read_optional_money_pair(&row, "original_amount", "original_currency")?;
-        let journal_currency: String = row.try_get("journal_currency").map_err(row_error)?;
-        if journal_currency != currency {
-            return Err(Status::data_loss("Account movement uses a different book currency"));
-        }
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
             side: read_account_side(&row)?,
-            amount: read_money(&row, "amount", &currency)?,
+            amount: read_money_in_currency(&row, "amount", "journal_currency", &currency)?,
             state: if row.try_get::<bool, _>("closed").map_err(row_error)? {
                 JournalState::Closed
             } else {
@@ -438,25 +439,24 @@ async fn transfer_journal_state(
         JournalState::Open => ("open", "closed"),
         JournalState::Closed => ("closed", "open"),
     };
-    let mut changes = BTreeMap::<i64, (IsoMoney, IsoMoney)>::new();
+    let mut changes = BTreeMap::<i64, JournalStateChanges>::new();
 
     for row in rows {
-        let journal_currency: String = row.try_get("journal_currency").map_err(row_error)?;
-        if journal_currency != currency {
-            return Err(Status::data_loss("Journal state movement uses a different book currency"));
-        }
         let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
         let side = read_account_side(&row)?;
-        let amount = read_money(&row, "amount", &currency)?;
+        let amount = read_money_in_currency(&row, "amount", "journal_currency", &currency)?;
         let signed_amount = signed_line_amount(side, amount, LineMutation::Add);
         for account_id in account_ids_leaf_to_root(tx, &accounts, account_id).await? {
             let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
-            let account_changes = changes.entry(account_id).or_insert((zero, zero));
-            accumulate_amount(&mut account_changes.0, signed_amount.negated())?;
-            accumulate_amount(&mut account_changes.1, signed_amount)?;
+            let account_changes = changes.entry(account_id).or_insert(JournalStateChanges {
+                from_change: zero,
+                to_change: zero,
+            });
+            accumulate_amount(&mut account_changes.from_change, signed_amount.negated())?;
+            accumulate_amount(&mut account_changes.to_change, signed_amount)?;
         }
     }
-    for (account_id, (from_change, to_change)) in changes {
+    for (account_id, JournalStateChanges { from_change, to_change }) in changes {
         post_account_change(
             tx,
             &accounts,

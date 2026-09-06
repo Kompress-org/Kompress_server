@@ -3,7 +3,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use crate::column_types::stored_money::read_money;
+use crate::column_types::stored_money::{read_money, read_money_in_currency};
 use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -321,12 +321,10 @@ async fn load_activity(
     rows.into_iter()
         .map(|row| {
             let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
-            let stored_currency: String = row.try_get("currency").map_err(balance_row_error)?;
-            if stored_currency != currency { return Err(Status::data_loss("Period activity uses a different book currency")); }
             Ok((
                 account_id,
-                read_money(&row, "debit", currency)?,
-                read_money(&row, "credit", currency)?,
+                read_money_in_currency(&row, "debit", "currency", currency)?,
+                read_money_in_currency(&row, "credit", "currency", currency)?,
             ))
         })
         .collect()
