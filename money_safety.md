@@ -57,10 +57,10 @@ Ad-hoc analytics is outside this contract, as requested.
 
 ## Migration
 
-Apply `20260906120000_conversion_evidence_rounding.sql` through the normal server
-migration process. It removes the obsolete database restriction that evidence
-rounding must always be `none`. The Rust enum and stored-policy reader validate
-the supported policies. Existing evidence is not recomputed.
+The original `20260718153403_create_ecb_reference_rates.sql` migration allows
+evidence rounding policies `none` and `half_up` in its database constraint.
+There is no separate upgrade migration. Databases that already applied the
+original migration are not updated by this file edit.
 
 The added direct dependencies (`num-bigint`, `num-rational`, `num-traits`) use
 versions already present in the workspace lockfile. No dependencies were fetched.

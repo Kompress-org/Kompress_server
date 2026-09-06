@@ -1,2 +1,0 @@
-ALTER TABLE exchange_rate_conversion_evidence
-    DROP CONSTRAINT exchange_rate_conversion_evidence_rounding_method_check;

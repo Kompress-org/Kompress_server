@@ -139,7 +139,7 @@ CREATE TABLE exchange_rate_conversion_evidence (
     determination_method TEXT NOT NULL CHECK (determination_method IN (
         'official', 'saved_custom', 'manual'
     )),
-    rounding_method TEXT NOT NULL CHECK (rounding_method = 'none'),
+    rounding_method TEXT NOT NULL CHECK (rounding_method IN ('none', 'half_up')),
     rate_date DATE,
     official_observation_id BIGINT,
     custom_rate_table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE RESTRICT,
