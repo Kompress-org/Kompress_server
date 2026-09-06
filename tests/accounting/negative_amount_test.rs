@@ -20,6 +20,7 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
+use rust_decimal::Decimal;
 use server::accounting::{
     close_accounting_period, close_journal, configure_accounting_period, list_period_balances,
     post_journal,
@@ -649,14 +650,10 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     .fetch_one(&pool)
     .await
     .expect("journal must exist");
-    assert_eq!(
-        journal_totals(&pool, &profile_name, journal_id).await,
-        (
-            "-120.00".to_string(),
-            "-120.00".to_string(),
-            "0.00".to_string()
-        )
-    );
+    let (debit, credit, balance) = journal_totals(&pool, &profile_name, journal_id).await;
+    assert_eq!(Decimal::from_str_exact(&debit).unwrap(), Decimal::from(-120));
+    assert_eq!(Decimal::from_str_exact(&credit).unwrap(), Decimal::from(-120));
+    assert_eq!(Decimal::from_str_exact(&balance).unwrap(), Decimal::ZERO);
 
     // A zero typed in the column the row does not use is not a posting on that
     // side: the nonzero column still decides the line's side.
@@ -688,7 +685,10 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     .await
     .expect("the mixed row must post exactly one line");
     assert_eq!(mixed_line.get::<String, _>("side"), "credit");
-    assert_eq!(mixed_line.get::<String, _>("amount"), "-120.00");
+    assert_eq!(
+        Decimal::from_str_exact(&mixed_line.get::<String, _>("amount")).unwrap(),
+        Decimal::from(-120)
+    );
 
     let zero_row = post_table_data(
         &pool,
