@@ -100,6 +100,7 @@ pub(crate) async fn register_account_catalog(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to constrain active ACCOUNT rows: {error}")))?;
+    crate::accounting::periods::revaluation_setup::provision_currency(tx, schema_id, profile_name).await?;
     Ok(())
 }
 

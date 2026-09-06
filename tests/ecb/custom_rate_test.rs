@@ -77,31 +77,16 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest, CloseJournalRequest,
         ConfigureAccountingPeriodRequest, ListPeriodBalancesRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
     };
-    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
     use server::accounting::{approve_profile, close_accounting_period, close_journal, configure_accounting_period, list_period_balances, reopen_accounting_period, reopen_journal};
 
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();
-    server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
-        profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
-        columns: [
-            ("Currency", "account_currency"), ("Valuation destination", "account_revaluation_adjustment"),
-            ("Gain destination", "account_revaluation_gain"), ("Loss destination", "account_revaluation_loss"),
-            ("Rate policy", "account_revaluation_policy"),
-        ].into_iter().map(|(name, field_type)| ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }).collect(),
-        indexes: Vec::new(), generated_aliases: Vec::new(),
-    }).await.unwrap();
     for account in ["valuation", "gain", "loss"] {
         ensure_account(&pool, EnsureAccountRequest { profile_name: profile_name.clone(), account: account.into(), denomination_currency: "EUR".into() }).await.unwrap();
     }
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
     for account in ["bank-czk", "funding-czk"] {
-        let mut data = HashMap::from([("account".into(), string_value(account)), ("Currency".into(), string_value("CZK"))]);
-        if account == "bank-czk" {
-            for (field, value) in [("Valuation destination", "valuation"), ("Gain destination", "gain"), ("Loss destination", "loss"), ("Rate policy", "saved_custom")] {
-                data.insert(field.into(), string_value(value));
-            }
-        }
+        let data = HashMap::from([("account".into(), string_value(account)), ("Account currency".into(), string_value("CZK"))]);
         post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(), data }, &indexer).await.unwrap();
     }
     enter_custom_rate(&pool, &profile_name, date((2026, 12, 29)), "CZK", dec!(20), "transaction rate").await;
@@ -110,6 +95,36 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         profile_name: profile_name.clone(), period_start: "2026-01-01".into(), period_type: AccountingPeriodType::Year.into(),
         previous_period_id: None, period_end: String::new(),
     }).await.unwrap();
+    let unresolved = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap_err();
+    assert!(unresolved.message().contains("bank-czk"));
+    assert!(unresolved.message().contains("funding-czk"));
+    let accounts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT segment, id FROM \"{}\".ledger_accounts", profile_name,
+    ))).fetch_all(&pool).await.unwrap();
+    let account_id = |name: &str| accounts.iter().find(|(segment, _)| segment == name).unwrap().1.to_string();
+    let automatic = HashMap::from([
+        ("account".into(), string_value(&account_id("bank-czk"))),
+        ("mode".into(), string_value("automatic")),
+        ("adjustment_account".into(), string_value(&account_id("valuation"))),
+        ("gain_account".into(), string_value(&account_id("gain"))),
+        ("loss_account".into(), string_value(&account_id("loss"))),
+        ("policy".into(), string_value("saved_custom")),
+    ]);
+    let mut incomplete = automatic.clone();
+    incomplete.remove("gain_account");
+    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: incomplete }, &indexer).await.is_err());
+    let rule = post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic.clone() }, &indexer).await.unwrap();
+    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic }, &indexer).await.is_err());
+    let manual = HashMap::from([
+        ("account".into(), string_value(&account_id("funding-czk"))),
+        ("mode".into(), string_value("manual")),
+    ]);
+    post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: manual }, &indexer).await.unwrap();
+    let deletion = server::tables_data::delete_table_data(&pool, common::proto::komp_ac::tables_data::DeleteTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), record_id: rule.inserted_id,
+        expected_revision: rule.row_revision,
+    }, &indexer).await.unwrap_err();
+    assert!(deletion.message().contains("cannot be deleted"));
     let posting = |name: &str, debit: &str, credit: &str, amount: &str| PostJournalRequest {
         profile_name: profile_name.clone(), journal_id: None, currency: "CZK".into(), description: String::new(),
         journal_name: name.into(), accounting_date: "2026-12-30".into(),

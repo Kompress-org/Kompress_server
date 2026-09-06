@@ -17,6 +17,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     (ACCOUNT_FIELD_TYPE, "BIGINT"),
     ("account_currency", "TEXT"),
+    ("account_revaluation_mode", "TEXT"),
     ("account_revaluation_adjustment", "TEXT"),
     ("account_revaluation_gain", "TEXT"),
     ("account_revaluation_loss", "TEXT"),

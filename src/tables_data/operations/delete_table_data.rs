@@ -135,6 +135,7 @@ async fn delete_table_data_attempt(
             "Archive this row before deleting it because current records still use its version",
         ));
     }
+    crate::accounting::periods::revaluation::guard_rule_delete(&mut tx, resolved.table_definition_id).await?;
     crate::quantity_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,

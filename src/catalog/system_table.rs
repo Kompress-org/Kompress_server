@@ -7,7 +7,7 @@ const SYSTEM_TABLE_KIND: &str = "system";
 
 /// A system table whose rows represent user-defined identities while its structure
 /// remains backend-owned.
-const USER_MAINTAINED_SYSTEM_TABLES: [&str; 1] = [LEDGER_ACCOUNTS_TABLE_NAME];
+const USER_MAINTAINED_SYSTEM_TABLES: [&str; 2] = [LEDGER_ACCOUNTS_TABLE_NAME, crate::accounting::periods::revaluation_setup::TABLE];
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
     let canonical = common::alias::canonical_table_name(table_name);

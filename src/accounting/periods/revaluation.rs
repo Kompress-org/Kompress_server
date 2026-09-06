@@ -160,26 +160,45 @@ pub(crate) async fn ensure_account_not_configured(
         crate::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
             .await?;
     super::lifecycle::lock_schema_periods_exclusive(tx, relations.schema_id()).await?;
-    let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
-    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
-    let paths = load_account_paths(&mut **tx, &tracking).await?;
-    let account = paths
-        .get(&account_id)
-        .ok_or_else(|| Status::not_found("Account was not found"))?
-        .join("/");
-    for rule in load_rules(tx, &relations, &currency).await? {
-        if [
-            &rule.account,
-            &rule.adjustment_account,
-            &rule.gain_account,
-            &rule.loss_account,
-        ]
-        .contains(&&account)
-        {
-            return Err(Status::failed_precondition(
-                "Remove this account's revaluation references before deleting it",
-            ));
-        }
+    let referenced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM {}.{}
+               WHERE deleted = FALSE
+                 AND $1 IN (account, adjustment_account, gain_account, loss_account)
+           )"#,
+        quote(profile), quote(super::revaluation_setup::TABLE),
+    ))).bind(account_id).fetch_one(&mut **tx).await.map_err(db)?;
+    if referenced {
+        return Err(Status::failed_precondition("This account is referenced by a currency revaluation decision"));
+    }
+    Ok(())
+}
+
+async fn rules_table_schema(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<Option<i64>, Status> {
+    sqlx::query_scalar::<_, i64>(r#"SELECT schema_id
+           FROM table_definitions
+           WHERE id = $1
+             AND table_name = $2
+             AND table_kind = 'system'"#)
+        .bind(table_id).bind(super::revaluation_setup::TABLE)
+        .fetch_optional(&mut **tx).await.map_err(db)
+}
+
+async fn guard_rules_mutation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
+    super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
+    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
+        .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
+    if closed {
+        return Err(Status::failed_precondition("Reopen closed periods before changing currency revaluation decisions"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn guard_rule_delete(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<(), Status> {
+    if rules_table_schema(tx, table_id).await?.is_some() {
+        return Err(Status::failed_precondition("A currency revaluation decision cannot be deleted; change its mode to Manual or Not applicable instead"));
     }
     Ok(())
 }
@@ -190,6 +209,26 @@ pub(crate) async fn guard_config_edit(
     previous: &PhysicalRow<String>,
     next: &PhysicalRow<Value>,
 ) -> Result<(), Status> {
+    if let Some(schema_id) = rules_table_schema(tx, table_id).await? {
+        guard_rules_mutation(tx, schema_id).await?;
+        let previous_account = previous.get("account").map(String::as_str).unwrap_or_default();
+        if next.get("account").is_some_and(|value| config_link(value).as_deref() != Some(previous_account)) {
+            return Err(Status::failed_precondition("The account on a currency revaluation decision cannot be changed"));
+        }
+        let old = previous.get("adjustment_account").map(String::as_str).unwrap_or_default();
+        let changes_mapping = next.get("adjustment_account").is_some_and(|value| config_link(value).as_deref() != Some(old))
+            || next.get("mode").is_some_and(|value| config_text(Some(value)) != Some("automatic"));
+        if !old.is_empty() && changes_mapping {
+            let id = old.parse::<i64>().map_err(|_| crate::error::internal("Invalid stored adjustment account link"))?;
+            let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+                .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
+            let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
+            let paths = load_account_paths(&mut **tx, &tracking).await?;
+            let path = paths.get(&id).ok_or_else(|| crate::error::internal("Adjustment account is missing"))?.join("/");
+            ensure_adjustment_empty(tx, schema_id, &path).await?;
+        }
+        return Ok(());
+    }
     let columns = config_columns(tx, table_id).await?;
     let config_changed = columns.values().any(|column| {
         next.get(column).is_some_and(|value| {
@@ -306,6 +345,15 @@ async fn ensure_adjustment_empty(
     Ok(())
 }
 
+fn config_link(value: &Value) -> Option<String> {
+    match value.kind.as_ref() {
+        None | Some(Kind::NullValue(_)) => Some(String::new()),
+        Some(Kind::StringValue(value)) => Some(value.clone()),
+        Some(Kind::NumberValue(value)) if value.is_finite() && value.fract() == 0.0 => Some(format!("{value:.0}")),
+        _ => None,
+    }
+}
+
 fn config_text(value: Option<&Value>) -> Option<&str> {
     match value.and_then(|value| value.kind.as_ref()) {
         None | Some(Kind::NullValue(_)) => Some(""),
@@ -340,7 +388,7 @@ pub(crate) async fn guard_config_removal(
     )
     .await?;
     let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
-    if closed || !load_rules(tx, &relations, &currency).await?.is_empty() {
+    if closed || !load_rules(tx, &relations, &currency, false).await?.is_empty() {
         return Err(Status::failed_precondition(
             "Reopen closed periods and clear revaluation rules before removing their configuration fields",
         ));
@@ -353,6 +401,13 @@ pub(crate) async fn validate_catalogue(
     profile: &str,
     table_id: i64,
 ) -> Result<(), Status> {
+    if let Some(schema_id) = rules_table_schema(tx, table_id).await? {
+        guard_rules_mutation(tx, schema_id).await?;
+        let relations = crate::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile).await?;
+        let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
+        load_rules(tx, &relations, &currency, false).await?;
+        return Ok(());
+    }
     let schema_id = sqlx::query_scalar::<_, i64>(
         "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
     )
@@ -368,12 +423,42 @@ pub(crate) async fn validate_catalogue(
         }
         return Ok(());
     };
+    let columns = config_columns(tx, table_id).await?;
+    let metadata = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT definition.table_name, account_column.physical_name
+           FROM profile_account_definitions account_catalogue
+           JOIN table_definitions definition
+             ON definition.id = account_catalogue.table_definition_id
+           JOIN table_definition_columns account_column
+             ON account_column.id = account_catalogue.account_column_id
+           WHERE account_catalogue.table_definition_id = $1"#,
+    ).bind(table_id).fetch_one(&mut **tx).await.map_err(db)?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT to_jsonb(source) AS settings, ledger.denomination_currency
+           FROM {}.{} source
+           JOIN {}.ledger_accounts ledger
+             ON ledger.id = source.{}
+           WHERE source.deleted = FALSE"#,
+        quote(profile), quote(&metadata.0), quote(profile), quote(&metadata.1),
+    ))).fetch_all(&mut **tx).await.map_err(db)?;
+    for row in rows {
+        let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
+        let currency: String = row.try_get("denomination_currency").map_err(db)?;
+        for (kind, column) in &columns {
+            let value = settings.get(column).and_then(serde_json::Value::as_str).unwrap_or_default();
+            if kind == "account_currency" {
+                if !value.is_empty() && value != currency {
+                    return Err(Status::failed_precondition("Account currency does not match its stored denomination"));
+                }
+            }
+        }
+    }
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     let relations =
         crate::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
             .await?;
     let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
-    load_rules(tx, &relations, &currency).await?;
+    load_rules(tx, &relations, &currency, false).await?;
     Ok(())
 }
 
@@ -381,76 +466,80 @@ async fn load_rules(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     book_currency: &str,
+    require_complete: bool,
 ) -> Result<Vec<Rule>, Status> {
-    let metadata = sqlx::query_as::<_, (i64, String, String)>(
-        "SELECT d.id, d.table_name, c.physical_name FROM profile_account_definitions a JOIN table_definitions d ON d.id = a.table_definition_id JOIN table_definition_columns c ON c.id = a.account_column_id WHERE a.schema_id = $1 AND d.deleted = FALSE",
-    )
-    .bind(relations.schema_id())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    let Some((table_id, table_name, account_column)) = metadata else {
-        return Ok(Vec::new());
-    };
-    let columns = config_columns(tx, table_id).await?;
-    if columns.is_empty() {
-        return Ok(Vec::new());
-    }
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
     let paths = load_account_paths(&mut **tx, &tracking).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT source.{account} AS account_id, ledger.denomination_currency, to_jsonb(source) AS settings FROM {profile}.{table} source JOIN {ledger} ledger ON ledger.id = source.{account} WHERE source.deleted = FALSE AND ledger.deleted = FALSE ORDER BY ledger.id",
-        account = quote(&account_column),
+        r#"SELECT ledger.id AS account_id,
+                  ledger.denomination_currency,
+                  COALESCE(to_jsonb(settings), 'null'::jsonb) AS settings
+           FROM {ledger} ledger
+           LEFT JOIN {profile}.{table} settings
+             ON settings.account = ledger.id
+            AND settings.deleted = FALSE
+           WHERE ledger.deleted = FALSE
+           ORDER BY ledger.id, settings.id"#,
         profile = quote(relations.profile_name()),
-        table = quote(&table_name),
+        table = quote(super::revaluation_setup::TABLE),
         ledger = tracking.table(),
     )))
     .fetch_all(&mut **tx)
     .await
     .map_err(db)?;
     let mut rules = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut adjustment_accounts = BTreeSet::new();
+    let mut missing = Vec::new();
     for row in rows {
         let id: i64 = row.try_get("account_id").map_err(db)?;
+        if !seen.insert(id) {
+            return Err(Status::invalid_argument("An account can have only one currency revaluation decision"));
+        }
         let currency: String = row.try_get("denomination_currency").map_err(db)?;
         let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
-        let value = |kind: &str| -> Result<String, Status> {
-            match columns.get(kind).and_then(|column| settings.get(column)) {
-                None | Some(serde_json::Value::Null) => Ok(String::new()),
-                Some(serde_json::Value::String(value)) => Ok(value.clone()),
-                _ => Err(Status::invalid_argument(format!("{kind} must be text"))),
-            }
-        };
-        let declared_currency = value("account_currency")?;
-        if !declared_currency.is_empty() && declared_currency != currency {
-            return Err(Status::failed_precondition("Account currency does not match its stored denomination"));
-        }
-        let segments = paths
-            .get(&id)
-            .ok_or_else(|| crate::error::internal("Account path is missing"))?;
-        let rule = Rule {
-            account: segments.join("/"),
-            currency,
-            adjustment_account: value("account_revaluation_adjustment")?,
-            gain_account: value("account_revaluation_gain")?,
-            loss_account: value("account_revaluation_loss")?,
-            policy: value("account_revaluation_policy")?,
-            rate_source: value("account_revaluation_source")?,
-            period: value("account_revaluation_period")?,
-        };
-        if [
-            &rule.adjustment_account,
-            &rule.gain_account,
-            &rule.loss_account,
-            &rule.policy,
-            &rule.rate_source,
-            &rule.period,
-        ]
-        .iter()
-        .all(|value| value.is_empty())
-        {
+        let segments = paths.get(&id).ok_or_else(|| crate::error::internal("Account path is missing"))?;
+        let account = segments.join("/");
+        if settings.is_null() {
+            if currency != book_currency { missing.push(account); }
             continue;
         }
+        if currency == book_currency {
+            return Err(Status::invalid_argument(format!("{account}: currency revaluation decisions are only for foreign-currency accounts")));
+        }
+        let value = |column: &str| -> Result<String, Status> {
+            match settings.get(column) {
+                None | Some(serde_json::Value::Null) => Ok(String::new()),
+                Some(serde_json::Value::String(value)) => Ok(value.clone()),
+                _ => Err(Status::invalid_argument(format!("{column} must be text"))),
+            }
+        };
+        let mode = value("mode")?;
+        let reason = value("reason")?;
+        validate_mode(&mode, &reason)?;
+        if mode != "automatic" {
+            if ["adjustment_account", "gain_account", "loss_account", "policy", "rate_source", "period"].iter()
+                .any(|column| settings.get(column).is_some_and(|value| !value.is_null() && value.as_str() != Some(""))) {
+                return Err(Status::invalid_argument(format!("{account}: clear automatic settings when selecting Manual or Not applicable")));
+            }
+            continue;
+        }
+        let linked_path = |column: &str| -> Result<String, Status> {
+            let id = settings.get(column).and_then(serde_json::Value::as_i64)
+                .ok_or_else(|| Status::invalid_argument(format!("{account}: select {column}")))?;
+            paths.get(&id).map(|path| path.join("/"))
+                .ok_or_else(|| Status::invalid_argument(format!("{account}: {column} must link to an active account")))
+        };
+        let rule = Rule {
+            account: account.clone(),
+            currency,
+            adjustment_account: linked_path("adjustment_account")?,
+            gain_account: linked_path("gain_account")?,
+            loss_account: linked_path("loss_account")?,
+            policy: value("policy")?,
+            rate_source: value("rate_source")?,
+            period: value("period")?,
+        };
         validate_rule(&rule, book_currency)?;
         if !adjustment_accounts.insert(rule.adjustment_account.clone()) {
             return Err(Status::invalid_argument(
@@ -489,6 +578,12 @@ async fn load_rules(
         }
         rules.push(rule);
     }
+    if require_complete && !missing.is_empty() {
+        return Err(Status::failed_precondition(format!(
+            "Choose Manual, Automatic, or Not applicable in currency_revaluation_rules before closing these accounts: {}",
+            missing.join(", ")
+        )));
+    }
     for rule in &rules {
         if adjustment_accounts.contains(&rule.gain_account)
             || adjustment_accounts.contains(&rule.loss_account)
@@ -499,6 +594,15 @@ async fn load_rules(
         }
     }
     Ok(rules)
+}
+
+fn validate_mode(mode: &str, reason: &str) -> Result<(), Status> {
+    match mode {
+        "manual" | "automatic" => Ok(()),
+        "not_applicable" if !reason.trim().is_empty() => Ok(()),
+        "not_applicable" => Err(Status::invalid_argument("Not applicable requires a reason")),
+        _ => Err(Status::invalid_argument("Choose Manual, Automatic, or Not applicable")),
+    }
 }
 
 fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
@@ -522,7 +626,7 @@ fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
     }
     if !matches!(rule.policy.as_str(), "official" | "saved_custom") {
         return Err(Status::invalid_argument(
-            "Revaluation policy must be official or saved_custom; leave all revaluation fields empty to disable",
+            "Automatic revaluation policy must be official or saved_custom",
         ));
     }
     if rule.adjustment_account == rule.gain_account
@@ -550,7 +654,7 @@ pub(crate) async fn calculate(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
-    let rules = load_rules(tx, relations, currency)
+    let rules = load_rules(tx, relations, currency, true)
         .await?
         .into_iter()
         .filter(|rule| rule.period == "period" || period_type == "year")
@@ -995,6 +1099,26 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn revaluation_decisions_are_explicit_and_exemptions_require_a_reason() {
+        for mode in ["manual", "automatic"] {
+            assert!(validate_mode(mode, "").is_ok());
+        }
+        for mode in ["", "disabled", "unconfigured"] {
+            assert!(validate_mode(mode, "some reason").is_err());
+        }
+        assert!(validate_mode("not_applicable", "  ").is_err());
+        assert!(validate_mode("not_applicable", "Accountant's documented classification").is_ok());
+    }
+
+    #[test]
+    fn account_links_compare_both_api_integer_encodings() {
+        assert_eq!(config_link(&Value { kind: Some(Kind::StringValue("123".into())) }).as_deref(), Some("123"));
+        assert_eq!(config_link(&Value { kind: Some(Kind::NumberValue(123.0)) }).as_deref(), Some("123"));
+        assert_eq!(config_link(&Value { kind: Some(Kind::NullValue(0)) }).as_deref(), Some(""));
+        assert!(config_link(&Value { kind: Some(Kind::NumberValue(1.5)) }).is_none());
     }
 
     #[test]

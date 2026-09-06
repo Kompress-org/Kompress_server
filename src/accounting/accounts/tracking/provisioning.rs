@@ -52,7 +52,7 @@ pub async fn provision_accounts_system_table(
     .map_err(|error| crate::error::internal(format!("Failed to inspect account metadata: {error}")))?;
     if let Some(existing_kind) = existing_kind {
         if existing_kind == "system" {
-            return Ok(());
+            return crate::accounting::periods::revaluation_setup::provision(tx, schema_id, profile_name).await;
         }
         return Err(Status::failed_precondition(format!(
             "Profile '{profile_name}' contains a conflicting '{LEDGER_ACCOUNTS_TABLE_NAME}' table"
@@ -130,6 +130,7 @@ pub async fn provision_accounts_system_table(
     )
     .await?;
     backfill_accounts(tx, profile_name).await?;
+    crate::accounting::periods::revaluation_setup::provision(tx, schema_id, profile_name).await?;
 
     Ok(())
 }
