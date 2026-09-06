@@ -68,11 +68,11 @@ impl DirectRateSource for EcbDirectRateSource {
         context: super::DirectConversionContext,
     ) -> Result<(), ExchangeRateError> {
         if observation.source_id != ECB_SOURCE_ID
-            || observation.quote.accounting_currency.code() != "EUR"
-            || observation.quote.accounting_units != rust_decimal::Decimal::ONE
+            || observation.quote.accounting_currency().code() != "EUR"
+            || observation.quote.accounting_units() != rust_decimal::Decimal::ONE
             || !self.supports_pair(
-                observation.quote.accounting_currency,
-                observation.quote.foreign_currency,
+                observation.quote.accounting_currency(),
+                observation.quote.foreign_currency(),
             )
             || observation.rate_date != required_publication_date(context)?
         {
@@ -100,13 +100,13 @@ impl DirectRateSource for EcbDirectRateSource {
         })?;
         if row.try_get::<String, _>("source_id")? != observation.source_id
             || row.try_get::<String, _>("accounting_currency")?
-                != observation.quote.accounting_currency.code()
-            || row.try_get::<rust_decimal::Decimal, _>("accounting_units")?
-                != observation.quote.accounting_units
+                != observation.quote.accounting_currency().code()
+            || crate::column_types::stored_decimal::read(&row, "accounting_units")?
+                != observation.quote.accounting_units()
             || row.try_get::<String, _>("foreign_currency")?
-                != observation.quote.foreign_currency.code()
-            || row.try_get::<rust_decimal::Decimal, _>("foreign_units")?
-                != observation.quote.foreign_units
+                != observation.quote.foreign_currency().code()
+            || crate::column_types::stored_decimal::read(&row, "foreign_units")?
+                != observation.quote.foreign_units()
             || row.try_get::<String, _>("source_record_key")? != observation.source_record_key
             || row.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
             || row.try_get::<String, _>("observation_hash")? != observation.observation_hash

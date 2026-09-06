@@ -4,6 +4,8 @@ pub(crate) mod email_address;
 pub(crate) mod gtin;
 pub(crate) mod iban;
 pub(crate) mod money;
+pub(crate) mod money_calculation;
+pub(crate) mod stored_decimal;
 pub(crate) mod phone_number;
 pub(crate) mod registry;
 pub(crate) mod temporal;
@@ -15,7 +17,7 @@ pub use email_address::validate_email_address_values;
 pub use gtin::validate_gtin_values;
 pub use iban::{NormalizedIban, enrich_iban_values, normalize_iban};
 pub use money::{
-    IsoMoney, add_money, divide_money, money_from_decimal, money_from_strings,
+    IsoMoney, MoneyCalculation, add_money, divide_money, money_from_decimal, money_from_strings,
     normalize_currency_code, require_iso_currency_code, round_money, stored_rounding,
     subtract_money,
 };

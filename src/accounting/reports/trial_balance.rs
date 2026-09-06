@@ -6,20 +6,20 @@ use common::proto::komp_ac::accounting::{
     GetTrialBalanceRequest, GetTrialBalanceResponse, TrialBalanceRow, TrialBalanceTotals,
 };
 use rust_decimal::Decimal;
+use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 use sqlx::PgPool;
 use tonic::Status;
 
 use super::period_snapshot::{PeriodSnapshot, load_period_snapshot};
 use crate::accounting::AccountPath;
 
-#[derive(Default)]
 struct TrialBalanceAmounts {
-    opening_debit: Decimal,
-    opening_credit: Decimal,
-    period_debit: Decimal,
-    period_credit: Decimal,
-    closing_debit: Decimal,
-    closing_credit: Decimal,
+    opening_debit: IsoMoney,
+    opening_credit: IsoMoney,
+    period_debit: IsoMoney,
+    period_credit: IsoMoney,
+    closing_debit: IsoMoney,
+    closing_credit: IsoMoney,
 }
 
 pub async fn get_trial_balance(
@@ -46,7 +46,11 @@ fn build_trial_balance(
                 .map(|length| balance.account_segments[..length].to_vec())
         })
         .collect::<BTreeSet<_>>();
-    let mut totals = TrialBalanceAmounts::default();
+    let zero = money_from_decimal(Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
+    let mut totals = TrialBalanceAmounts {
+        opening_debit: zero, opening_credit: zero, period_debit: zero,
+        period_credit: zero, closing_debit: zero, closing_credit: zero,
+    };
     let mut rows = Vec::with_capacity(snapshot.balances.len());
 
     for balance in snapshot.balances {
@@ -58,25 +62,26 @@ fn build_trial_balance(
         }
         let path = AccountPath::from_segments(balance.account_segments.clone())
             .map_err(crate::error::internal)?;
-        let expected_closing = balance
-            .opening_balance
-            .checked_add(balance.period_debit)
-            .and_then(|amount| amount.checked_sub(balance.period_credit))
-            .ok_or_else(|| crate::error::internal("Trial balance amount overflow"))?;
-        if expected_closing != balance.closing_balance {
+        let opening = money_from_decimal(balance.opening_balance, &balance.currency).map_err(crate::error::internal)?;
+        let debit = money_from_decimal(balance.period_debit, &balance.currency).map_err(crate::error::internal)?;
+        let credit = money_from_decimal(balance.period_credit, &balance.currency).map_err(crate::error::internal)?;
+        let closing = money_from_decimal(balance.closing_balance, &balance.currency).map_err(crate::error::internal)?;
+        let expected_closing = subtract_money(add_money(opening, debit).map_err(crate::error::internal)?, credit)
+            .map_err(crate::error::internal)?;
+        if expected_closing != closing {
             return Err(crate::error::internal(format!(
                 "Trial balance row '{}' has an inconsistent closing balance",
                 path.as_external()
             )));
         }
-        let (opening_debit, opening_credit) = split_signed_balance(balance.opening_balance)?;
-        let (closing_debit, closing_credit) = split_signed_balance(balance.closing_balance)?;
+        let (opening_debit, opening_credit) = split_signed_balance(opening)?;
+        let (closing_debit, closing_credit) = split_signed_balance(closing)?;
 
         if balance.account_segments.len() == 1 {
             add_amount(&mut totals.opening_debit, opening_debit)?;
             add_amount(&mut totals.opening_credit, opening_credit)?;
-            add_amount(&mut totals.period_debit, balance.period_debit)?;
-            add_amount(&mut totals.period_credit, balance.period_credit)?;
+            add_amount(&mut totals.period_debit, debit)?;
+            add_amount(&mut totals.period_credit, credit)?;
             add_amount(&mut totals.closing_debit, closing_debit)?;
             add_amount(&mut totals.closing_credit, closing_credit)?;
         }
@@ -88,8 +93,8 @@ fn build_trial_balance(
             currency: balance.currency,
             opening_debit: decimal_text(opening_debit),
             opening_credit: decimal_text(opening_credit),
-            period_debit: decimal_text(balance.period_debit),
-            period_credit: decimal_text(balance.period_credit),
+            period_debit: decimal_text(debit),
+            period_credit: decimal_text(credit),
             closing_debit: decimal_text(closing_debit),
             closing_credit: decimal_text(closing_credit),
         });
@@ -110,26 +115,22 @@ fn build_trial_balance(
     })
 }
 
-fn split_signed_balance(amount: Decimal) -> Result<(Decimal, Decimal), Status> {
-    if amount < Decimal::ZERO {
-        let credit = Decimal::ZERO
-            .checked_sub(amount)
-            .ok_or_else(|| crate::error::internal("Trial balance amount overflow"))?;
-        Ok((Decimal::ZERO, credit))
+fn split_signed_balance(amount: IsoMoney) -> Result<(IsoMoney, IsoMoney), Status> {
+    let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
+    if amount.amount().is_sign_negative() {
+        Ok((zero, amount.negated()))
     } else {
-        Ok((amount, Decimal::ZERO))
+        Ok((amount, zero))
     }
 }
 
-fn add_amount(total: &mut Decimal, amount: Decimal) -> Result<(), Status> {
-    *total = (*total)
-        .checked_add(amount)
-        .ok_or_else(|| crate::error::internal("Trial balance total overflow"))?;
+fn add_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
+    *total = add_money(*total, amount).map_err(crate::error::internal)?;
     Ok(())
 }
 
-fn decimal_text(amount: Decimal) -> String {
-    amount.normalize().to_string()
+fn decimal_text(amount: IsoMoney) -> String {
+    amount.amount().normalize().to_string()
 }
 
 #[cfg(test)]

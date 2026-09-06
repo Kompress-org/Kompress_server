@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
+use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -88,7 +89,7 @@ pub async fn reconcile_script_effects(
         if let Some(previous) = existing.remove(&effect_index) {
             if same_target(&previous, &target) {
                 let delta = signed_amount
-                    .checked_sub(previous.signed_amount)
+                    .exact_sub(previous.signed_amount)
                     .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
@@ -412,7 +413,8 @@ fn quantity_metadata(
     if field_type == "money" {
         let currency = column_currency
             .ok_or_else(|| Status::failed_precondition("Money quantity target has no currency"))?;
-        if effect_currency.is_some_and(|effect_currency| effect_currency != currency) {
+        crate::column_types::money::require_iso_currency_code(currency).map_err(Status::failed_precondition)?;
+        if effect_currency != Some(currency) {
             return Err(Status::failed_precondition(format!(
                 "Quantity effect currency does not match target currency {currency}"
             )));
@@ -532,7 +534,7 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
 
 fn negate(value: Decimal) -> Result<Decimal, Status> {
     Decimal::ZERO
-        .checked_sub(value)
+        .exact_sub(value)
         .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))
 }
 
@@ -550,7 +552,7 @@ fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredCont
             row.try_get("quantity_type").map_err(internal_row_error)?,
         )?,
         unit: row.try_get("unit").map_err(internal_row_error)?,
-        signed_amount: row.try_get("signed_amount").map_err(internal_row_error)?,
+        signed_amount: crate::column_types::stored_decimal::read(&row, "signed_amount").map_err(internal_row_error)?,
     })
 }
 

@@ -156,6 +156,7 @@ pub struct SteelContext {
     aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
+    target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
     ledger_effects: Arc<Mutex<ScriptLedgerEffects>>,
 }
 
@@ -205,7 +206,7 @@ impl ScriptValue {
         match self {
             Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
             Self::Boolean(value) => Ok(SteelVal::BoolV(value)),
-            Self::Money(value) => SteelValue::new(value)
+            Self::Money(value) => SteelValue::new(crate::column_types::money::MoneyCalculation::from(value))
                 .into_steelval()
                 .map_err(|error| SteelVal::StringV(error.to_string().into())),
         }
@@ -224,8 +225,18 @@ impl SteelContext {
             aggregate_values,
             present_variables,
             target_money_currency,
+            target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             ledger_effects: Arc::new(Mutex::new(ScriptLedgerEffects::default())),
         }
+    }
+
+    pub fn with_money_rounding(mut self, rounding: common::proto::komp_ac::table_definition::MoneyRounding) -> Self {
+        self.target_money_rounding = rounding;
+        self
+    }
+
+    pub fn target_money_rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding {
+        self.target_money_rounding
     }
 
     pub fn record_quantity_effect(
@@ -237,7 +248,7 @@ impl SteelContext {
     ) -> Result<(), String> {
         let (amount, money_currency) = if let Ok(money) = ScriptMoney::from_steelval(value) {
             (
-                *money.inner().amount(),
+                *money.inner().finish(common::proto::komp_ac::table_definition::MoneyRounding::None)?.amount(),
                 Some(money.inner().currency().iso_alpha_code.to_string()),
             )
         } else {

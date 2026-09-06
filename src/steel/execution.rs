@@ -103,6 +103,7 @@ async fn execute_validated_script_returning_engine(
     context: SteelContext,
 ) -> Result<(Result<Value, ExecutionError>, Engine), ExecutionError> {
     let target_money_currency = context.target_money_currency().map(str::to_string);
+    let target_money_rounding = context.target_money_rounding();
     let context = Arc::new(context);
     let target_type = target_type.to_string();
 
@@ -133,6 +134,7 @@ async fn execute_validated_script_returning_engine(
                     "STRINGS" => process_string_results(
                         results,
                         target_money_currency.as_deref(),
+                        target_money_rounding,
                         ledger_effects,
                     ),
                     _ => Err(ExecutionError::UnsupportedType(target_type)),
@@ -261,6 +263,7 @@ pub(crate) async fn execute_script_with_engine_cache(
 fn process_string_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
+    target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
     ledger_effects: ScriptLedgerEffects,
 ) -> Result<Value, ExecutionError> {
     let mut strings = Vec::new();
@@ -280,7 +283,8 @@ fn process_string_results(
                     money.inner().currency().iso_alpha_code
                 )));
             }
-            money.inner().amount().to_string()
+            money.inner().finish(target_money_rounding)
+                .map_err(ExecutionError::TypeConversionError)?.amount().to_string()
         } else {
             match result {
                 SteelVal::StringV(value) => value.to_string(),
@@ -375,6 +379,7 @@ mod tests {
             process_string_results(
                 vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
                 None,
+                common::proto::komp_ac::table_definition::MoneyRounding::None,
                 ScriptLedgerEffects::default(),
             )
                 .expect_err("native floating-point results must never reach storage");
@@ -393,11 +398,11 @@ mod tests {
             .expect("money math should execute");
 
         let Value::Strings(values) =
-            process_string_results(results, Some("EUR"), ScriptLedgerEffects::default()).unwrap()
+            process_string_results(results, Some("EUR"), common::proto::komp_ac::table_definition::MoneyRounding::None, ScriptLedgerEffects::default()).unwrap()
         else {
             panic!("expected string values without quantity effects");
         };
-        assert_eq!(values, vec!["25.0".to_string()]);
+        assert_eq!(values, vec!["25".to_string()]);
     }
 
     #[test]
@@ -773,4 +778,19 @@ mod regression_tests {
             "different scripts must not share cached Steel globals"
         );
     }
+    #[test]
+    fn money_script_rounding_is_selected_at_the_target_boundary() {
+        use common::proto::komp_ac::table_definition::MoneyRounding;
+        let mut vm = get_fresh_engine().unwrap();
+        let script = r#"(money-div (money-new "EUR" "0.03") "2.0000000000000000000000000001")"#;
+        let results = vm.compile_and_run_raw_program(script).unwrap();
+        assert!(process_string_results(results, Some("EUR"), MoneyRounding::None, ScriptLedgerEffects::default()).is_err());
+        let results = vm.compile_and_run_raw_program(script).unwrap();
+        let rounded = process_string_results(results, Some("EUR"), MoneyRounding::HalfUp, ScriptLedgerEffects::default()).unwrap();
+        assert_eq!(rounded.into_strings_and_ledger_effects().0, vec!["0.01".to_string()]);
+        let results = vm.compile_and_run_raw_program(r#"(money-mul (money-div (money-new "EUR" "10") "3") "3")"#).unwrap();
+        let exact = process_string_results(results, Some("EUR"), MoneyRounding::None, ScriptLedgerEffects::default()).unwrap();
+        assert_eq!(exact.into_strings_and_ledger_effects().0, vec!["10".to_string()]);
+    }
+
 }

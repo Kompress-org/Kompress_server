@@ -3,7 +3,6 @@
 use common::proto::komp_ac::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
-use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
@@ -189,19 +188,21 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
 
     let original_currency: String = row.try_get("original_currency").map_err(row_read_error)?;
     let original_money = money_from_decimal(
-        row.try_get::<Decimal, _>("original_amount")
+        crate::column_types::stored_decimal::read(&row, "original_amount")
             .map_err(row_read_error)?,
         &original_currency,
     )
     .map_err(crate::error::internal)?;
     let accounting_currency: String = row.try_get("accounting_currency").map_err(row_read_error)?;
     let accounting_money = money_from_decimal(
-        row.try_get::<Decimal, _>("accounting_amount")
+        crate::column_types::stored_decimal::read(&row, "accounting_amount")
             .map_err(row_read_error)?,
         &accounting_currency,
     )
     .map_err(crate::error::internal)?;
 
+    let rounding_method: String = row.try_get("rounding_method").map_err(row_read_error)?;
+    crate::column_types::money::stored_rounding(&rounding_method)?;
     Ok(ConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
@@ -209,13 +210,11 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         original_currency,
         converted_amount: accounting_money.amount().to_string(),
         accounting_currency,
-        accounting_units: row
-            .try_get::<Decimal, _>("accounting_units")
+        accounting_units: crate::column_types::stored_decimal::read(&row, "accounting_units")
             .map_err(row_read_error)?
             .to_string(),
         foreign_currency: row.try_get("foreign_currency").map_err(row_read_error)?,
-        foreign_units: row
-            .try_get::<Decimal, _>("foreign_units")
+        foreign_units: crate::column_types::stored_decimal::read(&row, "foreign_units")
             .map_err(row_read_error)?
             .to_string(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
@@ -227,7 +226,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         determination_method: row
             .try_get("determination_method")
             .map_err(row_read_error)?,
-        rounding_method: row.try_get("rounding_method").map_err(row_read_error)?,
+        rounding_method,
         rate_date,
         source_id: row.try_get("source_id").map_err(row_read_error)?,
         official_observation_id: row

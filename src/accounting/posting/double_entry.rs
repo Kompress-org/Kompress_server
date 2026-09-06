@@ -358,4 +358,14 @@ mod tests {
         let kwd = IsoMoney::from_decimal(Decimal::new(10_001, 3), iso::KWD);
         assert!(PostingLine::debit(account("311"), kwd, String::new()).is_ok());
     }
+    #[test]
+    fn journal_totals_cannot_hide_a_four_cent_imbalance() {
+        let posting = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("792281625142643375935439503.35"), String::new()).unwrap(),
+            PostingLine::debit(account("311"), eur("0.01"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("792281625142643375935439503.4"), String::new()).unwrap(),
+        ]);
+        assert!(posting.validate().is_err());
+    }
+
 }

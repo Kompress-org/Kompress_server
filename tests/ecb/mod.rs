@@ -57,7 +57,7 @@ async fn statement_rate(
 
 async fn convert_to_eur(
     pool: &DatabaseContext,
-    money: rusty_money::Money<'static, rusty_money::iso::Currency>,
+    money: server::column_types::IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
     convert_official(pool, "ecb", currency("EUR"), money, context).await
@@ -563,14 +563,14 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     // No imports at all: EUR must not require rate coverage.
     let conversion = convert_to_eur(
         &pool,
-        rusty_money::Money::from_decimal(dec!(123.456), rusty_money::iso::EUR),
+        server::column_types::IsoMoney::from_decimal(dec!(123.456), rusty_money::iso::EUR),
         DirectConversionContext::OrdinaryTransaction {
             transaction_date: date(2026, 7, 6),
         },
     )
     .await
     .unwrap();
-    assert_eq!(*conversion.accounting_money().amount(), dec!(123.456));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(123.456));
     assert_eq!(conversion.original_currency().code(), "EUR");
     assert!(conversion.official_observation().is_none());
 }
@@ -580,7 +580,7 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
     let pool = setup_isolated_db().await;
     let error = convert_to_eur(
         &pool,
-        rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
+        server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
         DirectConversionContext::OrdinaryTransaction {
             transaction_date: date(2026, 7, 6),
         },
@@ -758,7 +758,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let conversion = convert_to_eur(
         &pool,
-        rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
+        server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
         DirectConversionContext::OrdinaryTransaction {
             transaction_date: monday,
         },

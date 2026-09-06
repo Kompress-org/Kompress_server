@@ -522,8 +522,7 @@ async fn put_table_data_attempt(
                         col_name
                     ))
                 })?;
-            current_row
-                .try_get::<Option<Decimal>, _>(col_name.as_str())
+            crate::column_types::stored_decimal::read_optional(&current_row, col_name.as_str())
                 .map_err(|e| {
                     crate::error::internal(format!(
                         "Failed to read current money value for '{}': {}",
@@ -675,6 +674,7 @@ async fn put_table_data_attempt(
             &table_name,
             Some(record_id),
             &final_context_data,
+            &HashMap::new(),
             &HashMap::new(),
         )
         .await?;

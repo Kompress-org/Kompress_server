@@ -73,7 +73,8 @@ pub enum ConversionRate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversion {
     pub(super) original_money: IsoMoney,
-    pub(super) accounting_money: IsoMoney,
+    pub(super) accounting_money: crate::column_types::money::MoneyCalculation,
+    pub(super) rounding: common::proto::komp_ac::table_definition::MoneyRounding,
     pub(super) context: DirectConversionContext,
     pub(super) rate: ConversionRate,
     pub(super) selection_reason: String,
@@ -87,9 +88,15 @@ impl DirectConversion {
     pub fn original_currency(&self) -> CurrencyCode {
         CurrencyCode::from_iso(self.original_money.currency())
     }
-    pub fn accounting_money(&self) -> IsoMoney {
-        self.accounting_money
+    pub fn accounting_money(&self) -> Result<IsoMoney, ExchangeRateError> {
+        self.accounting_money.finish(self.rounding).map_err(ExchangeRateError::Arithmetic)
     }
+    pub fn rounded(mut self, rounding: common::proto::komp_ac::table_definition::MoneyRounding) -> Result<Self, ExchangeRateError> {
+        self.rounding = rounding;
+        self.accounting_money()?;
+        Ok(self)
+    }
+    pub(crate) fn rounding(&self) -> common::proto::komp_ac::table_definition::MoneyRounding { self.rounding }
     pub fn accounting_currency(&self) -> CurrencyCode {
         CurrencyCode::from_iso(self.accounting_money.currency())
     }
@@ -148,7 +155,10 @@ impl DirectConversion {
         }
     }
     pub fn rounding_method(&self) -> &'static str {
-        "none"
+        match self.rounding {
+            common::proto::komp_ac::table_definition::MoneyRounding::None => "none",
+            common::proto::komp_ac::table_definition::MoneyRounding::HalfUp => "half_up",
+        }
     }
 }
 
@@ -199,8 +209,8 @@ pub enum ExchangeRateError {
     InvalidCurrency(String),
     #[error("Invalid exchange-rate selection: {0}")]
     InvalidRateSelection(String),
-    #[error("Exchange-rate arithmetic overflowed")]
-    ArithmeticOverflow,
+    #[error("Exchange-rate arithmetic failed: {0}")]
+    Arithmetic(String),
     #[error("Conversion evidence is invalid: {0}")]
     InvalidEvidence(String),
 }

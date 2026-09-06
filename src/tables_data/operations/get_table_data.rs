@@ -18,7 +18,6 @@ use jiff_sqlx::{
     Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
     Timestamp as SqlxTimestamp,
 };
-use rust_decimal::Decimal;
 use sqlx::Row;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
@@ -639,8 +638,7 @@ fn decode_column_value(
                     public_name
                 ))
             })?;
-        return row
-            .try_get::<Option<Decimal>, _>(sql_alias)
+        return crate::column_types::stored_decimal::read_optional(&row, sql_alias)
             .map_err(|error| {
                 crate::error::internal(format!(
                     "Failed to get money column {}: {}",

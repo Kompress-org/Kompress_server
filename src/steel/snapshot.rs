@@ -23,10 +23,11 @@ pub async fn prepare_script_context(
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<String>,
     value_overrides: &HashMap<(String, i64, String), String>,
+    row_money_currencies: &HashMap<String, String>,
 ) -> Result<SteelContext, Status> {
-    let target = sqlx::query_as::<_, (String, Option<String>, i64, i64)>(
+    let target = sqlx::query_as::<_, (String, Option<String>, i64, i64, String, String)>(
         r#"SELECT script.target_column_type, target_column.currency,
-                  owner.id, owner.schema_id
+                  owner.id, owner.schema_id, target_column.rounding, target_column.physical_name
            FROM table_scripts script
            JOIN table_definitions owner ON owner.id = script.table_definitions_id
            JOIN table_definition_columns target_column
@@ -42,6 +43,10 @@ pub async fn prepare_script_context(
         if target.0.eq_ignore_ascii_case("money") {
             Some(target.1.ok_or_else(|| {
                 Status::failed_precondition("Money script target has no currency")
+            })?)
+        } else if is_transfer_money_type(&target.0) {
+            Some(row_money_currencies.get(&target.5).cloned().ok_or_else(|| {
+                Status::failed_precondition("Transfer money script target requires its row currency")
             })?)
         } else {
             None
@@ -121,7 +126,11 @@ pub async fn prepare_script_context(
                             table, column
                         ))
                     })?;
-                    script_value(value, field_type.as_deref(), currency.as_deref())?
+                    if let Some(currency) = row_money_currencies.get(&column) {
+                        script_value(value, Some("money"), Some(currency))?
+                    } else {
+                        script_value(value, field_type.as_deref(), currency.as_deref())?
+                    }
                 } else {
                     // The link this dependency travels was resolved when the
                     // script was saved; its column is the one holding the
@@ -179,7 +188,7 @@ pub async fn prepare_script_context(
                                 &dependency_schema, &table, &physical_column,
                                 false, false,
                             )?;
-                            let amount = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
+                            let amount = sqlx::query_scalar::<_, Option<crate::column_types::stored_decimal::StoredDecimal>>(sqlx::AssertSqlSafe(sql))
                                     .bind(row_id)
                                     .fetch_optional(&mut **tx)
                                     .await
@@ -197,7 +206,7 @@ pub async fn prepare_script_context(
                                     })?;
                             match amount {
                                 Some(amount) => ScriptValue::Money(
-                                    money_from_decimal(amount, currency)
+                                    money_from_decimal(amount.0, currency)
                                         .map_err(Status::failed_precondition)?,
                                 ),
                                 None => ScriptValue::Plain(String::new()),
@@ -303,7 +312,7 @@ pub async fn prepare_script_context(
         aggregate_values,
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
-    ))
+    ).with_money_rounding(crate::column_types::money::stored_rounding(&target.4)?))
 }
 
 fn dependency_column_sql(
@@ -345,6 +354,9 @@ pub(crate) async fn aggregate_dependency_value(
     field_type: Option<&str>,
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
+    if field_type.is_some_and(is_transfer_money_type) {
+        return Err(Status::failed_precondition("Transfer money aggregates require explicit currency grouping"));
+    }
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
         && matches!(operation, "sum" | "min" | "max");
@@ -442,13 +454,13 @@ pub(crate) async fn aggregate_dependency_value(
         expression, reachable
     );
     if let Some(currency_code) = money_currency {
-        let amount = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
+        let amount = sqlx::query_scalar::<_, Option<crate::column_types::stored_decimal::StoredDecimal>>(sqlx::AssertSqlSafe(sql))
             .bind(start_row_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
         return match amount {
-            Some(amount) => money_from_decimal(amount, currency_code)
+            Some(amount) => money_from_decimal(amount.0, currency_code)
                 .map(ScriptValue::Money)
                 .map_err(Status::failed_precondition),
             None => Ok(ScriptValue::Plain(String::new())),
@@ -611,6 +623,9 @@ fn script_value(
     field_type: Option<&str>,
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
+    if field_type.is_some_and(is_transfer_money_type) {
+        return Err(Status::failed_precondition("Transfer money input requires its row currency"));
+    }
     if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
         let currency = currency
             .ok_or_else(|| Status::failed_precondition("Money script input has no currency"))?;
@@ -630,6 +645,10 @@ fn script_value(
         }
     }
     Ok(ScriptValue::Plain(value.to_string()))
+}
+
+fn is_transfer_money_type(field_type: &str) -> bool {
+    matches!(field_type, "accounting_transfer_source_number" | "accounting_transfer_target_number")
 }
 
 fn is_prohibited_reference_type(field_type: &str) -> bool {

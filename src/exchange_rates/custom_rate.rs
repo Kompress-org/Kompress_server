@@ -160,7 +160,8 @@ pub async fn convert_with_custom_rate(
     if accounting == foreign {
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            accounting_money: original_money.into(),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
             selection_reason: String::new(),
@@ -217,6 +218,7 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
     Ok(DirectConversion {
         original_money,
         accounting_money,
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
         context,
         rate: ConversionRate::SavedCustom(custom),
         selection_reason: String::new(),
@@ -261,9 +263,9 @@ async fn custom_rate_on_connection(
     let Some(row) = row else { return Ok(None) };
     let quote = DirectQuote::new(
         accounting_currency,
-        row.try_get("accounting_units")?,
+        crate::column_types::stored_decimal::read(&row, "accounting_units")?,
         foreign_currency,
-        row.try_get("foreign_units")?,
+        crate::column_types::stored_decimal::read(&row, "foreign_units")?,
     )?;
     Ok(Some(CustomRateObservation {
         table_definition_id: definition_id,

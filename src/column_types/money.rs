@@ -8,45 +8,53 @@ use tonic::Status;
 pub use common::decimal::parse_decimal_exact;
 pub use common::money::require_iso_currency_code;
 
-pub type IsoMoney = Money<'static, iso::Currency>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IsoMoney(Money<'static, iso::Currency>);
+
+impl IsoMoney {
+    pub fn from_decimal(amount: Decimal, currency: &'static iso::Currency) -> Self {
+        Self(Money::from_decimal(amount, currency))
+    }
+
+    pub fn amount(&self) -> &Decimal { self.0.amount() }
+    pub fn currency(&self) -> &'static iso::Currency { self.0.currency() }
+    pub fn is_zero(&self) -> bool { self.0.is_zero() }
+    pub fn abs(&self) -> Self { Self(self.0.abs()) }
+    pub fn negated(&self) -> Self { Self::from_decimal(-*self.amount(), self.currency()) }
+    pub fn round(&self, digits: u32, strategy: Round) -> Self {
+        Self(self.0.round(digits, strategy))
+    }
+    pub fn mul(&self, scalar: Decimal) -> Result<Self, String> {
+        MoneyCalculation::from(*self).mul(scalar)?.finish(MoneyRounding::None)
+    }
+    pub fn eq(&self, other: &Self) -> Result<bool, String> { self.0.eq(&other.0).map_err(|e| e.to_string()) }
+    pub fn gt(&self, other: &Self) -> Result<bool, String> { self.0.gt(&other.0).map_err(|e| e.to_string()) }
+    pub fn gte(&self, other: &Self) -> Result<bool, String> { self.0.gte(&other.0).map_err(|e| e.to_string()) }
+    pub fn lt(&self, other: &Self) -> Result<bool, String> { self.0.lt(&other.0).map_err(|e| e.to_string()) }
+    pub fn lte(&self, other: &Self) -> Result<bool, String> { self.0.lte(&other.0).map_err(|e| e.to_string()) }
+}
 
 pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
-    Ok(Money::from_decimal(
-        amount,
-        require_iso_currency_code(currency_code)?,
-    ))
+    Ok(IsoMoney::from_decimal(amount, require_iso_currency_code(currency_code)?))
 }
 
 pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMoney, String> {
-    let currency = require_iso_currency_code(&currency_code)?;
-    let amount =
-        parse_decimal_exact(&amount).map_err(|_| format!("Invalid money amount: {}", amount))?;
-    Ok(Money::from_decimal(amount, currency))
+    money_from_decimal(parse_decimal_exact(&amount)?, &currency_code)
 }
 
 pub fn add_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    if left.currency() == right.currency() && left.amount().checked_add(*right.amount()).is_none() {
-        return Err("Money addition overflow".to_string());
-    }
-    left.add(right).map_err(|error| error.to_string())
+    MoneyCalculation::from(left).add(MoneyCalculation::from(right))?.finish(MoneyRounding::None)
 }
 
 pub fn subtract_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    if left.currency() == right.currency() && left.amount().checked_sub(*right.amount()).is_none() {
-        return Err("Money subtraction overflow".to_string());
-    }
-    left.sub(right).map_err(|error| error.to_string())
+    MoneyCalculation::from(left).sub(MoneyCalculation::from(right))?.finish(MoneyRounding::None)
 }
 
 pub fn divide_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String> {
-    if scalar.is_zero() {
-        return Err("Money division by zero".to_string());
-    }
-    if money.amount().checked_div(scalar).is_none() {
-        return Err("Money division overflow".to_string());
-    }
-    money.div(scalar).map_err(|error| error.to_string())
+    MoneyCalculation::from(money).div(scalar)?.finish(MoneyRounding::None)
 }
+
+pub use super::money_calculation::MoneyCalculation;
 
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     require_iso_currency_code(currency_code)
@@ -200,9 +208,9 @@ mod tests {
 
     #[test]
     fn checked_money_wrappers_contain_upstream_overflow_panics() {
-        let max = Money::from_decimal(Decimal::MAX, iso::EUR);
-        let min = Money::from_decimal(Decimal::MIN, iso::EUR);
-        let one = Money::from_decimal(Decimal::ONE, iso::EUR);
+        let max = IsoMoney::from_decimal(Decimal::MAX, iso::EUR);
+        let min = IsoMoney::from_decimal(Decimal::MIN, iso::EUR);
+        let one = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
 
         assert!(catch_unwind(AssertUnwindSafe(|| add_money(max, one))).is_ok());
         assert!(add_money(max, one).is_err());
@@ -214,17 +222,18 @@ mod tests {
     }
 
     #[test]
-    fn repeating_division_uses_full_decimal_precision_without_currency_rounding() {
-        let ten = Money::from_decimal(dec!(10), iso::EUR);
-        let result = divide_money(ten, dec!(3)).unwrap();
-
-        assert_eq!(*result.amount(), dec!(3.3333333333333333333333333333));
+    fn repeating_division_requires_an_explicit_rounding_boundary() {
+        let ten = IsoMoney::from_decimal(dec!(10), iso::EUR);
+        assert!(divide_money(ten, dec!(3)).is_err());
+        let result = MoneyCalculation::from(ten).div(dec!(3)).unwrap()
+            .finish(MoneyRounding::HalfUp).unwrap();
+        assert_eq!(*result.amount(), dec!(3.33));
     }
 
     #[test]
     fn checked_money_wrappers_reject_currency_mismatch() {
-        let eur = Money::from_decimal(Decimal::ONE, iso::EUR);
-        let usd = Money::from_decimal(Decimal::ONE, iso::USD);
+        let eur = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
+        let usd = IsoMoney::from_decimal(Decimal::ONE, iso::USD);
 
         assert!(add_money(eur, usd).is_err());
         assert!(subtract_money(eur, usd).is_err());
@@ -245,16 +254,16 @@ mod tests {
             let scale = (state % 9) as u32;
             let left_amount = Decimal::new(left_mantissa, scale);
             let right_amount = Decimal::new(right_mantissa, scale);
-            let left = Money::from_decimal(left_amount, iso::EUR);
-            let right = Money::from_decimal(right_amount, iso::EUR);
+            let left = IsoMoney::from_decimal(left_amount, iso::EUR);
+            let right = IsoMoney::from_decimal(right_amount, iso::EUR);
 
             assert_eq!(
                 *add_money(left, right).unwrap().amount(),
-                left_amount.checked_add(right_amount).unwrap()
+                Decimal::from_i128_with_scale(left_amount.mantissa() + right_amount.mantissa(), scale)
             );
             assert_eq!(
                 *subtract_money(left, right).unwrap().amount(),
-                left_amount.checked_sub(right_amount).unwrap()
+                Decimal::from_i128_with_scale(left_amount.mantissa() - right_amount.mantissa(), scale)
             );
         }
     }
@@ -263,7 +272,7 @@ mod tests {
     fn rounding_extreme_values_never_changes_currency_or_panics() {
         for amount in [Decimal::MIN, Decimal::MAX, Decimal::ZERO] {
             for currency in [iso::EUR, iso::JPY, iso::KWD] {
-                let money = Money::from_decimal(amount, currency);
+                let money = IsoMoney::from_decimal(amount, currency);
                 let rounded = catch_unwind(AssertUnwindSafe(|| {
                     round_money(money, MoneyRounding::HalfUp)
                 }))

@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
-    round_money,
 };
 use crate::exchange_rates::{
     DirectConversion, ExchangeRateError, PostedValueReference,
@@ -1097,8 +1096,8 @@ pub(super) async fn refresh_journal_totals(
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let currency_definition =
         require_iso_currency_code(&currency).map_err(crate::error::internal)?;
-    let mut total_debit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
-    let mut total_credit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
+    let mut total_debit = crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
+    let mut total_credit = crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT side, amount FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE",
         relations.journal_lines()
@@ -1112,7 +1111,7 @@ pub(super) async fn refresh_journal_totals(
     for line in lines {
         let side: String = line.try_get("side").map_err(row_error)?;
         let money = money_from_decimal(
-            line.try_get::<Decimal, _>("amount").map_err(row_error)?,
+            crate::column_types::stored_decimal::read(&line, "amount").map_err(row_error)?,
             &currency,
         )
         .map_err(crate::error::internal)?;
@@ -1351,7 +1350,7 @@ async fn load_journal(
             _ => return Err(crate::error::internal("Stored journal side is invalid")),
         };
         let amount = money_from_decimal(
-            row.try_get::<Decimal, _>("amount").map_err(|error| {
+            crate::column_types::stored_decimal::read(&row, "amount").map_err(|error| {
                 crate::error::internal(format!("Failed to read journal amount: {}", error))
             })?,
             &currency,
@@ -1400,8 +1399,7 @@ async fn load_journal(
                 .try_get::<Option<String>, _>("corrected_by_user_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
-            original_amount: row
-                .try_get::<Option<Decimal>, _>("original_amount")
+            original_amount: crate::column_types::stored_decimal::read_optional(&row, "original_amount")
                 .map_err(row_error)?
                 .map(|amount| amount.to_string())
                 .unwrap_or_default(),
@@ -1657,6 +1655,7 @@ pub(super) async fn prepare_journal_amount(
             conversion_evidence_id: None,
         });
     };
+    let conversion = conversion.rounded(MoneyRounding::HalfUp).map_err(conversion_evidence_error)?;
     let posted_value = PostedValueReference {
         table_definition_id: journal_lines_definition_id,
         record_id: line_id,
@@ -1675,7 +1674,7 @@ pub(super) async fn prepare_journal_amount(
     .await
     .map_err(conversion_evidence_error)?;
     Ok(PreparedJournalAmount {
-        amount: *round_money(conversion.accounting_money(), MoneyRounding::HalfUp).amount(),
+        amount: *conversion.accounting_money().map_err(conversion_evidence_error)?.amount(),
         original_amount: Some(*conversion.original_money().amount()),
         original_currency: Some(conversion.original_currency().code().to_string()),
         conversion_evidence_id: Some(conversion_evidence_id),
@@ -1710,6 +1709,7 @@ fn conversion_evidence_error(error: ExchangeRateError) -> Status {
         ExchangeRateError::InvalidCurrency(_) | ExchangeRateError::InvalidRateSelection(_) => {
             Status::invalid_argument(error.to_string())
         }
+        ExchangeRateError::Arithmetic(_) => Status::out_of_range(error.to_string()),
         other => crate::error::internal(format!("Failed to convert journal line: {other}")),
     }
 }
@@ -1720,7 +1720,7 @@ fn journal_money_text(
     currency: &str,
     row_error: fn(sqlx::Error) -> Status,
 ) -> Result<String, Status> {
-    let amount = row.try_get::<Decimal, _>(column).map_err(row_error)?;
+    let amount = crate::column_types::stored_decimal::read(&row, column).map_err(row_error)?;
     money_from_decimal(amount, currency)
         .map(|money| money.amount().to_string())
         .map_err(crate::error::internal)

@@ -1,4 +1,5 @@
 use rust_decimal::Decimal;
+use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -65,29 +66,18 @@ pub(crate) async fn post_quantity_entry_in_transaction(
                 entry.name, previous_type, previous_unit
             )));
         }
-        previous.try_get("balance").map_err(|error| {
+        crate::column_types::stored_decimal::read(&previous, "balance").map_err(|error| {
             crate::error::internal(format!("Failed to read quantity balance: {error}"))
         })?
     } else {
         Decimal::ZERO
     };
 
-    let (subtract, add, balance) = match entry.change {
-        QuantityChange::Add(amount) => (
-            None,
-            Some(amount),
-            previous_balance
-                .checked_add(amount)
-                .ok_or_else(|| Status::invalid_argument("Quantity balance overflow"))?,
-        ),
-        QuantityChange::Subtract(amount) => (
-            Some(amount),
-            None,
-            previous_balance
-                .checked_sub(amount)
-                .ok_or_else(|| Status::invalid_argument("Quantity balance overflow"))?,
-        ),
+    let (subtract, add) = match entry.change {
+        QuantityChange::Add(amount) => (None, Some(amount)),
+        QuantityChange::Subtract(amount) => (Some(amount), None),
     };
+    let balance = calculate_balance(previous_balance, &entry)?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (name, "type", unit, "sub", "add", balance)
@@ -105,6 +95,22 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
     entry_from_row(relation.profile_name(), &row)
+}
+
+fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Decimal, Status> {
+    if entry.quantity_type == QuantityType::Money {
+        let previous = crate::column_types::money::money_from_decimal(previous, &entry.unit).map_err(Status::invalid_argument)?;
+        let amount = crate::column_types::money::money_from_decimal(entry.change.amount(), &entry.unit).map_err(Status::invalid_argument)?;
+        let next = match entry.change {
+            QuantityChange::Add(_) => crate::column_types::money::add_money(previous, amount),
+            QuantityChange::Subtract(_) => crate::column_types::money::subtract_money(previous, amount),
+        }.map_err(Status::out_of_range)?;
+        return Ok(*next.amount());
+    }
+    match entry.change {
+        QuantityChange::Add(amount) => previous.exact_add(amount),
+        QuantityChange::Subtract(amount) => previous.exact_sub(amount),
+    }.ok_or_else(|| Status::out_of_range("Quantity balance cannot be represented exactly"))
 }
 
 pub async fn get_current_quantity(
@@ -141,7 +147,7 @@ fn entry_from_row(
     let stored_type: i16 = row
         .try_get("type")
         .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
-    Ok(QuantityLedgerEntry {
+    let entry = QuantityLedgerEntry {
         id: row
             .try_get("id")
             .map_err(|error| crate::error::internal(format!("Failed to read quantity id: {error}")))?,
@@ -153,13 +159,13 @@ fn entry_from_row(
         unit: row
             .try_get("unit")
             .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?,
-        subtract: row.try_get("sub").map_err(|error| {
+        subtract: crate::column_types::stored_decimal::read_optional(&row, "sub").map_err(|error| {
             crate::error::internal(format!("Failed to read quantity subtraction: {error}"))
         })?,
-        add: row.try_get("add").map_err(|error| {
+        add: crate::column_types::stored_decimal::read_optional(&row, "add").map_err(|error| {
             crate::error::internal(format!("Failed to read quantity addition: {error}"))
         })?,
-        balance: row.try_get("balance").map_err(|error| {
+        balance: crate::column_types::stored_decimal::read(&row, "balance").map_err(|error| {
             crate::error::internal(format!("Failed to read quantity balance: {error}"))
         })?,
         created_at: row
@@ -169,5 +175,9 @@ fn entry_from_row(
             })?
             .to_jiff()
             .to_string(),
-    })
+    };
+    if entry.quantity_type == QuantityType::Money {
+        crate::column_types::money::money_from_decimal(entry.balance, &entry.unit).map_err(crate::error::internal)?;
+    }
+    Ok(entry)
 }

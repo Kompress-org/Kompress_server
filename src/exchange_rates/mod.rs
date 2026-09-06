@@ -17,7 +17,8 @@ pub mod settings;
 
 use jiff::civil::Date;
 use rust_decimal::Decimal;
-use rusty_money::Money;
+#[cfg(test)]
+use crate::column_types::money::IsoMoney as Money;
 use sqlx::PgConnection;
 use std::{
     collections::BTreeMap,
@@ -49,13 +50,18 @@ pub struct DirectRateRequest {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectQuote {
-    pub accounting_currency: CurrencyCode,
-    pub accounting_units: Decimal,
-    pub foreign_currency: CurrencyCode,
-    pub foreign_units: Decimal,
+    accounting_currency: CurrencyCode,
+    accounting_units: Decimal,
+    foreign_currency: CurrencyCode,
+    foreign_units: Decimal,
 }
 
 impl DirectQuote {
+    pub fn accounting_currency(&self) -> CurrencyCode { self.accounting_currency }
+    pub fn foreign_currency(&self) -> CurrencyCode { self.foreign_currency }
+    pub fn accounting_units(&self) -> Decimal { self.accounting_units }
+    pub fn foreign_units(&self) -> Decimal { self.foreign_units }
+
     pub fn new(
         accounting_currency: CurrencyCode,
         accounting_units: Decimal,
@@ -81,21 +87,17 @@ impl DirectQuote {
     pub fn convert(
         self,
         money: crate::column_types::money::IsoMoney,
-    ) -> Result<crate::column_types::money::IsoMoney, ExchangeRateError> {
+    ) -> Result<crate::column_types::money::MoneyCalculation, ExchangeRateError> {
         if money.currency() != self.foreign_currency.as_iso() {
             return Err(ExchangeRateError::InvalidCurrency(
                 money.currency().iso_alpha_code.to_string(),
             ));
         }
-        let amount = money
-            .amount()
-            .checked_mul(self.accounting_units)
-            .and_then(|value| value.checked_div(self.foreign_units))
-            .ok_or(ExchangeRateError::ArithmeticOverflow)?;
-        Ok(Money::from_decimal(
-            amount,
-            self.accounting_currency.as_iso(),
-        ))
+        crate::column_types::money::MoneyCalculation::convert(
+            money, self.foreign_currency.as_iso(), self.accounting_currency.as_iso(),
+            self.accounting_units, self.foreign_units,
+        ).map_err(ExchangeRateError::Arithmetic)
+
     }
 }
 
@@ -213,7 +215,7 @@ mod tests {
         .unwrap();
         let foreign = Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK);
 
-        let accounting = quote.convert(foreign).unwrap();
+        let accounting = quote.convert(foreign).unwrap().finish(common::proto::komp_ac::table_definition::MoneyRounding::None).unwrap();
 
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
         assert_eq!(*accounting.amount(), dec!(100));

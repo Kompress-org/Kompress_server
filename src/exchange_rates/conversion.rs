@@ -35,7 +35,8 @@ pub(crate) async fn convert_official_on_connection(
     if foreign_currency == accounting_currency {
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            accounting_money: original_money.into(),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context,
             rate: ConversionRate::SameCurrency,
             selection_reason: String::new(),
@@ -57,8 +58,8 @@ pub(crate) async fn convert_official_on_connection(
         .validate_official(connection, &official, context)
         .await?;
     if official.source_id != source_id
-        || official.quote.accounting_currency != accounting_currency
-        || official.quote.foreign_currency != foreign_currency
+        || official.quote.accounting_currency() != accounting_currency
+        || official.quote.foreign_currency() != foreign_currency
     {
         return Err(ExchangeRateError::InvalidRateSelection(
             "Provider returned an observation for a different source or currency pair".into(),
@@ -68,6 +69,7 @@ pub(crate) async fn convert_official_on_connection(
     Ok(DirectConversion {
         original_money,
         accounting_money,
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
         context,
         rate: ConversionRate::Official(official),
         selection_reason: String::new(),

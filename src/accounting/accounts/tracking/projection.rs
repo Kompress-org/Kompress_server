@@ -1,5 +1,6 @@
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
+use crate::column_types::money::{IsoMoney, add_money, money_from_decimal};
 use sqlx::PgPool;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +30,7 @@ enum JournalState {
 struct TrackedLine {
     account_id: i64,
     side: String,
-    amount: Decimal,
+    amount: IsoMoney,
     state: JournalState,
 }
 
@@ -318,20 +319,25 @@ async fn apply_journal_lines(
 
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
-    let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
-    let mut denomination_changes = BTreeMap::<(i64, String), Decimal>::new();
+    let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
+    let mut denomination_changes = BTreeMap::<(i64, String), IsoMoney>::new();
     for row in lines {
-        let original_amount = row
-            .try_get::<Option<Decimal>, _>("original_amount")
+        let original_amount = crate::column_types::stored_decimal::read_optional(&row, "original_amount")
             .map_err(row_error)?;
         let original_currency = row
             .try_get::<Option<String>, _>("original_currency")
             .map_err(row_error)?;
-        let journal_currency = row.try_get("journal_currency").map_err(row_error)?;
+        let journal_currency: String = row.try_get("journal_currency").map_err(row_error)?;
+        if journal_currency != currency {
+            return Err(Status::data_loss("Account movement uses a different book currency"));
+        }
+        if original_amount.is_some() != original_currency.is_some() {
+            return Err(Status::data_loss("Account movement has incomplete denomination money"));
+        }
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
             side: row.try_get("side").map_err(row_error)?,
-            amount: row.try_get("amount").map_err(row_error)?,
+            amount: money_from_decimal(crate::column_types::stored_decimal::read(&row, "amount").map_err(row_error)?, &currency).map_err(crate::error::internal)?,
             state: if row.try_get::<bool, _>("closed").map_err(row_error)? {
                 JournalState::Closed
             } else {
@@ -340,11 +346,14 @@ async fn apply_journal_lines(
         };
         let account_ids = account_ids_leaf_to_root(tx, &accounts, line.account_id).await?;
         accumulate_line_mutation(&mut changes, &account_ids, &line, mutation)?;
-        let denomination_amount = original_amount.unwrap_or(line.amount);
+        let denomination_amount = original_amount.unwrap_or(*line.amount.amount());
         let denomination_currency = original_currency.unwrap_or(journal_currency);
-        *denomination_changes
-            .entry((line.account_id, denomination_currency))
-            .or_default() += signed_line_amount(&line.side, denomination_amount, mutation)?;
+        let denomination_money = money_from_decimal(denomination_amount, &denomination_currency).map_err(crate::error::internal)?;
+        let zero = IsoMoney::from_decimal(Decimal::ZERO, denomination_money.currency());
+        accumulate_amount(
+            denomination_changes.entry((line.account_id, denomination_currency)).or_insert(zero),
+            signed_line_amount(&line.side, denomination_money, mutation)?,
+        )?;
     }
     post_account_changes(tx, &accounts, &currency, changes).await?;
     for ((account_id, denomination_currency), amount) in denomination_changes {
@@ -361,62 +370,47 @@ async fn apply_journal_lines(
     Ok(())
 }
 
+fn accumulate_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
+    *total = add_money(*total, amount).map_err(Status::out_of_range)?;
+    Ok(())
+}
+
 fn signed_line_amount(
     side: &str,
-    amount: Decimal,
+    amount: IsoMoney,
     mutation: LineMutation,
-) -> Result<Decimal, Status> {
-    let side_sign = match side {
-        "debit" => Decimal::ONE,
-        "credit" => -Decimal::ONE,
-        side => {
-            return Err(crate::error::internal(format!(
-                "Invalid journal line side '{side}'"
-            )));
-        }
+) -> Result<IsoMoney, Status> {
+    let credit = match side {
+        "debit" => false,
+        "credit" => true,
+        side => return Err(crate::error::internal(format!("Invalid journal line side '{side}'"))),
     };
-    let mutation_sign = match mutation {
-        LineMutation::Add => Decimal::ONE,
-        LineMutation::Remove => -Decimal::ONE,
-    };
-    Ok(amount * side_sign * mutation_sign)
+    let reverse = matches!(mutation, LineMutation::Remove);
+    Ok(if credit != reverse { amount.negated() } else { amount })
 }
 
 fn accumulate_line_mutation(
-    changes: &mut BTreeMap<i64, [Decimal; TRACKED_COLUMNS.len()]>,
+    changes: &mut BTreeMap<i64, [IsoMoney; TRACKED_COLUMNS.len()]>,
     account_ids: &[i64],
     line: &TrackedLine,
     mutation: LineMutation,
 ) -> Result<(), Status> {
-    let side_sign = match line.side.as_str() {
-        "debit" => Decimal::ONE,
-        "credit" => -Decimal::ONE,
-        side => {
-            return Err(crate::error::internal(format!(
-                "Invalid journal line side '{side}'"
-            )));
-        }
-    };
-    let mutation_sign = match mutation {
-        LineMutation::Add => Decimal::ONE,
-        LineMutation::Remove => -Decimal::ONE,
-    };
-    let signed_amount = line.amount * side_sign * mutation_sign;
-    let side_index = if side_sign.is_sign_positive() { 0 } else { 1 };
-    let side_amount = line.amount * mutation_sign;
+    let signed_amount = signed_line_amount(&line.side, line.amount, mutation)?;
+    let side_index = if line.side == "debit" { 0 } else { 1 };
+    let side_amount = if matches!(mutation, LineMutation::Remove) { line.amount.negated() } else { line.amount };
     let state_index = match line.state {
         JournalState::Open => 5,
         JournalState::Closed => 4,
     };
 
     for (depth, account_id) in account_ids.iter().enumerate() {
-        let account_changes = changes.entry(*account_id).or_default();
-        account_changes[side_index] += side_amount;
+        let account_changes = changes.entry(*account_id).or_insert([IsoMoney::from_decimal(Decimal::ZERO, line.amount.currency()); TRACKED_COLUMNS.len()]);
+        accumulate_amount(&mut account_changes[side_index], side_amount)?;
         if depth > 0 {
-            account_changes[side_index + 2] += side_amount;
+            accumulate_amount(&mut account_changes[side_index + 2], side_amount)?;
         }
-        account_changes[state_index] += signed_amount;
-        account_changes[6] += signed_amount;
+        accumulate_amount(&mut account_changes[state_index], signed_amount)?;
+        accumulate_amount(&mut account_changes[6], signed_amount)?;
     }
     Ok(())
 }
@@ -446,15 +440,15 @@ async fn transfer_journal_state(
         JournalState::Open => ("open", "closed"),
         JournalState::Closed => ("closed", "open"),
     };
-    let mut changes = BTreeMap::<i64, (Decimal, Decimal)>::new();
+    let mut changes = BTreeMap::<i64, (IsoMoney, IsoMoney)>::new();
 
     for row in rows {
         let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
         let side: String = row.try_get("side").map_err(row_error)?;
-        let amount: Decimal = row.try_get("amount").map_err(row_error)?;
+        let amount = money_from_decimal(crate::column_types::stored_decimal::read(&row, "amount").map_err(row_error)?, &currency).map_err(crate::error::internal)?;
         let signed_amount = match side.as_str() {
             "debit" => amount,
-            "credit" => -amount,
+            "credit" => amount.negated(),
             side => {
                 return Err(crate::error::internal(format!(
                     "Invalid journal line side '{side}'"
@@ -462,9 +456,10 @@ async fn transfer_journal_state(
             }
         };
         for account_id in account_ids_leaf_to_root(tx, &accounts, account_id).await? {
-            let account_changes = changes.entry(account_id).or_default();
-            account_changes.0 -= signed_amount;
-            account_changes.1 += signed_amount;
+            let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
+            let account_changes = changes.entry(account_id).or_insert((zero, zero));
+            accumulate_amount(&mut account_changes.0, signed_amount.negated())?;
+            accumulate_amount(&mut account_changes.1, signed_amount)?;
         }
     }
     for (account_id, (from_change, to_change)) in changes {
@@ -486,7 +481,7 @@ async fn post_account_changes(
     tx: &mut Transaction<'_, Postgres>,
     accounts: &super::relations::AccountTrackingRelation,
     currency: &str,
-    changes: BTreeMap<i64, [Decimal; TRACKED_COLUMNS.len()]>,
+    changes: BTreeMap<i64, [IsoMoney; TRACKED_COLUMNS.len()]>,
 ) -> Result<(), Status> {
     for (account_id, account_changes) in changes {
         for (column, amount) in TRACKED_COLUMNS.into_iter().zip(account_changes) {
@@ -580,16 +575,19 @@ async fn post_account_change(
     accounts: &super::relations::AccountTrackingRelation,
     account_id: i64,
     column: &str,
-    amount: Decimal,
+    amount: IsoMoney,
     currency: &str,
 ) -> Result<(), Status> {
+    if amount.currency().iso_alpha_code != currency {
+        return Err(Status::data_loss("Account update currency mismatch"));
+    }
     if amount.is_zero() {
         return Ok(());
     }
-    let change = if amount.is_sign_positive() {
-        QuantityChange::Add(amount)
+    let change = if amount.amount().is_sign_positive() {
+        QuantityChange::Add(*amount.amount())
     } else {
-        QuantityChange::Subtract(-amount)
+        QuantityChange::Subtract(-*amount.amount())
     };
     let balance = post_quantity_entry_in_transaction(
         tx,
@@ -629,6 +627,9 @@ mod tests {
     use std::collections::BTreeMap;
 
     use rust_decimal::Decimal;
+    use crate::column_types::money::IsoMoney;
+
+    fn amount(value: i64) -> IsoMoney { IsoMoney::from_decimal(Decimal::from(value), rusty_money::iso::EUR) }
 
     use super::{
         JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, accumulate_line_mutation,
@@ -637,32 +638,32 @@ mod tests {
 
     #[test]
     fn denomination_movement_uses_side_and_mutation_signs() {
-        let amount = Decimal::new(2500, 0);
+        let money = amount(2500);
 
         assert_eq!(
-            signed_line_amount("debit", amount, LineMutation::Add).unwrap(),
-            amount
+            signed_line_amount("debit", money, LineMutation::Add).unwrap(),
+            money
         );
         assert_eq!(
-            signed_line_amount("credit", amount, LineMutation::Add).unwrap(),
-            -amount
+            signed_line_amount("credit", money, LineMutation::Add).unwrap(),
+            money.negated()
         );
         assert_eq!(
-            signed_line_amount("debit", amount, LineMutation::Remove).unwrap(),
-            -amount
+            signed_line_amount("debit", money, LineMutation::Remove).unwrap(),
+            money.negated()
         );
     }
 
     #[test]
     fn debit_movement_marks_ancestor_amounts_as_subaccount_activity() {
-        let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
         accumulate_line_mutation(
             &mut changes,
             &[3, 2, 1],
             &TrackedLine {
                 account_id: 3,
                 side: "debit".to_string(),
-                amount: Decimal::new(100, 0),
+                amount: amount(100),
                 state: JournalState::Open,
             },
             LineMutation::Add,
@@ -673,33 +674,33 @@ mod tests {
         assert_eq!(
             changes[&3],
             [
-                Decimal::new(100, 0),
-                Decimal::ZERO,
-                Decimal::ZERO,
-                Decimal::ZERO,
-                Decimal::ZERO,
-                Decimal::new(100, 0),
-                Decimal::new(100, 0),
+                amount(100),
+                amount(0),
+                amount(0),
+                amount(0),
+                amount(0),
+                amount(100),
+                amount(100),
             ]
         );
         for account_id in [1, 2] {
-            assert_eq!(changes[&account_id][0], Decimal::new(100, 0));
-            assert_eq!(changes[&account_id][2], Decimal::new(100, 0));
-            assert_eq!(changes[&account_id][5], Decimal::new(100, 0));
-            assert_eq!(changes[&account_id][6], Decimal::new(100, 0));
+            assert_eq!(changes[&account_id][0], amount(100));
+            assert_eq!(changes[&account_id][2], amount(100));
+            assert_eq!(changes[&account_id][5], amount(100));
+            assert_eq!(changes[&account_id][6], amount(100));
         }
     }
 
     #[test]
     fn removing_credit_reverses_every_account_level() {
-        let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
         accumulate_line_mutation(
             &mut changes,
             &[2, 1],
             &TrackedLine {
                 account_id: 2,
                 side: "credit".to_string(),
-                amount: Decimal::new(40, 0),
+                amount: amount(40),
                 state: JournalState::Open,
             },
             LineMutation::Remove,
@@ -707,11 +708,23 @@ mod tests {
         .unwrap();
 
         for account_id in [1, 2] {
-            assert_eq!(changes[&account_id][1], Decimal::new(-40, 0));
-            assert_eq!(changes[&account_id][5], Decimal::new(40, 0));
-            assert_eq!(changes[&account_id][6], Decimal::new(40, 0));
+            assert_eq!(changes[&account_id][1], amount(-40));
+            assert_eq!(changes[&account_id][5], amount(40));
+            assert_eq!(changes[&account_id][6], amount(40));
         }
-        assert_eq!(changes[&2][3], Decimal::ZERO);
-        assert_eq!(changes[&1][3], Decimal::new(-40, 0));
+        assert_eq!(changes[&2][3], amount(0));
+        assert_eq!(changes[&1][3], amount(-40));
     }
+    #[test]
+    fn account_tracking_rejects_precision_loss_and_currency_mismatch() {
+        let mut total = IsoMoney::from_decimal(Decimal::from_str_exact("792281625142643375935439503.35").unwrap(), rusty_money::iso::EUR);
+        let original = total;
+        let cent = IsoMoney::from_decimal(Decimal::new(1, 2), rusty_money::iso::EUR);
+        assert!(super::accumulate_amount(&mut total, cent).is_err());
+        assert_eq!(total, original);
+        let usd = IsoMoney::from_decimal(Decimal::ONE, rusty_money::iso::USD);
+        assert!(super::accumulate_amount(&mut total, usd).is_err());
+        assert_eq!(total, original);
+    }
+
 }

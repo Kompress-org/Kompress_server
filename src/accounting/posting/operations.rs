@@ -278,11 +278,9 @@ async fn load_source_posting(
         )));
     }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
-    let debit = row
-        .try_get::<Option<Decimal>, _>("debit")
+    let debit = crate::column_types::stored_decimal::read_optional(&row, "debit")
         .map_err(|error| crate::error::internal(format!("Failed to read accounting debit: {error}")))?;
-    let credit = row
-        .try_get::<Option<Decimal>, _>("credit")
+    let credit = crate::column_types::stored_decimal::read_optional(&row, "credit")
         .map_err(|error| crate::error::internal(format!("Failed to read accounting credit: {error}")))?;
 
     // A row's debit and credit are two columns of one movement, so a zero typed

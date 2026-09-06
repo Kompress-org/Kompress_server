@@ -78,9 +78,9 @@ async fn save_on_connection(
         RETURNING id"#)
         .bind(posted.table_definition_id).bind(posted.record_id).bind(posted.row_revision)
         .bind(&posted.column_physical_name).bind(*conversion.original_money().amount())
-        .bind(conversion.original_currency().code()).bind(*conversion.accounting_money().amount())
-        .bind(conversion.accounting_currency().code()).bind(quote.accounting_units)
-        .bind(quote.foreign_currency.code()).bind(quote.foreign_units).bind(conversion.source_id())
+        .bind(conversion.original_currency().code()).bind(*conversion.accounting_money()?.amount())
+        .bind(conversion.accounting_currency().code()).bind(quote.accounting_units())
+        .bind(quote.foreign_currency().code()).bind(quote.foreign_units()).bind(conversion.source_id())
         .bind(conversion.context().database_name()).bind(conversion.context().conversion_basis_date().to_sqlx())
         .bind(conversion.determination_method()).bind(conversion.rounding_method())
         .bind(conversion.rate_date().map(|date| date.to_sqlx())).bind(official_id)
@@ -96,7 +96,7 @@ async fn validate_conversion(
 ) -> Result<(), ExchangeRateError> {
     match conversion.rate() {
         ConversionRate::SameCurrency => {
-            if conversion.original_money() != conversion.accounting_money() {
+            if conversion.original_money() != conversion.accounting_money()? {
                 return Err(ExchangeRateError::InvalidEvidence(
                     "same-currency amount changed".into(),
                 ));
@@ -151,9 +151,9 @@ fn validate_quote_arithmetic(
     conversion: &DirectConversion,
     quote: super::DirectQuote,
 ) -> Result<(), ExchangeRateError> {
-    if quote.foreign_currency != conversion.original_currency()
-        || quote.accounting_currency != conversion.accounting_currency()
-        || quote.convert(conversion.original_money())? != conversion.accounting_money()
+    if quote.foreign_currency() != conversion.original_currency()
+        || quote.accounting_currency() != conversion.accounting_currency()
+        || quote.convert(conversion.original_money())?.finish(conversion.rounding()).map_err(ExchangeRateError::Arithmetic)? != conversion.accounting_money()?
     {
         return Err(ExchangeRateError::InvalidEvidence(
             "conversion currencies or amount do not match the direct quote".into(),

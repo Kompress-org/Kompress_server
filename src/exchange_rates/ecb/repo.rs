@@ -159,9 +159,9 @@ fn row_to_observation(
         rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
         quote: DirectQuote::new(
             accounting,
-            row.try_get("accounting_units")?,
+            crate::column_types::stored_decimal::read(&row, "accounting_units")?,
             foreign,
-            row.try_get("foreign_units")?,
+            crate::column_types::stored_decimal::read(&row, "foreign_units")?,
         )?,
         fetched_at: row
             .try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?

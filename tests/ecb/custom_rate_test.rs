@@ -44,8 +44,8 @@ fn date((year, month, day): (i16, i8, i8)) -> Date {
     jiff::civil::date(year, month, day)
 }
 
-fn usd(amount: Decimal) -> rusty_money::Money<'static, rusty_money::iso::Currency> {
-    rusty_money::Money::from_decimal(amount, rusty_money::iso::USD)
+fn usd(amount: Decimal) -> server::column_types::IsoMoney {
+    server::column_types::IsoMoney::from_decimal(amount, rusty_money::iso::USD)
 }
 
 fn ordinary(transaction_date: Date) -> DirectConversionContext {
@@ -54,7 +54,7 @@ fn ordinary(transaction_date: Date) -> DirectConversionContext {
 
 async fn convert_to_eur(
     pool: &DatabaseContext,
-    money: rusty_money::Money<'static, rusty_money::iso::Currency>,
+    money: server::column_types::IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
     convert_official(
@@ -112,7 +112,7 @@ async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     .await
     .unwrap();
 
-    assert_eq!(*conversion.accounting_money().amount(), dec!(25));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(25));
     assert_eq!(conversion.determination_method(), "saved_custom");
 }
 
@@ -298,9 +298,9 @@ async fn a_custom_rate_applies_only_where_the_posting_asks_for_it() {
     .unwrap();
 
     assert_eq!(official.determination_method(), "official");
-    assert_eq!(*official.accounting_money().amount(), dec!(50));
+    assert_eq!(*official.accounting_money().unwrap().amount(), dec!(50));
     assert_eq!(chosen.determination_method(), "saved_custom");
-    assert_eq!(*chosen.accounting_money().amount(), dec!(25));
+    assert_eq!(*chosen.accounting_money().unwrap().amount(), dec!(25));
 }
 
 #[tokio::test]
@@ -316,7 +316,7 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
         .unwrap();
 
     assert_eq!(conversion.determination_method(), "official");
-    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -345,8 +345,8 @@ async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
 
     assert_eq!(conversion.determination_method(), "saved_custom");
     assert_eq!(conversion.rate_date(), Some(date(FRIDAY)));
-    assert_eq!(conversion.quote().map(|quote| quote.foreign_units), Some(dec!(1.10)));
-    assert_eq!(*conversion.accounting_money().amount(), dec!(100));
+    assert_eq!(conversion.quote().map(|quote| quote.foreign_units()), Some(dec!(1.10)));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(100));
     let custom = conversion.custom_rate().unwrap();
     assert_eq!(custom.record_id, rate.inserted_id);
     assert_eq!(custom.note, "contract rate");
@@ -376,7 +376,7 @@ async fn friday_rate_is_not_reached_back_for_from_tuesday() {
         .await
         .unwrap();
     assert_eq!(official.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*official.accounting_money().amount(), dec!(50));
+    assert_eq!(*official.accounting_money().unwrap().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -522,7 +522,7 @@ async fn an_ecb_conversion_needs_no_rate_table_at_all() {
         .unwrap();
 
     assert_eq!(conversion.determination_method(), "official");
-    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -532,7 +532,7 @@ async fn same_currency_still_requires_a_real_profile() {
     let error = convert_to_eur_with_custom_rate(
         &pool,
         "no_such_profile",
-        rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::EUR),
+        server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::EUR),
         ordinary(date(MONDAY)),
     )
     .await
@@ -560,7 +560,7 @@ async fn a_statement_date_uses_its_own_publication_day() {
     .unwrap();
 
     assert_eq!(conversion.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*conversion.accounting_money().amount(), dec!(20));
+    assert_eq!(*conversion.accounting_money().unwrap().amount(), dec!(20));
 }
 
 #[tokio::test]

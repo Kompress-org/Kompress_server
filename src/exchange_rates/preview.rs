@@ -97,7 +97,7 @@ pub async fn preview_direct_conversion(
     Ok(PreviewDirectConversionResponse {
         original_amount: conversion.original_money().amount().to_string(),
         original_currency: conversion.original_currency().code().to_string(),
-        converted_amount: conversion.accounting_money().amount().to_string(),
+        converted_amount: conversion.accounting_money().map_err(conversion_error_to_status)?.amount().to_string(),
         accounting_currency: conversion.accounting_currency().code().to_string(),
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: conversion.determination_method().to_string(),
@@ -105,13 +105,13 @@ pub async fn preview_direct_conversion(
         rate_date: conversion.rate_date().map(|date| date.to_string()),
         accounting_units: conversion
             .quote()
-            .map(|quote| quote.accounting_units.to_string()),
+            .map(|quote| quote.accounting_units().to_string()),
         foreign_currency: conversion
             .quote()
-            .map(|quote| quote.foreign_currency.code().to_string()),
+            .map(|quote| quote.foreign_currency().code().to_string()),
         foreign_units: conversion
             .quote()
-            .map(|quote| quote.foreign_units.to_string()),
+            .map(|quote| quote.foreign_units().to_string()),
         source_id: conversion.source_id().to_string(),
         official_observation_id,
         observation_hash,
@@ -142,7 +142,7 @@ fn conversion_error_to_status(error: ExchangeRateError) -> Status {
         | ExchangeRateError::CustomRateTableMissing { .. } => {
             Status::failed_precondition(error.to_string())
         }
-        ExchangeRateError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
+        ExchangeRateError::Arithmetic(_) => Status::out_of_range(error.to_string()),
         _ => crate::error::internal(error.to_string()),
     }
 }

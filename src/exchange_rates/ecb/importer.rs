@@ -484,8 +484,8 @@ async fn log_corrections(
             currency = %row.try_get::<String, _>("currency")?,
             previous_observation_id = row.try_get::<i64, _>("previous_id")?,
             new_observation_id = row.try_get::<i64, _>("new_id")?,
-            previous_units_per_eur = %row.try_get::<rust_decimal::Decimal, _>("previous_units_per_eur")?,
-            new_units_per_eur = %row.try_get::<rust_decimal::Decimal, _>("new_units_per_eur")?,
+            previous_units_per_eur = %crate::column_types::stored_decimal::read(&row, "previous_units_per_eur")?,
+            new_units_per_eur = %crate::column_types::stored_decimal::read(&row, "new_units_per_eur")?,
             previous_hash = %row.try_get::<String, _>("previous_hash")?,
             new_hash = %row.try_get::<String, _>("new_hash")?,
             "ECB reference-rate correction imported"

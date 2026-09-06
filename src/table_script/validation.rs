@@ -551,7 +551,7 @@ fn validate_referenced_column_type(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScriptValueType {
-    Money(String),
+    Money(Option<String>),
     Decimal,
     Boolean,
     Other,
@@ -615,6 +615,10 @@ fn infer_money_expression_type(
             let first = &branches[0];
             if branches.iter().all(|branch| branch == first) {
                 Ok(first.clone())
+            } else if branches.iter().all(|branch| matches!(branch, ScriptValueType::Money(_)))
+                && branches.iter().any(|branch| matches!(branch, ScriptValueType::Money(None)))
+            {
+                Ok(ScriptValueType::Money(None))
             } else if branches
                 .iter()
                 .any(|branch| matches!(branch, ScriptValueType::Money(_)))
@@ -723,23 +727,19 @@ fn infer_call_type(
         .map(|argument| infer_money_expression_type(argument, column_types))
         .collect::<Result<Vec<_>, _>>()?;
 
-    let require_money = |index: usize| -> Result<String, String> {
+    let require_money = |index: usize| -> Result<Option<String>, String> {
         match argument_types.get(index) {
             Some(ScriptValueType::Money(currency)) => Ok(currency.clone()),
             _ => Err(format!("{} argument {} must be money", function, index + 1)),
         }
     };
-    let require_same_money = || -> Result<String, String> {
+    let require_same_money = || -> Result<Option<String>, String> {
         let left = require_money(0)?;
         let right = require_money(1)?;
-        if left == right {
-            Ok(left)
-        } else {
-            Err(format!(
-                "{} cannot combine {} with {}",
-                function, left, right
-            ))
+        if let (Some(left), Some(right)) = (&left, &right) {
+            if left != right { return Err(format!("{} cannot combine {} with {}", function, left, right)); }
         }
+        Ok(left.or(right))
     };
 
     match function.as_str() {
@@ -752,7 +752,7 @@ fn infer_call_type(
             if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
                 return Err("money-new amount must be a non-money decimal".to_string());
             }
-            Ok(ScriptValueType::Money(currency))
+            Ok(ScriptValueType::Money(Some(currency)))
         }
         "money-add" | "money-sub" => Ok(ScriptValueType::Money(require_same_money()?)),
         "money-mul" | "money-div" => {
@@ -773,10 +773,10 @@ fn infer_call_type(
             let actual_currency = require_money(0)?;
             let expected_currency = literal(2)?;
             require_iso_currency_code(&expected_currency)?;
-            if actual_currency != expected_currency {
+            if actual_currency.as_ref().is_some_and(|actual| actual != &expected_currency) {
                 return Err(format!(
                     "Currency mismatch: expected {}, got {}",
-                    expected_currency, actual_currency
+                    expected_currency, actual_currency.unwrap_or_default()
                 ));
             }
             Ok(ScriptValueType::Decimal)
@@ -927,7 +927,7 @@ pub(crate) async fn validate_money_expression(
             .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
             let value_type = if column.field_type.eq_ignore_ascii_case("money") {
-                ScriptValueType::Money(
+                ScriptValueType::Money(Some(
                     (!column.currency.is_empty())
                         .then_some(column.currency.clone())
                         .ok_or_else(|| {
@@ -936,7 +936,9 @@ pub(crate) async fn validate_money_expression(
                                 table, column.name
                             ))
                         })?,
-                )
+                ))
+            } else if matches!(column.field_type.as_str(), "accounting_transfer_source_number" | "accounting_transfer_target_number") {
+                ScriptValueType::Money(None)
             } else {
                 ScriptValueType::Other
             };
@@ -963,12 +965,18 @@ pub(crate) async fn validate_money_expression(
         .map_err(Status::invalid_argument)?
         .unwrap_or(ScriptValueType::Other);
 
+    if target_type == "accounting_transfer_target_number" {
+        return if matches!(result_type, ScriptValueType::Money(_)) { Ok(()) } else {
+            Err(Status::invalid_argument("Transfer money target must return currency-tagged money"))
+        };
+    }
     if target_type.eq_ignore_ascii_case("money") {
         let expected_currency = target_currency
             .ok_or_else(|| Status::failed_precondition("Money target column has no currency"))?;
         match result_type {
-            ScriptValueType::Money(currency) if currency == expected_currency => Ok(()),
-            ScriptValueType::Money(currency) => Err(Status::invalid_argument(format!(
+            ScriptValueType::Money(None) => Ok(()),
+            ScriptValueType::Money(Some(currency)) if currency == expected_currency => Ok(()),
+            ScriptValueType::Money(Some(currency)) => Err(Status::invalid_argument(format!(
                 "Money target uses {}, but script returns {}",
                 expected_currency, currency
             ))),
@@ -1080,12 +1088,12 @@ mod tests {
                 .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
-            ScriptValueType::Money("EUR".to_string()),
+            ScriptValueType::Money(Some("EUR".to_string())),
         )]);
 
         assert_eq!(
             infer_money_expression_type(&expressions[0], &columns).unwrap(),
-            ScriptValueType::Money("EUR".to_string())
+            ScriptValueType::Money(Some("EUR".to_string()))
         );
     }
 
@@ -1096,7 +1104,7 @@ mod tests {
                 .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
-            ScriptValueType::Money("EUR".to_string()),
+            ScriptValueType::Money(Some("EUR".to_string())),
         )]);
 
         let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
@@ -1111,7 +1119,7 @@ mod tests {
         .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
-            ScriptValueType::Money("EUR".to_string()),
+            ScriptValueType::Money(Some("EUR".to_string())),
         )]);
 
         assert_eq!(
@@ -1127,7 +1135,7 @@ mod tests {
                 .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
-            ScriptValueType::Money("EUR".to_string()),
+            ScriptValueType::Money(Some("EUR".to_string())),
         )]);
 
         let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
@@ -1138,7 +1146,7 @@ mod tests {
     fn money_type_inference_rejects_non_canonical_currency_literals() {
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
-            ScriptValueType::Money("EUR".to_string()),
+            ScriptValueType::Money(Some("EUR".to_string())),
         )]);
 
         for script in [
@@ -1174,4 +1182,15 @@ mod tests {
              keep both of their arguments"
         );
     }
+    #[test]
+    fn transfer_money_type_inference_keeps_dynamic_currency_tagged() {
+        let columns = HashMap::from([(
+            ("transfer".to_string(), "13".to_string()), ScriptValueType::Money(None),
+        )]);
+        let safe = SteelParser::parse(r#"(money-mul (steel_get_column "transfer" "13") "2")"#).unwrap();
+        assert_eq!(infer_money_expression_type(&safe[0], &columns).unwrap(), ScriptValueType::Money(None));
+        let unsafe_math = SteelParser::parse(r#"(+ (steel_get_column "transfer" "13") "2")"#).unwrap();
+        assert!(infer_money_expression_type(&unsafe_math[0], &columns).is_err());
+    }
+
 }

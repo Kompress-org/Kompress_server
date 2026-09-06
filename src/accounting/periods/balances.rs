@@ -3,6 +3,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
+use crate::column_types::money_calculation::ExactDecimalArithmetic;
 use sqlx::{Postgres, QueryBuilder, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,18 +30,18 @@ pub(crate) struct CalculatedAccountBalance {
 }
 
 struct DenominationSnapshotAmounts {
-    opening: Decimal,
-    debit: Decimal,
-    credit: Decimal,
+    opening: IsoMoney,
+    debit: IsoMoney,
+    credit: IsoMoney,
 }
 
 struct CalculatedDenominationBalance {
     account_segments: Vec<String>,
     denomination_currency: String,
-    opening: Decimal,
-    debit: Decimal,
-    credit: Decimal,
-    closing: Decimal,
+    opening: IsoMoney,
+    debit: IsoMoney,
+    credit: IsoMoney,
+    closing: IsoMoney,
 }
 
 pub(crate) struct CalculatedPeriodBalances {
@@ -212,7 +213,7 @@ pub(crate) async fn calculate_period_balances(
                         &mut denomination_balances,
                         path,
                         &denomination_currency,
-                        debit.checked_sub(credit).ok_or_else(|| {
+                        debit.exact_sub(credit).ok_or_else(|| {
                             crate::error::internal("Denomination opening balance overflow")
                         })?,
                     )?;
@@ -247,11 +248,10 @@ pub(crate) async fn calculate_period_balances(
     }
     let mut denomination_rows = Vec::with_capacity(denomination_balances.len());
     for ((account_segments, denomination_currency), amounts) in denomination_balances {
-        let closing = amounts
-            .opening
-            .checked_add(amounts.debit)
-            .and_then(|value| value.checked_sub(amounts.credit))
-            .ok_or_else(|| crate::error::internal("Denomination closing balance overflow"))?;
+        let closing = subtract_money(
+            add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
+            amounts.credit,
+        ).map_err(money_calculation_error)?;
         denomination_rows.push(CalculatedDenominationBalance {
             account_segments,
             denomination_currency,
@@ -300,8 +300,8 @@ async fn load_activity(
     currency: &str,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
-    let query = sqlx::query_as::<_, (i64, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id,
+    let query = crate::column_types::stored_decimal::query_as::<(i64, String, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.account_id, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0),
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
            FROM {} line
@@ -309,7 +309,7 @@ async fn load_activity(
            WHERE journal.accounting_date {predicate}
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
-           GROUP BY line.account_id"#,
+           GROUP BY line.account_id, journal.currency"#,
         relations.journal_lines(),
         relations.general_ledger(),
     )));
@@ -321,7 +321,8 @@ async fn load_activity(
         crate::error::internal(format!("Failed to aggregate {}: {error}", range.context()))
     })?;
     rows.into_iter()
-        .map(|(account_id, debit, credit)| {
+        .map(|(account_id, stored_currency, debit, credit)| {
+            if stored_currency != currency { return Err(Status::data_loss("Period activity uses a different book currency")); }
             Ok((
                 account_id,
                 money_from_decimal(debit, currency).map_err(money_read_error)?,
@@ -350,7 +351,7 @@ async fn load_denomination_activity(
     range: ActivityRange,
 ) -> Result<Vec<(i64, String, Decimal, Decimal)>, Status> {
     let predicate = range.predicate();
-    let query = sqlx::query_as::<_, (i64, String, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
+    let query = crate::column_types::stored_decimal::query_as::<(i64, String, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id,
                   COALESCE(line.original_currency, journal.currency),
                   COALESCE(SUM(COALESCE(line.original_amount, line.amount))
@@ -403,21 +404,13 @@ fn add_denomination_activity(
     debit: Decimal,
     credit: Decimal,
 ) -> Result<(), Status> {
-    let amounts = balances
-        .entry((account_path.to_vec(), currency.to_string()))
-        .or_insert(DenominationSnapshotAmounts {
-            opening: Decimal::ZERO,
-            debit: Decimal::ZERO,
-            credit: Decimal::ZERO,
-        });
-    amounts.debit = amounts
-        .debit
-        .checked_add(debit)
-        .ok_or_else(|| crate::error::internal("Denomination debit overflow"))?;
-    amounts.credit = amounts
-        .credit
-        .checked_add(credit)
-        .ok_or_else(|| crate::error::internal("Denomination credit overflow"))?;
+    let debit = money_from_decimal(debit, currency).map_err(money_read_error)?;
+    let credit = money_from_decimal(credit, currency).map_err(money_read_error)?;
+    let zero = IsoMoney::from_decimal(Decimal::ZERO, debit.currency());
+    let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
+        .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });
+    amounts.debit = add_money(amounts.debit, debit).map_err(money_calculation_error)?;
+    amounts.credit = add_money(amounts.credit, credit).map_err(money_calculation_error)?;
     Ok(())
 }
 
@@ -427,17 +420,11 @@ fn add_denomination_opening(
     currency: &str,
     opening: Decimal,
 ) -> Result<(), Status> {
-    let amounts = balances
-        .entry((account_path.to_vec(), currency.to_string()))
-        .or_insert(DenominationSnapshotAmounts {
-            opening: Decimal::ZERO,
-            debit: Decimal::ZERO,
-            credit: Decimal::ZERO,
-        });
-    amounts.opening = amounts
-        .opening
-        .checked_add(opening)
-        .ok_or_else(|| crate::error::internal("Denomination opening balance overflow"))?;
+    let opening = money_from_decimal(opening, currency).map_err(money_read_error)?;
+    let zero = IsoMoney::from_decimal(Decimal::ZERO, opening.currency());
+    let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
+        .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });
+    amounts.opening = add_money(amounts.opening, opening).map_err(money_calculation_error)?;
     Ok(())
 }
 
@@ -560,10 +547,10 @@ async fn insert_denomination_snapshot_rows(
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
                 .push_bind(&row.denomination_currency)
-                .push_bind(row.opening)
-                .push_bind(row.debit)
-                .push_bind(row.credit)
-                .push_bind(row.closing);
+                .push_bind(*row.opening.amount())
+                .push_bind(*row.debit.amount())
+                .push_bind(*row.credit.amount())
+                .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
             crate::error::internal(format!(

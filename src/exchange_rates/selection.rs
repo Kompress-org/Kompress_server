@@ -186,7 +186,8 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
         }
         return Ok(DirectConversion {
             original_money,
-            accounting_money: original_money,
+            accounting_money: original_money.into(),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
             context: selection.context,
             rate: ConversionRate::SameCurrency,
             selection_reason: selection.reason,
@@ -243,6 +244,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
             DirectConversion {
                 original_money,
                 accounting_money: quote.convert(original_money)?,
+                rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
                 context: selection.context,
                 rate: ConversionRate::Manual(ManualRateObservation { rate_date, quote }),
                 selection_reason: String::new(),

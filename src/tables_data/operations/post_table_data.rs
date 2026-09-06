@@ -701,6 +701,7 @@ async fn post_table_data_attempt(
             None,
             &string_data_for_scripts,
             &HashMap::new(),
+            &HashMap::new(),
         )
         .await?;
         let context_elapsed_ms = phase_start.elapsed().as_millis();

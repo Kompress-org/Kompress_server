@@ -7,7 +7,6 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
     HydratedColumnValue,
 };
-use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -336,7 +335,7 @@ async fn hydrate_column_values(
                         column.target_table, column.column
                     ))
                 })?;
-                row.try_get::<Option<Decimal>, _>(value_name.as_str())
+                crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
                     .map_err(|error| {
                         crate::error::internal(format!("Invalid hydrated money value: {}", error))
                     })?

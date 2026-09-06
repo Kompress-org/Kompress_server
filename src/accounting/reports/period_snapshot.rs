@@ -13,9 +13,13 @@ use crate::accounting::relations::resolve_accounting_relations_in_transaction;
 pub(super) struct AccountBalance {
     pub(super) account_segments: Vec<String>,
     pub(super) currency: String,
+    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
     pub(super) opening_balance: Decimal,
+    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
     pub(super) period_debit: Decimal,
+    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
     pub(super) period_credit: Decimal,
+    #[sqlx(try_from = "crate::column_types::stored_decimal::StoredDecimal")]
     pub(super) closing_balance: Decimal,
 }
 
