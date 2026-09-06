@@ -152,6 +152,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let closed = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -164,6 +165,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: period.id,
         },
     )
@@ -331,6 +333,7 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -357,6 +360,7 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -366,6 +370,7 @@ async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
     let frozen_february = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: february.id,
         },
     )
@@ -449,6 +454,7 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -459,6 +465,7 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: period.id,
         },
     )
@@ -530,6 +537,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -553,6 +561,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         ReopenAccountingPeriodRequest {
             period_id: period.id,
         },
+        accountant_id,
     )
     .await
     .expect("closed period must reopen");
@@ -561,6 +570,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: period.id,
         },
     )
@@ -590,6 +600,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -617,6 +628,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         ReopenAccountingPeriodRequest {
             period_id: period.id,
         },
+        accountant_id,
     )
     .await
     .expect_err("a period of an approved profile must never reopen");
@@ -700,6 +712,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let premature = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -711,6 +724,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -761,6 +775,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -771,6 +786,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: february.id,
         },
     )
@@ -791,6 +807,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         ReopenAccountingPeriodRequest {
             period_id: january.id,
         },
+        accountant_id,
     )
     .await
     .expect_err("an earlier period must not reopen while a later period is closed");
@@ -813,6 +830,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         ReopenAccountingPeriodRequest {
             period_id: february.id,
         },
+        accountant_id,
     )
     .await
     .expect_err("no period may reopen once the profile is approved");
@@ -932,6 +950,7 @@ async fn posting_waits_for_concurrent_period_reopen_and_observes_open_state() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -1073,6 +1092,7 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     let failure = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,

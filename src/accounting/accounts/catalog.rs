@@ -144,6 +144,7 @@ pub(crate) async fn resolve_account_definition_input(
     let physical_name: String = metadata.try_get("physical_name").map_err(row_error)?;
     let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
     let currency = currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
+    let currency = crate::accounting::periods::revaluation::input_currency(tx, table_definition_id, data, &currency).await?;
     let value = data
         .get(&physical_name)
         .ok_or_else(|| Status::invalid_argument(format!(
@@ -196,6 +197,8 @@ pub(crate) async fn resolve_account_definition_input(
         profile_name,
     )
     .await?;
+    crate::accounting::periods::lifecycle::lock_schema_periods_exclusive(tx, accounting.schema_id()).await?;
+    crate::accounting::periods::revaluation::guard_config_creation(tx, accounting.schema_id(), table_definition_id, data).await?;
     let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
     let external_path = path.as_external();
     data.insert(
@@ -257,7 +260,8 @@ pub(crate) async fn remove_account_row(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
-        .ok_or_else(|| Status::not_found("Account source row was not found"))?;
+    .ok_or_else(|| Status::not_found("Account source row was not found"))?;
+    crate::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
     let ledger = format!("{}.{}", quote(profile_name), quote(LEDGER_ACCOUNTS_TABLE_NAME));
     let sql = format!(
         "SELECT NOT EXISTS (SELECT 1 FROM {ledger} child WHERE child.parent_account_id = $1) \

@@ -35,18 +35,18 @@ struct DenominationSnapshotAmounts {
     credit: IsoMoney,
 }
 
-struct CalculatedDenominationBalance {
-    account_segments: Vec<String>,
+pub(super) struct CalculatedDenominationBalance {
+    pub(super) account_segments: Vec<String>,
     denomination_currency: String,
     opening: IsoMoney,
     debit: IsoMoney,
     credit: IsoMoney,
-    closing: IsoMoney,
+    pub(super) closing: IsoMoney,
 }
 
 pub(crate) struct CalculatedPeriodBalances {
     pub(crate) balances: Vec<CalculatedAccountBalance>,
-    denomination_balances: Vec<CalculatedDenominationBalance>,
+    pub(super) denomination_balances: Vec<CalculatedDenominationBalance>,
 }
 
 pub(super) async fn create_period_balance_snapshot(

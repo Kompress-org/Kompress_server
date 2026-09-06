@@ -16,6 +16,13 @@ use common::system_column::ACCOUNT_API_COLUMN;
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     (ACCOUNT_FIELD_TYPE, "BIGINT"),
+    ("account_currency", "TEXT"),
+    ("account_revaluation_adjustment", "TEXT"),
+    ("account_revaluation_gain", "TEXT"),
+    ("account_revaluation_loss", "TEXT"),
+    ("account_revaluation_policy", "TEXT"),
+    ("account_revaluation_source", "TEXT"),
+    ("account_revaluation_period", "TEXT"),
     (ACCOUNT_GROUP_FIELD_TYPE, "TEXT"),
     (ACCOUNT_BALANCE_SIDE_FIELD_TYPE, "TEXT"),
     (ACCOUNT_STATEMENT_CLASS_FIELD_TYPE, "TEXT"),

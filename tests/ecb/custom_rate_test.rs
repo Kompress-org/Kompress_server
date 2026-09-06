@@ -71,6 +71,110 @@ async fn setup_profile_with_custom_rates() -> (DatabaseContext, String) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
+async fn configured_closing_revaluation_reverses_and_recalculates_after_late_payment() {
+    use common::proto::komp_ac::accounting::{
+        AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest, CloseJournalRequest,
+        ConfigureAccountingPeriodRequest, ListPeriodBalancesRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
+    };
+    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use server::accounting::{approve_profile, close_accounting_period, close_journal, configure_accounting_period, list_period_balances, reopen_accounting_period, reopen_journal};
+
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();
+    server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
+        columns: [
+            ("Currency", "account_currency"), ("Valuation destination", "account_revaluation_adjustment"),
+            ("Gain destination", "account_revaluation_gain"), ("Loss destination", "account_revaluation_loss"),
+            ("Rate policy", "account_revaluation_policy"),
+        ].into_iter().map(|(name, field_type)| ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }).collect(),
+        indexes: Vec::new(), generated_aliases: Vec::new(),
+    }).await.unwrap();
+    for account in ["valuation", "gain", "loss"] {
+        ensure_account(&pool, EnsureAccountRequest { profile_name: profile_name.clone(), account: account.into(), denomination_currency: "EUR".into() }).await.unwrap();
+    }
+    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
+    for account in ["bank-czk", "funding-czk"] {
+        let mut data = HashMap::from([("account".into(), string_value(account)), ("Currency".into(), string_value("CZK"))]);
+        if account == "bank-czk" {
+            for (field, value) in [("Valuation destination", "valuation"), ("Gain destination", "gain"), ("Loss destination", "loss"), ("Rate policy", "saved_custom")] {
+                data.insert(field.into(), string_value(value));
+            }
+        }
+        post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(), data }, &indexer).await.unwrap();
+    }
+    enter_custom_rate(&pool, &profile_name, date((2026, 12, 29)), "CZK", dec!(20), "transaction rate").await;
+    enter_custom_rate(&pool, &profile_name, date((2026, 12, 31)), "CZK", dec!(25), "closing rate").await;
+    let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile_name.clone(), period_start: "2026-01-01".into(), period_type: AccountingPeriodType::Year.into(),
+        previous_period_id: None, period_end: String::new(),
+    }).await.unwrap();
+    let posting = |name: &str, debit: &str, credit: &str, amount: &str| PostJournalRequest {
+        profile_name: profile_name.clone(), journal_id: None, currency: "CZK".into(), description: String::new(),
+        journal_name: name.into(), accounting_date: "2026-12-30".into(),
+        lines: [(debit, JournalSide::Debit), (credit, JournalSide::Credit)].into_iter().map(|(account, side)| JournalLineInput {
+            side: side.into(), account: account.into(), amount: amount.into(), description: String::new(),
+            exchange_rate_selection: Some(ExchangeRateSelection {
+                date_rule: ExchangeRateDateRule::PreviousPublication.into(), source: ExchangeRateSource::SavedCustom.into(), ..Default::default()
+            }),
+        }).collect(),
+    };
+    let receipt = post_journal_for_actor(&pool, posting("RECEIPT", "bank-czk", "funding-czk", "5000"), actor).await.unwrap();
+    close_journal(&pool, CloseJournalRequest { profile_name: profile_name.clone(), journal_id: receipt.id }, actor).await.unwrap();
+    let preview = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap().revaluation_preview;
+    let values: serde_json::Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(values[0]["difference"].as_str().unwrap().parse::<Decimal>().unwrap(), dec!(-50));
+
+    let missing_preview = close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: String::new() }, actor).await.unwrap_err();
+    assert_eq!(missing_preview.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs").fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("CREATE FUNCTION reject_revaluation_snapshot() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'snapshot failure'; END; $$")
+        .execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_revaluation_snapshot BEFORE INSERT ON accounting_period_balances FOR EACH ROW EXECUTE FUNCTION reject_revaluation_snapshot()")
+        .execute(&pool).await.unwrap();
+    assert!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: preview.clone() }, actor).await.is_err());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs").fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("DROP TRIGGER reject_revaluation_snapshot ON accounting_period_balances").execute(&pool).await.unwrap();
+    sqlx::query("DROP FUNCTION reject_revaluation_snapshot()").execute(&pool).await.unwrap();
+    assert_eq!(list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap().revaluation_preview, preview);
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: preview.clone() }, actor).await.unwrap();
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: preview.clone() }, actor).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs").fetch_one(&pool).await.unwrap(), 1);
+    let journal_id: i64 = sqlx::query_scalar("SELECT journal_id FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
+        .bind(period.id).fetch_one(&pool).await.unwrap();
+    let frozen = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap();
+    assert_eq!(frozen.denomination_balances.iter().find(|row| row.account == "bank-czk").unwrap().closing_quantity, "5000");
+    let adjustment: Decimal = frozen.balances.iter().find(|row| row.account == "valuation").unwrap().closing_balance.parse().unwrap();
+    assert_eq!(adjustment, dec!(-50));
+
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: period.id }, actor).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs WHERE reversed_at IS NULL").fetch_one(&pool).await.unwrap(), 0);
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: period.id }, actor).await.unwrap();
+    let reversal: i64 = sqlx::query_scalar("SELECT reversal_journal_id FROM accounting_revaluation_runs WHERE period_id = $1")
+        .bind(period.id).fetch_one(&pool).await.unwrap();
+    assert_ne!(journal_id, reversal);
+    assert!(reopen_journal(&pool, ReopenJournalRequest { profile_name: profile_name.clone(), journal_id }).await.is_err());
+    assert!(reopen_journal(&pool, ReopenJournalRequest { profile_name: profile_name.clone(), journal_id: reversal }).await.is_err());
+
+    let payment = post_journal_for_actor(&pool, posting("LATE-PAY", "funding-czk", "bank-czk", "1000"), actor).await.unwrap();
+    close_journal(&pool, CloseJournalRequest { profile_name: profile_name.clone(), journal_id: payment.id }, actor).await.unwrap();
+    assert!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: preview }, actor).await.is_err());
+    let refreshed = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap().revaluation_preview;
+    let values: serde_json::Value = serde_json::from_str(&refreshed).unwrap();
+    assert_eq!(values[0]["difference"].as_str().unwrap().parse::<Decimal>().unwrap(), dec!(-40));
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: period.id, revaluation_preview: refreshed }, actor).await.unwrap();
+    let frozen = list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: true }).await.unwrap();
+    assert_eq!(frozen.denomination_balances.iter().find(|row| row.account == "bank-czk").unwrap().closing_quantity, "4000");
+    let net: Decimal = frozen.balances.iter().filter(|row| ["bank-czk", "valuation"].contains(&row.account.as_str()))
+        .map(|row| row.closing_balance.parse::<Decimal>().unwrap()).sum();
+    assert_eq!(net, dec!(160));
+    approve_profile(&pool, ApproveProfileRequest { profile_name: profile_name.clone() }, actor).await.unwrap();
+    assert!(reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: period.id }, actor).await.is_err());
+    pool.close().await;
+}
+
+#[tokio::test]
 async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let metadata = sqlx::query_as::<_, (String, Vec<String>)>(

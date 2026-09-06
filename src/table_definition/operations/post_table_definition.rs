@@ -939,6 +939,7 @@ pub(crate) async fn execute_table_definition(
         .await?;
     }
 
+    crate::accounting::periods::revaluation::validate_catalogue(tx, &managed_table.profile_name, created_table.table_definition_id).await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!(

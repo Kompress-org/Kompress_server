@@ -298,8 +298,8 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ReopenAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        authorize_accounting_setup(&self.db_pool, &request).await?;
-        let period = reopen_accounting_period(&self.db_pool, request.into_inner()).await?;
+        let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
+        let period = reopen_accounting_period(&self.db_pool, request.into_inner(), actor).await?;
         Ok(Response::new(period))
     }
 

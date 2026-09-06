@@ -1,0 +1,1024 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use common::proto::komp_ac::exchange_rates::{
+    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
+};
+use common::proto::komp_ac::table_definition::MoneyRounding;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
+use prost_types::{Value, value::Kind};
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+use uuid::Uuid;
+
+use crate::accounting::accounts::tracking::{
+    load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
+};
+use crate::accounting::relations::AccountingRelations;
+use crate::catalog::row_data::PhysicalRow;
+use crate::column_types::money::{
+    IsoMoney, add_money, money_from_decimal, subtract_money,
+};
+use crate::exchange_rates::{
+    convert_to_accounting_with_selection_on_connection, resolve_exchange_rate_selection,
+};
+
+pub(crate) const CONFIG_TYPES: [&str; 7] = [
+    "account_currency",
+    "account_revaluation_adjustment",
+    "account_revaluation_gain",
+    "account_revaluation_loss",
+    "account_revaluation_policy",
+    "account_revaluation_source",
+    "account_revaluation_period",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Rule {
+    pub account: String,
+    pub currency: String,
+    pub adjustment_account: String,
+    pub gain_account: String,
+    pub loss_account: String,
+    pub policy: String,
+    pub rate_source: String,
+    pub period: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Valuation {
+    pub rule: Rule,
+    pub quantity: String,
+    pub book_currency: String,
+    pub previous_book_value: String,
+    pub closing_value: String,
+    pub difference: String,
+    pub basis_date: String,
+    pub rate_date: String,
+    pub rate_source: String,
+    pub accounting_units: String,
+    pub foreign_units: String,
+    pub rounding: String,
+    pub rate_evidence: serde_json::Value,
+}
+
+fn db(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Revaluation failed: {error}"))
+}
+
+fn quote(value: &str) -> String {
+    format!("\"{}\"", value.replace('"', "\"\""))
+}
+
+pub(crate) async fn config_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<BTreeMap<String, String>, Status> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        "SELECT LOWER(field_type), physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)",
+    )
+    .bind(table_id)
+    .bind(CONFIG_TYPES.to_vec())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut columns = BTreeMap::new();
+    for (kind, physical) in rows {
+        if columns.insert(kind.clone(), physical).is_some() {
+            return Err(Status::invalid_argument(format!(
+                "Only one {kind} field is allowed in an account catalogue"
+            )));
+        }
+    }
+    Ok(columns)
+}
+
+pub(crate) async fn input_currency(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    data: &PhysicalRow<Value>,
+    fallback: &str,
+) -> Result<String, Status> {
+    let columns = config_columns(tx, table_id).await?;
+    let currency = match columns
+        .get("account_currency")
+        .and_then(|column| data.get(column))
+        .and_then(|value| value.kind.as_ref())
+    {
+        None | Some(Kind::NullValue(_)) => fallback.to_string(),
+        Some(Kind::StringValue(value)) if value.is_empty() => fallback.to_string(),
+        Some(Kind::StringValue(value)) => value.clone(),
+        _ => {
+            return Err(Status::invalid_argument(
+                "Account currency must be an ISO currency code",
+            ));
+        }
+    };
+    crate::column_types::money::normalize_currency_code(&currency)
+}
+
+pub(crate) async fn guard_config_creation(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_id: i64,
+    data: &PhysicalRow<Value>,
+) -> Result<(), Status> {
+    let columns = config_columns(tx, table_id).await?;
+    let configured = columns.iter().any(|(kind, column)| {
+        kind != "account_currency"
+            && data
+                .get(column)
+                .and_then(|value| value.kind.as_ref())
+                .is_some_and(|value| matches!(value, Kind::StringValue(value) if !value.is_empty()))
+    });
+    if configured {
+        super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
+        let closed = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')",
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        if closed {
+            return Err(Status::failed_precondition(
+                "Reopen closed periods before configuring another revalued account",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_account_not_configured(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    account_id: i64,
+) -> Result<(), Status> {
+    let relations =
+        crate::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
+            .await?;
+    super::lifecycle::lock_schema_periods_exclusive(tx, relations.schema_id()).await?;
+    let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
+    let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let account = paths
+        .get(&account_id)
+        .ok_or_else(|| Status::not_found("Account was not found"))?
+        .join("/");
+    for rule in load_rules(tx, &relations, &currency).await? {
+        if [
+            &rule.account,
+            &rule.adjustment_account,
+            &rule.gain_account,
+            &rule.loss_account,
+        ]
+        .contains(&&account)
+        {
+            return Err(Status::failed_precondition(
+                "Remove this account's revaluation references before deleting it",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn guard_config_edit(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    previous: &PhysicalRow<String>,
+    next: &PhysicalRow<Value>,
+) -> Result<(), Status> {
+    let columns = config_columns(tx, table_id).await?;
+    let config_changed = columns.values().any(|column| {
+        next.get(column).is_some_and(|value| {
+            Some(
+                previous
+                    .get(column)
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+            ) != config_text(Some(value))
+        })
+    });
+    if !config_changed {
+        return Ok(());
+    }
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
+    )
+    .bind(table_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?
+    .ok_or_else(|| {
+        Status::invalid_argument(
+            "Account currency and revaluation fields belong in the ACCOUNT catalogue",
+        )
+    })?;
+    super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
+    super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
+    let closed = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if closed {
+        return Err(Status::failed_precondition(
+            "Reopen the profile's closed periods before changing revaluation settings",
+        ));
+    }
+    if let Some(column) = columns.get("account_revaluation_adjustment") {
+        let old = previous.get(column).map(String::as_str).unwrap_or_default();
+        let new = next
+            .get(column)
+            .map(|value| config_text(Some(value)).unwrap_or_default())
+            .unwrap_or(old);
+        if !old.is_empty() && old != new {
+            ensure_adjustment_empty(tx, schema_id, old).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn ensure_adjustment_empty(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    account: &str,
+) -> Result<(), Status> {
+    let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    let relations = crate::accounting::relations::resolve_accounting_relations_in_transaction(
+        tx, &profile,
+    )
+    .await?;
+    let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
+    let path = crate::accounting::AccountPath::parse(account).map_err(Status::invalid_argument)?;
+    let id = resolve_account_path_id(tx, &relations, &path, &currency).await?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, &profile).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT total FROM {} WHERE id = $1",
+        tracking.table()
+    )))
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut balance = crate::column_types::stored_money::read_money(&row, "total", &currency)?;
+    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM accounting_periods WHERE schema_id = $1 ORDER BY period_start LIMIT 1")
+        .bind(schema_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(db)?;
+    if let Some(first) = first {
+        let previous: Option<i64> = first.try_get("previous_period_id").map_err(db)?;
+        if previous.is_some() {
+            let balances = super::balances::calculate_period_balances(
+                tx,
+                &relations,
+                first.try_get("id").map_err(db)?,
+                schema_id,
+                first.try_get::<jiff_sqlx::Date, _>("period_start").map_err(db)?.to_jiff(),
+                first.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
+                previous,
+                &currency,
+            )
+            .await?;
+            if let Some(row) = balances
+                .balances
+                .iter()
+                .find(|row| row.account_segments.as_slice() == path.segments())
+            {
+                balance = add_money(balance, row.opening).map_err(Status::out_of_range)?;
+            }
+        }
+    }
+    if !balance.is_zero() {
+        return Err(Status::failed_precondition(
+            "The previous valuation adjustment account must have a zero balance before its mapping is removed or changed",
+        ));
+    }
+    Ok(())
+}
+
+fn config_text(value: Option<&Value>) -> Option<&str> {
+    match value.and_then(|value| value.kind.as_ref()) {
+        None | Some(Kind::NullValue(_)) => Some(""),
+        Some(Kind::StringValue(value)) => Some(value),
+        _ => None,
+    }
+}
+
+pub(crate) async fn guard_config_removal(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    physical_names: &[&str],
+) -> Result<(), Status> {
+    let columns = config_columns(tx, table_id).await?;
+    if !columns
+        .values()
+        .any(|column| physical_names.contains(&column.as_str()))
+    {
+        return Ok(());
+    }
+    let profile = sqlx::query_as::<_, (i64, String)>("SELECT s.id, s.name FROM schemas s JOIN profile_account_definitions a ON a.schema_id = s.id WHERE a.table_definition_id = $1")
+        .bind(table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    super::lifecycle::lock_schema_periods_exclusive(tx, profile.0).await?;
+    super::lifecycle::ensure_profile_unapproved(tx, profile.0, "reconfigured").await?;
+    let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
+        .bind(profile.0).fetch_one(&mut **tx).await.map_err(db)?;
+    let relations = crate::accounting::relations::resolve_accounting_relations_in_transaction(
+        tx, &profile.1,
+    )
+    .await?;
+    let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
+    if closed || !load_rules(tx, &relations, &currency).await?.is_empty() {
+        return Err(Status::failed_precondition(
+            "Reopen closed periods and clear revaluation rules before removing their configuration fields",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn validate_catalogue(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table_id: i64,
+) -> Result<(), Status> {
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "SELECT schema_id FROM profile_account_definitions WHERE table_definition_id = $1",
+    )
+    .bind(table_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(schema_id) = schema_id else {
+        if !config_columns(tx, table_id).await?.is_empty() {
+            return Err(Status::invalid_argument(
+                "Account currency and revaluation fields belong in the ACCOUNT catalogue",
+            ));
+        }
+        return Ok(());
+    };
+    super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
+    let relations =
+        crate::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
+            .await?;
+    let currency = crate::accounting::relations::accounting_currency(tx, &relations).await?;
+    load_rules(tx, &relations, &currency).await?;
+    Ok(())
+}
+
+async fn load_rules(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    book_currency: &str,
+) -> Result<Vec<Rule>, Status> {
+    let metadata = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT d.id, d.table_name, c.physical_name FROM profile_account_definitions a JOIN table_definitions d ON d.id = a.table_definition_id JOIN table_definition_columns c ON c.id = a.account_column_id WHERE a.schema_id = $1 AND d.deleted = FALSE",
+    )
+    .bind(relations.schema_id())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some((table_id, table_name, account_column)) = metadata else {
+        return Ok(Vec::new());
+    };
+    let columns = config_columns(tx, table_id).await?;
+    if columns.is_empty() {
+        return Ok(Vec::new());
+    }
+    let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
+    let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT source.{account} AS account_id, ledger.denomination_currency, to_jsonb(source) AS settings FROM {profile}.{table} source JOIN {ledger} ledger ON ledger.id = source.{account} WHERE source.deleted = FALSE AND ledger.deleted = FALSE ORDER BY ledger.id",
+        account = quote(&account_column),
+        profile = quote(relations.profile_name()),
+        table = quote(&table_name),
+        ledger = tracking.table(),
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut rules = Vec::new();
+    let mut adjustment_accounts = BTreeSet::new();
+    for row in rows {
+        let id: i64 = row.try_get("account_id").map_err(db)?;
+        let currency: String = row.try_get("denomination_currency").map_err(db)?;
+        let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
+        let value = |kind: &str| -> Result<String, Status> {
+            match columns.get(kind).and_then(|column| settings.get(column)) {
+                None | Some(serde_json::Value::Null) => Ok(String::new()),
+                Some(serde_json::Value::String(value)) => Ok(value.clone()),
+                _ => Err(Status::invalid_argument(format!("{kind} must be text"))),
+            }
+        };
+        let declared_currency = value("account_currency")?;
+        if !declared_currency.is_empty() && declared_currency != currency {
+            return Err(Status::failed_precondition("Account currency does not match its stored denomination"));
+        }
+        let segments = paths
+            .get(&id)
+            .ok_or_else(|| crate::error::internal("Account path is missing"))?;
+        let rule = Rule {
+            account: segments.join("/"),
+            currency,
+            adjustment_account: value("account_revaluation_adjustment")?,
+            gain_account: value("account_revaluation_gain")?,
+            loss_account: value("account_revaluation_loss")?,
+            policy: value("account_revaluation_policy")?,
+            rate_source: value("account_revaluation_source")?,
+            period: value("account_revaluation_period")?,
+        };
+        if [
+            &rule.adjustment_account,
+            &rule.gain_account,
+            &rule.loss_account,
+            &rule.policy,
+            &rule.rate_source,
+            &rule.period,
+        ]
+        .iter()
+        .all(|value| value.is_empty())
+        {
+            continue;
+        }
+        validate_rule(&rule, book_currency)?;
+        if !adjustment_accounts.insert(rule.adjustment_account.clone()) {
+            return Err(Status::invalid_argument(
+                "Each revalued account needs its own valuation adjustment account",
+            ));
+        }
+        if paths
+            .values()
+            .any(|path| path.len() > segments.len() && path.starts_with(segments))
+        {
+            return Err(Status::invalid_argument(
+                "Revaluation must be configured on a leaf account",
+            ));
+        }
+        for account in [
+            &rule.adjustment_account,
+            &rule.gain_account,
+            &rule.loss_account,
+        ] {
+            let path = crate::accounting::AccountPath::parse(account)
+                .map_err(Status::invalid_argument)?;
+            resolve_account_path_id(tx, relations, &path, book_currency).await?;
+            if paths.values().any(|candidate| {
+                candidate.len() > path.segments().len()
+                    && candidate.starts_with(path.segments())
+            }) {
+                return Err(Status::invalid_argument(
+                    "Revaluation posting accounts must be leaf accounts",
+                ));
+            }
+        }
+        if !rule.rate_source.is_empty()
+            && crate::exchange_rates::source(&rule.rate_source).is_none()
+        {
+            return Err(Status::invalid_argument("Unknown revaluation rate source"));
+        }
+        rules.push(rule);
+    }
+    for rule in &rules {
+        if adjustment_accounts.contains(&rule.gain_account)
+            || adjustment_accounts.contains(&rule.loss_account)
+        {
+            return Err(Status::invalid_argument(
+                "Valuation accounts cannot also be exchange gain or loss accounts",
+            ));
+        }
+    }
+    Ok(rules)
+}
+
+fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
+    if !matches!(rule.period.as_str(), "" | "year" | "period") {
+        return Err(Status::invalid_argument(
+            "Revaluation period must be year or period",
+        ));
+    }
+    if rule.currency == book_currency {
+        return Err(Status::invalid_argument(
+            "Revaluation is only available for foreign-currency accounts",
+        ));
+    }
+    if rule.adjustment_account.is_empty()
+        || rule.gain_account.is_empty()
+        || rule.loss_account.is_empty()
+    {
+        return Err(Status::invalid_argument(
+            "Revaluation requires adjustment, gain and loss accounts",
+        ));
+    }
+    if !matches!(rule.policy.as_str(), "official" | "saved_custom") {
+        return Err(Status::invalid_argument(
+            "Revaluation policy must be official or saved_custom; leave all revaluation fields empty to disable",
+        ));
+    }
+    if rule.adjustment_account == rule.gain_account
+        || rule.adjustment_account == rule.loss_account
+        || rule.gain_account == rule.loss_account
+    {
+        return Err(Status::invalid_argument(
+            "Revaluation adjustment, gain and loss accounts must be distinct",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn calculate(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    period_id: i64,
+    start: Date,
+    end: Date,
+    previous: Option<i64>,
+    currency: &str,
+) -> Result<Vec<Valuation>, Status> {
+    let period_type = sqlx::query_scalar::<_, String>("SELECT period_type FROM accounting_periods WHERE id = $1")
+        .bind(period_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+    let rules = load_rules(tx, relations, currency)
+        .await?
+        .into_iter()
+        .filter(|rule| rule.period == "period" || period_type == "year")
+        .collect::<Vec<_>>();
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let balances = super::balances::calculate_period_balances(
+        tx,
+        relations,
+        period_id,
+        relations.schema_id(),
+        start,
+        end,
+        previous,
+        currency,
+    )
+    .await?;
+    let book: BTreeMap<_, _> = balances
+        .balances
+        .into_iter()
+        .map(|row| (row.account_segments.join("/"), row.closing))
+        .collect();
+    let quantities: BTreeMap<_, _> = balances
+        .denomination_balances
+        .into_iter()
+        .map(|row| (row.account_segments.join("/"), row.closing))
+        .collect();
+    let zero_book = money_from_decimal(Decimal::ZERO, currency).map_err(Status::invalid_argument)?;
+    let mut valuations = Vec::new();
+    for rule in rules {
+        let quantity = quantities.get(&rule.account).copied().unwrap_or(
+            money_from_decimal(Decimal::ZERO, &rule.currency)
+                .map_err(Status::invalid_argument)?,
+        );
+        let previous_book = add_money(
+            *book.get(&rule.account).unwrap_or(&zero_book),
+            *book.get(&rule.adjustment_account).unwrap_or(&zero_book),
+        )
+        .map_err(Status::out_of_range)?;
+        let mut valuation = Valuation {
+            quantity: quantity.amount().to_string(),
+            book_currency: currency.to_string(),
+            previous_book_value: previous_book.amount().to_string(),
+            closing_value: "0".into(),
+            difference: "0".into(),
+            basis_date: end.to_string(),
+            rate_date: String::new(),
+            rate_source: String::new(),
+            accounting_units: String::new(),
+            foreign_units: String::new(),
+            rounding: "half_up".into(),
+            rate_evidence: serde_json::Value::Null,
+            rule,
+        };
+        let closing = if quantity.is_zero() {
+            zero_book
+        } else {
+            let selection = resolve_exchange_rate_selection(
+                Some(ExchangeRateSelection {
+                    date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
+                    source: if valuation.rule.policy == "official" {
+                        ExchangeRateSource::Official.into()
+                    } else {
+                        ExchangeRateSource::SavedCustom.into()
+                    },
+                    rate_source_id: (!valuation.rule.rate_source.is_empty())
+                        .then(|| valuation.rule.rate_source.clone()),
+                    reason: format!(
+                        "Configured closing revaluation for {}",
+                        valuation.rule.account
+                    ),
+                    ..Default::default()
+                }),
+                end,
+            )
+            .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            let conversion = convert_to_accounting_with_selection_on_connection(
+                &mut **tx,
+                relations.profile_name(),
+                quantity,
+                selection,
+            )
+            .await
+            .map_err(|error| {
+                Status::failed_precondition(format!(
+                    "Revaluation of {}: {error}",
+                    valuation.rule.account
+                ))
+            })?
+            .rounded(MoneyRounding::HalfUp)
+            .map_err(|error| Status::out_of_range(error.to_string()))?;
+            valuation.rate_date = conversion
+                .rate_date()
+                .map(|date| date.to_string())
+                .unwrap_or_default();
+            valuation.rate_source = conversion.source_id().to_string();
+            if let Some(quote) = conversion.quote() {
+                valuation.accounting_units = quote.accounting_units().to_string();
+                valuation.foreign_units = quote.foreign_units().to_string();
+            }
+            valuation.rate_evidence = serde_json::json!({
+                "official_observation_id": conversion.official_observation().map(|observation| observation.id),
+                "official_observation_hash": conversion
+                    .official_observation()
+                    .map(|observation| &observation.observation_hash),
+                "custom_rate": conversion.custom_rate().map(|rate| serde_json::json!({
+                    "table_definition_id": rate.table_definition_id,
+                    "record_id": rate.record_id,
+                    "row_revision": rate.row_revision,
+                    "note": rate.note,
+                })),
+            });
+            conversion
+                .accounting_money()
+                .map_err(|error| Status::out_of_range(error.to_string()))?
+        };
+        valuation.closing_value = closing.amount().to_string();
+        valuation.difference = difference(closing, previous_book)?.amount().to_string();
+        valuations.push(valuation);
+    }
+    Ok(valuations)
+}
+
+fn difference(closing: IsoMoney, previous: IsoMoney) -> Result<IsoMoney, Status> {
+    subtract_money(closing, previous).map_err(Status::out_of_range)
+}
+
+pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<String, Status> {
+    let mut tx = pool.begin().await.map_err(db)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    let row = sqlx::query("SELECT schema_id, period_start, period_end, previous_period_id, status FROM accounting_periods WHERE id = $1")
+        .bind(period_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| Status::not_found("Accounting period was not found"))?;
+    let status: String = row.try_get("status").map_err(db)?;
+    if status == "closed" {
+        let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
+            .bind(period_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(db)?;
+        return serde_json::to_string(&evidence.unwrap_or_else(|| serde_json::json!([])))
+            .map_err(|error| crate::error::internal(error.to_string()));
+    }
+    let schema_id: i64 = row.try_get("schema_id").map_err(db)?;
+    let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+        .bind(schema_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+    let relations = crate::accounting::relations::resolve_accounting_relations_in_transaction(
+        &mut tx, &profile,
+    )
+    .await?;
+    let currency = crate::accounting::relations::accounting_currency(&mut tx, &relations).await?;
+    let values = calculate(
+        &mut tx,
+        &relations,
+        period_id,
+        row.try_get::<jiff_sqlx::Date, _>("period_start").map_err(db)?.to_jiff(),
+        row.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
+        row.try_get("previous_period_id").map_err(db)?,
+        &currency,
+    )
+    .await?;
+    serde_json::to_string(&values).map_err(|error| crate::error::internal(error.to_string()))
+}
+
+pub(crate) async fn post_close(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    period_id: i64,
+    end: Date,
+    currency: &str,
+    actor: Uuid,
+    valuations: &[Valuation],
+) -> Result<(), Status> {
+    if valuations.is_empty() {
+        return Ok(());
+    }
+    let run_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO accounting_revaluation_runs (period_id, schema_id, evidence, created_by) VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(period_id)
+    .bind(relations.schema_id())
+    .bind(
+        serde_json::to_value(valuations)
+            .map_err(|error| crate::error::internal(error.to_string()))?,
+    )
+    .bind(actor)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let journal = post_adjustments(
+        tx, relations, run_id, end, currency, actor, valuations, false,
+    )
+    .await?;
+    sqlx::query("UPDATE accounting_revaluation_runs SET journal_id = $2 WHERE id = $1")
+        .bind(run_id)
+        .bind(journal)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+pub(crate) async fn reverse_on_reopen(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    period_id: i64,
+    actor: Uuid,
+) -> Result<(), Status> {
+    let row = sqlx::query(
+        "SELECT id, evidence, created_by FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE",
+    )
+    .bind(period_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(db)?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let run_id: i64 = row.try_get("id").map_err(db)?;
+    let valuations: Vec<Valuation> = serde_json::from_value(row.try_get("evidence").map_err(db)?)
+        .map_err(|error| crate::error::internal(format!("Invalid revaluation evidence: {error}")))?;
+    let journal = if let Some(first) = valuations.first() {
+        let end: Date = first
+            .basis_date
+            .parse()
+            .map_err(|error| crate::error::internal(format!("Invalid revaluation date: {error}")))?;
+        post_adjustments(
+            tx,
+            relations,
+            run_id,
+            end,
+            &first.book_currency,
+            actor,
+            &valuations,
+            true,
+        )
+        .await?
+    } else {
+        None
+    };
+    sqlx::query("UPDATE accounting_revaluation_runs SET reversed_at = CURRENT_TIMESTAMP, reversal_journal_id = $2, reversed_by = $3 WHERE id = $1")
+        .bind(run_id)
+        .bind(journal)
+        .bind(actor)
+        .execute(&mut **tx)
+        .await
+        .map_err(db)?;
+    Ok(())
+}
+
+async fn post_adjustments(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    run_id: i64,
+    date: Date,
+    currency: &str,
+    actor: Uuid,
+    valuations: &[Valuation],
+    reverse: bool,
+) -> Result<Option<i64>, Status> {
+    let mut lines = Vec::new();
+    for valuation in valuations {
+        let amount = crate::column_types::money::money_from_strings(
+            currency.to_string(),
+            valuation.difference.clone(),
+        )
+        .map_err(Status::invalid_argument)?;
+        if amount.is_zero() {
+            continue;
+        }
+        let gain = amount.amount().is_sign_positive();
+        let offset = if gain {
+            &valuation.rule.gain_account
+        } else {
+            &valuation.rule.loss_account
+        };
+        let adjustment_side = if gain != reverse { "debit" } else { "credit" };
+        let offset_side = if gain != reverse { "credit" } else { "debit" };
+        for (account, side) in [
+            (&valuation.rule.adjustment_account, adjustment_side),
+            (offset, offset_side),
+        ] {
+            let path = crate::accounting::AccountPath::parse(account).map_err(Status::invalid_argument)?;
+            let id = resolve_account_path_id(tx, relations, &path, currency).await?;
+            lines.push((
+                id,
+                side,
+                amount.abs(),
+                format!(
+                    "{}revaluation of {} at {}",
+                    if reverse { "Reverse " } else { "Closing " },
+                    valuation.rule.account,
+                    date
+                ),
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let journal_name = format!(
+        "{}{}",
+        if reverse { "R" } else { "V" },
+        &Uuid::new_v4().simple().to_string()[..9]
+    );
+    let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {} (journal_name, currency, description, accounting_date) VALUES ($1, $2, $3, $4) RETURNING id",
+        relations.general_ledger(),
+    )))
+    .bind(journal_name)
+    .bind(currency)
+    .bind(format!(
+        "{}currency revaluation, run {run_id}",
+        if reverse { "Reversal of " } else { "Closing " }
+    ))
+    .bind(date.to_sqlx())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    let mut ids = Vec::new();
+    for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
+        let line_number = i32::try_from(index + 1)
+            .map_err(|_| Status::out_of_range("Too many revaluation lines"))?;
+        let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (journal_entry_id, line_number, account_id, side, amount, description) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
+            relations.journal_lines(),
+        )))
+        .bind(journal)
+        .bind(line_number)
+        .bind(account)
+        .bind(side)
+        .bind(*amount.amount())
+        .bind(description)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(db)?;
+        ids.push(id);
+    }
+    crate::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
+    crate::accounting::accounts::tracking::record_inserted_journal_lines(tx, relations, &ids).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2 WHERE id = $1",
+        relations.general_ledger()
+    )))
+    .bind(journal)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await
+    .map_err(db)?;
+    crate::accounting::accounts::tracking::record_journal_closed(tx, relations, journal).await?;
+    crate::search::enqueue_search_index_job(
+        tx,
+        relations.profile_name(),
+        common::search::JOURNAL_TABLE_NAME,
+        journal,
+        crate::search::SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| crate::error::internal(error.to_string()))?;
+    Ok(Some(journal))
+}
+
+pub(crate) async fn ensure_not_generated(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    journal_id: i64,
+) -> Result<(), Status> {
+    let generated = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM accounting_revaluation_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))",
+    )
+    .bind(schema_id)
+    .bind(journal_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(db)?;
+    if generated {
+        return Err(Status::failed_precondition(
+            "Generated revaluation journals are managed by period closing and reopening",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    fn eur(amount: Decimal) -> IsoMoney {
+        money_from_decimal(amount, "EUR").unwrap()
+    }
+
+    #[test]
+    fn reopening_cancels_old_adjustment_before_late_payment_revaluation() {
+        let initial = eur(dec!(204));
+        let first = difference(eur(dec!(200)), initial).unwrap();
+        assert_eq!(*first.amount(), dec!(-4));
+        let reopened = add_money(add_money(initial, first).unwrap(), first.negated()).unwrap();
+        assert_eq!(reopened, initial);
+        let corrected = subtract_money(reopened, eur(dec!(42))).unwrap();
+        let second = difference(eur(dec!(160)), corrected).unwrap();
+        assert_eq!(*second.amount(), dec!(-2));
+        assert_eq!(*add_money(corrected, second).unwrap().amount(), dec!(160));
+    }
+
+    #[test]
+    fn existing_adjustments_and_credit_balances_use_signed_book_values() {
+        assert!(
+            difference(
+                eur(dec!(210)),
+                add_money(eur(dec!(204)), eur(dec!(6))).unwrap()
+            )
+            .unwrap()
+            .is_zero()
+        );
+        assert_eq!(
+            *difference(eur(dec!(-210)), eur(dec!(-204)))
+                .unwrap()
+                .amount(),
+            dec!(-6)
+        );
+        assert_eq!(
+            *difference(eur(Decimal::ZERO), eur(dec!(2)))
+                .unwrap()
+                .amount(),
+            dec!(-2)
+        );
+        assert!(
+            difference(
+                eur(dec!(1)),
+                money_from_decimal(dec!(1), "CZK").unwrap()
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn configuration_requires_foreign_currency_complete_mapping_and_policy() {
+        let mut rule = Rule {
+            account: "bank/czk".into(),
+            currency: "CZK".into(),
+            adjustment_account: "valuation".into(),
+            gain_account: "gain".into(),
+            loss_account: "loss".into(),
+            policy: "official".into(),
+            rate_source: String::new(),
+            period: "year".into(),
+        };
+        assert!(validate_rule(&rule, "EUR").is_ok());
+        rule.currency = "EUR".into();
+        assert!(validate_rule(&rule, "EUR").is_err());
+        rule.currency = "CZK".into();
+        rule.loss_account.clear();
+        assert!(validate_rule(&rule, "EUR").is_err());
+        rule.loss_account = "gain".into();
+        assert!(validate_rule(&rule, "EUR").is_err());
+        rule.loss_account = "loss".into();
+        rule.policy = "guess".into();
+        assert!(validate_rule(&rule, "EUR").is_err());
+    }
+}

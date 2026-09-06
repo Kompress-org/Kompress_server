@@ -146,6 +146,13 @@ impl ColumnTypeSpec {
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
+    ColumnTypeSpec::declarable("account_currency"),
+    ColumnTypeSpec::declarable("account_revaluation_adjustment"),
+    ColumnTypeSpec::declarable("account_revaluation_gain"),
+    ColumnTypeSpec::declarable("account_revaluation_loss"),
+    ColumnTypeSpec::declarable("account_revaluation_policy"),
+    ColumnTypeSpec::declarable("account_revaluation_source"),
+    ColumnTypeSpec::declarable("account_revaluation_period"),
     ColumnTypeSpec::declarable(ACCOUNT_GROUP_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE).projection_atomic(),

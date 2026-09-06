@@ -255,6 +255,19 @@ pub async fn close_accounting_period(
         ))
     })?;
 
+    let valuations = super::revaluation::calculate(
+        &mut tx, &relations, request.period_id, period_start, period_end,
+        previous_period_id, &accounting_currency,
+    ).await?;
+    let preview = serde_json::to_string(&valuations).map_err(|error| crate::error::internal(error.to_string()))?;
+    if (!valuations.is_empty() || !request.revaluation_preview.is_empty()) && request.revaluation_preview != preview {
+        return Err(Status::failed_precondition("Currency revaluation preview is missing or outdated; review the current period balances before closing"));
+    }
+    super::revaluation::post_close(
+        &mut tx, &relations, request.period_id, period_end, &accounting_currency,
+        closed_by_user_id, &valuations,
+    ).await?;
+
     super::balances::create_period_balance_snapshot(
         &mut tx,
         &relations,
@@ -291,6 +304,7 @@ pub async fn close_accounting_period(
 pub async fn reopen_accounting_period(
     db_pool: &PgPool,
     request: ReopenAccountingPeriodRequest,
+    reopened_by_user_id: Uuid,
 ) -> Result<AccountingPeriod, Status> {
     validate_period_id(request.period_id)?;
     let mut tx = db_pool.begin().await.map_err(|error| {
@@ -379,6 +393,8 @@ pub async fn reopen_accounting_period(
     .execute(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to reopen accounting period: {error}")))?;
+    let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
+    super::revaluation::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
     tx.commit()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit period reopen: {error}")))?;
@@ -646,6 +662,9 @@ pub async fn list_period_balances(
     Ok(ListPeriodBalancesResponse {
         balances,
         denomination_balances,
+        revaluation_preview: if request.preview_revaluation || status == "closed" {
+            super::revaluation::preview(db_pool, request.period_id).await?
+        } else { String::new() },
     })
 }
 
@@ -682,6 +701,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<Date, Status> {
+    super::revaluation::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     let accounting_date = sqlx::query_scalar::<_, jiff_sqlx::Date>(sqlx::AssertSqlSafe(format!(
         r#"SELECT accounting_date
            FROM {}
@@ -817,7 +837,7 @@ async fn lock_schema_periods_shared(
     Ok(())
 }
 
-async fn lock_schema_periods_exclusive(
+pub(crate) async fn lock_schema_periods_exclusive(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {

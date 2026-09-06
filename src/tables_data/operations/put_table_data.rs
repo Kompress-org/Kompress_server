@@ -746,6 +746,8 @@ async fn put_table_data_attempt(
         }
     }
 
+    crate::accounting::periods::revaluation::guard_config_edit(&mut tx, table_def.id, &current_row_data, &data).await?;
+
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut set_clauses = Vec::new();
@@ -1148,6 +1150,7 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
+    crate::accounting::periods::revaluation::validate_catalogue(&mut tx, &profile_name, table_def.id).await?;
     let journal_id = crate::accounting::repost_after_update(
         &mut tx,
         schema_id,

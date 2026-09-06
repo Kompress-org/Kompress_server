@@ -1164,6 +1164,7 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
+    crate::accounting::periods::revaluation::validate_catalogue(&mut *tx, &profile_name, table_def.id).await?;
     let journal_id = crate::accounting::post_after_insert(
         &mut *tx,
         schema_id,

@@ -1,5 +1,6 @@
 pub(crate) mod balance_carry_forward;
 mod balances;
+pub(crate) mod revaluation;
 pub(crate) mod lifecycle;
 
 pub use balance_carry_forward::{

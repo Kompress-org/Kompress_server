@@ -459,6 +459,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: source_period.id,
         },
         accountant_id,
@@ -505,6 +506,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: target_period.id,
         },
         accountant_id,
@@ -514,6 +516,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: target_period.id,
         },
     )
@@ -613,6 +616,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -631,6 +635,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     let incomplete = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -654,6 +659,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -664,6 +670,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: february.id,
         },
     )
@@ -812,6 +819,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -918,6 +926,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: source_period.id,
         },
         accountant_id,
@@ -928,6 +937,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     let source_snapshot = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: source_period.id,
         },
     )
@@ -981,6 +991,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: target_period.id,
         },
         accountant_id,
@@ -991,6 +1002,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     let target_snapshot = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: target_period.id,
         },
     )
@@ -1061,6 +1073,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: source_period.id,
         },
         accountant_id,
@@ -1130,6 +1143,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: target_period.id,
         },
         accountant_id,
@@ -1140,6 +1154,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     let target_snapshot = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: target_period.id,
         },
     )
@@ -1281,6 +1296,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -1440,6 +1456,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -1537,6 +1554,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: january.id,
         },
         accountant_id,
@@ -1559,6 +1577,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,
@@ -1571,6 +1590,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         ReopenAccountingPeriodRequest {
             period_id: february.id,
         },
+        accountant_id,
     )
     .await
     .expect("February must reopen for remapping");
@@ -1602,6 +1622,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         close_accounting_period(
             &pool,
             CloseAccountingPeriodRequest {
+                revaluation_preview: String::new(),
                 period_id: february.id,
             },
             accountant_id,
@@ -1613,6 +1634,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
             ReopenAccountingPeriodRequest {
                 period_id: february.id,
             },
+            accountant_id,
         )
         .await
         .expect("February reopen must invalidate the generated snapshot");
@@ -1620,6 +1642,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: february.id,
         },
         accountant_id,

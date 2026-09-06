@@ -569,6 +569,7 @@ pub(crate) async fn execute_add_columns(
         "Failed to enqueue table search reindex: {error}"
     )))?;
 
+    crate::accounting::periods::revaluation::validate_catalogue(tx, &physical_schema, table_def.id).await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),

@@ -1082,7 +1082,7 @@ pub async fn soft_delete_source_lines(
     Ok(())
 }
 
-pub(super) async fn refresh_journal_totals(
+pub(crate) async fn refresh_journal_totals(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_id: i64,

@@ -491,6 +491,9 @@ async fn remove_columns(
     reject_managed_or_scripted_columns(tx, table.id, &remove_ids, &by_id).await?;
 
     let removed = remove_ids.iter().map(|id| by_id[id]).collect::<Vec<_>>();
+    crate::accounting::periods::revaluation::guard_config_removal(
+        tx, table.id, &removed.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(),
+    ).await?;
     let removed_names = removed
         .iter()
         .map(|column| column.display_name.as_str())

@@ -882,6 +882,7 @@ async fn a_closed_period_freezes_negative_activity_totals() {
     let closed = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
             period_id: period.id,
         },
         accountant_id,
@@ -893,6 +894,7 @@ async fn a_closed_period_freezes_negative_activity_totals() {
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
+            preview_revaluation: false,
             period_id: period.id,
         },
     )
