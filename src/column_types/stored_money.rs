@@ -11,6 +11,11 @@ pub(crate) fn read_money(row: &PgRow, amount_column: &str, currency: &str) -> Re
     money_from_decimal(amount, currency).map_err(crate::error::internal)
 }
 
+pub(crate) fn read_money_pair(row: &PgRow, amount_column: &str, currency_column: &str) -> Result<IsoMoney, Status> {
+    let currency: String = row.try_get(currency_column).map_err(read_error)?;
+    read_money(row, amount_column, &currency)
+}
+
 /// Uses the stored currency and rejects a mismatch with the expected currency.
 pub(crate) fn read_money_in_currency(
     row: &PgRow,
@@ -18,8 +23,7 @@ pub(crate) fn read_money_in_currency(
     currency_column: &str,
     expected_currency: &str,
 ) -> Result<IsoMoney, Status> {
-    let stored_currency: String = row.try_get(currency_column).map_err(read_error)?;
-    let money = read_money(row, amount_column, &stored_currency)?;
+    let money = read_money_pair(row, amount_column, currency_column)?;
     let expected = require_iso_currency_code(expected_currency).map_err(crate::error::internal)?;
     if money.currency() != expected {
         return Err(Status::data_loss(format!(
@@ -81,6 +85,9 @@ mod tests {
         let money = read_optional_money_pair(&row, "13", "14").unwrap().unwrap();
         assert_eq!(*money.amount(), Decimal::from_str_exact("12.345").unwrap());
         assert_eq!(money.currency().iso_alpha_code, "CZK");
+        assert_eq!(read_money_pair(&row, "13", "14").unwrap(), money);
+        assert!(read_money_pair(&row, "absent", "14").is_err());
+        assert!(read_money_pair(&row, "13", "display_alias").is_err());
         assert!(read_optional_money_pair(&row, "absent", "14").is_err());
         assert!(read_money(&row, "display_alias", "CZK").is_err());
         assert!(read_optional_money(&row, "absent", "AAA").is_err());
@@ -117,10 +124,12 @@ mod tests {
         for currency in [Some("AAA"), Some("eur"), Some(" EUR"), None] {
             let row = sqlx::query("SELECT 1::numeric AS amount, $1::text AS currency")
                 .bind(currency).fetch_one(&pool).await.unwrap();
+            assert!(read_money_pair(&row, "amount", "currency").is_err());
             assert!(read_money_in_currency(&row, "amount", "currency", "EUR").is_err());
         }
         let row = sqlx::query("SELECT 792281625142643375935439503.36::numeric AS amount, 'EUR'::text AS currency")
             .fetch_one(&pool).await.unwrap();
+        assert!(read_money_pair(&row, "amount", "currency").is_err());
         assert!(read_money_in_currency(&row, "amount", "currency", "EUR").is_err());
     }
 }

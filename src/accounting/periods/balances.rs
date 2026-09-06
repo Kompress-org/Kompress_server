@@ -3,7 +3,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use crate::column_types::stored_money::{read_money, read_money_in_currency};
+use crate::column_types::stored_money::{read_money_pair, read_money_in_currency};
 use sqlx::{Postgres, QueryBuilder, Row, Transaction};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,7 +119,7 @@ pub(crate) async fn calculate_period_balances(
         add_activity_to_ancestors(&mut balances, path, debit, credit)?;
     }
 
-    for (account_id, denomination_currency, debit, credit) in load_denomination_activity(
+    for (account_id, debit, credit) in load_denomination_activity(
         tx,
         relations,
         ActivityRange::Period {
@@ -134,16 +134,17 @@ pub(crate) async fn calculate_period_balances(
                 "Account {account_id} from denomination activity is missing from the account hierarchy"
             ))
         })?;
+        let denomination_currency = debit.currency().iso_alpha_code;
         ensure_account_denomination(
             account_id,
-            &denomination_currency,
+            denomination_currency,
             &account_currencies,
         )?;
         if denomination_currency != currency {
             add_denomination_activity(
                 &mut denomination_balances,
                 path,
-                &denomination_currency,
+                denomination_currency,
                 debit,
                 credit,
             )?;
@@ -194,7 +195,7 @@ pub(crate) async fn calculate_period_balances(
                 let opening = subtract_money(debit, credit).map_err(money_calculation_error)?;
                 add_opening_to_ancestors(&mut balances, path, opening)?;
             }
-            for (account_id, denomination_currency, debit, credit) in
+            for (account_id, debit, credit) in
                 load_denomination_activity(tx, relations, ActivityRange::Before(period_start))
                     .await?
             {
@@ -203,16 +204,17 @@ pub(crate) async fn calculate_period_balances(
                         "Account {account_id} from opening denomination activity is missing from the account hierarchy"
                     ))
                 })?;
+                let denomination_currency = debit.currency().iso_alpha_code;
                 ensure_account_denomination(
                     account_id,
-                    &denomination_currency,
+                    denomination_currency,
                     &account_currencies,
                 )?;
                 if denomination_currency != currency {
                     add_denomination_opening(
                         &mut denomination_balances,
                         path,
-                        &denomination_currency,
+                        denomination_currency,
                         *subtract_money(debit, credit).map_err(money_calculation_error)?.amount(),
                     )?;
                 }
@@ -347,7 +349,7 @@ async fn load_denomination_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     range: ActivityRange,
-) -> Result<Vec<(i64, String, IsoMoney, IsoMoney)>, Status> {
+) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id,
@@ -378,10 +380,9 @@ async fn load_denomination_activity(
     })?;
     rows.into_iter().map(|row| {
         let account_id: i64 = row.try_get("account_id").map_err(balance_row_error)?;
-        let currency: String = row.try_get("currency").map_err(balance_row_error)?;
-        let debit = read_money(&row, "debit", &currency)?;
-        let credit = read_money(&row, "credit", &currency)?;
-        Ok((account_id, currency, debit, credit))
+        let debit = read_money_pair(&row, "debit", "currency")?;
+        let credit = read_money_pair(&row, "credit", "currency")?;
+        Ok((account_id, debit, credit))
     }).collect()
 }
 
