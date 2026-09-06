@@ -19,16 +19,23 @@ result. `money-amount` is an exact extraction boundary, so it rejects an unfinis
 fraction; keep using `money-*` operations until the target boundary instead.
 
 Account tracking, journal totals, denomination snapshots and trial-balance
-accumulators retain money types. Currency-partitioned carry-forward adapters and
-generic quantity values use the same exact arithmetic core when operating on
-decimal representations. Stored currency metadata is validated and activity is
+accumulators retain money types. Carry-forward loaders, transfer amounts, hierarchy
+calculations and opening balances also retain `IsoMoney`; frozen book and
+denomination rows use distinct named structs. Generic quantity values use the
+same exact arithmetic core when operating on decimal representations.
+Stored currency metadata is validated and activity is
 checked against the expected book currency before aggregation results are used.
 
 `stored_decimal` decodes PostgreSQL NUMERIC exactly, including binary query
 results. It rejects overflow, precision loss and nonfinite values before a
-Decimal is constructed. Named row reads, numeric aggregate tuples, money script
+Decimal is constructed. Named row reads, monetary aggregates, money script
 inputs, conversion observations/evidence and frozen balance records use this
 boundary.
+
+Carry-forward no longer uses Decimal tuple query adapters. Transfer database
+reads validate optional amount/currency pairs together, and writes extract amount
+and currency from the same money value. Draft transfer currency metadata is
+checked against its money before insertion. Carry-forward does not perform FX.
 
 `stored_money::read_money` combines strict numeric decoding, ISO currency
 validation and error mapping. Posting, account tracking, frozen financial report
@@ -76,6 +83,10 @@ Using your existing server package/features/profile/target configuration, run:
 - `money_script_rounding_is_selected_at_the_target_boundary` and
   `transfer_money_type_inference_keeps_dynamic_currency_tagged`.
 - The accounting tracking, trial-balance, carry-forward and script validation tests.
+- Carry-forward regressions `carry_forward_rejects_mixed_currency_hierarchies_even_for_zero`,
+  `carry_forward_precision_failure_preserves_existing_balance`, and
+  `denomination_keys_and_transfer_metadata_cannot_relabel_money`, and
+  `frozen_carry_forward_reads_keep_both_money_dimensions`.
 - Integration test `money_precision_failure_preserves_the_previous_ledger_entry`,
   followed by the accounting, quantity-ledger, ECB/custom-rate and money-script
   integration suites against the migrated test database.

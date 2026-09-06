@@ -1,5 +1,13 @@
 use super::*;
 
+fn money(value: i64, scale: u32) -> IsoMoney {
+    money_from_decimal(Decimal::new(value, scale), "EUR").unwrap()
+}
+
+fn foreign(value: i64, currency: &str) -> IsoMoney {
+    money_from_decimal(Decimal::new(value, 0), currency).unwrap()
+}
+
 fn path(segments: &[&str]) -> Vec<String> {
     segments.iter().map(|segment| (*segment).to_string()).collect()
 }
@@ -7,15 +15,15 @@ fn path(segments: &[&str]) -> Vec<String> {
 fn transfer_row() -> TransferRow {
     TransferRow {
         account_segments: path(&["311", "01"]),
-        source_book_balance: Decimal::new(1_000, 0),
+        source_book_balance: money(1_000, 0),
         source_book_currency: "EUR".to_string(),
-        source_denomination_quantity: Some(Decimal::new(25_000, 0)),
+        source_denomination_quantity: Some(foreign(25_000, "CZK")),
         source_denomination_currency: Some("CZK".to_string()),
         target_period_id: 2,
         target_account_segments: path(&["311", "01"]),
-        target_book_balance: Decimal::new(1_000, 0),
+        target_book_balance: money(1_000, 0),
         target_book_currency: "EUR".to_string(),
-        target_denomination_quantity: Some(Decimal::new(25_000, 0)),
+        target_denomination_quantity: Some(foreign(25_000, "CZK")),
         target_denomination_currency: Some("CZK".to_string()),
     }
 }
@@ -31,11 +39,11 @@ fn transfer_script_output_changes_only_the_target_connector() {
     )
     .unwrap();
 
-    assert_eq!(row.source_book_balance, Decimal::new(1_000, 0));
-    assert_eq!(row.target_book_balance, Decimal::new(104_139, 2));
+    assert_eq!(row.source_book_balance, money(1_000, 0));
+    assert_eq!(row.target_book_balance, money(104_139, 2));
     assert_eq!(
         row.target_denomination_quantity,
-        Some(Decimal::new(25_000, 0))
+        Some(foreign(25_000, "CZK"))
     );
 }
 
@@ -73,36 +81,36 @@ fn transfer_row_exposes_both_frozen_dimensions_to_steel() {
 #[test]
 fn direct_balances_separate_parent_from_child() {
     let aggregates = BTreeMap::from([
-        (path(&["311"]), Decimal::new(13_000, 0)),
-        (path(&["311", "10"]), Decimal::new(10_000, 0)),
+        (path(&["311"]), money(13_000, 0)),
+        (path(&["311", "10"]), money(10_000, 0)),
     ]);
 
     let direct = direct_account_balances(&aggregates).unwrap();
 
-    assert_eq!(direct[&path(&["311"])], Decimal::new(3_000, 0));
-    assert_eq!(direct[&path(&["311", "10"])], Decimal::new(10_000, 0));
+    assert_eq!(direct[&path(&["311"])], money(3_000, 0));
+    assert_eq!(direct[&path(&["311", "10"])], money(10_000, 0));
 }
 
 #[test]
 fn direct_balances_separate_three_hierarchy_levels() {
     let aggregates = BTreeMap::from([
-        (path(&["311"]), Decimal::new(12_000, 0)),
-        (path(&["311", "10"]), Decimal::new(7_000, 0)),
-        (path(&["311", "10", "01"]), Decimal::new(2_000, 0)),
+        (path(&["311"]), money(12_000, 0)),
+        (path(&["311", "10"]), money(7_000, 0)),
+        (path(&["311", "10", "01"]), money(2_000, 0)),
     ]);
 
     let direct = direct_account_balances(&aggregates).unwrap();
 
-    assert_eq!(direct[&path(&["311"])], Decimal::new(5_000, 0));
-    assert_eq!(direct[&path(&["311", "10"])], Decimal::new(5_000, 0));
-    assert_eq!(direct[&path(&["311", "10", "01"])], Decimal::new(2_000, 0));
+    assert_eq!(direct[&path(&["311"])], money(5_000, 0));
+    assert_eq!(direct[&path(&["311", "10"])], money(5_000, 0));
+    assert_eq!(direct[&path(&["311", "10", "01"])], money(2_000, 0));
 }
 
 #[test]
 fn direct_balances_reject_a_child_without_its_parent() {
     let aggregates = BTreeMap::from([(
         path(&["311", "10"]),
-        Decimal::new(10_000, 0),
+        money(10_000, 0),
     )]);
 
     let error = direct_account_balances(&aggregates).unwrap_err();
@@ -113,10 +121,60 @@ fn direct_balances_reject_a_child_without_its_parent() {
 }
 
 #[test]
+fn carry_forward_rejects_mixed_currency_hierarchies_even_for_zero() {
+    let balances = BTreeMap::from([
+        (path(&["311"]), money(100, 0)),
+        (path(&["311", "01"]), foreign(0, "USD")),
+    ]);
+    assert!(direct_account_balances(&balances).is_err());
+    assert!(roll_up_direct_balances(&balances).is_err());
+}
+
+#[test]
+fn carry_forward_precision_failure_preserves_existing_balance() {
+    let maximum = money_from_decimal(Decimal::from_str_exact("792281625142643375935439503.35").unwrap(), "EUR").unwrap();
+    let mut balances = BTreeMap::from([(path(&["311"]), maximum)]);
+    assert!(add_money_balance(&mut balances, &path(&["311"]), money(1, 2)).is_err());
+    assert_eq!(balances[&path(&["311"])], maximum);
+    assert!(add_money_balance(&mut balances, &path(&["311"]), foreign(0, "USD")).is_err());
+    assert_eq!(balances[&path(&["311"])], maximum);
+}
+
+#[test]
+fn denomination_keys_and_transfer_metadata_cannot_relabel_money() {
+    let mut balances = BTreeMap::new();
+    assert!(add_denomination_balance(&mut balances, &(path(&["311"]), "CZK".into()), money(1, 0)).is_err());
+    assert!(balances.is_empty());
+    let mut row = transfer_row();
+    validate_transfer_money(&row).unwrap();
+    row.target_book_currency = "USD".into();
+    assert!(validate_transfer_money(&row).is_err());
+}
+
+#[sqlx::test(migrations = false)]
+async fn frozen_carry_forward_reads_keep_both_money_dimensions(pool: sqlx::PgPool) {
+    let row = sqlx::query("SELECT ARRAY['311','01']::text[] AS account_segments, 'EUR'::text AS currency, 12.345::numeric AS closing_balance, 'CZK'::text AS denomination_currency, 250.001::numeric AS closing_quantity")
+        .fetch_one(&pool).await.unwrap();
+    let book = read_closed_book_balance(&row, "EUR").unwrap();
+    let denomination = read_closed_denomination_balance(&row).unwrap();
+    assert_eq!(book.account_segments, path(&["311", "01"]));
+    assert_eq!(book.balance, money(12345, 3));
+    assert_eq!(denomination.account_segments, book.account_segments);
+    assert_eq!(*denomination.balance.amount(), Decimal::new(250001, 3));
+    assert_eq!(denomination.balance.currency().iso_alpha_code, "CZK");
+    assert!(read_closed_book_balance(&row, "USD").is_err());
+
+    let row = sqlx::query("SELECT ARRAY['311']::text[] AS account_segments, 'EUR'::text AS currency, 792281625142643375935439503.36::numeric AS closing_balance, 'AAA'::text AS denomination_currency, 0::numeric AS closing_quantity")
+        .fetch_one(&pool).await.unwrap();
+    assert!(read_closed_book_balance(&row, "EUR").is_err());
+    assert!(read_closed_denomination_balance(&row).is_err());
+}
+
+#[test]
 fn closed_balances_reject_currency_outside_the_profiles_book_currency() {
     let rows = vec![
-        (path(&["311"]), "EUR".to_string(), Decimal::ONE),
-        (path(&["321"]), "USD".to_string(), Decimal::ONE),
+        ClosedBalanceRow { account_segments: path(&["311"]), balance: money(1, 0) },
+        ClosedBalanceRow { account_segments: path(&["321"]), balance: foreign(1, "USD") },
     ];
 
     let error = ensure_closed_balance_currency(42, "EUR", &rows).unwrap_err();
@@ -167,8 +225,8 @@ fn parent_mapping_preserves_descendant_path() {
 #[test]
 fn denomination_coverage_is_checked_independently_from_book_balances() {
     let balances = BTreeMap::from([
-        ((path(&["311", "01"]), "CZK".to_string()), Decimal::new(26_000, 0)),
-        ((path(&["321", "01"]), "USD".to_string()), Decimal::ZERO),
+        ((path(&["311", "01"]), "CZK".to_string()), foreign(26_000, "CZK")),
+        ((path(&["321", "01"]), "USD".to_string()), foreign(0, "USD")),
     ]);
 
     let uncovered = uncovered_denomination_balances(&balances, &[]);
@@ -176,5 +234,5 @@ fn denomination_coverage_is_checked_independently_from_book_balances() {
     assert_eq!(uncovered.len(), 1);
     assert_eq!(uncovered[0].0.0, path(&["311", "01"]));
     assert_eq!(uncovered[0].0.1, "CZK");
-    assert_eq!(uncovered[0].1, Decimal::new(26_000, 0));
+    assert_eq!(uncovered[0].1, foreign(26_000, "CZK"));
 }

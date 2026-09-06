@@ -161,11 +161,10 @@ pub(crate) async fn calculate_period_balances(
                 &known_paths,
             )
             .await?;
-            for (account_segments, currency, opening) in openings {
-                let opening = money_from_decimal(opening, &currency).map_err(money_read_error)?;
-                add_opening_at_path(&mut balances, &account_segments, opening)?;
+            for opening in openings {
+                add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
             }
-            for (account_segments, denomination_currency, opening) in
+            for opening in
                 super::balance_carry_forward::period_opening_denomination_balances(
                     tx,
                     period_id,
@@ -177,9 +176,8 @@ pub(crate) async fn calculate_period_balances(
             {
                 add_denomination_opening(
                     &mut denomination_balances,
-                    &account_segments,
-                    &denomination_currency,
-                    opening,
+                    &opening.account_segments,
+                    opening.balance,
                 )?;
             }
         }
@@ -214,8 +212,7 @@ pub(crate) async fn calculate_period_balances(
                     add_denomination_opening(
                         &mut denomination_balances,
                         path,
-                        denomination_currency,
-                        *subtract_money(debit, credit).map_err(money_calculation_error)?.amount(),
+                        subtract_money(debit, credit).map_err(money_calculation_error)?,
                     )?;
                 }
             }
@@ -428,10 +425,9 @@ fn add_denomination_activity(
 fn add_denomination_opening(
     balances: &mut BTreeMap<DenominationKey, DenominationSnapshotAmounts>,
     account_path: &[String],
-    currency: &str,
-    opening: Decimal,
+    opening: IsoMoney,
 ) -> Result<(), Status> {
-    let opening = money_from_decimal(opening, currency).map_err(money_read_error)?;
+    let currency = opening.currency().iso_alpha_code;
     let zero = IsoMoney::from_decimal(Decimal::ZERO, opening.currency());
     let amounts = balances.entry((account_path.to_vec(), currency.to_string()))
         .or_insert(DenominationSnapshotAmounts { opening: zero, debit: zero, credit: zero });
