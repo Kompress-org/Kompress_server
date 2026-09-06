@@ -1103,7 +1103,7 @@ async fn compare_existing_table(
 }
 
 fn contract_difference(expected: &TableContract, actual: &TableContract) -> String {
-    if expected.columns_json != actual.columns_json || expected.columns != actual.columns {
+    let category = if expected.columns_json != actual.columns_json || expected.columns != actual.columns {
         "column definitions, aliases, or option aliases differ".to_string()
     } else if expected.links != actual.links {
         "table links differ".to_string()
@@ -1121,6 +1121,63 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
         "table family or presentation contract differs".to_string()
     } else {
         "table scope or another structural property differs".to_string()
+    };
+    let expected = serde_json::to_value(expected).expect("table contract is serializable");
+    let actual = serde_json::to_value(actual).expect("table contract is serializable");
+    let mut differences = Vec::new();
+    collect_contract_differences("", Some(&expected), Some(&actual), &mut differences);
+    format!("{category}: {}", differences.join("; "))
+}
+
+fn collect_contract_differences(
+    path: &str,
+    expected: Option<&Value>,
+    actual: Option<&Value>,
+    differences: &mut Vec<String>,
+) {
+    const LIMIT: usize = 12;
+    if expected == actual || differences.len() > LIMIT {
+        return;
+    }
+    match (expected, actual) {
+        (Some(Value::Object(left)), Some(Value::Object(right))) => {
+            let keys = left.keys().chain(right.keys()).collect::<std::collections::BTreeSet<_>>();
+            for key in keys {
+                let child = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
+                collect_contract_differences(&child, left.get(key), right.get(key), differences);
+            }
+        }
+        (Some(Value::Array(left)), Some(Value::Array(right))) => {
+            for index in 0..left.len().max(right.len()) {
+                let identity = left.get(index).or_else(|| right.get(index))
+                    .and_then(|item| item.get("physical_name").or_else(|| item.get("canonical_value")))
+                    .map(|name| format!(", {name}"))
+                    .unwrap_or_default();
+                collect_contract_differences(
+                    &format!("{path}[{index}{identity}]"), left.get(index), right.get(index), differences,
+                );
+                if differences.len() > LIMIT {
+                    break;
+                }
+            }
+        }
+        _ => {
+            if differences.len() == LIMIT {
+                differences.push("additional differences omitted".to_string());
+                return;
+            }
+            let render = |value: Option<&Value>| {
+                let text = value.map(Value::to_string).unwrap_or_else(|| "<missing>".to_string());
+                if text.chars().count() > 240 {
+                    format!("{}… (truncated)", text.chars().take(240).collect::<String>())
+                } else {
+                    text
+                }
+            };
+            differences.push(format!(
+                "{path}: blueprint expected {}, stored actual {}", render(expected), render(actual),
+            ));
+        }
     }
 }
 
@@ -1821,7 +1878,36 @@ mod tests {
             target_column: "total".into(), target_column_type: "MONEY".into(),
             script: "(+ 1 1)".into(), description: None,
         });
-        assert_eq!(contract_difference(&expected, &actual), "Steel scripts differ");
+        let detail = contract_difference(&expected, &actual);
+        assert!(detail.starts_with("Steel scripts differ: scripts[0]: blueprint expected <missing>, stored actual"));
+        assert!(detail.contains("total"));
+    }
+
+    #[test]
+    fn contract_difference_identifies_alias_and_option_changes() {
+        let expected = serde_json::json!({"columns": [{"physical_name": "col_1", "display_name": "Account", "option_aliases": [{"canonical_value": "a", "display_alias": "Asset"}]}]});
+        let actual = serde_json::json!({"columns": [{"physical_name": "col_1", "display_name": "Accounts", "option_aliases": [{"canonical_value": "a", "display_alias": "Assets"}]}]});
+        let mut differences = Vec::new();
+        collect_contract_differences("", Some(&expected), Some(&actual), &mut differences);
+        assert_eq!(differences, vec![
+            "columns[0, \"col_1\"].display_name: blueprint expected \"Account\", stored actual \"Accounts\"",
+            "columns[0, \"col_1\"].option_aliases[0, \"a\"].display_alias: blueprint expected \"Asset\", stored actual \"Assets\"",
+        ]);
+    }
+
+    #[test]
+    fn contract_difference_distinguishes_missing_from_null_and_limits_output() {
+        let expected = serde_json::json!([null]);
+        let actual = serde_json::json!([]);
+        let mut differences = Vec::new();
+        collect_contract_differences("columns_json", Some(&expected), Some(&actual), &mut differences);
+        assert_eq!(differences, vec!["columns_json[0]: blueprint expected null, stored actual <missing>"]);
+        let expected = serde_json::json!(vec!["x".repeat(300); 20]);
+        differences.clear();
+        collect_contract_differences("columns_json", Some(&expected), Some(&actual), &mut differences);
+        assert_eq!(differences.len(), 13);
+        assert!(differences[0].contains("(truncated)"));
+        assert_eq!(differences[12], "additional differences omitted");
     }
 
     #[test]
