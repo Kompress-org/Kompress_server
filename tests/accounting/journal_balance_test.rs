@@ -2341,7 +2341,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("journal using an analytic account must post");
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, segment, parent_account_id,
+        r#"SELECT id, segment, parent_account_id, full_path,
                   debit::TEXT, credit::TEXT,
                   subaccount_debit::TEXT, subaccount_credit::TEXT,
                   total::TEXT
@@ -2355,6 +2355,9 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("analytic and synthetic account projections must be readable");
 
     assert_eq!(accounts.len(), 3);
+    assert_eq!(accounts[0].get::<String, _>("full_path"), "311");
+    assert_eq!(accounts[1].get::<String, _>("full_path"), "311/105");
+    assert_eq!(accounts[2].get::<String, _>("full_path"), "311/105/11");
     assert_eq!(accounts[0].get::<String, _>("segment"), "311");
     assert_eq!(accounts[0].get::<Option<i64>, _>("parent_account_id"), None);
     assert_eq!(accounts[1].get::<String, _>("segment"), "105");

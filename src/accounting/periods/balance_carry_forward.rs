@@ -2307,18 +2307,9 @@ async fn load_account_denomination_currencies(
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let table = accounts_table(relations.profile_name());
     sqlx::query_as::<_, (Vec<String>, String)>(sqlx::AssertSqlSafe(format!(
-        r#"WITH RECURSIVE paths AS (
-               SELECT id, ARRAY[segment] AS segments, denomination_currency
-               FROM {table}
-               WHERE parent_account_id IS NULL AND deleted = FALSE
-               UNION ALL
-               SELECT child.id, parent.segments || child.segment,
-                      child.denomination_currency
-               FROM {table} child
-               JOIN paths parent ON child.parent_account_id = parent.id
-               WHERE child.deleted = FALSE
-           )
-           SELECT segments, denomination_currency FROM paths"#,
+        r#"SELECT string_to_array(full_path, '/'), denomination_currency
+           FROM {table}
+           WHERE deleted = FALSE"#,
     )))
     .fetch_all(&mut **tx)
     .await
@@ -2709,20 +2700,11 @@ async fn account_denomination_currency(
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let table = accounts_table(relations.profile_name());
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        r#"WITH RECURSIVE paths AS (
-               SELECT id, ARRAY[segment] AS segments, denomination_currency
-               FROM {table}
-               WHERE parent_account_id IS NULL AND deleted = FALSE
-               UNION ALL
-               SELECT child.id, parent.segments || child.segment,
-                      child.denomination_currency
-               FROM {table} child
-               JOIN paths parent ON child.parent_account_id = parent.id
-               WHERE child.deleted = FALSE
-           )
-           SELECT denomination_currency FROM paths WHERE segments = $1"#,
+        r#"SELECT denomination_currency
+           FROM {table}
+           WHERE full_path = $1 AND deleted = FALSE"#,
     )))
-    .bind(segments)
+    .bind(segments.join("/"))
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to locate account currency: {error}")))?
@@ -2759,19 +2741,11 @@ async fn account_id_for_path(
 ) -> Result<i64, Status> {
     let table = accounts_table(relations.profile_name());
     sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"WITH RECURSIVE paths AS (
-               SELECT id, ARRAY[segment] AS segments
-               FROM {table}
-               WHERE parent_account_id IS NULL AND deleted = FALSE
-               UNION ALL
-               SELECT child.id, parent.segments || child.segment
-               FROM {table} child
-               JOIN paths parent ON child.parent_account_id = parent.id
-               WHERE child.deleted = FALSE
-           )
-           SELECT id FROM paths WHERE segments = $1"#,
+        r#"SELECT id
+           FROM {table}
+           WHERE full_path = $1 AND deleted = FALSE"#,
     )))
-    .bind(segments)
+    .bind(segments.join("/"))
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to locate account: {error}")))?

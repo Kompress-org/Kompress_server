@@ -32,7 +32,7 @@ use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 use super::{AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::accounting::accounts::tracking::{
-    load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
+    load_account_full_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
 use crate::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
@@ -1335,7 +1335,7 @@ async fn load_journal(
     .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
 
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
-    let account_paths = load_account_paths(db_pool, &accounts).await?;
+    let account_paths = load_account_full_paths(db_pool, &accounts).await?;
 
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1359,12 +1359,10 @@ async fn load_journal(
             side: side.into(),
             account: {
                 let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-                let segments = account_paths.get(&account_id).cloned().ok_or_else(|| {
+                let path = account_paths.get(&account_id).cloned().ok_or_else(|| {
                     crate::error::internal(format!("Account {account_id} was not found"))
                 })?;
-                AccountPath::from_segments(segments)
-                    .map_err(crate::error::internal)?
-                    .as_external()
+                path
             },
             amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,

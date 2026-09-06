@@ -111,8 +111,8 @@ pub(crate) async fn ensure_account_path(
         };
         let (account_id, stored_currency) = sqlx::query_as::<_, (i64, String)>(
             sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (segment, parent_account_id, denomination_currency)
-                   VALUES ($1, $2, $3)
+                r#"INSERT INTO {} (segment, parent_account_id, denomination_currency, full_path)
+                   VALUES ($1, $2, $3, $4)
                    ON CONFLICT ON CONSTRAINT ledger_accounts_sibling_unique DO UPDATE
                    SET segment = EXCLUDED.segment
                    RETURNING id, denomination_currency"#,
@@ -122,6 +122,7 @@ pub(crate) async fn ensure_account_path(
         .bind(segment)
         .bind(parent_account_id)
         .bind(currency)
+        .bind(account.segments()[..=index].join("/"))
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve account path: {error}")))?;
@@ -155,11 +156,6 @@ pub(crate) async fn resolve_account_path_id(
 ) -> Result<i64, Status> {
     let denomination_currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
-    let paths = load_account_paths(&mut **tx, &accounts).await?;
-    let ids = paths
-        .into_iter()
-        .filter_map(|(id, segments)| (segments == account.segments()).then_some(id))
-        .collect::<Vec<_>>();
     let (source_table, source_column) = crate::accounting::account_source_for_profile(
         &mut **tx,
         accounting.profile_name(),
@@ -172,15 +168,18 @@ pub(crate) async fn resolve_account_path_id(
         quote_identifier(&source_table),
     );
     let sql = format!(
-        "SELECT account.id FROM {} account \
-         JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE \
-         WHERE account.id = ANY($1) AND account.denomination_currency = $2 \
-           AND account.deleted = FALSE",
+        r#"SELECT account.id
+           FROM {} account
+           JOIN {source} source
+             ON source.{} = account.id AND source.deleted = FALSE
+           WHERE account.full_path = $1
+             AND account.denomination_currency = $2
+             AND account.deleted = FALSE"#,
         accounts.table(),
         quote_identifier(&source_column),
     );
     sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-        .bind(&ids)
+        .bind(account.as_external())
         .bind(&denomination_currency)
         .fetch_optional(&mut **tx)
         .await
@@ -200,23 +199,17 @@ pub async fn resolve_external_account_id(
     let path = AccountPath::parse(account).map_err(Status::invalid_argument)?;
     let denomination_currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
-    let paths = load_account_paths(db_pool, &accounts).await?;
-    let existing_prefix = paths
-        .values()
-        .filter(|segments| {
-            segments.len() < path.segments().len()
-                && path.segments().starts_with(segments.as_slice())
-        })
-        .max_by_key(|segments| segments.len())
-        .map(|segments| segments.join("/"))
-        .unwrap_or_default();
-    let ids = paths
-        .into_iter()
-        .filter_map(|(id, segments)| (segments == path.segments()).then_some(id))
-        .collect::<Vec<_>>();
-    if ids.is_empty() {
+    let full_path = path.as_external();
+    let paths = load_account_full_paths(db_pool, &accounts).await?;
+    if !paths.values().any(|candidate| candidate == &full_path) {
+        let existing_prefix = paths.values()
+            .filter(|candidate| full_path.strip_prefix(candidate.as_str())
+                .is_some_and(|suffix| suffix.starts_with('/')))
+            .max_by_key(|candidate| candidate.len())
+            .cloned()
+            .unwrap_or_default();
         return Err(crate::tables_data::status::account_not_found(
-            &path.as_external(),
+            &full_path,
             &existing_prefix,
             &denomination_currency,
         ));
@@ -233,14 +226,17 @@ pub async fn resolve_external_account_id(
         quote_identifier(&source_table),
     );
     let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT account.id FROM {} account \
-         JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE \
-         WHERE account.id = ANY($1) AND account.denomination_currency = $2 \
-           AND account.deleted = FALSE",
+        r#"SELECT account.id
+           FROM {} account
+           JOIN {source} source
+             ON source.{} = account.id AND source.deleted = FALSE
+           WHERE account.full_path = $1
+             AND account.denomination_currency = $2
+             AND account.deleted = FALSE"#,
         accounts.table(),
         quote_identifier(&source_column),
     )))
-    .bind(&ids)
+    .bind(&full_path)
     .bind(&denomination_currency)
     .fetch_optional(db_pool)
     .await
@@ -261,13 +257,17 @@ pub async fn external_account_for_id(
     account_id: i64,
 ) -> Result<String, Status> {
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
-    let segments = load_account_paths(db_pool, &accounts)
-        .await?
-        .remove(&account_id)
-        .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
-    AccountPath::from_segments(segments)
-        .map(|path| path.as_external())
-        .map_err(crate::error::internal)
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT full_path
+           FROM {}
+           WHERE id = $1 AND deleted = FALSE"#,
+        accounts.table()
+    )))
+    .bind(account_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load account path: {error}")))?
+    .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))
 }
 
 pub(crate) async fn record_inserted_journal_lines(
@@ -516,11 +516,26 @@ async fn post_account_changes(
     Ok(())
 }
 
-/// Root-to-leaf segments for every account in the profile, keyed by id.
-///
-/// Read paths address accounts by id; this rebuilds the display path for them
-/// in one pass. A chart of accounts is small enough to resolve in memory, which
-/// keeps the parent walk in Rust instead of a recursive CTE at each call site.
+/// Stored full paths for every account in the profile, keyed by id.
+pub(crate) async fn load_account_full_paths<'e, E>(
+    executor: E,
+    accounts: &super::relations::AccountTrackingRelation,
+) -> Result<BTreeMap<i64, String>, Status>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id, full_path
+           FROM {}
+           WHERE deleted = FALSE"#,
+        accounts.table()
+    )))
+    .fetch_all(executor)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .map_err(|error| crate::error::internal(format!("Failed to load account paths: {error}")))
+}
+
 pub(crate) async fn load_account_paths<'e, E>(
     executor: E,
     accounts: &super::relations::AccountTrackingRelation,
@@ -528,43 +543,14 @@ pub(crate) async fn load_account_paths<'e, E>(
 where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id, segment, parent_account_id FROM {} WHERE deleted = FALSE",
-        accounts.table()
-    )))
-    .fetch_all(executor)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load account hierarchy: {error}")))?;
-
-    let mut nodes = BTreeMap::new();
-    for row in rows {
-        let id: i64 = row.try_get("id").map_err(row_error)?;
-        let segment: String = row.try_get("segment").map_err(row_error)?;
-        let parent_account_id: Option<i64> = row.try_get("parent_account_id").map_err(row_error)?;
-        nodes.insert(id, (segment, parent_account_id));
-    }
-
-    let mut paths = BTreeMap::new();
-    for &id in nodes.keys() {
-        let mut segments = Vec::new();
-        let mut visited = BTreeSet::new();
-        let mut current = Some(id);
-        while let Some(node_id) = current {
-            if !visited.insert(node_id) {
-                return Err(crate::error::internal(
-                    "Stored account hierarchy contains a cycle",
-                ));
-            }
-            let (segment, parent_account_id) = nodes
-                .get(&node_id)
-                .ok_or_else(|| crate::error::internal(format!("Account {node_id} was not found")))?;
-            segments.push(segment.clone());
-            current = *parent_account_id;
-        }
-        segments.reverse();
-        paths.insert(id, segments);
-    }
-    Ok(paths)
+    load_account_full_paths(executor, accounts).await?
+        .into_iter()
+        .map(|(id, path)| {
+            AccountPath::parse(&path)
+                .map(|path| (id, path.segments().to_vec()))
+                .map_err(crate::error::internal)
+        })
+        .collect()
 }
 
 async fn account_ids_leaf_to_root(

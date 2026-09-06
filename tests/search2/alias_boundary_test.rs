@@ -775,3 +775,90 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     assert_eq!(service.get_filtered_row(superadmin_request(archived)).await.unwrap_err().code(), Code::InvalidArgument);
     assert_eq!(service.get_filtered_row(Request::new(query)).await.unwrap_err().code(), Code::Unauthenticated);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn account_full_path_search_uses_catalog_column_and_current_alias() {
+    use common::proto::komp_ac::search::{ColumnConstraint, MatchMode};
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use prost_types::{Value, value::Kind};
+
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile_name = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(),
+        table_name: "accounts".into(),
+        accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(),
+        columns: vec![ColumnDefinition {
+            name: "account_id".into(),
+            field_type: "account".into(),
+            ..Default::default()
+        }],
+        row_display_columns: vec!["account_id".into()],
+        ..Default::default()
+    }).await.unwrap();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    let mut ids = Vec::new();
+    for path in ["Assets/Bank/Main", "Expenses/Bank/Main"] {
+        let response = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts".into(),
+            data: HashMap::from([("account_id".into(), Value {
+                kind: Some(Kind::StringValue(path.into())),
+            })]),
+        }, &sender).await.unwrap();
+        ids.push(response.inserted_id);
+    }
+    synchronize_search_index(&pool).await.unwrap();
+
+    let service = AuthorizedSearchService::new(pool.pool().clone());
+    for alias in ["account_id", "renamed_account"] {
+        if alias == "renamed_account" {
+            sqlx::query(
+                r#"UPDATE table_definition_columns column_meta
+                   SET display_name = $2
+                   FROM table_definitions definition
+                   JOIN schemas profile ON profile.id = definition.schema_id
+                   WHERE column_meta.table_definition_id = definition.id
+                     AND profile.name = $1
+                     AND definition.table_name = 'accounts'
+                     AND column_meta.display_name = 'account_id'"#,
+            )
+            .bind(&profile_name)
+            .bind(alias)
+            .execute(&pool)
+            .await.unwrap();
+        }
+        for (query, mode, expected) in [
+            ("Assets/Bank/Main", MatchMode::Exact, 1),
+            ("ank", MatchMode::Fuzzy, 2),
+        ] {
+            let response = service.search(superadmin_request(SearchRequest {
+                profile_name: profile_name.clone(),
+                table_name: Some("accounts".into()),
+                must: vec![ColumnConstraint {
+                    column: alias.into(), query: query.into(), mode: mode as i32,
+                }],
+                limit: Some(10),
+                ..Default::default()
+            })).await.unwrap().into_inner();
+            assert_eq!(response.hits.len(), expected);
+            if expected == 1 {
+                assert_eq!(response.hits[0].id, ids[0]);
+                let content: serde_json::Value = serde_json::from_str(&response.hits[0].content_json).unwrap();
+                assert_eq!(content[alias], "Assets/Bank/Main");
+            }
+        }
+    }
+    let response = service.search(superadmin_request(SearchRequest {
+        profile_name,
+        table_name: Some("accounts".into()),
+        free_query: "Assets".into(),
+        limit: Some(10),
+        ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(response.hits[0].id, ids[0]);
+}

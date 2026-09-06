@@ -12,7 +12,7 @@ use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::stored_money::read_optional_money;
 
-use crate::accounting::accounts::tracking::{load_account_paths, resolve_account_tracking_relation};
+use crate::accounting::accounts::tracking::{load_account_full_paths, resolve_account_tracking_relation};
 use crate::accounting::definition::validate_accounting_columns;
 use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
@@ -185,11 +185,11 @@ async fn resolve_posted_account(
     account_id: i64,
 ) -> Result<AccountPath, Status> {
     let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
-    let segments = load_account_paths(&mut **tx, &accounts)
+    let path = load_account_full_paths(&mut **tx, &accounts)
         .await?
         .remove(&account_id)
         .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
-    AccountPath::from_segments(segments).map_err(Status::invalid_argument)
+    AccountPath::parse(&path).map_err(Status::invalid_argument)
 }
 
 async fn load_source_posting(

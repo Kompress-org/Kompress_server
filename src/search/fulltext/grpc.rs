@@ -95,6 +95,9 @@ async fn expose_option_aliases(
         crate::catalog::option_aliases::expose_json_output_aliases(object, aliases);
         if let Some(Some(account)) = accounts_by_table.get(&hit.table_name) {
             let column = account.expose_search_output(db_pool, profile_name, object).await?;
+            for display_column in &mut hit.row_display_columns {
+                *display_column = account.expose_name(display_column).to_string();
+            }
             if hit.row_display_columns.is_empty() {
                 hit.row_display_columns.push(column);
                 hit.row_display_values.push(String::new());

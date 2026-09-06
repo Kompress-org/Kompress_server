@@ -15,6 +15,10 @@ pub(crate) struct AccountBinding {
 }
 
 impl AccountBinding {
+    pub(crate) fn physical_name(&self) -> &str {
+        &self.physical_name
+    }
+
     pub(crate) async fn expose_search_output(
         &self,
         db_pool: &PgPool,

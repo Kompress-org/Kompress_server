@@ -2,8 +2,8 @@ const MAX_ACCOUNT_SEGMENTS: usize = 16;
 const MAX_ACCOUNT_PATH_LENGTH: usize = 128;
 const ACCOUNT_SEGMENT_SEPARATOR: char = '/';
 
-/// A root-to-leaf account path, held internally as segments and encoded with
-/// slashes only at the external API boundary.
+/// A root-to-leaf account path, held as segments for hierarchy operations and
+/// encoded with slashes for storage and the external API.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPath {
     segments: Vec<String>,

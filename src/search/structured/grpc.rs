@@ -200,20 +200,7 @@ async fn build_search_query(
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
             if common::alias::canonical_table_name(&request.table_name) == "ledger_accounts" {
                 conditions.push(format!(
-                    r#"t.id IN (
-                        WITH RECURSIVE account_paths AS (
-                            SELECT id, parent_account_id, segment::TEXT AS account
-                            FROM {qualified_table}
-                            WHERE parent_account_id IS NULL AND deleted = FALSE
-                            UNION ALL
-                            SELECT child.id, child.parent_account_id,
-                                   parent.account || '/' || child.segment
-                            FROM {qualified_table} child
-                            JOIN account_paths parent ON child.parent_account_id = parent.id
-                            WHERE child.deleted = FALSE
-                        )
-                        SELECT id FROM account_paths WHERE LOWER(account) LIKE ${}
-                    )"#,
+                    "LOWER(t.full_path) LIKE ${}",
                     bind_values.len()
                 ));
             } else {

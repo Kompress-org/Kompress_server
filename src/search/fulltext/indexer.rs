@@ -16,7 +16,6 @@ use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use common::search::JOURNAL_TABLE_NAME;
 use common::search::normalize_column_name;
 use common::search::archived_search_row_key;
-use common::system_column::ACCOUNT_REFERENCE_COLUMN;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
@@ -70,7 +69,7 @@ async fn initialize_search_indexes_with_writer(pool: &PgPool, writers: &mut Writ
         );
         let ready_marker = index_path.join("postgresql_snapshot_complete");
         let expected_marker = format!(
-            "{}:{database_oid}:{profile_id}\n",
+            "{}:account-full-path-v1:{database_oid}:{profile_id}\n",
             common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
         );
         let marker_path = ready_marker.clone();
@@ -373,9 +372,9 @@ async fn load_indexed_public_columns(
 async fn load_indexed_account_paths(
     connection: &mut PgConnection,
     profile_name: &str,
-    public_columns: &HashSet<String>,
+    account_column: Option<&str>,
 ) -> anyhow::Result<HashMap<i64, String>> {
-    if !public_columns.contains(ACCOUNT_REFERENCE_COLUMN) {
+    if account_column.is_none() {
         return Ok(HashMap::new());
     }
     let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
@@ -384,31 +383,34 @@ async fn load_indexed_account_paths(
     )
     .await
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    Ok(crate::accounting::accounts::tracking::load_account_paths(
+    Ok(crate::accounting::accounts::tracking::load_account_full_paths(
         &mut *connection,
         &accounts,
     )
     .await
     .map_err(|error| anyhow::anyhow!(error.to_string()))?
     .into_iter()
-    .map(|(id, segments)| (id, segments.join("/")))
     .collect())
 }
 
-fn project_account_path(mut raw_json: Value, account_paths: &HashMap<i64, String>) -> Value {
-    let Some(account_id) = raw_json
-        .get(ACCOUNT_REFERENCE_COLUMN)
-        .and_then(Value::as_i64)
-    else {
-        return raw_json;
+fn project_account_path(
+    mut raw_json: Value,
+    account_column: Option<&str>,
+    account_paths: &HashMap<i64, String>,
+) -> anyhow::Result<Value> {
+    let Some(column) = account_column else {
+        return Ok(raw_json);
     };
-    if let (Some(object), Some(path)) = (raw_json.as_object_mut(), account_paths.get(&account_id)) {
-        object.insert(
-            ACCOUNT_REFERENCE_COLUMN.to_string(),
-            Value::String(path.clone()),
-        );
-    }
-    raw_json
+    let Some(stored) = raw_json.get(column).filter(|value| !value.is_null()) else {
+        return Ok(raw_json);
+    };
+    let account_id = stored.as_i64()
+        .or_else(|| stored.as_str().and_then(|value| value.parse().ok()))
+        .ok_or_else(|| anyhow::anyhow!("Stored account reference in '{column}' is invalid"))?;
+    let path = account_paths.get(&account_id)
+        .ok_or_else(|| anyhow::anyhow!("Account {account_id} was not found"))?;
+    raw_json.as_object_mut().unwrap().insert(column.to_string(), Value::String(path.clone()));
+    Ok(raw_json)
 }
 
 async fn load_indexed_temporal_columns(
@@ -861,7 +863,7 @@ async fn rebuild_profile(
         std::fs::write(
             rebuild_path.join("postgresql_snapshot_complete"),
             format!(
-                "{}:{database_oid}:{profile_id}\n",
+                "{}:account-full-path-v1:{database_oid}:{profile_id}\n",
                 common::search::SEARCH_INDEX_FORMAT_DIRECTORY,
             ),
         )?;
@@ -1233,8 +1235,12 @@ async fn prepare_index_batch(
         load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
     let public_columns =
         load_indexed_public_columns(&mut *connection, resolved.table_definition_id).await?;
+    let account_binding = crate::tables_data::account_binding::load_account_binding(
+        &mut *connection, resolved.table_definition_id,
+    ).await?;
+    let account_column = account_binding.as_ref().map(|binding| binding.physical_name());
     let account_paths =
-        load_indexed_account_paths(&mut *connection, &data.profile_name, &public_columns).await?;
+        load_indexed_account_paths(&mut *connection, &data.profile_name, account_column).await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = ANY($1)",
         index_result_columns(&temporal_columns, true),
@@ -1251,13 +1257,14 @@ async fn prepare_index_batch(
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         let raw_json = remove_internal_columns(raw_json, &internal_columns);
-        let raw_json = project_account_path(raw_json, &account_paths);
+        let raw_json = project_account_path(raw_json, account_column, &account_paths)?;
         prepared_rows.push((row_id, raw_json));
     }
     let archives = load_archived_rows(
         &mut *connection,
         resolved.table_definition_id,
         &data.row_ids,
+        account_column,
         &account_paths,
     ).await?;
     Ok(PreparedIndexBatch {
@@ -1415,6 +1422,7 @@ async fn load_archived_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
+    account_column: Option<&str>,
     account_paths: &HashMap<i64, String>,
 ) -> anyhow::Result<Vec<(i64, i64, Value)>> {
     let archives = sqlx::query(
@@ -1432,7 +1440,7 @@ async fn load_archived_rows(
         let source_row_id: i64 = archive.try_get("source_row_id")?;
         let version_number: i64 = archive.try_get("version_number")?;
         let snapshot: Value = archive.try_get("snapshot")?;
-        Ok((source_row_id, version_number, project_account_path(snapshot, account_paths)))
+        Ok((source_row_id, version_number, project_account_path(snapshot, account_column, account_paths)?))
     }).collect()
 }
 
@@ -1822,9 +1830,59 @@ mod tests {
         assert_eq!(
             project_account_path(
                 json!({"account_id": 1}),
+                Some("account_id"),
                 &HashMap::from([(1, "501/100".to_string())]),
-            ),
+            ).unwrap(),
             json!({"account_id": "501/100"})
+        );
+    }
+
+    #[test]
+    fn account_full_path_is_searchable_in_dynamic_and_journal_columns() {
+        for column in ["7", "account_id"] {
+            let paths = HashMap::from([
+                (42, "Assets/Bank/Main".to_string()),
+                (43, "Expenses/Bank/Main".to_string()),
+            ]);
+            let rows = [(1, 42), (2, 43)].map(|(row_id, account_id)| {
+                let raw = json!({(column): account_id});
+                (row_id, project_account_path(raw, Some(column), &paths).unwrap())
+            });
+            let (index, fields) = index_rows_with_one_bulk_commit(&rows);
+            let searcher = index.reader().unwrap().searcher();
+            for (field, text, expected) in [
+                (fields.data_exact, "assets/bank/main", 1),
+                (fields.data_word, "main", 2),
+                (fields.data_ngram, "ank", 2),
+                (fields.data_ngram, "ts/", 1),
+                (fields.data_exact, "42", 0),
+            ] {
+                let query = tantivy::query::TermQuery::new(
+                    json_path_term(field, column, text),
+                    tantivy::schema::IndexRecordOption::Basic,
+                );
+                assert_eq!(searcher.search(&query, &tantivy::collector::Count).unwrap(), expected);
+            }
+            let query = tantivy::query::TermQuery::new(
+                Term::from_field_text(fields.all_text, "assets"),
+                tantivy::schema::IndexRecordOption::Basic,
+            );
+            assert_eq!(searcher.search(&query, &tantivy::collector::Count).unwrap(), 1);
+        }
+    }
+
+    #[test]
+    fn account_full_path_projection_rejects_missing_and_invalid_references() {
+        let paths = HashMap::from([(42, "Assets/Bank/Main".to_string())]);
+        for raw in [json!({"7": 99}), json!({"7": true}), json!({"7": "Assets/Bank/Main"})] {
+            assert!(project_account_path(raw, Some("7"), &paths).is_err());
+        }
+        for raw in [json!({}), json!({"7": null})] {
+            assert_eq!(project_account_path(raw.clone(), Some("7"), &paths).unwrap(), raw);
+        }
+        assert_eq!(
+            project_account_path(json!({"7": "42", "account_id": 99}), Some("7"), &paths).unwrap(),
+            json!({"7": "Assets/Bank/Main", "account_id": 99}),
         );
     }
 

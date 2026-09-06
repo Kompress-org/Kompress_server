@@ -8,8 +8,9 @@ use crate::table_definition::managed_table::{
 
 use super::relations::LEDGER_ACCOUNTS_TABLE_NAME;
 
-const ACCOUNT_COLUMNS: [(&str, &str); 11] = [
+const ACCOUNT_COLUMNS: [(&str, &str); 12] = [
     ("segment", "TEXT"),
+    ("full_path", "TEXT"),
     ("parent_account_id", "BIGINT"),
     ("denomination_currency", "TEXT"),
     ("debit", "NUMERIC"),
@@ -84,6 +85,7 @@ pub async fn provision_accounts_system_table(
         format!(
             r#"ALTER TABLE {table}
                    ALTER COLUMN segment SET NOT NULL,
+                   ALTER COLUMN full_path SET NOT NULL,
                    ALTER COLUMN denomination_currency SET DEFAULT '{}',
                    ALTER COLUMN denomination_currency SET NOT NULL,
                    ALTER COLUMN debit SET DEFAULT 0,
@@ -206,13 +208,13 @@ fn managed_accounts_table(
         stored_columns,
         columns,
         indexes: vec![
-            "segment".to_string(),
+            "full_path".to_string(),
             "parent_account_id".to_string(),
             "denomination_currency".to_string(),
         ],
         links: Vec::new(),
         accounting_transfer: false,
-        row_display_columns: vec!["segment".to_string()],
+        row_display_columns: vec!["full_path".to_string()],
         table_kind: ManagedTableKind::System,
     })
 }
