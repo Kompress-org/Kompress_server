@@ -27,6 +27,18 @@ impl AccountSide {
     }
 }
 
+impl std::str::FromStr for AccountSide {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "debit" => Ok(Self::Debit),
+            "credit" => Ok(Self::Credit),
+            _ => Err(format!("Invalid journal line side '{value}'")),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostingLine {
     account: AccountPath,
@@ -193,6 +205,16 @@ impl ValidatedPosting {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn account_side_parses_only_canonical_stored_values() {
+        for side in [AccountSide::Debit, AccountSide::Credit] {
+            assert_eq!(side.as_str().parse::<AccountSide>().unwrap(), side);
+        }
+        for value in ["", "Debit", "CREDIT", " debit", "credit ", "unknown"] {
+            assert!(value.parse::<AccountSide>().is_err());
+        }
+    }
 
     fn eur(amount: &str) -> IsoMoney {
         money_from_strings("EUR".to_string(), amount.to_string()).expect("test money must be valid")

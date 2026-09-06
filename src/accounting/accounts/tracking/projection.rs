@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
 use crate::accounting::accounts::AccountPath;
+use crate::accounting::AccountSide;
 use crate::accounting::relations::{AccountingRelations, accounting_currency};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
@@ -30,7 +31,7 @@ enum JournalState {
 
 struct TrackedLine {
     account_id: i64,
-    side: String,
+    side: AccountSide,
     amount: IsoMoney,
     state: JournalState,
 }
@@ -330,7 +331,7 @@ async fn apply_journal_lines(
         }
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
-            side: row.try_get("side").map_err(row_error)?,
+            side: read_account_side(&row)?,
             amount: read_money(&row, "amount", &currency)?,
             state: if row.try_get::<bool, _>("closed").map_err(row_error)? {
                 JournalState::Closed
@@ -345,7 +346,7 @@ async fn apply_journal_lines(
         let zero = IsoMoney::from_decimal(Decimal::ZERO, denomination_money.currency());
         accumulate_amount(
             denomination_changes.entry((line.account_id, denomination_currency)).or_insert(zero),
-            signed_line_amount(&line.side, denomination_money, mutation)?,
+            signed_line_amount(line.side, denomination_money, mutation),
         )?;
     }
     post_account_changes(tx, &accounts, &currency, changes).await?;
@@ -368,18 +369,20 @@ fn accumulate_amount(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Statu
     Ok(())
 }
 
+fn read_account_side(row: &sqlx::postgres::PgRow) -> Result<AccountSide, Status> {
+    row.try_get::<String, _>("side").map_err(row_error)?
+        .parse().map_err(crate::error::internal)
+}
+
 fn signed_line_amount(
-    side: &str,
+    side: AccountSide,
     amount: IsoMoney,
     mutation: LineMutation,
-) -> Result<IsoMoney, Status> {
-    let credit = match side {
-        "debit" => false,
-        "credit" => true,
-        side => return Err(crate::error::internal(format!("Invalid journal line side '{side}'"))),
-    };
-    let reverse = matches!(mutation, LineMutation::Remove);
-    Ok(if credit != reverse { amount.negated() } else { amount })
+) -> IsoMoney {
+    match (side, mutation) {
+        (AccountSide::Debit, LineMutation::Add) | (AccountSide::Credit, LineMutation::Remove) => amount,
+        (AccountSide::Credit, LineMutation::Add) | (AccountSide::Debit, LineMutation::Remove) => amount.negated(),
+    }
 }
 
 fn accumulate_line_mutation(
@@ -388,8 +391,8 @@ fn accumulate_line_mutation(
     line: &TrackedLine,
     mutation: LineMutation,
 ) -> Result<(), Status> {
-    let signed_amount = signed_line_amount(&line.side, line.amount, mutation)?;
-    let side_index = if line.side == "debit" { 0 } else { 1 };
+    let signed_amount = signed_line_amount(line.side, line.amount, mutation);
+    let side_index = match line.side { AccountSide::Debit => 0, AccountSide::Credit => 1 };
     let side_amount = if matches!(mutation, LineMutation::Remove) { line.amount.negated() } else { line.amount };
     let state_index = match line.state {
         JournalState::Open => 5,
@@ -443,17 +446,9 @@ async fn transfer_journal_state(
             return Err(Status::data_loss("Journal state movement uses a different book currency"));
         }
         let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-        let side: String = row.try_get("side").map_err(row_error)?;
+        let side = read_account_side(&row)?;
         let amount = read_money(&row, "amount", &currency)?;
-        let signed_amount = match side.as_str() {
-            "debit" => amount,
-            "credit" => amount.negated(),
-            side => {
-                return Err(crate::error::internal(format!(
-                    "Invalid journal line side '{side}'"
-                )));
-            }
-        };
+        let signed_amount = signed_line_amount(side, amount, LineMutation::Add);
         for account_id in account_ids_leaf_to_root(tx, &accounts, account_id).await? {
             let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
             let account_changes = changes.entry(account_id).or_insert((zero, zero));
@@ -631,26 +626,30 @@ mod tests {
     fn amount(value: i64) -> IsoMoney { IsoMoney::from_decimal(Decimal::from(value), rusty_money::iso::EUR) }
 
     use super::{
-        JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, accumulate_line_mutation,
+        AccountSide, JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, accumulate_line_mutation,
         signed_line_amount,
     };
 
     #[test]
     fn denomination_movement_uses_side_and_mutation_signs() {
-        let money = amount(2500);
-
-        assert_eq!(
-            signed_line_amount("debit", money, LineMutation::Add).unwrap(),
-            money
-        );
-        assert_eq!(
-            signed_line_amount("credit", money, LineMutation::Add).unwrap(),
-            money.negated()
-        );
-        assert_eq!(
-            signed_line_amount("debit", money, LineMutation::Remove).unwrap(),
-            money.negated()
-        );
+        for money in [amount(2500), amount(-2500), amount(0)] {
+            assert_eq!(
+                signed_line_amount(AccountSide::Debit, money, LineMutation::Add),
+                money
+            );
+            assert_eq!(
+                signed_line_amount(AccountSide::Credit, money, LineMutation::Add),
+                money.negated()
+            );
+            assert_eq!(
+                signed_line_amount(AccountSide::Debit, money, LineMutation::Remove),
+                money.negated()
+            );
+            assert_eq!(
+                signed_line_amount(AccountSide::Credit, money, LineMutation::Remove),
+                money
+            );
+        }
     }
 
     #[test]
@@ -661,7 +660,7 @@ mod tests {
             &[3, 2, 1],
             &TrackedLine {
                 account_id: 3,
-                side: "debit".to_string(),
+                side: AccountSide::Debit,
                 amount: amount(100),
                 state: JournalState::Open,
             },
@@ -698,7 +697,7 @@ mod tests {
             &[2, 1],
             &TrackedLine {
                 account_id: 2,
-                side: "credit".to_string(),
+                side: AccountSide::Credit,
                 amount: amount(40),
                 state: JournalState::Open,
             },
