@@ -5,6 +5,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::catalog::row_data::PhysicalRow;
+use crate::table_definition::models::is_transfer_money_type;
 use crate::column_types::stored_money::read_optional_money;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::dependencies::{
@@ -16,6 +17,14 @@ use super::builtins::money::{money_from_decimal, parse_decimal_exact};
 
 const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
+#[derive(sqlx::FromRow)]
+struct ScriptTargetMetadata {
+    target_column_type: String,
+    currency: Option<String>,
+    rounding: String,
+    physical_name: String,
+}
+
 pub async fn prepare_script_context(
     tx: &mut Transaction<'_, Postgres>,
     script_id: i64,
@@ -26,9 +35,9 @@ pub async fn prepare_script_context(
     value_overrides: &HashMap<(String, i64, String), String>,
     row_money_currencies: &HashMap<String, String>,
 ) -> Result<SteelContext, Status> {
-    let target = sqlx::query_as::<_, (String, Option<String>, i64, i64, String, String)>(
+    let target = sqlx::query_as::<_, ScriptTargetMetadata>(
         r#"SELECT script.target_column_type, target_column.currency,
-                  owner.id, owner.schema_id, target_column.rounding, target_column.physical_name
+                  target_column.rounding, target_column.physical_name
            FROM table_scripts script
            JOIN table_definitions owner ON owner.id = script.table_definitions_id
            JOIN table_definition_columns target_column
@@ -41,12 +50,12 @@ pub async fn prepare_script_context(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load script target: {}", error)))?;
     let target_money_currency =
-        if target.0.eq_ignore_ascii_case("money") {
-            Some(target.1.ok_or_else(|| {
+        if target.target_column_type.eq_ignore_ascii_case("money") {
+            Some(target.currency.ok_or_else(|| {
                 Status::failed_precondition("Money script target has no currency")
             })?)
-        } else if is_transfer_money_type(&target.0) {
-            Some(row_money_currencies.get(&target.5).cloned().ok_or_else(|| {
+        } else if is_transfer_money_type(&target.target_column_type) {
+            Some(row_money_currencies.get(&target.physical_name).cloned().ok_or_else(|| {
                 Status::failed_precondition("Transfer money script target requires its row currency")
             })?)
         } else {
@@ -310,7 +319,7 @@ pub async fn prepare_script_context(
         aggregate_values,
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
-    ).with_money_rounding(crate::column_types::money::stored_rounding(&target.4)?))
+    ).with_money_rounding(crate::column_types::money::stored_rounding(&target.rounding)?))
 }
 
 fn dependency_column_sql(
@@ -643,10 +652,6 @@ fn script_value(
     Ok(ScriptValue::Plain(value.to_string()))
 }
 
-fn is_transfer_money_type(field_type: &str) -> bool {
-    matches!(field_type, "accounting_transfer_source_number" | "accounting_transfer_target_number")
-}
-
 fn is_prohibited_reference_type(field_type: &str) -> bool {
     let normalized = normalize_data_type(field_type);
     PROHIBITED_REFERENCE_TYPES
@@ -701,6 +706,18 @@ fn internal_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn script_target_metadata_decodes_by_name_not_position(pool: sqlx::PgPool) {
+        let target = sqlx::query_as::<_, ScriptTargetMetadata>(
+            "SELECT '13'::text AS physical_name, 'half_up'::text AS rounding, 'EUR'::text AS currency, 'money'::text AS target_column_type",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(target.target_column_type, "money");
+        assert_eq!(target.currency.as_deref(), Some("EUR"));
+        assert_eq!(target.physical_name, "13");
+        assert_eq!(crate::column_types::money::stored_rounding(&target.rounding).unwrap(),
+            common::proto::komp_ac::table_definition::MoneyRounding::HalfUp);
+    }
 
     #[test]
     fn boolean_script_inputs_preserve_their_type() {

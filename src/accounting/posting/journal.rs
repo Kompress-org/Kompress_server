@@ -30,7 +30,7 @@ use crate::exchange_rates::{
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountPath, AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 use crate::accounting::accounts::tracking::{
     load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
@@ -1111,14 +1111,14 @@ pub(super) async fn refresh_journal_totals(
     let active_line_count = i64::try_from(lines.len())
         .map_err(|_| Status::out_of_range("Journal line count overflow"))?;
     for line in lines {
-        let side: String = line.try_get("side").map_err(row_error)?;
+        let side: AccountSide = line.try_get::<String, _>("side").map_err(row_error)?
+            .parse().map_err(crate::error::internal)?;
         let money = read_money(&line, "amount", &currency)?;
-        match side.as_str() {
-            "debit" => total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?,
-            "credit" => {
+        match side {
+            AccountSide::Debit => total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?,
+            AccountSide::Credit => {
                 total_credit = add_money(total_credit, money).map_err(Status::out_of_range)?
             }
-            _ => return Err(crate::error::internal("Stored journal side is invalid")),
         }
     }
 

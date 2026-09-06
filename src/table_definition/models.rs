@@ -122,6 +122,10 @@ pub(crate) const TRANSFER_TARGET_ACCOUNT_TYPE: &str = "accounting_transfer_targe
 pub(crate) const TRANSFER_TARGET_NUMBER_TYPE: &str = "accounting_transfer_target_number";
 pub(crate) const TRANSFER_TARGET_CURRENCY_TYPE: &str = "accounting_transfer_target_currency";
 
+pub(crate) fn is_transfer_money_type(field_type: &str) -> bool {
+    matches!(field_type, TRANSFER_SOURCE_NUMBER_TYPE | TRANSFER_TARGET_NUMBER_TYPE)
+}
+
 pub const ACCOUNTING_TRANSFER_COLUMNS: [&str; 12] = [
     TRANSFER_SOURCE_PERIOD_COLUMN,
     TRANSFER_SOURCE_ACCOUNT_COLUMN,
@@ -671,10 +675,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     ) {
         return Ok("TEXT".to_string());
     }
-    if matches!(
-        lower_field_type.as_str(),
-        TRANSFER_SOURCE_NUMBER_TYPE | TRANSFER_TARGET_NUMBER_TYPE
-    ) {
+    if is_transfer_money_type(lower_field_type.as_str()) {
         return Ok("NUMERIC".to_string());
     }
 
@@ -706,6 +707,18 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn transfer_money_classification_matches_numeric_storage() {
+        for field_type in [super::TRANSFER_SOURCE_NUMBER_TYPE, super::TRANSFER_TARGET_NUMBER_TYPE] {
+            assert!(super::is_transfer_money_type(field_type));
+            assert_eq!(super::map_field_type(field_type).unwrap(), "NUMERIC");
+        }
+        for field_type in [super::TRANSFER_SOURCE_CURRENCY_TYPE, super::TRANSFER_TARGET_CURRENCY_TYPE,
+            super::TRANSFER_SOURCE_PERIOD_TYPE, super::TRANSFER_TARGET_ACCOUNT_TYPE, "money", "unknown"] {
+            assert!(!super::is_transfer_money_type(field_type));
+        }
+    }
+
     use super::{
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
         ACCOUNTING_TRANSFER_COLUMNS, ACCOUNT_BALANCE_SIDE_FIELD_TYPE,

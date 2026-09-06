@@ -44,15 +44,43 @@ struct JournalStateChanges {
 // Debit and credit are consolidated totals. The subaccount columns retain the
 // portion contributed by descendants, so direct activity is the difference
 // between the consolidated and subaccount amounts.
-const TRACKED_COLUMNS: [&str; 7] = [
-    "debit",
-    "credit",
-    "subaccount_debit",
-    "subaccount_credit",
-    "closed",
-    "open",
-    "total",
-];
+#[derive(Debug, PartialEq, Eq)]
+struct AccountChanges {
+    debit: IsoMoney,
+    credit: IsoMoney,
+    subaccount_debit: IsoMoney,
+    subaccount_credit: IsoMoney,
+    closed: IsoMoney,
+    open: IsoMoney,
+    total: IsoMoney,
+}
+
+impl AccountChanges {
+    fn zero(currency: &'static rusty_money::iso::Currency) -> Self {
+        let zero = IsoMoney::from_decimal(Decimal::ZERO, currency);
+        Self {
+            debit: zero,
+            credit: zero,
+            subaccount_debit: zero,
+            subaccount_credit: zero,
+            closed: zero,
+            open: zero,
+            total: zero,
+        }
+    }
+
+    fn into_columns(self) -> [(&'static str, IsoMoney); 7] {
+        [
+            ("debit", self.debit),
+            ("credit", self.credit),
+            ("subaccount_debit", self.subaccount_debit),
+            ("subaccount_credit", self.subaccount_credit),
+            ("closed", self.closed),
+            ("open", self.open),
+            ("total", self.total),
+        ]
+    }
+}
 
 pub(crate) async fn ensure_account_path(
     tx: &mut Transaction<'_, Postgres>,
@@ -326,7 +354,7 @@ async fn apply_journal_lines(
 
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
-    let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
+    let mut changes = BTreeMap::<i64, AccountChanges>::new();
     let mut denomination_changes = BTreeMap::<(i64, String), IsoMoney>::new();
     for row in lines {
         let original_money = read_optional_money_pair(&row, "original_amount", "original_currency")?;
@@ -387,27 +415,30 @@ fn signed_line_amount(
 }
 
 fn accumulate_line_mutation(
-    changes: &mut BTreeMap<i64, [IsoMoney; TRACKED_COLUMNS.len()]>,
+    changes: &mut BTreeMap<i64, AccountChanges>,
     account_ids: &[i64],
     line: &TrackedLine,
     mutation: LineMutation,
 ) -> Result<(), Status> {
     let signed_amount = signed_line_amount(line.side, line.amount, mutation);
-    let side_index = match line.side { AccountSide::Debit => 0, AccountSide::Credit => 1 };
     let side_amount = if matches!(mutation, LineMutation::Remove) { line.amount.negated() } else { line.amount };
-    let state_index = match line.state {
-        JournalState::Open => 5,
-        JournalState::Closed => 4,
-    };
 
     for (depth, account_id) in account_ids.iter().enumerate() {
-        let account_changes = changes.entry(*account_id).or_insert([IsoMoney::from_decimal(Decimal::ZERO, line.amount.currency()); TRACKED_COLUMNS.len()]);
-        accumulate_amount(&mut account_changes[side_index], side_amount)?;
+        let account_changes = changes.entry(*account_id).or_insert_with(|| AccountChanges::zero(line.amount.currency()));
+        let (side_total, subaccount_total) = match line.side {
+            AccountSide::Debit => (&mut account_changes.debit, &mut account_changes.subaccount_debit),
+            AccountSide::Credit => (&mut account_changes.credit, &mut account_changes.subaccount_credit),
+        };
+        accumulate_amount(side_total, side_amount)?;
         if depth > 0 {
-            accumulate_amount(&mut account_changes[side_index + 2], side_amount)?;
+            accumulate_amount(subaccount_total, side_amount)?;
         }
-        accumulate_amount(&mut account_changes[state_index], signed_amount)?;
-        accumulate_amount(&mut account_changes[6], signed_amount)?;
+        let state_total = match line.state {
+            JournalState::Open => &mut account_changes.open,
+            JournalState::Closed => &mut account_changes.closed,
+        };
+        accumulate_amount(state_total, signed_amount)?;
+        accumulate_amount(&mut account_changes.total, signed_amount)?;
     }
     Ok(())
 }
@@ -475,10 +506,10 @@ async fn post_account_changes(
     tx: &mut Transaction<'_, Postgres>,
     accounts: &super::relations::AccountTrackingRelation,
     currency: &str,
-    changes: BTreeMap<i64, [IsoMoney; TRACKED_COLUMNS.len()]>,
+    changes: BTreeMap<i64, AccountChanges>,
 ) -> Result<(), Status> {
     for (account_id, account_changes) in changes {
-        for (column, amount) in TRACKED_COLUMNS.into_iter().zip(account_changes) {
+        for (column, amount) in account_changes.into_columns() {
             post_account_change(tx, accounts, account_id, column, amount, currency).await?;
         }
     }
@@ -626,7 +657,7 @@ mod tests {
     fn amount(value: i64) -> IsoMoney { IsoMoney::from_decimal(Decimal::from(value), rusty_money::iso::EUR) }
 
     use super::{
-        AccountSide, JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, accumulate_line_mutation,
+        AccountChanges, AccountSide, JournalState, LineMutation, TrackedLine, accumulate_line_mutation,
         signed_line_amount,
     };
 
@@ -654,7 +685,7 @@ mod tests {
 
     #[test]
     fn debit_movement_marks_ancestor_amounts_as_subaccount_activity() {
-        let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, AccountChanges>::new();
         accumulate_line_mutation(
             &mut changes,
             &[3, 2, 1],
@@ -671,27 +702,24 @@ mod tests {
         assert_eq!(changes.len(), 3);
         assert_eq!(
             changes[&3],
-            [
-                amount(100),
-                amount(0),
-                amount(0),
-                amount(0),
-                amount(0),
-                amount(100),
-                amount(100),
-            ]
+            AccountChanges {
+                debit: amount(100),
+                open: amount(100),
+                total: amount(100),
+                ..AccountChanges::zero(rusty_money::iso::EUR)
+            }
         );
         for account_id in [1, 2] {
-            assert_eq!(changes[&account_id][0], amount(100));
-            assert_eq!(changes[&account_id][2], amount(100));
-            assert_eq!(changes[&account_id][5], amount(100));
-            assert_eq!(changes[&account_id][6], amount(100));
+            assert_eq!(changes[&account_id].debit, amount(100));
+            assert_eq!(changes[&account_id].subaccount_debit, amount(100));
+            assert_eq!(changes[&account_id].open, amount(100));
+            assert_eq!(changes[&account_id].total, amount(100));
         }
     }
 
     #[test]
     fn removing_credit_reverses_every_account_level() {
-        let mut changes = BTreeMap::<i64, [IsoMoney; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, AccountChanges>::new();
         accumulate_line_mutation(
             &mut changes,
             &[2, 1],
@@ -706,13 +734,46 @@ mod tests {
         .unwrap();
 
         for account_id in [1, 2] {
-            assert_eq!(changes[&account_id][1], amount(-40));
-            assert_eq!(changes[&account_id][5], amount(40));
-            assert_eq!(changes[&account_id][6], amount(40));
+            assert_eq!(changes[&account_id].credit, amount(-40));
+            assert_eq!(changes[&account_id].open, amount(40));
+            assert_eq!(changes[&account_id].total, amount(40));
         }
-        assert_eq!(changes[&2][3], amount(0));
-        assert_eq!(changes[&1][3], amount(-40));
+        assert_eq!(changes[&2].subaccount_credit, amount(0));
+        assert_eq!(changes[&1].subaccount_credit, amount(-40));
     }
+    #[test]
+    fn closed_credit_updates_named_columns_and_removal_cancels_it() {
+        let line = TrackedLine {
+            account_id: 2,
+            side: AccountSide::Credit,
+            amount: amount(40),
+            state: JournalState::Closed,
+        };
+        let mut changes = BTreeMap::new();
+        accumulate_line_mutation(&mut changes, &[2, 1], &line, LineMutation::Add).unwrap();
+        let mut posted = BTreeMap::new();
+        for (account_id, change) in changes {
+            posted.insert(account_id, change.into_columns().into_iter().collect::<BTreeMap<_, _>>());
+        }
+        for account_id in [2, 1] {
+            let columns = &posted[&account_id];
+            assert_eq!(columns.len(), 7);
+            assert_eq!(columns["debit"], amount(0));
+            assert_eq!(columns["credit"], amount(40));
+            assert_eq!(columns["subaccount_debit"], amount(0));
+            assert_eq!(columns["subaccount_credit"], amount(if account_id == 1 { 40 } else { 0 }));
+            assert_eq!(columns["open"], amount(0));
+            assert_eq!(columns["closed"], amount(-40));
+            assert_eq!(columns["total"], amount(-40));
+        }
+        let mut changes = BTreeMap::new();
+        accumulate_line_mutation(&mut changes, &[2, 1], &line, LineMutation::Add).unwrap();
+        accumulate_line_mutation(&mut changes, &[2, 1], &line, LineMutation::Remove).unwrap();
+        for change in changes.into_values() {
+            assert_eq!(change, AccountChanges::zero(rusty_money::iso::EUR));
+        }
+    }
+
     #[test]
     fn account_tracking_rejects_precision_loss_and_currency_mismatch() {
         let mut total = IsoMoney::from_decimal(Decimal::from_str_exact("792281625142643375935439503.35").unwrap(), rusty_money::iso::EUR);
