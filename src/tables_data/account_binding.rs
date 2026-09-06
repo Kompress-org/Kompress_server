@@ -15,6 +15,27 @@ pub(crate) struct AccountBinding {
 }
 
 impl AccountBinding {
+    pub(crate) async fn expose_search_output(
+        &self,
+        db_pool: &PgPool,
+        profile_name: &str,
+        content: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<String, Status> {
+        if self.physical_name != common::system_column::ACCOUNT_REFERENCE_COLUMN {
+            let stored = match content.get(&self.mapped_name) {
+                Some(serde_json::Value::Number(value)) => value.to_string(),
+                Some(serde_json::Value::String(value)) => value.clone(),
+                None | Some(serde_json::Value::Null) => return Ok(self.public_name.clone()),
+                _ => return Err(crate::error::internal("Stored account reference is invalid")),
+            };
+            let mut data = HashMap::from([(self.mapped_name.clone(), stored)]);
+            expose_account_output(db_pool, profile_name, Some(self), &mut data).await?;
+            content.remove(&self.mapped_name);
+            content.extend(data.into_iter().map(|(key, value)| (key, serde_json::Value::String(value))));
+        }
+        Ok(self.public_name.clone())
+    }
+
     pub(crate) fn add_input_name(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
         names.insert(&self.public_name, &self.physical_name)
     }

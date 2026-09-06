@@ -64,6 +64,7 @@ async fn expose_option_aliases(
     response: &mut SearchResponse,
 ) -> Result<(), Status> {
     let mut aliases_by_table = HashMap::new();
+    let mut accounts_by_table = HashMap::new();
     for hit in &mut response.hits {
         if !aliases_by_table.contains_key(&hit.table_name) {
             let resolved = crate::catalog::table_resolution::resolve_visible_table(
@@ -78,6 +79,10 @@ async fn expose_option_aliases(
             )
             .await?;
             aliases_by_table.insert(hit.table_name.clone(), aliases);
+            let account = crate::tables_data::account_binding::load_account_binding(
+                db_pool, resolved.table_definition_id,
+            ).await?;
+            accounts_by_table.insert(hit.table_name.clone(), account);
         }
         let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
             continue;
@@ -88,6 +93,13 @@ async fn expose_option_aliases(
             return Err(crate::error::internal("Indexed row data is not an object"));
         };
         crate::catalog::option_aliases::expose_json_output_aliases(object, aliases);
+        if let Some(Some(account)) = accounts_by_table.get(&hit.table_name) {
+            let column = account.expose_search_output(db_pool, profile_name, object).await?;
+            if hit.row_display_columns.is_empty() {
+                hit.row_display_columns.push(column);
+                hit.row_display_values.push(String::new());
+            }
+        }
         for (index, column) in hit.row_display_columns.iter().enumerate() {
             let public_value = match object.get(column) {
                 Some(serde_json::Value::String(value)) => Some(value.clone()),
