@@ -1110,6 +1110,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(prepared.account_column.as_deref(), Some("c_uctu"));
+        assert_eq!(prepared.sql_columns.len(), 2);
+        assert_eq!(prepared.stored_columns.len(), 2);
+        assert_eq!(prepared.stored_columns[1].name, "Account currency");
+        assert_eq!(prepared.stored_columns[1].field_type, "account_currency");
+        assert!(!prepared.stored_columns[1].required);
         assert_eq!(prepared.sql_columns[0].field_type, ACCOUNT_FIELD_TYPE);
         assert_eq!(
             map_field_type(&prepared.sql_columns[0].field_type).unwrap(),

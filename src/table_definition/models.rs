@@ -471,6 +471,11 @@ pub fn expand_generated_columns(
     columns: Vec<ColumnDefinition>,
     aliases: &GeneratedAliases,
 ) -> Result<Vec<ExpandedColumn>, Status> {
+    if has_account_column(&columns) && columns.iter().any(|column| column.field_type.eq_ignore_ascii_case("account_currency")) {
+        return Err(Status::invalid_argument(
+            "ACCOUNT automatically creates its currency column; use a generated alias to rename it instead of declaring another account_currency column",
+        ));
+    }
     let requested_names = columns
         .iter()
         .map(|column| canonical_alias(&column.name))
@@ -620,8 +625,9 @@ pub fn expand_generated_columns(
         }
         expanded.push(ExpandedColumn::declared(column));
         let companions = match field_type.as_str() {
-            "phone" => Some(phone_companion_fields(&source_name)),
-            "iban" => Some(iban_companion_fields(&source_name)),
+            "account" => Some(vec![("Account currency".to_string(), "account_currency", "account_currency")]),
+            "phone" => Some(phone_companion_fields(&source_name).to_vec()),
+            "iban" => Some(iban_companion_fields(&source_name).to_vec()),
             _ => None,
         };
         let Some(companions) = companions else {
@@ -654,8 +660,8 @@ pub fn expand_generated_columns(
                     required: false,
                     linked_value: None,
                 },
-                generated_from: Some(source_name.clone()),
-                generated_role: Some(role),
+                generated_from: (field_type != ACCOUNT_FIELD_TYPE).then(|| source_name.clone()),
+                generated_role: (field_type != ACCOUNT_FIELD_TYPE).then_some(role),
             });
         }
     }
@@ -756,6 +762,27 @@ mod tests {
             generated_name: generated_name.to_string(),
             alias: alias.to_string(),
         }
+    }
+
+    #[test]
+    fn account_expands_to_an_editable_currency_companion() {
+        let expanded = expand_generated_columns(vec![column("C.Uctu", "ACCOUNT")], &GeneratedAliases::default()).unwrap();
+        assert_eq!(expanded.len(), 2);
+        assert_eq!(expanded[0].definition.name, "C.Uctu");
+        assert_eq!(expanded[1].definition.name, "Account currency");
+        assert_eq!(expanded[1].definition.field_type, "account_currency");
+        assert!(!expanded[1].definition.required);
+        assert!(expanded[1].generated_from.is_none());
+        assert!(expanded[1].generated_role.is_none());
+    }
+
+    #[test]
+    fn account_currency_companion_supports_aliases_and_rejects_collisions() {
+        let aliases = GeneratedAliases::new(&[alias("Account currency", "Mena")]).unwrap();
+        let expanded = expand_generated_columns(vec![column("C.Uctu", "account")], &aliases).unwrap();
+        assert_eq!(expanded[1].definition.name, "Mena");
+        assert!(expand_generated_columns(vec![column("C.Uctu", "account"), column("Mena", "text")], &aliases).is_err());
+        assert!(expand_generated_columns(vec![column("C.Uctu", "account"), column("Other currency", "account_currency")], &GeneratedAliases::default()).is_err());
     }
 
     fn aliases(list: &[GeneratedColumnAlias]) -> GeneratedAliases {

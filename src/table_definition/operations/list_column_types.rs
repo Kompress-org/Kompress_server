@@ -77,7 +77,7 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
 /// A compound definition row is required to be named after its own type, so the
 /// names this reports are the names a table will really get.
 fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Status> {
-    if !spec.compound {
+    if !spec.compound && spec.name != "account" {
         return Ok(Vec::new());
     }
 
@@ -106,6 +106,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
     Ok(expanded
         .into_iter()
         .map(|expanded| expanded.definition)
+        .filter(|column| spec.name != "account" || column.field_type != "account")
         .map(|column| GeneratedColumn {
             inherits_currency: COLUMN_TYPE_CATALOG
                 .iter()
@@ -167,6 +168,9 @@ mod tests {
         assert!(account.creation_only);
         assert!(!account.compound);
         assert!(!account.requires_currency);
+        assert_eq!(account.generated_columns.len(), 1);
+        assert_eq!(account.generated_columns[0].name, "Account currency");
+        assert_eq!(account.generated_columns[0].field_type, "account_currency");
     }
 
     /// Only link takes an argument; every other type is spelled by its own name.
@@ -260,16 +264,16 @@ mod tests {
         );
     }
 
-    /// Only a compound type expands into fixed names. The phone and IBAN
+    /// Compound types and ACCOUNT expand into fixed names. The phone and IBAN
     /// companions are named after the column that was declared, so there is no
     /// name to report before that column has one.
     #[tokio::test]
-    async fn only_compound_types_report_generated_columns() {
+    async fn compound_and_account_types_report_generated_columns() {
         for entry in column_types().await {
             assert_eq!(
                 !entry.generated_columns.is_empty(),
-                entry.compound,
-                "`{}` reports generated columns exactly when it is compound",
+                entry.compound || entry.name == "account",
+                "`{}` reports generated columns when it is compound or ACCOUNT",
                 entry.name
             );
         }
