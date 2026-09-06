@@ -434,6 +434,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             }
         }
     }
+    validate_blueprint_script_paths(blueprint)?;
     let mut template_versions = HashSet::new();
     let mut template_fields = HashMap::new();
     for template in &blueprint.templates {
@@ -539,6 +540,35 @@ fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
     Ok(())
 }
 
+fn validate_blueprint_script_paths(blueprint: &Blueprint) -> Result<(), Status> {
+    use crate::table_script::dependencies::DependencyType;
+    let analyzer = DependencyAnalyzer::new(0);
+    for table in blueprint.tables.iter().filter(|table| !table.scripts.is_empty()) {
+        let links = blueprint.tables.iter().filter(|candidate| candidate.global == table.global).flat_map(|candidate| {
+            candidate.links.iter().filter(move |link| link.target_global == table.global).map(move |link| common::relationship::RelationshipLink {
+                source_table: common::alias::canonical_table_name(&candidate.name),
+                target_table: common::alias::canonical_table_name(&link.target_table),
+                fk_column: link.physical_column.clone(),
+            })
+        }).collect::<Vec<_>>();
+        for script in &table.scripts {
+            for dependency in analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)? {
+                if let DependencyType::RelatedAggregate { via_table, .. } = dependency.dependency_type {
+                    common::relationship::resolve_anchored_relationship_path(
+                        &common::alias::canonical_table_name(&table.name),
+                        &common::alias::canonical_table_name(&dependency.name_in_script),
+                        &common::alias::canonical_table_name(&via_table), &links,
+                    ).map_err(|error| Status::invalid_argument(format!(
+                        "Blueprint script on '{}.{}' requires its complete related-table FK path: {error}",
+                        table.name, script.target_column,
+                    )))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn build_blueprint(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -560,8 +590,46 @@ async fn build_blueprint(
         if !visited.insert(source_id) {
             continue;
         }
-        let source_name = load_source_table_by_id(tx, source_id).await?.table_name;
-        for (target_id, dependency_kind) in outgoing_dependencies(tx, source_id).await? {
+        let source = load_table_contract(tx, source_id, false).await?;
+        let source_name = &source.name;
+        let mut dependencies = outgoing_dependencies(tx, source_id).await?;
+        if !source.scripts.is_empty() {
+            let source_schema_id = if source.global {
+                get_schema_id(tx, GLOBAL_SCHEMA_NAME).await?
+                    .ok_or_else(|| crate::error::internal("Source global schema is missing"))?
+            } else { schema_id };
+            let analyzer = DependencyAnalyzer::new(source_schema_id);
+            for script in &source.scripts {
+                let mut script_dependencies = analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?;
+                analyzer.resolve_related_aggregate_paths(tx, source_id, &mut script_dependencies).await.map_err(Status::from)?;
+                for dependency in script_dependencies {
+                    if let crate::table_script::dependencies::DependencyType::RelatedAggregate { path, .. } = dependency.dependency_type {
+                        for hop in path {
+                            let id = if source.global {
+                                find_global_table(tx, &hop.to_table).await?
+                            } else {
+                                find_local_table(tx, schema_id, &hop.to_table).await?
+                            }
+                                .ok_or_else(|| Status::failed_precondition(format!(
+                                    "Cannot export table '{source_name}': related script path table '{}' is missing", hop.to_table
+                                )))?;
+                            dependencies.push((id, "related script path".to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        if table_requires_account_catalog(&source)? {
+            let catalog_id = sqlx::query_scalar::<_, i64>(
+                "SELECT table_definition_id FROM profile_account_definitions WHERE schema_id = $1",
+            ).bind(schema_id).fetch_optional(&mut **tx).await
+                .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
+                .ok_or_else(|| Status::failed_precondition(format!(
+                    "Cannot export table '{source_name}': it requires a dynamic ACCOUNT catalogue, but the profile has none"
+                )))?;
+            dependencies.push((catalog_id, "ACCOUNT catalogue".to_string()));
+        }
+        for (target_id, dependency_kind) in dependencies {
             let target_metadata = sqlx::query_as::<_, (String, String, String)>(
                 r#"SELECT definition.table_name, definition.table_kind, schema.name
                    FROM table_definitions definition
@@ -918,6 +986,24 @@ async fn plan_in_tx(
 ) -> Result<Plan, Status> {
     let target_schema_id = get_schema_id(tx, target).await?;
     let mut actions = Vec::new();
+    let account_dependents = account_catalog_dependents(blueprint)?;
+    let imports_account_catalog = blueprint.tables.iter().any(|table| !table.global
+        && table.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)));
+    let existing_account_catalog = match target_schema_id {
+        Some(schema_id) => sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM profile_account_definitions account_catalog \
+             JOIN table_definitions definition ON definition.id = account_catalog.table_definition_id \
+             WHERE account_catalog.schema_id = $1 AND definition.deleted = FALSE)",
+        ).bind(schema_id).fetch_one(&mut **tx).await
+            .map_err(internal("Failed to inspect destination account catalogue"))?,
+        None => false,
+    };
+    if !account_dependents.is_empty() && !imports_account_catalog && !existing_account_catalog {
+        actions.push(action("conflict", format!("profile/{target}/account-catalogue"), format!(
+            "A dynamic table with an ACCOUNT column is required by: {}. Include the ACCOUNT catalogue in the blueprint or create one in the destination first",
+            account_dependents.join(", "),
+        )));
+    }
     match target_schema_id {
         Some(schema_id) => {
             actions.push(action("reuse", format!("profile/{target}"), "destination profile exists"));
@@ -1046,6 +1132,34 @@ fn blueprint_requires_accounting(blueprint: &Blueprint) -> bool {
                 || column.field_type.eq_ignore_ascii_case("MONEY")
         }) || table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
     })
+}
+
+fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status> {
+    if table.global {
+        return Ok(false);
+    }
+    if table.accounting.is_some() || table.accounting_transfer.is_some()
+        || table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table)) {
+        return Ok(true);
+    }
+    let analyzer = DependencyAnalyzer::new(0);
+    for script in &table.scripts {
+        if analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?.iter()
+            .any(|dependency| is_provisioned_profile_system_table(false, &dependency.name_in_script)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn account_catalog_dependents(blueprint: &Blueprint) -> Result<Vec<String>, Status> {
+    let mut names = Vec::new();
+    for table in &blueprint.tables {
+        if table_requires_account_catalog(table)? {
+            names.push(table.name.clone());
+        }
+    }
+    Ok(names)
 }
 
 fn blueprint_requires_accounts_system_table(blueprint: &Blueprint) -> bool {
@@ -1346,6 +1460,10 @@ async fn apply_blueprint(
                 register_account_catalog(tx, target_schema_id, target, id, &table.name, &account_column.display_name).await?;
             }
         }
+    }
+
+    if !account_catalog_dependents(blueprint)?.is_empty() {
+        require_account_catalog(tx, target_schema_id).await?;
     }
 
     for table in &actually_created {
@@ -1914,6 +2032,63 @@ mod tests {
     fn blueprint_rejects_duplicate_table_identity() {
         let blueprint = blueprint(vec![table("orders", true), table("orders", false)]);
         assert!(validate_contract(&blueprint).is_err());
+    }
+
+    #[test]
+    fn account_catalog_dependencies_include_accounting_transfers_and_ledger_links() {
+        let mut source = table("entries", true);
+        assert!(!table_requires_account_catalog(&source).unwrap());
+        source.accounting = Some(AccountingContract {
+            name: "1".into(), account: "2".into(), tax_point_date: "3".into(),
+            debit: "4".into(), credit: "5".into(),
+        });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.accounting = None;
+        source.accounting_transfer = Some(AccountingTransferContract { columns: Vec::new() });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.accounting_transfer = None;
+        source.links.push(LinkContract {
+            physical_column: "1".into(), target_global: false, target_table: "LEDGER_ACCOUNTS".into(),
+        });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.links[0].target_global = true;
+        assert!(!table_requires_account_catalog(&source).unwrap());
+    }
+
+    #[test]
+    fn account_catalog_dependencies_include_executable_ledger_script_references() {
+        let mut source = table("report", true);
+        source.scripts.push(ScriptContract {
+            target_column: "1".into(), target_column_type: "text".into(),
+            script: "(steel_get_column \"ledger_accounts\" \"id\")".into(), description: None,
+        });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.scripts[0].script = "; ledger_accounts\n1".into();
+        assert!(!table_requires_account_catalog(&source).unwrap());
+    }
+
+    #[test]
+    fn blueprint_script_paths_require_unnamed_intermediate_tables() {
+        let mut source = table("source", true);
+        source.links.push(LinkContract {
+            physical_column: "1".into(), target_global: false, target_table: "anchor".into(),
+        });
+        source.scripts.push(ScriptContract {
+            target_column: "2".into(), target_column_type: "bigint".into(),
+            script: "(steel_related_count_rows \"end\" \"anchor\")".into(), description: None,
+        });
+        let mut bridge = table("bridge", true);
+        for target in ["anchor", "end"] {
+            bridge.links.push(LinkContract {
+                physical_column: target.into(), target_global: false, target_table: target.into(),
+            });
+        }
+        let mut blueprint = blueprint(vec![source, table("anchor", true), bridge, table("end", true)]);
+        assert!(validate_blueprint_script_paths(&blueprint).is_ok());
+        blueprint.tables.retain(|table| table.name != "bridge");
+        let error = validate_blueprint_script_paths(&blueprint).unwrap_err();
+        assert!(error.message().contains("source.2"));
+        assert!(error.message().contains("No FK path"));
     }
 
     #[test]

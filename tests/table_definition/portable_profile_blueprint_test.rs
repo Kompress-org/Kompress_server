@@ -13,6 +13,57 @@ const GLOBAL_TABLE: &str = "portable_tax_codes";
 const LOCAL_TABLE: &str = "portable_orders";
 const ACCOUNT_TABLE: &str = "portable_accounting";
 
+#[tokio::test]
+#[parallel(db)]
+async fn portable_ledger_dependency_requires_account_catalog_in_export_and_import() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    post_table_definition(&source_pool, PostTableDefinitionRequest {
+        profile_name: source_profile.clone(), table_name: ACCOUNT_TABLE.into(),
+        columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(), ..Default::default()
+    }).await.expect("source account catalogue");
+    post_table_definition(&source_pool, PostTableDefinitionRequest {
+        profile_name: source_profile.clone(), table_name: LOCAL_TABLE.into(),
+        columns: vec![column("account", "link(ledger_accounts)")],
+        ..Default::default()
+    }).await.expect("table referencing system ledger accounts");
+    let exported = export_profile_blueprint(&source_pool, ExportProfileBlueprintRequest {
+        profile_name: source_profile, table_names: vec![LOCAL_TABLE.into()],
+    }).await.expect("export ledger consumer");
+    let mut blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    let tables = blueprint["tables"].as_array_mut().unwrap();
+    let catalogue = tables.iter().find(|table| table["name"] == ACCOUNT_TABLE)
+        .expect("implicit ACCOUNT catalogue must be exported as a dependency");
+    assert_eq!(catalogue["create"], false);
+    tables.retain(|table| table["name"] != ACCOUNT_TABLE);
+    let edited = serde_json::to_string(&blueprint).unwrap();
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
+    }).await.expect("edited blueprint preflight");
+    assert!(!plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.action == "conflict"
+        && action.detail.contains("ACCOUNT") && action.detail.contains(LOCAL_TABLE)));
+    assert!(import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+        target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
+        expected_plan_sha256: plan.plan_sha256,
+    }).await.is_err());
+    let created: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+        .bind(&target_profile).fetch_one(&target_pool).await.unwrap();
+    assert!(!created, "rejected import must not create the profile");
+    post_table_definition(&target_pool, PostTableDefinitionRequest {
+        profile_name: target_profile.clone(), table_name: ACCOUNT_TABLE.into(),
+        columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(), ..Default::default()
+    }).await.expect("destination account catalogue");
+    let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+        target_profile_name: target_profile, blueprint_json: edited,
+    }).await.expect("preflight with existing catalogue");
+    assert!(plan.can_import, "existing catalogue satisfies dependency: {:?}", plan.actions);
+}
+
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }
 }
