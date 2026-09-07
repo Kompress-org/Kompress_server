@@ -56,20 +56,20 @@ pub async fn get_table_scripts(
             // its first argument is a link on the table the script is on.
             // Both are stored by real name and both are named back here.
             let (column, operation, via_table, name_in_script) = match dependency.context {
-                Some(ScriptDependencyContext::ColumnAccess {
+                ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
-                }) => (
+                } => (
                     naming.column_to_alias(&target_table, &column)?,
                     None,
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
-                Some(ScriptDependencyContext::LedgerEffect {
+                ScriptDependencyContext::LedgerEffect {
                     operation,
                     column,
                     name_in_script,
-                }) => (
+                } => (
                     naming.column_to_alias(&target_table, &column)?,
                     Some(common::proto::komp_ac::table_script::script_dependency::Operation::LedgerOperation(
                         common::proto::komp_ac::table_script::LedgerEffectOperation::from(operation).into(),
@@ -78,12 +78,12 @@ pub async fn get_table_scripts(
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
                 // An aggregate names a table, which has no alias to restore.
-                Some(ScriptDependencyContext::RelatedAggregate {
+                ScriptDependencyContext::RelatedAggregate {
                     operation,
                     column,
                     via_table,
                     ..
-                }) => {
+                } => {
                     let column = match column {
                         Some(column) => naming.column_to_alias(&target_table, &column)?,
                         None => String::new(),
@@ -92,12 +92,6 @@ pub async fn get_table_scripts(
                         common::proto::komp_ac::table_script::AggregateOperation::from(operation).into(),
                     )), via_table, target_table.clone())
                 }
-                None => (
-                    String::new(),
-                    None,
-                    String::new(),
-                    target_table.clone(),
-                ),
             };
 
             response_dependencies.push(ScriptDependency {

@@ -296,6 +296,16 @@ pub enum ScriptDependencyContext {
     },
 }
 
+impl ScriptDependencyContext {
+    pub fn kind(&self) -> DependencyKind {
+        match self {
+            Self::ColumnAccess { .. } => DependencyKind::ColumnAccess,
+            Self::LedgerEffect { .. } => DependencyKind::LedgerEffect,
+            Self::RelatedAggregate { .. } => DependencyKind::RelatedAggregate,
+        }
+    }
+}
+
 impl DependencyType {
     /// Convert this dependency into its JSON context struct.
     pub fn to_context(&self, name_in_script: &str) -> ScriptDependencyContext {

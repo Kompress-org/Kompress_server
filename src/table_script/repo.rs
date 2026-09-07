@@ -24,7 +24,7 @@ pub struct ScriptDependencyRecord {
     /// single link.
     pub link_column: Option<String>,
     pub dependency_type: DependencyKind,
-    pub context: Option<ScriptDependencyContext>,
+    pub context: ScriptDependencyContext,
 }
 
 pub async fn get_dependencies_for_script(
@@ -50,10 +50,12 @@ pub async fn get_dependencies_for_script(
 
     let mut out = Vec::new();
     for r in rows {
-        let context = match r.context_info {
-            Some(value) => Some(serde_json::from_value::<ScriptDependencyContext>(value)?),
-            None => None,
-        };
+        let context = serde_json::from_value::<ScriptDependencyContext>(r.context_info
+            .ok_or_else(|| anyhow::anyhow!("Script dependency is missing its context"))?)?;
+        let dependency_type: DependencyKind = r.dependency_type.parse()?;
+        if context.kind() != dependency_type {
+            anyhow::bail!("Script dependency kind does not match its context");
+        }
 
         out.push(ScriptDependencyRecord {
             script_id: r.script_id,
@@ -61,7 +63,7 @@ pub async fn get_dependencies_for_script(
             target_table_id: r.target_table_id,
             target_table_name: r.target_table_name,
             link_column: r.link_column,
-            dependency_type: r.dependency_type.parse()?,
+            dependency_type,
             context,
         });
     }
