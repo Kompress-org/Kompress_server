@@ -49,6 +49,18 @@ impl SearchIndexOperation {
     }
 }
 
+impl TryFrom<String> for SearchIndexOperation {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "upsert" => Ok(Self::Upsert),
+            "delete" => Ok(Self::Delete),
+            _ => Err(anyhow::anyhow!("Unknown search-index operation '{value}'")),
+        }
+    }
+}
+
 pub async fn enqueue_search_index_job(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,

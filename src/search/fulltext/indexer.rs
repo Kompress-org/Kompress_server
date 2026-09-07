@@ -8,6 +8,7 @@ use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Instant;
 
 use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
+use crate::search::outbox::SearchIndexOperation;
 use crate::catalog::column_mapping::load_internal_column_names;
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
@@ -514,7 +515,8 @@ struct SearchIndexOutboxJob {
     profile_name: String,
     table_name: String,
     row_id: i64,
-    operation: String,
+    #[sqlx(try_from = "String")]
+    operation: SearchIndexOperation,
     priority: i16,
     generation: i64,
 }
@@ -1129,8 +1131,8 @@ async fn process_outbox_jobs(
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
     let result = async {
-        match first.operation.as_str() {
-            "upsert" => {
+        match first.operation {
+            SearchIndexOperation::Upsert => {
                 let batch = prepare_index_batch(
                     connection,
                     BulkIndexCommandData {
@@ -1141,15 +1143,12 @@ async fn process_outbox_jobs(
                 ).await?;
                 writers.apply_and_commit(&first.profile_name, move |writer| batch.apply(writer)).await
             }
-            "delete" => {
+            SearchIndexOperation::Delete => {
                 let table_name = first.table_name.clone();
                 writers.apply_and_commit(&first.profile_name, move |writer| {
                     handle_bulk_delete(writer, &table_name, &row_ids)
                 }).await
             }
-            operation => Err(anyhow::anyhow!(
-                "Unknown search-index operation '{operation}'"
-            )),
         }
     }.await;
     result.map_err(|error| anyhow::anyhow!(
