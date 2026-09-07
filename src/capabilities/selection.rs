@@ -86,7 +86,11 @@ pub(crate) async fn for_profile(
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
-    for_profile_on(&mut tx, profile_name).await
+    let selected = for_profile_on(&mut tx, profile_name).await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+    })?;
+    Ok(selected)
 }
 
 pub(crate) async fn for_schema_on(
@@ -129,7 +133,11 @@ pub(crate) async fn for_schema(
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
-    for_schema_on(&mut tx, schema_id).await
+    let selected = for_schema_on(&mut tx, schema_id).await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+    })?;
+    Ok(selected)
 }
 
 pub(crate) async fn for_table_on(
@@ -174,7 +182,11 @@ pub(crate) async fn for_table(
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
-    for_table_on(&mut tx, table_definition_id).await
+    let selected = for_table_on(&mut tx, table_definition_id).await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to finish module selection transaction: {error}"))
+    })?;
+    Ok(selected)
 }
 
 pub(crate) async fn require_enabled_on(
@@ -665,7 +677,7 @@ mod tests {
     ) {
         setup(&pool).await;
         let mut reader = pool.begin().await.unwrap();
-        for_profile(&mut *reader, "first").await.unwrap();
+        for_profile_on(&mut reader, "first").await.unwrap();
         let mut writer = pool.begin().await.unwrap();
         let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
             .bind(SELECTION_LOCK)

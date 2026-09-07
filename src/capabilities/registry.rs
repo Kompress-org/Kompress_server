@@ -668,7 +668,7 @@ impl CapabilityRegistry<'_> {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<std::collections::HashMap<i64, ColumnRestrictions>, Status> {
-        let selected = super::selection::for_table_on(&mut connection, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
         let mut restrictions = std::collections::HashMap::<i64, ColumnRestrictions>::new();
         for entry in &selected.entries {
@@ -750,7 +750,7 @@ impl CapabilityRegistry<'_> {
         profile_name: &str,
         table_definition_id: i64,
     ) -> Result<super::IndexProjections, Status> {
-        let selected = super::selection::for_profile_on(&mut connection, profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut *connection, profile_name).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
@@ -764,7 +764,7 @@ impl CapabilityRegistry<'_> {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
-        let selected = super::selection::for_table_on(&mut connection, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut *connection, table_definition_id).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
