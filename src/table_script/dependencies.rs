@@ -59,14 +59,14 @@ mod tests {
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::RelatedAggregate { operation, column, .. }
-                        if operation == "sum" && column.as_deref() == Some("amount")
+                        if *operation == super::AggregateOperation::Sum && column.as_deref() == Some("amount")
                 )
         }));
         assert!(dependencies.iter().any(|dependency| {
             matches!(
                 &dependency.dependency_type,
                 DependencyType::RelatedAggregate { operation, column, .. }
-                    if operation == "count_rows" && column.is_none()
+                    if *operation == super::AggregateOperation::CountRows && column.is_none()
             )
         }));
         assert!(dependencies.iter().any(|dependency| {
@@ -74,7 +74,7 @@ mod tests {
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::RelatedAggregate { operation, column, .. }
-                        if operation == "exists" && column.is_none()
+                        if *operation == super::AggregateOperation::Exists && column.is_none()
                 )
         }));
     }
@@ -134,7 +134,7 @@ mod tests {
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::LedgerEffect { operation, column }
-                        if operation == "add" && column == "stock"
+                        if *operation == super::LedgerEffectOperation::Add && column == "stock"
                 )
         }));
         assert!(dependencies.iter().any(|dependency| {
@@ -195,6 +195,98 @@ impl Dependency {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+pub enum DependencyKind {
+    ColumnAccess,
+    #[serde(rename = "quantity_effect")]
+    #[sqlx(rename = "quantity_effect")]
+    LedgerEffect,
+    RelatedAggregate,
+}
+
+impl DependencyKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ColumnAccess => "column_access",
+            Self::LedgerEffect => "quantity_effect",
+            Self::RelatedAggregate => "related_aggregate",
+        }
+    }
+}
+
+impl std::str::FromStr for DependencyKind {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(value))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AggregateOperation {
+    Sum,
+    Min,
+    Max,
+    Count,
+    CountDistinct,
+    Any,
+    All,
+    CountRows,
+    Exists,
+}
+
+impl AggregateOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sum => "sum",
+            Self::Min => "min",
+            Self::Max => "max",
+            Self::Count => "count",
+            Self::CountDistinct => "count_distinct",
+            Self::Any => "any",
+            Self::All => "all",
+            Self::CountRows => "count_rows",
+            Self::Exists => "exists",
+        }
+    }
+}
+
+impl std::str::FromStr for AggregateOperation {
+    type Err = serde::de::value::Error;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(serde::de::value::StrDeserializer::new(value))
+    }
+}
+
+impl std::fmt::Display for AggregateOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerEffectOperation {
+    Add,
+    #[serde(rename = "sub")]
+    Subtract,
+    Boolean,
+}
+
+impl LedgerEffectOperation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Add => "add",
+            Self::Subtract => "sub",
+            Self::Boolean => "boolean",
+        }
+    }
+}
+
 /// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub enum DependencyType {
@@ -203,11 +295,11 @@ pub enum DependencyType {
         column: String,
     },
     LedgerEffect {
-        operation: String,
+        operation: LedgerEffectOperation,
         column: String,
     },
     RelatedAggregate {
-        operation: String,
+        operation: AggregateOperation,
         column: Option<String>,
         via_table: String,
         path: Vec<RelationshipHop>,
@@ -218,9 +310,9 @@ impl DependencyType {
     /// Returns the string representation used in the database.
     pub fn as_str(&self) -> &'static str {
         match self {
-            DependencyType::ColumnAccess { .. } => "column_access",
-            DependencyType::LedgerEffect { .. } => "quantity_effect",
-            DependencyType::RelatedAggregate { .. } => "related_aggregate",
+            DependencyType::ColumnAccess { .. } => DependencyKind::ColumnAccess.as_str(),
+            DependencyType::LedgerEffect { .. } => DependencyKind::LedgerEffect.as_str(),
+            DependencyType::RelatedAggregate { .. } => DependencyKind::RelatedAggregate.as_str(),
         }
     }
 }
@@ -229,16 +321,16 @@ impl DependencyType {
 /// Using untagged so JSON stays minimal (no "type" field), and we can still
 /// deserialize it into a proper enum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum ScriptDependencyContext {
     RelatedAggregate {
-        operation: String,
+        operation: AggregateOperation,
         column: Option<String>,
         via_table: String,
         path: Vec<RelationshipHop>,
     },
     LedgerEffect {
-        operation: String,
+        operation: LedgerEffectOperation,
         column: String,
         /// The link alias the effect was written against, stored for the same
         /// reason as on `ColumnAccess`: a ledger effect takes the same
@@ -265,7 +357,7 @@ impl DependencyType {
             },
             DependencyType::LedgerEffect { operation, column } => {
                 ScriptDependencyContext::LedgerEffect {
-                    operation: operation.clone(),
+                    operation: *operation,
                     column: column.clone(),
                     name_in_script: name_in_script.to_string(),
                 }
@@ -276,7 +368,7 @@ impl DependencyType {
                 via_table,
                 path,
             } => ScriptDependencyContext::RelatedAggregate {
-                operation: operation.clone(),
+                operation: *operation,
                 column: column.clone(),
                 via_table: via_table.clone(),
                 path: path.clone(),
@@ -382,18 +474,20 @@ impl DatabaseDependencyExtractor {
                     table,
                     DependencyType::LedgerEffect {
                         operation: match function {
-                            "quantity-add" => "add",
-                            "quantity-subtract" => "sub",
-                            _ => "boolean",
-                        }
-                        .to_string(),
+                            "quantity-add" => LedgerEffectOperation::Add,
+                            "quantity-subtract" => LedgerEffectOperation::Subtract,
+                            _ => LedgerEffectOperation::Boolean,
+                        },
                         column,
                     },
                 )
             }
             "steel_related_aggregate" => {
                 let operation = match Self::literal_argument(list, 1, function) {
-                    Ok(value) => value,
+                    Ok(value) => match value.parse::<AggregateOperation>() {
+                        Ok(operation) => operation,
+                        Err(error) => return self.set_error(error.to_string()),
+                    },
                     Err(error) => return self.set_error(error),
                 };
                 let table = match Self::literal_argument(list, 2, function) {
@@ -431,9 +525,9 @@ impl DatabaseDependencyExtractor {
                     table,
                     DependencyType::RelatedAggregate {
                         operation: if function == "steel_related_count_rows" {
-                            "count_rows".to_string()
+                            AggregateOperation::CountRows
                         } else {
-                            "exists".to_string()
+                            AggregateOperation::Exists
                         },
                         column: None,
                         via_table,

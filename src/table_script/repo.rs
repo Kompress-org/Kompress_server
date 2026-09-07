@@ -2,7 +2,7 @@
 use anyhow::Result;
 use sqlx::PgPool;
 
-use crate::table_script::dependencies::ScriptDependencyContext;
+use crate::table_script::dependencies::{DependencyKind, ScriptDependencyContext};
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TableScriptRecord {
@@ -23,7 +23,7 @@ pub struct ScriptDependencyRecord {
     /// `None` for a self-reference or an aggregate, neither of which travels a
     /// single link.
     pub link_column: Option<String>,
-    pub dependency_type: String,
+    pub dependency_type: DependencyKind,
     pub context: Option<ScriptDependencyContext>,
 }
 
@@ -61,7 +61,7 @@ pub async fn get_dependencies_for_script(
             target_table_id: r.target_table_id,
             target_table_name: r.target_table_name,
             link_column: r.link_column,
-            dependency_type: r.dependency_type,
+            dependency_type: r.dependency_type.parse()?,
             context,
         });
     }

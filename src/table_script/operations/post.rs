@@ -322,7 +322,7 @@ mod tests {
             Dependency::new(
                 "polozka".to_string(),
                 DependencyType::RelatedAggregate {
-                    operation: "sum".to_string(),
+                    operation: crate::table_script::dependencies::AggregateOperation::Sum,
                     column: Some("bez".to_string()),
                     via_table: "faktura".to_string(),
                     path: Vec::new(),

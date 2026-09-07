@@ -1,5 +1,6 @@
 // src/tables_data/operations/put_table_data.rs
 
+use crate::table_script::dependencies::DependencyKind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
@@ -420,13 +421,15 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to fetch script dependencies: {}", e)))?;
 
         for dep in dependencies {
-            if dep.dependency_type == "related_aggregate" {
+            let dependency_kind: DependencyKind = dep.dependency_type.parse()
+                .map_err(|error| crate::error::internal(format!("Invalid script dependency kind: {error}")))?;
+            if dependency_kind == DependencyKind::RelatedAggregate {
                 continue;
             }
             if dep.target_table == table_name {
                 // Script references this table - add specific columns it uses
-                match dep.dependency_type.as_str() {
-                    "column_access" => {
+                match dependency_kind {
+                    DependencyKind::ColumnAccess => {
                         if let Some(column) = dep.physical_column {
                             required_columns.insert(column);
                         }

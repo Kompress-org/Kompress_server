@@ -1,7 +1,7 @@
 use crate::catalog::row_data::PhysicalRow;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
-    RelationshipHop, ScriptDependencyContext,
+    AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
 };
 use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
@@ -15,7 +15,7 @@ use crate::column_types::money::money_from_decimal;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 
 struct RequestedAggregate {
-    operation: String,
+    operation: AggregateOperation,
     target_table: String,
     column: Option<String>,
     via_table: String,
@@ -107,7 +107,7 @@ pub async fn hydrate_script_dependencies(
         let context: serde_json::Value = row
             .try_get("context_info")
             .map_err(|error| crate::error::internal(format!("Invalid dependency context: {}", error)))?;
-        let dependency_type: String = row
+        let dependency_type: DependencyKind = row
             .try_get("dependency_type")
             .map_err(|error| crate::error::internal(format!("Invalid dependency type: {}", error)))?;
         let physical_name: Option<String> = row
@@ -127,8 +127,8 @@ pub async fn hydrate_script_dependencies(
             .map_err(|error| crate::error::internal(format!("Invalid dependency link: {}", error)))?;
         let context: ScriptDependencyContext = serde_json::from_value(context)
             .map_err(|error| crate::error::internal(format!("Invalid dependency context: {}", error)))?;
-        match (dependency_type.as_str(), context) {
-            ("column_access", ScriptDependencyContext::ColumnAccess { column: _, .. })
+        match (dependency_type, context) {
+            (DependencyKind::ColumnAccess, ScriptDependencyContext::ColumnAccess { column: _, .. })
                 if target_table != request.table_name =>
             {
                 let column = physical_column.clone().ok_or_else(|| {
@@ -169,7 +169,7 @@ pub async fn hydrate_script_dependencies(
                 }
             }
             (
-                "related_aggregate",
+                DependencyKind::RelatedAggregate,
                 ScriptDependencyContext::RelatedAggregate {
                     operation,
                     column,
@@ -221,7 +221,7 @@ pub async fn hydrate_script_dependencies(
             (request.row_id > 0).then_some(request.row_id),
             &row_data,
             &aggregate.target_table,
-            &aggregate.operation,
+            aggregate.operation,
             aggregate.column.as_deref(),
             &aggregate.path,
             aggregate.field_type.as_deref(),
@@ -236,7 +236,7 @@ pub async fn hydrate_script_dependencies(
         let column = aggregate.column.as_deref()
             .map(|column| naming.column_to_alias(&aggregate.target_table, column)).transpose()?;
         aggregates.push(HydratedAggregateValue {
-            operation: aggregate.operation,
+            operation: aggregate.operation.as_str().to_string(),
             target_table: aggregate.target_table,
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,

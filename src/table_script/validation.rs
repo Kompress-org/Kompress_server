@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::table_script::dependencies::{AggregateOperation, LedgerEffectOperation};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
@@ -462,8 +463,8 @@ pub(crate) async fn validate_related_aggregates(
         };
         let table = &dependency.name_in_script;
         if !matches!(
-            operation.as_str(),
-            "sum" | "min" | "max" | "count" | "count_distinct" | "any" | "all"
+            *operation,
+            AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Count | AggregateOperation::CountDistinct | AggregateOperation::Any | AggregateOperation::All
         ) {
             return Err(Status::invalid_argument(format!(
                 "Unsupported related aggregate operation '{}'",
@@ -490,7 +491,7 @@ pub(crate) async fn validate_related_aggregates(
                 Status::invalid_argument(format!("Column '{}.{}' does not exist", table, column))
             })?;
 
-        if matches!(operation.as_str(), "sum" | "min" | "max")
+        if matches!(*operation, AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max)
             && field_type != "int"
             && field_type != "money"
             && field_type != "numeric"
@@ -500,7 +501,7 @@ pub(crate) async fn validate_related_aggregates(
                 operation, field_type, table, column
             )));
         }
-        if matches!(operation.as_str(), "any" | "all") && field_type != "boolean" {
+        if matches!(*operation, AggregateOperation::Any | AggregateOperation::All) && field_type != "boolean" {
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' requires a boolean column, got '{}' for '{}.{}'",
                 operation, field_type, table, column
@@ -701,11 +702,12 @@ fn infer_call_type(
                 .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
         }
         "steel_related_aggregate" => {
-            let operation = literal(1)?;
-            if matches!(operation.as_str(), "count" | "count_distinct") {
+            let operation = literal(1)?.parse::<AggregateOperation>()
+                .map_err(|error| error.to_string())?;
+            if matches!(operation, AggregateOperation::Count | AggregateOperation::CountDistinct) {
                 return Ok(ScriptValueType::Decimal);
             }
-            if matches!(operation.as_str(), "any" | "all") {
+            if matches!(operation, AggregateOperation::Any | AggregateOperation::All) {
                 return Ok(ScriptValueType::Boolean);
             }
             return column_types
@@ -876,7 +878,7 @@ pub(crate) async fn validate_ledger_effect_targets(
                     target_table, target_column
                 ))
             })?;
-        let boolean_effect = operation == "boolean";
+        let boolean_effect = *operation == LedgerEffectOperation::Boolean;
         let valid_target = if boolean_effect {
             has_boolean_ledger(column)
                 && !column.quantity_ledger

@@ -71,7 +71,7 @@ pub async fn get_table_scripts(
                     name_in_script,
                 }) => (
                     naming.column_to_alias(&target_table, &column)?,
-                    operation,
+                    operation.as_str().to_string(),
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
@@ -86,7 +86,7 @@ pub async fn get_table_scripts(
                         Some(column) => naming.column_to_alias(&target_table, &column)?,
                         None => String::new(),
                     };
-                    (column, operation, via_table, target_table.clone())
+                    (column, operation.as_str().to_string(), via_table, target_table.clone())
                 }
                 None => (
                     String::new(),
@@ -98,7 +98,7 @@ pub async fn get_table_scripts(
 
             response_dependencies.push(ScriptDependency {
                 target_table: dependency.target_table_name,
-                dependency_type: dependency.dependency_type,
+                dependency_type: dependency.dependency_type.as_str().to_string(),
                 column,
                 operation,
                 via_table,

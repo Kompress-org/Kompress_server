@@ -1,3 +1,4 @@
+use crate::table_script::dependencies::{AggregateOperation, DependencyKind};
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 
@@ -93,7 +94,7 @@ pub async fn prepare_script_context(
         let table: String = dependency
             .try_get("table_name")
             .map_err(internal_row_error)?;
-        let dependency_type: String = dependency
+        let dependency_type: DependencyKind = dependency
             .try_get("dependency_type")
             .map_err(internal_row_error)?;
         let dependency_schema: String = dependency
@@ -108,8 +109,8 @@ pub async fn prepare_script_context(
         let currency: Option<String> =
             dependency.try_get("currency").map_err(internal_row_error)?;
 
-        match dependency_type.as_str() {
-            "column_access" => {
+        match dependency_type {
+            DependencyKind::ColumnAccess => {
                 let ScriptDependencyContext::ColumnAccess {
                     column,
                     name_in_script,
@@ -274,7 +275,7 @@ pub async fn prepare_script_context(
                 // the context.
                 column_values.insert((name_in_script, column), value);
             }
-            "related_aggregate" => {
+            DependencyKind::RelatedAggregate => {
                 let ScriptDependencyContext::RelatedAggregate {
                     operation,
                     column,
@@ -293,7 +294,7 @@ pub async fn prepare_script_context(
                     current_row_id,
                     row_data,
                     &table,
-                    &operation,
+                    operation,
                     column.as_deref(),
                     &path,
                     field_type.as_deref(),
@@ -305,13 +306,7 @@ pub async fn prepare_script_context(
                     value,
                 );
             }
-            "quantity_effect" => {}
-            other => {
-                return Err(crate::error::internal(format!(
-                    "Unsupported script dependency type '{}'",
-                    other
-                )));
-            }
+            DependencyKind::LedgerEffect => {}
         }
     }
 
@@ -356,7 +351,7 @@ pub(crate) async fn aggregate_dependency_value(
     current_row_id: Option<i64>,
     row_data: &PhysicalRow<String>,
     target_table: &str,
-    operation: &str,
+    operation: AggregateOperation,
     column: Option<&str>,
     path: &[RelationshipHop],
     field_type: Option<&str>,
@@ -367,25 +362,25 @@ pub(crate) async fn aggregate_dependency_value(
     }
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
-        && matches!(operation, "sum" | "min" | "max");
+        && matches!(operation, AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max);
     let temporal_aggregate = field_type
         .and_then(|field_type| TemporalType::parse(field_type).ok())
-        .filter(|_| matches!(operation, "min" | "max"));
+        .filter(|_| matches!(operation, AggregateOperation::Min | AggregateOperation::Max));
     let expression = match (operation, column) {
-        ("count_rows" | "exists", None) => "COUNT(*)::TEXT",
-        ("sum", Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
-        ("min", Some(_)) if is_money_aggregate => "MIN(value)",
-        ("max", Some(_)) if is_money_aggregate => "MAX(value)",
-        ("min", Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
-        ("max", Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
-        ("sum", Some(_)) => "SUM(value)::TEXT",
-        ("min", Some(_)) => "MIN(value)::TEXT",
-        ("max", Some(_)) => "MAX(value)::TEXT",
-        ("count", Some(_)) => "COUNT(value)::TEXT",
-        ("count_distinct", Some(_)) => "COUNT(DISTINCT value)::TEXT",
-        ("any", Some(_)) => "BOOL_OR(value)::TEXT",
-        ("all", Some(_)) => "BOOL_AND(value)::TEXT",
-        ("count_rows" | "exists", _) => {
+        (AggregateOperation::CountRows | AggregateOperation::Exists, None) => "COUNT(*)::TEXT",
+        (AggregateOperation::Sum, Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
+        (AggregateOperation::Min, Some(_)) if is_money_aggregate => "MIN(value)",
+        (AggregateOperation::Max, Some(_)) if is_money_aggregate => "MAX(value)",
+        (AggregateOperation::Min, Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
+        (AggregateOperation::Max, Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
+        (AggregateOperation::Sum, Some(_)) => "SUM(value)::TEXT",
+        (AggregateOperation::Min, Some(_)) => "MIN(value)::TEXT",
+        (AggregateOperation::Max, Some(_)) => "MAX(value)::TEXT",
+        (AggregateOperation::Count, Some(_)) => "COUNT(value)::TEXT",
+        (AggregateOperation::CountDistinct, Some(_)) => "COUNT(DISTINCT value)::TEXT",
+        (AggregateOperation::Any, Some(_)) => "BOOL_OR(value)::TEXT",
+        (AggregateOperation::All, Some(_)) => "BOOL_AND(value)::TEXT",
+        (AggregateOperation::CountRows | AggregateOperation::Exists, _) => {
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' does not accept a column",
                 operation
@@ -492,10 +487,10 @@ pub(crate) async fn aggregate_dependency_value(
         .map_err(|error| crate::error::internal(format!("Related aggregate failed: {}", error)))?;
 
     match operation {
-        "exists" => Ok(ScriptValue::Plain(
+        AggregateOperation::Exists => Ok(ScriptValue::Plain(
             (raw_value.as_deref().unwrap_or("0") != "0").to_string(),
         )),
-        "sum" | "min" | "max" | "any" | "all" => {
+        AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Any | AggregateOperation::All => {
             Ok(ScriptValue::Plain(raw_value.unwrap_or_default()))
         }
         _ => raw_value.map(ScriptValue::Plain).ok_or_else(|| {
@@ -508,15 +503,15 @@ pub(crate) async fn aggregate_dependency_value(
 }
 
 fn pending_current_row_aggregate_value(
-    operation: &str,
+    operation: AggregateOperation,
     column: Option<&str>,
     row_data: &PhysicalRow<String>,
     money_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
-    if operation == "count_rows" {
+    if operation == AggregateOperation::CountRows {
         return Ok(ScriptValue::Plain("1".to_string()));
     }
-    if operation == "exists" {
+    if operation == AggregateOperation::Exists {
         return Ok(ScriptValue::Plain("true".to_string()));
     }
 
@@ -525,15 +520,15 @@ fn pending_current_row_aggregate_value(
         .filter(|value| !value.is_empty())
         .map(String::as_str);
     match (operation, money_currency) {
-        ("count" | "count_distinct", _) => Ok(ScriptValue::Plain(
+        (AggregateOperation::Count | AggregateOperation::CountDistinct, _) => Ok(ScriptValue::Plain(
             if value.is_some() { "1" } else { "0" }.to_string(),
         )),
-        ("sum", Some(currency_code)) => money_aggregate_value(value.unwrap_or("0"), currency_code),
-        ("min" | "max", Some(currency_code)) => match value {
+        (AggregateOperation::Sum, Some(currency_code)) => money_aggregate_value(value.unwrap_or("0"), currency_code),
+        (AggregateOperation::Min | AggregateOperation::Max, Some(currency_code)) => match value {
             Some(value) => money_aggregate_value(value, currency_code),
             None => Ok(ScriptValue::Plain(String::new())),
         },
-        ("sum" | "min" | "max" | "any" | "all", _) => {
+        (AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Any | AggregateOperation::All, _) => {
             Ok(ScriptValue::Plain(value.unwrap_or_default().to_string()))
         }
         (operation, _) => Err(Status::invalid_argument(format!(
@@ -544,18 +539,14 @@ fn pending_current_row_aggregate_value(
 }
 
 fn empty_aggregate_value(
-    operation: &str,
+    operation: AggregateOperation,
     money_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     match (operation, money_currency) {
-        ("count" | "count_distinct" | "count_rows", _) => Ok(ScriptValue::Plain("0".to_string())),
-        ("exists", _) => Ok(ScriptValue::Plain("false".to_string())),
-        ("sum", Some(currency_code)) => money_aggregate_value("0", currency_code),
-        ("sum" | "min" | "max" | "any" | "all", _) => Ok(ScriptValue::Plain(String::new())),
-        (operation, _) => Err(Status::invalid_argument(format!(
-            "Unsupported related aggregate operation '{}'",
-            operation
-        ))),
+        (AggregateOperation::Count | AggregateOperation::CountDistinct | AggregateOperation::CountRows, _) => Ok(ScriptValue::Plain("0".to_string())),
+        (AggregateOperation::Exists, _) => Ok(ScriptValue::Plain("false".to_string())),
+        (AggregateOperation::Sum, Some(currency_code)) => money_aggregate_value("0", currency_code),
+        (AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Any | AggregateOperation::All, _) => Ok(ScriptValue::Plain(String::new())),
     }
 }
 
@@ -843,13 +834,13 @@ mod tests {
         let row_data = PhysicalRow::from_storage(HashMap::from([("amount".to_string(), "12.50".to_string())]));
 
         let ScriptValue::Plain(sum) =
-            pending_current_row_aggregate_value("sum", Some("amount"), &row_data, None)
+            pending_current_row_aggregate_value(AggregateOperation::Sum, Some("amount"), &row_data, None)
                 .expect("pending sum should use the current value")
         else {
             panic!("plain pending sum expected");
         };
         let ScriptValue::Plain(count_rows) =
-            pending_current_row_aggregate_value("count_rows", None, &row_data, None)
+            pending_current_row_aggregate_value(AggregateOperation::CountRows, None, &row_data, None)
                 .expect("pending row should count itself")
         else {
             panic!("plain row count expected");
@@ -861,17 +852,17 @@ mod tests {
 
     #[test]
     fn pending_unreachable_relationship_uses_empty_set_aggregates() {
-        let ScriptValue::Plain(count_rows) = empty_aggregate_value("count_rows", None)
+        let ScriptValue::Plain(count_rows) = empty_aggregate_value(AggregateOperation::CountRows, None)
             .expect("an unreachable pending relationship should contain no rows")
         else {
             panic!("plain row count expected");
         };
-        let ScriptValue::Plain(exists) = empty_aggregate_value("exists", None)
+        let ScriptValue::Plain(exists) = empty_aggregate_value(AggregateOperation::Exists, None)
             .expect("an unreachable pending relationship should not exist")
         else {
             panic!("plain existence value expected");
         };
-        let ScriptValue::Money(sum) = empty_aggregate_value("sum", Some("EUR"))
+        let ScriptValue::Money(sum) = empty_aggregate_value(AggregateOperation::Sum, Some("EUR"))
             .expect("an empty money aggregate should have a typed zero sum")
         else {
             panic!("money sum expected");

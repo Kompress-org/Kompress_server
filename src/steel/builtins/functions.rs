@@ -1,4 +1,5 @@
 use rust_decimal::Decimal;
+use crate::table_script::dependencies::AggregateOperation;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -75,8 +76,9 @@ pub(crate) fn register(engine: &mut Engine) {
          column: String,
          anchor: String|
          -> Result<SteelVal, String> {
+            let operation = operation.parse::<AggregateOperation>().map_err(|error| error.to_string())?;
             current_context()?
-                .steel_related_aggregate(&operation, &table, &column, &anchor)
+                .steel_related_aggregate(operation, &table, &column, &anchor)
                 .map_err(|error| error.to_string())
         },
     );
@@ -144,7 +146,7 @@ pub enum FunctionError {
     UndeclaredColumn { table: String, column: String },
     #[error("Script requested undeclared aggregate '{operation}' on '{table}' via '{anchor}'")]
     UndeclaredAggregate {
-        operation: String,
+        operation: AggregateOperation,
         table: String,
         anchor: String,
     },
@@ -153,7 +155,7 @@ pub enum FunctionError {
 #[derive(Clone, Debug, Default)]
 pub struct SteelContext {
     column_values: HashMap<(String, String), ScriptValue>,
-    aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
+    aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
     target_money_rounding: common::proto::komp_ac::table_definition::MoneyRounding,
@@ -216,7 +218,7 @@ impl ScriptValue {
 impl SteelContext {
     pub fn new(
         column_values: HashMap<(String, String), ScriptValue>,
-        aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
+        aggregate_values: HashMap<(AggregateOperation, String, String, String), ScriptValue>,
         present_variables: HashSet<String>,
         target_money_currency: Option<String>,
     ) -> Self {
@@ -330,7 +332,7 @@ impl SteelContext {
 
     pub fn steel_related_aggregate(
         &self,
-        operation: &str,
+        operation: AggregateOperation,
         table: &str,
         column: &str,
         anchor: &str,
@@ -338,7 +340,7 @@ impl SteelContext {
         let value = self
             .aggregate_value(operation, table, column, anchor)
             .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
-        if matches!(operation, "any" | "all") {
+        if matches!(operation, AggregateOperation::Any | AggregateOperation::All) {
             let ScriptValue::Plain(value) = value else {
                 return Err(SteelVal::StringV(
                     "Boolean aggregate unexpectedly returned money".into(),
@@ -358,14 +360,14 @@ impl SteelContext {
         table: &str,
         anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
-        self.aggregate_value("count_rows", table, "", anchor)
+        self.aggregate_value(AggregateOperation::CountRows, table, "", anchor)
             .map_err(|error| SteelVal::StringV(error.to_string().into()))?
             .into_steel_value()
     }
 
     pub fn steel_related_exists(&self, table: &str, anchor: &str) -> Result<SteelVal, SteelVal> {
         let value = self
-            .aggregate_value("exists", table, "", anchor)
+            .aggregate_value(AggregateOperation::Exists, table, "", anchor)
             .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
         let ScriptValue::Plain(value) = value else {
             return Err(SteelVal::StringV(
@@ -392,21 +394,21 @@ impl SteelContext {
 
     fn aggregate_value(
         &self,
-        operation: &str,
+        operation: AggregateOperation,
         table: &str,
         column: &str,
         anchor: &str,
     ) -> Result<ScriptValue, FunctionError> {
         self.aggregate_values
             .get(&(
-                operation.to_string(),
+                operation,
                 table.to_string(),
                 column.to_string(),
                 anchor.to_string(),
             ))
             .cloned()
             .ok_or_else(|| FunctionError::UndeclaredAggregate {
-                operation: operation.to_string(),
+                operation,
                 table: table.to_string(),
                 anchor: anchor.to_string(),
             })

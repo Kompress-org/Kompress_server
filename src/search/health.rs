@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
+use crate::search::outbox::SearchIndexOperation;
 
 #[derive(sqlx::FromRow)]
 struct SearchIndexErrorRow {
@@ -14,7 +15,8 @@ struct SearchIndexErrorRow {
     profile_name: String,
     table_name: String,
     row_id: i64,
-    operation: String,
+    #[sqlx(try_from = "String")]
+    operation: SearchIndexOperation,
     attempts: i32,
     last_error: Option<String>,
 }
@@ -70,7 +72,7 @@ impl SearchHealth for SearchHealthService {
             profile_name: error.profile_name,
             table_name: error.table_name,
             row_id: error.row_id,
-            operation: error.operation,
+            operation: error.operation.as_str().to_string(),
             attempts: error.attempts,
             last_error: error.last_error.unwrap_or_default(),
         })
