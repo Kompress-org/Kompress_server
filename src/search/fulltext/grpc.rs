@@ -63,6 +63,8 @@ async fn expose_option_aliases(
     profile_name: &str,
     response: &mut SearchResponse,
 ) -> Result<(), Status> {
+    let selected_modules = crate::capabilities::for_profile(db_pool, profile_name).await?;
+    let mut visibility_by_table = HashMap::new();
     let mut aliases_by_table = HashMap::new();
     let mut bindings_by_table = HashMap::new();
     for hit in &mut response.hits {
@@ -78,6 +80,10 @@ async fn expose_option_aliases(
                 resolved.table_definition_id,
             )
             .await?;
+            let visibility = selected_modules.load_column_visibility(
+                db_pool, resolved.table_definition_id, &resolved.table_name,
+            ).await?;
+            visibility_by_table.insert(hit.table_name.clone(), visibility);
             aliases_by_table.insert(hit.table_name.clone(), aliases);
             let bindings = crate::capabilities::registry().load_value_bindings(
                 db_pool, resolved.table_definition_id,
@@ -104,6 +110,10 @@ async fn expose_option_aliases(
                 hit.row_display_columns.push(column);
                 hit.row_display_values.push(String::new());
             }
+        }
+        if let Some(visibility) = visibility_by_table.get(&hit.table_name) {
+            object.retain(|name, _| visibility.is_visible(name));
+            visibility.retain_display_values(&mut hit.row_display_columns, &mut hit.row_display_values);
         }
         for (index, column) in hit.row_display_columns.iter().enumerate() {
             let public_value = match object.get(column) {

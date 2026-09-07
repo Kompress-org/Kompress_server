@@ -327,6 +327,7 @@ pub async fn get_table_structure(
             ))
         })?;
 
+    let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
     let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
     for db_col in db_columns {
         if is_internal_column(&db_col.column_name) {
@@ -376,6 +377,15 @@ pub async fn get_table_structure(
                     .map(String::as_str),
             },
         )?;
+        if !selected_modules.column_visible(&crate::capabilities::ColumnPresentationContext {
+            table_name: &table_name,
+            physical_name: &db_col.column_name,
+            public_name: &display_name,
+            logical_type: logical_types_by_table.get(&table_name)
+                .and_then(|columns| columns.get(&display_name)).map(String::as_str),
+        })? {
+            continue;
+        }
         let read_only = system_tables.contains(&table_name)
             || presentation.read_only
             || ledger_backed

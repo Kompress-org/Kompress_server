@@ -260,6 +260,7 @@ pub(crate) struct TableReadPlan {
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
     value_bindings: ValueBindings,
+    column_visibility: crate::capabilities::ColumnVisibility,
     option_aliases: crate::catalog::option_aliases::OutputAliases,
 }
 
@@ -354,6 +355,8 @@ async fn load_table_read_plan(
     )
     .await?;
 
+    let column_visibility = crate::capabilities::for_table(db_pool, resolved.table_definition_id).await?
+        .column_visibility(&resolved.table_name, &column_mappings)?;
     Ok(TableReadPlan {
         resolved,
         qualified_table,
@@ -363,6 +366,7 @@ async fn load_table_read_plan(
         row_display_columns,
         link_columns,
         value_bindings,
+        column_visibility,
         option_aliases,
     })
 }
@@ -489,6 +493,7 @@ async fn load_link_rows_batch(
             &mut saved_data,
             &plan.option_aliases,
         );
+        saved_data.retain(|name, _| plan.column_visibility.is_visible(name));
         let row_display_columns = public_row_display_columns(plan);
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
@@ -515,6 +520,7 @@ async fn load_link_rows_batch(
                 &mut current_data,
                 &plan.option_aliases,
             );
+            current_data.retain(|name, _| plan.column_visibility.is_visible(name));
             Some(GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
@@ -567,6 +573,7 @@ fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
             plan.value_bindings.expose_name(column)
                 .to_string()
         })
+        .filter(|column| plan.column_visibility.is_visible(column))
         .collect()
 }
 
@@ -801,6 +808,8 @@ async fn load_table_data_payload_with_plan(
     }
     plan.value_bindings.expose_output(db_pool, profile_name, record_id, &mut data).await?;
     crate::catalog::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
+    data.retain(|name, _| plan.column_visibility.is_visible(name));
+    links.retain(|link| plan.column_visibility.is_visible(&link.display_name));
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
 

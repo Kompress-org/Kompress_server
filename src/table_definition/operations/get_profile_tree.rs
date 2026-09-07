@@ -134,6 +134,7 @@ pub async fn get_profile_tree(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        super::get_table_catalog::filter_column_visibility(db_pool, &schema.1, &mut proto_tables).await?;
         order_tables(&mut proto_tables);
 
         profiles.push(Profile {

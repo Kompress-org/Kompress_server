@@ -161,7 +161,7 @@ async fn load_links(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Import link metadata lookup failed: {error}")))?;
-    rows.into_iter()
+    let mut links: HashMap<i64, ImportLinkDescriptor> = rows.into_iter()
         .map(|row| {
             let read = |error| crate::error::internal(format!("Import link metadata is invalid: {error}"));
             let column_id: i64 = row.try_get("column_id").map_err(read)?;
@@ -175,7 +175,13 @@ async fn load_links(
                 },
             ))
         })
-        .collect()
+        .collect::<Result<_, Status>>()?;
+    for link in links.values_mut() {
+        let visibility = crate::capabilities::for_table(db_pool, link.target_table_id).await?
+            .load_column_visibility(db_pool, link.target_table_id, &link.target_table_name).await?;
+        link.target_row_display_columns.retain(|column| visibility.is_visible(column));
+    }
+    Ok(links)
 }
 
 fn system_logical_type(name: &str) -> &'static str {

@@ -159,11 +159,26 @@ pub async fn get_table_catalog(
         });
     }
 
+    filter_column_visibility(db_pool, requested_profile.as_deref().unwrap_or(GLOBAL_SCHEMA_NAME), &mut tables).await?;
     order_tables(&mut tables);
 
     Ok(Response::new(GetTableCatalogResponse {
         tables: tables.into_iter().map(Into::into).collect(),
     }))
+}
+
+pub(super) async fn filter_column_visibility(
+    pool: &PgPool,
+    profile_name: &str,
+    tables: &mut [CatalogTable],
+) -> Result<(), Status> {
+    let selected = crate::capabilities::for_profile(pool, profile_name).await?;
+    for table in tables {
+        let visibility = selected.load_column_visibility(pool, table.id, &table.name).await?;
+        table.row_display_columns.retain(|name| visibility.is_visible(name));
+        table.depends_on.retain(|dependency| visibility.is_visible(&dependency.column_name));
+    }
+    Ok(())
 }
 
 pub(super) fn order_tables(tables: &mut [CatalogTable]) {

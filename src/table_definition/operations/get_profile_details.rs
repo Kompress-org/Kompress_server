@@ -196,7 +196,7 @@ pub async fn get_profile_details(
                 crate::error::internal(format!("Failed to load generated column provenance: {error}"))
             })?;
     let column_id_rows = sqlx::query(
-        r#"SELECT table_definition_id, id, physical_name, display_name, hidden_from_forms
+        r#"SELECT table_definition_id, id, physical_name, display_name, field_type, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = ANY($1)"#,
     )
@@ -206,6 +206,10 @@ pub async fn get_profile_details(
     .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
     let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
     let mut column_public_names = HashMap::new();
+    let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
+    let mut column_visibility_by_table = HashMap::<i64, crate::capabilities::ColumnVisibility>::new();
+    let table_names_by_id = table_records.iter().map(|table| (table.id, table.table_name.as_str()))
+        .collect::<HashMap<_, _>>();
     for row in column_id_rows {
         let table_id: i64 = row.try_get("table_definition_id")
             .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
@@ -217,6 +221,16 @@ pub async fn get_profile_details(
             .map_err(|error| crate::error::internal(format!("Invalid column visibility: {error}")))?;
         let physical_name: String = row.try_get("physical_name")
             .map_err(|error| crate::error::internal(format!("Invalid physical column name: {error}")))?;
+        let field_type: String = row.try_get("field_type")
+            .map_err(|error| crate::error::internal(format!("Invalid column type: {error}")))?;
+        let table_name = table_names_by_id.get(&table_id)
+            .ok_or_else(|| crate::error::internal("Column owner table is missing"))?;
+        if !selected_modules.column_visible(&crate::capabilities::ColumnPresentationContext {
+            table_name, physical_name: &physical_name, public_name: &display_name,
+            logical_type: Some(&field_type),
+        })? {
+            column_visibility_by_table.entry(table_id).or_default().hide(&display_name);
+        }
         column_public_names.insert((table_id, physical_name), display_name.clone());
         column_behaviors_by_table.entry(table_id).or_default().insert(
             display_name,
@@ -354,7 +368,7 @@ pub async fn get_profile_details(
                 }
             }
 
-            let column_behaviors = column_semantics_by_name
+            let mut column_behaviors = column_semantics_by_name
                 .into_iter()
                 .map(|(column_name, semantics)| {
                     let (column_id, hidden_from_forms) = stored_behaviors
@@ -392,18 +406,25 @@ pub async fn get_profile_details(
                 })
                 .collect::<Result<HashMap<_, _>, Status>>()?;
 
-            let scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
-            let indexes = serde_json::from_value(rec.indexes).map_err(|error| {
+            let mut scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
+            let mut indexes: Vec<String> = serde_json::from_value(rec.indexes).map_err(|error| {
                 crate::error::internal(format!("Failed to parse table indexes: {error}"))
             })?;
 
+            let visibility = column_visibility_by_table.remove(&rec.id).unwrap_or_default();
+            columns.retain(|column| visibility.is_visible(&column.name));
+            column_behaviors.retain(|name, _| visibility.is_visible(name));
+            scripts.retain(|script| visibility.is_visible(&script.target_column));
+            indexes.retain(|name| visibility.is_visible(name));
+            let row_display_columns = rec.row_display_columns.into_iter()
+                .filter(|name| visibility.is_visible(name)).collect();
             Ok(TableDetail {
                 name: table_name,
                 id: rec.id,
                 row_version: rec.row_revision,
                 columns,
                 scripts,
-                row_display_columns: rec.row_display_columns,
+                row_display_columns,
                 column_behaviors,
                 table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(rec.table_kind).into(),
                 global: rec.is_global,

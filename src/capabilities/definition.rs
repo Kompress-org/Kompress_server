@@ -71,10 +71,41 @@ pub(crate) struct IntrinsicOptions {
     pub case_insensitive: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ColumnCapability {
+    CurrencyConversion,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ColumnVisibility {
+    hidden: HashSet<String>,
+}
+
+impl ColumnVisibility {
+    pub(crate) fn hide(&mut self, name: &str) {
+        self.hidden.insert(name.to_string());
+    }
+
+    pub(crate) fn is_visible(&self, name: &str) -> bool {
+        !self.hidden.contains(name)
+    }
+
+    pub(crate) fn retain_display_values(&self, columns: &mut Vec<String>, values: &mut Vec<String>) {
+        let mut index = 0;
+        values.retain(|_| {
+            let visible = columns.get(index).is_some_and(|column| self.is_visible(column));
+            index += 1;
+            visible
+        });
+        columns.retain(|column| self.is_visible(column));
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ColumnPresentation {
     pub data_type: Option<&'static str>,
     pub read_only: bool,
+    pub required_capability: Option<ColumnCapability>,
 }
 
 pub(crate) struct ColumnPresentationContext<'a> {

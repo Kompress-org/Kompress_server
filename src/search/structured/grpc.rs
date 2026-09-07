@@ -406,7 +406,10 @@ async fn execute_query(
         resolved.table_definition_id,
     )
     .await?;
-    let row_display_columns = projections.row_display_columns(row_display_columns);
+    let column_visibility = crate::capabilities::for_profile(pool, profile_name).await?
+        .column_visibility(&resolved.table_name, column_mappings)?;
+    let mut row_display_columns = projections.row_display_columns(row_display_columns);
+    row_display_columns.retain(|column| column_visibility.is_visible(column));
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
@@ -466,6 +469,7 @@ async fn execute_query(
                     object,
                     &option_aliases,
                 );
+                object.retain(|name, _| column_visibility.is_visible(name));
             }
             // One value per display column, positionally aligned with them, so a
             // column that is NULL for this row stays visible as an empty slot.

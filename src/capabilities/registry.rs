@@ -532,6 +532,12 @@ impl<'a> CapabilityRegistry<'a> {
         for entry in &self.entries {
             let next = entry.column_presentation(context);
             presentation.read_only |= next.read_only;
+            if let Some(required) = next.required_capability {
+                if presentation.required_capability.is_some_and(|current| current != required) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting column requirements"));
+                }
+                presentation.required_capability = Some(required);
+            }
             if let Some(data_type) = next.data_type {
                 if presentation.data_type.is_some_and(|current| current != data_type) {
                     return Err(Status::failed_precondition("Capabilities assigned conflicting public column types"));
@@ -540,6 +546,48 @@ impl<'a> CapabilityRegistry<'a> {
             }
         }
         Ok(presentation)
+    }
+
+    pub(crate) fn column_visible(&self, context: &super::ColumnPresentationContext<'_>) -> Result<bool, Status> {
+        let presentation = super::registry().column_presentation(context)?;
+        Ok(match presentation.required_capability {
+            None => true,
+            Some(super::ColumnCapability::CurrencyConversion) => {
+                self.entries.iter().any(|entry| entry.currency_conversion().is_some())
+            }
+        })
+    }
+
+    pub(crate) fn column_visibility(
+        &self,
+        table_name: &str,
+        mappings: &[crate::catalog::column_mapping::TableColumnMapping],
+    ) -> Result<super::ColumnVisibility, Status> {
+        self.validate()?;
+        let mut visibility = super::ColumnVisibility::default();
+        for mapping in mappings {
+            if !self.column_visible(&super::ColumnPresentationContext {
+                table_name,
+                physical_name: &mapping.physical_name,
+                public_name: &mapping.display_name,
+                logical_type: Some(&mapping.field_type),
+            })? {
+                visibility.hide(&mapping.display_name);
+            }
+        }
+        Ok(visibility)
+    }
+
+    pub(crate) async fn load_column_visibility(
+        &self,
+        pool: &PgPool,
+        table_definition_id: i64,
+        table_name: &str,
+    ) -> Result<super::ColumnVisibility, Status> {
+        let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+            pool, table_definition_id, &[],
+        ).await.map_err(|error| crate::error::internal(format!("Failed to load column visibility: {error}")))?;
+        self.column_visibility(table_name, &mappings)
     }
 
     pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {

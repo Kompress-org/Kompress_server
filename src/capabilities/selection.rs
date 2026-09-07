@@ -862,4 +862,126 @@ mod tests {
         assert!(state);
     }
 
+
+    #[sqlx::test(migrations = false)]
+    async fn conversion_columns_follow_module_selection_without_changing_stored_rows(pool: sqlx::PgPool) {
+        use common::proto::komp_ac::table_definition::{ColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest};
+        use common::proto::komp_ac::table_structure::{GetTableImportDescriptorRequest, GetTableStructureRequest};
+        use common::proto::komp_ac::tables_data::{
+            ArchiveTableDataRequest, GetTableDataRequest, GetTableDataVersionRequest,
+            PostTableDataRequest, PutTableDataRequest,
+        };
+        use std::collections::HashMap;
+        let text = |value: &str| prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue(value.into())),
+        };
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
+        set_configuration(&db, request("books", &["accounting"])).await.unwrap();
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "books".into(), table_name: "accounts".into(), accounting_currency: "EUR".into(),
+            columns: vec![
+                ColumnDefinition { name: "code".into(), field_type: "ACCOUNT".into(), ..Default::default() },
+                ColumnDefinition { name: "note".into(), field_type: "TEXT".into(), ..Default::default() },
+                ColumnDefinition { name: "original_amount".into(), field_type: "TEXT".into(), ..Default::default() },
+            ],
+            generated_aliases: vec![GeneratedColumnAlias {
+                generated_name: "Account currency".into(), alias: "Denomination".into(),
+            }],
+            row_display_columns: vec!["code".into(), "Denomination".into(), "note".into()],
+            ..Default::default()
+        }).await.unwrap();
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "books".into(), table_name: "links".into(),
+            columns: vec![ColumnDefinition {
+                name: "entry".into(), field_type: "LINK(accounts)".into(), ..Default::default()
+            }],
+            row_display_columns: vec!["entry".into()], ..Default::default()
+        }).await.unwrap();
+        let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+        let inserted = crate::tables_data::post_table_data(&db, PostTableDataRequest {
+            profile_name: "books".into(), table_name: "accounts".into(),
+            data: HashMap::from([
+                ("code".into(), text("311")), ("note".into(), text("before")),
+                ("original_amount".into(), text("ordinary text")),
+            ]),
+        }, &indexer).await.unwrap();
+        let linked = crate::tables_data::post_table_data(&db, PostTableDataRequest {
+            profile_name: "books".into(), table_name: "links".into(),
+            data: HashMap::from([("entry".into(), text(&inserted.inserted_id.to_string()))]),
+        }, &indexer).await.unwrap();
+        let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let archived = crate::tables_data::archive_table_data(&db, ArchiveTableDataRequest {
+            profile_name: "books".into(), table_name: "accounts".into(), id: inserted.inserted_id,
+            expected_revision: inserted.row_revision,
+        }, actor).await.unwrap();
+        crate::tables_data::put_table_data(&db, PutTableDataRequest {
+            profile_name: "books".into(), table_name: "accounts".into(), id: inserted.inserted_id,
+            data: HashMap::from([("note".into(), text("after"))]), expected_revision: archived.row_revision,
+        }, &indexer).await.unwrap();
+        let stored: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(stored_row) FROM books.accounts stored_row WHERE id = $1")
+            .bind(inserted.inserted_id).fetch_one(&pool).await.unwrap();
+        let columns: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT column_definition.id, column_definition.physical_name
+             FROM table_definition_columns column_definition
+             JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = 'books' ORDER BY column_definition.id",
+        ).fetch_all(&pool).await.unwrap();
+        for enabled in [false, true, false, true] {
+            let modules = if enabled { vec!["accounting", "exchange_rates"] } else { vec!["accounting"] };
+            set_configuration(&db, request("books", &modules)).await.unwrap();
+            let structure = crate::table_structure::get_table_structure(&pool, GetTableStructureRequest {
+                profile_name: "books".into(), table_names: vec!["accounts".into(), "journal_lines".into(), "general_ledger".into()],
+            }).await.unwrap();
+            assert_eq!(structure.table_structures["accounts"].columns.iter().any(|column| column.name == "Denomination"), enabled);
+            assert!(structure.table_structures["accounts"].columns.iter().any(|column| column.name == "original_amount"));
+            assert_eq!(structure.table_structures["journal_lines"].columns.iter().any(|column| column.name == "original_amount"), enabled);
+            assert!(structure.table_structures["journal_lines"].columns.iter().any(|column| column.name == "amount"));
+            assert!(structure.table_structures["general_ledger"].columns.iter().any(|column| column.name == "currency"));
+            let descriptor = crate::table_structure::get_table_import_descriptor(&pool, GetTableImportDescriptorRequest {
+                profile_name: "books".into(), table_name: "accounts".into(),
+            }).await.unwrap();
+            assert_eq!(descriptor.fields.iter().any(|column| column.name == "Denomination"), enabled);
+            let links_descriptor = crate::table_structure::get_table_import_descriptor(&pool, GetTableImportDescriptorRequest {
+                profile_name: "books".into(), table_name: "links".into(),
+            }).await.unwrap();
+            let entry = links_descriptor.fields.iter().find(|column| column.name == "entry").unwrap();
+            assert_eq!(entry.link.as_ref().unwrap().target_row_display_columns.contains(&"Denomination".into()), enabled);
+            let current = crate::tables_data::get_table_data(&db, GetTableDataRequest {
+                profile_name: "books".into(), table_name: "accounts".into(), id: inserted.inserted_id,
+            }).await.unwrap();
+            let saved = crate::tables_data::operations::get_table_data::get_table_data_version_for_timezone(&db,
+                GetTableDataVersionRequest {
+                    profile_name: "books".into(), table_name: "accounts".into(),
+                    id: inserted.inserted_id, version: archived.archived_version,
+                }, "UTC",
+            ).await.unwrap();
+            for row in [&current, &saved] {
+                assert_eq!(row.data.contains_key("Denomination"), enabled);
+                assert_eq!(row.row_display_columns.contains(&"Denomination".into()), enabled);
+                assert_eq!(row.row_display_columns.len(), row.row_display_values.len());
+                assert_eq!(row.data["original_amount"], "ordinary text");
+                if enabled { assert_eq!(row.data["Denomination"], "EUR"); }
+            }
+            assert_eq!(current.data["note"], "after");
+            assert_eq!(saved.data["note"], "before");
+            let row = crate::tables_data::get_table_data(&db, GetTableDataRequest {
+                profile_name: "books".into(), table_name: "links".into(), id: linked.inserted_id,
+            }).await.unwrap();
+            let link = &row.resolved_links["entry"];
+            assert_eq!(link.saved.as_ref().unwrap().data.contains_key("Denomination"), enabled);
+            assert_eq!(link.newer.as_ref().unwrap().data.contains_key("Denomination"), enabled);
+        }
+        let retained: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(stored_row) FROM books.accounts stored_row WHERE id = $1")
+            .bind(inserted.inserted_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(retained, stored);
+        let column_ids: Vec<i64> = columns.iter().map(|(id, _)| *id).collect();
+        let retained_columns: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, physical_name FROM table_definition_columns WHERE id = ANY($1) ORDER BY id",
+        ).bind(&column_ids).fetch_all(&pool).await.unwrap();
+        assert_eq!(retained_columns, columns);
+    }
+
 }

@@ -163,3 +163,19 @@ fn accounting_row_options_are_dispatched_only_by_an_enabled_owner() {
     let disabled = registry().selected(&[]).unwrap();
     assert_eq!(disabled.validate_row_options(options.clone().values()).unwrap_err().code(), Code::FailedPrecondition);
 }
+
+#[test]
+fn hidden_display_columns_remove_their_values_without_shifting_visible_values() {
+    let mut visibility = super::ColumnVisibility::default();
+    visibility.hide("Foreign currency");
+    let mut columns = vec!["Account".into(), "Foreign currency".into(), "Balance".into()];
+    let mut values = vec!["311".into(), "CZK".into(), "100".into()];
+    visibility.clone().retain_display_values(&mut columns, &mut values);
+    assert_eq!(columns, ["Account", "Balance"]);
+    assert_eq!(values, ["311", "100"]);
+    let mut columns = vec!["Foreign currency".into()];
+    let mut values = vec!["CZK".into()];
+    visibility.retain_display_values(&mut columns, &mut values);
+    assert!(columns.is_empty());
+    assert!(values.is_empty());
+}
