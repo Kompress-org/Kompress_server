@@ -52,7 +52,7 @@ pub(crate) async fn reject_user_writes(
     table_definition_id: i64,
     data: &PhysicalRow<ProtoValue>,
 ) -> Result<(), Status> {
-    let supplied = data.keys().cloned().collect::<Vec<_>>();
+    let supplied = data.keys().map(String::as_str).collect::<Vec<_>>();
     let output = sqlx::query_scalar::<_, String>(
         r#"SELECT output.display_name FROM table_definition_link_projections projection
            JOIN table_definition_columns output ON output.id = projection.output_column_id

@@ -69,11 +69,11 @@ impl Extensions {
         self.0.insert(TypeId::of::<T>(), Box::new(value));
     }
 
-    pub(crate) fn get<T: Any + Send + Sync>(&self) -> Option<&T> {
+    pub(crate) fn get<T: Any>(&self) -> Option<&T> {
         self.0.get(&TypeId::of::<T>())?.downcast_ref()
     }
 
-    pub(crate) fn get_mut<T: Any + Send + Sync>(&mut self) -> Option<&mut T> {
+    pub(crate) fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
         self.0.get_mut(&TypeId::of::<T>())?.downcast_mut()
     }
 }

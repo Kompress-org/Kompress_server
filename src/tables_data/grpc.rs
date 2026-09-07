@@ -70,7 +70,7 @@ pub(crate) async fn read_authorized_table_data(
         resolved.table_definition_id,
     )
     .await?;
-    let preferences = load_user_table_preferences(db_pool, &request).await?;
+    let preferences = load_user_table_preferences(db_pool, rbac::guard::claims(&request)?.sub).await?;
     crate::catalog::table_resolution::require_data_scope(
         db_pool, &request.get_ref().profile_name,
     ).await?;
@@ -197,17 +197,12 @@ struct UserTablePreferences {
 
 async fn load_user_table_preferences(
     db_pool: &DatabaseContext,
-    request: &Request<impl Send + Sync>,
+    user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {
-    let claims = request
-        .extensions()
-        .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
-
     let preferences = sqlx::query_as::<_, (String, String)>(
         "SELECT timezone, phone_country FROM users WHERE id = $1",
     )
-    .bind(claims.sub)
+    .bind(user_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load user preferences: {}", error)))?
@@ -245,7 +240,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let idempotency_key = require_post_operation(&request, Timestamp::now())?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let response = post_table_data_idempotent_for_timezone(
             &self.db_pool,
@@ -278,7 +273,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let idempotency_key = require_post_operation(&request, Timestamp::now())?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let row = request
             .row
@@ -387,7 +382,7 @@ impl TablesData for TablesDataService {
             )
             .await?;
         }
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let inserted_rows = crate::tables_data::import::commit(
             &self.db_pool,
             import_id,
@@ -430,7 +425,7 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let response = put_table_data_for_actor_timezone(
             &self.db_pool,
@@ -461,7 +456,7 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let update = request
             .update
@@ -503,7 +498,7 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
         let request = request.into_inner();
         let update = request
             .update
@@ -598,7 +593,7 @@ impl TablesData for TablesDataService {
             resolved.table_definition_id,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         crate::catalog::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
@@ -655,7 +650,7 @@ impl TablesData for TablesDataService {
             resolved.table_definition_id,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         common::proto::komp_ac::tables_data::RowNavigationMode::try_from(request.get_ref().navigation_mode)
             .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
         crate::catalog::table_resolution::require_data_scope(
@@ -692,7 +687,7 @@ impl TablesData for TablesDataService {
             resolved.table_definition_id,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         crate::tables_data::operations::get_last_table_data::validate_adjacent_request(request.get_ref())?;
         crate::catalog::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
@@ -728,7 +723,7 @@ impl TablesData for TablesDataService {
             resolved.table_definition_id,
         )
         .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         crate::tables_data::operations::get_table_data_by_position::validate_position_request(request.get_ref())?;
         crate::catalog::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,

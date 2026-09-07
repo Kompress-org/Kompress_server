@@ -22,8 +22,7 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
 use crate::catalog::row_data::PhysicalRow;
@@ -55,7 +54,7 @@ struct LinkTarget {
 /// two links pointing at the same table share their answers.
 #[derive(Default)]
 pub(crate) struct LinkDisplayCache {
-    links_by_table: HashMap<i64, Arc<Vec<LinkTarget>>>,
+    links_by_table: HashMap<i64, Vec<LinkTarget>>,
     ids_by_label: HashMap<(String, String, String), i64>,
 }
 
@@ -74,7 +73,7 @@ pub(crate) async fn resolve_link_display_values(
     table_definition_id: i64,
     stored_columns: &[ColumnDefinition],
     data: &mut PhysicalRow<ProtoValue>,
-    mut cache: Option<&mut LinkDisplayCache>,
+    cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     // Established from the column definitions already in hand, so a request
     // whose links carry ids --- every request from a form, and every row of an
@@ -91,25 +90,18 @@ pub(crate) async fn resolve_link_display_values(
         return Ok(());
     }
 
-    let cached_links;
     let owned_links;
-    let links = match cache.as_deref_mut() {
+    let (links, mut ids_by_label) = match cache {
         Some(cache) => {
-            cached_links = match cache.links_by_table.get(&table_definition_id) {
-                Some(links) => links.clone(),
-                None => {
-                    let links = Arc::new(load_link_targets(db_pool, table_definition_id).await?);
-                    cache
-                        .links_by_table
-                        .insert(table_definition_id, links.clone());
-                    links
-                }
+            let links = match cache.links_by_table.entry(table_definition_id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(load_link_targets(db_pool, table_definition_id).await?),
             };
-            cached_links.as_slice()
+            (links.as_slice(), Some(&mut cache.ids_by_label))
         }
         None => {
             owned_links = load_link_targets(db_pool, table_definition_id).await?;
-            owned_links.as_slice()
+            (owned_links.as_slice(), None)
         }
     };
 
@@ -130,7 +122,7 @@ pub(crate) async fn resolve_link_display_values(
             )));
         }
 
-        let target_row_id = resolve_label(db_pool, link, &label, cache.as_deref_mut()).await?;
+        let target_row_id = resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link.link_name.clone(),
             ProtoValue {
@@ -150,29 +142,24 @@ pub(crate) async fn resolve_import_link_display_values(
     table_definition_id: i64,
     display_columns: &[String],
     data: &mut PhysicalRow<ProtoValue>,
-    mut cache: Option<&mut LinkDisplayCache>,
+    cache: Option<&mut LinkDisplayCache>,
 ) -> Result<(), Status> {
     if display_columns.is_empty() {
         return Ok(());
     }
 
-    let cached_links;
     let owned_links;
-    let links = match cache.as_deref_mut() {
+    let (links, mut ids_by_label) = match cache {
         Some(cache) => {
-            cached_links = match cache.links_by_table.get(&table_definition_id) {
-                Some(links) => links.clone(),
-                None => {
-                    let links = Arc::new(load_link_targets(db_pool, table_definition_id).await?);
-                    cache.links_by_table.insert(table_definition_id, links.clone());
-                    links
-                }
+            let links = match cache.links_by_table.entry(table_definition_id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(load_link_targets(db_pool, table_definition_id).await?),
             };
-            cached_links.as_slice()
+            (links.as_slice(), Some(&mut cache.ids_by_label))
         }
         None => {
             owned_links = load_link_targets(db_pool, table_definition_id).await?;
-            owned_links.as_slice()
+            (owned_links.as_slice(), None)
         }
     };
 
@@ -201,7 +188,7 @@ pub(crate) async fn resolve_import_link_display_values(
             )));
         }
 
-        let target_row_id = resolve_label(db_pool, link, label, cache.as_deref_mut()).await?;
+        let target_row_id = resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
         data.insert(
             link_name.clone(),
             ProtoValue {
@@ -234,15 +221,15 @@ async fn resolve_label(
     db_pool: &PgPool,
     link: &LinkTarget,
     label: &str,
-    cache: Option<&mut LinkDisplayCache>,
+    ids_by_label: Option<&mut HashMap<(String, String, String), i64>>,
 ) -> Result<i64, Status> {
     let key = (
         link.target_schema.clone(),
         link.target_table.clone(),
         label.to_string(),
     );
-    if let Some(cache) = &cache
-        && let Some(id) = cache.ids_by_label.get(&key)
+    if let Some(ids_by_label) = &ids_by_label
+        && let Some(id) = ids_by_label.get(&key)
     {
         return Ok(*id);
     }
@@ -290,8 +277,8 @@ async fn resolve_label(
         }
     };
 
-    if let Some(cache) = cache {
-        cache.ids_by_label.insert(key, target_row_id);
+    if let Some(ids_by_label) = ids_by_label {
+        ids_by_label.insert(key, target_row_id);
     }
     Ok(target_row_id)
 }
