@@ -166,9 +166,8 @@ pub(crate) async fn stage(
         &mut *transaction, resolved.table_definition_id, &[],
     ).await.map_err(|error| crate::error::internal(format!("Failed to load import column names: {error}")))?;
     let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
-    if let Some(binding) = crate::tables_data::account_binding::load_account_binding(&mut *transaction, resolved.table_definition_id).await? {
-        binding.add_input_name(&mut column_names)?;
-    }
+    crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
+        .add_input_names(&mut column_names)?;
     let rows = rows.into_iter().map(|mut row| {
         row.data = crate::catalog::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
         let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();

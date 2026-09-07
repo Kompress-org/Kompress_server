@@ -23,27 +23,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
-use super::{expose_account_output, load_account_binding};
-use crate::tables_data::account_binding::AccountBinding;
-
-async fn expose_managed_account_path(
-    db_pool: &DatabaseContext,
-    profile_name: &str,
-    table_name: &str,
-    account_id: i64,
-    data: &mut HashMap<String, String>,
-) -> Result<(), Status> {
-    if table_name == crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME {
-        let account = crate::accounting::external_account_for_id(
-            db_pool,
-            profile_name,
-            account_id,
-        )
-        .await?;
-        data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), account);
-    }
-    Ok(())
-}
+use crate::capabilities::ValueBindings;
 
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
@@ -152,15 +132,9 @@ pub(crate) async fn load_table_data_version_with_resolved(
         requested_version,
         user_timezone,
     ).await?;
-    if source_plan.account_binding.is_some() {
-        loaded.response.journal_id = crate::accounting::journal_id_for_source(
-            db_pool,
-            &profile_name,
-            source_table_id,
-            record_id,
-        )
-        .await?;
-    }
+    source_plan.value_bindings.decorate_read_response(
+        db_pool, &profile_name, source_table_id, record_id, &mut loaded.response,
+    ).await?;
 
     let mut pending_by_target =
         HashMap::<i64, (ResolvedTable, Vec<(StoredLink, i64)>)>::new();
@@ -285,7 +259,7 @@ pub(crate) struct TableReadPlan {
     all_column_names: Vec<String>,
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
-    account_binding: Option<AccountBinding>,
+    value_bindings: ValueBindings,
     option_aliases: crate::catalog::option_aliases::OutputAliases,
 }
 
@@ -372,8 +346,8 @@ async fn load_table_read_plan(
         .collect::<Result<Vec<_>, Status>>()?;
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
     // The binding is table metadata, not row data. Resolving it with the rest of
-    // the plan keeps account-path exposure from adding a metadata query per row.
-    let account_binding = load_account_binding(db_pool, resolved.table_definition_id).await?;
+    // the plan avoids adding a binding metadata query per row.
+    let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, resolved.table_definition_id).await?;
     let option_aliases = crate::catalog::option_aliases::load_output_aliases(
         db_pool,
         resolved.table_definition_id,
@@ -388,7 +362,7 @@ async fn load_table_read_plan(
         all_column_names,
         row_display_columns,
         link_columns,
-        account_binding,
+        value_bindings,
         option_aliases,
     })
 }
@@ -510,15 +484,7 @@ async fn load_link_rows_batch(
             "__saved_",
             user_timezone,
         )?;
-        expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut saved_data).await?;
-        expose_managed_account_path(
-            db_pool,
-            profile_name,
-            &plan.resolved.table_name,
-            id,
-            &mut saved_data,
-        )
-        .await?;
+        plan.value_bindings.expose_output(db_pool, profile_name, id, &mut saved_data).await?;
         crate::catalog::option_aliases::expose_output_aliases(
             &mut saved_data,
             &plan.option_aliases,
@@ -544,15 +510,7 @@ async fn load_link_rows_batch(
                 "__current_",
                 user_timezone,
             )?;
-            expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut current_data).await?;
-            expose_managed_account_path(
-                db_pool,
-                profile_name,
-                &plan.resolved.table_name,
-                id,
-                &mut current_data,
-            )
-            .await?;
+            plan.value_bindings.expose_output(db_pool, profile_name, id, &mut current_data).await?;
             crate::catalog::option_aliases::expose_output_aliases(
                 &mut current_data,
                 &plan.option_aliases,
@@ -606,9 +564,7 @@ fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
     plan.row_display_columns
         .iter()
         .map(|column| {
-            plan.account_binding
-                .as_ref()
-                .map_or(column.as_str(), |binding| binding.expose_name(column))
+            plan.value_bindings.expose_name(column)
                 .to_string()
         })
         .collect()
@@ -843,15 +799,7 @@ async fn load_table_data_payload_with_plan(
             });
         }
     }
-    expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut data).await?;
-    expose_managed_account_path(
-        db_pool,
-        profile_name,
-        &plan.resolved.table_name,
-        record_id,
-        &mut data,
-    )
-    .await?;
+    plan.value_bindings.expose_output(db_pool, profile_name, record_id, &mut data).await?;
     crate::catalog::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);

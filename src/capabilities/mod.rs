@@ -5,14 +5,20 @@
 //! operation; the caller must roll back the shared transaction. Hooks must not
 //! commit, start independent writes, or perform irreversible external effects.
 
+mod bindings;
 mod builtins;
 mod context;
 mod definition;
+mod index_projection;
+mod public_projection;
 mod registry;
 
+pub(crate) use bindings::{ValueBinding, ValueBindings};
 pub(crate) use builtins::registry;
 pub(crate) use context::*;
 pub(crate) use definition::*;
+pub(crate) use index_projection::{IndexProjection, IndexProjections};
+pub(crate) use public_projection::{PublicProjection, PublicProjectionContext, PublicProjections};
 pub(crate) use registry::{Capability, CapabilityRegistry, HookFuture};
 
 #[cfg(test)]

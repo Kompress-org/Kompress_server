@@ -44,7 +44,7 @@ use tracing::warn;
 use super::computed_value::{ComparedValueSource, values_match};
 use super::link_display::LinkDisplayCache;
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
@@ -359,11 +359,9 @@ async fn post_table_data_attempt(
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    let account_binding = load_account_binding(db_pool, table_def.id).await?;
+    let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
     let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&column_mappings)?;
-    if let Some(binding) = &account_binding {
-        binding.add_input_name(&mut column_names)?;
-    }
+    value_bindings.add_input_names(&mut column_names)?;
     let mut data = match input {
         IncomingRow::Physical(data) => data,
         IncomingRow::Public(data) => crate::catalog::row_data::PhysicalRow::from_public(

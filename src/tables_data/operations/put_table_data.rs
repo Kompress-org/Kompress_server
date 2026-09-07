@@ -39,7 +39,7 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
@@ -214,11 +214,9 @@ async fn put_table_data_attempt(
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    let account_binding = load_account_binding(db_pool, table_def.id).await?;
+    let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
     let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&column_mappings)?;
-    if let Some(binding) = &account_binding {
-        binding.add_input_name(&mut column_names)?;
-    }
+    value_bindings.add_input_names(&mut column_names)?;
     let mut data = crate::catalog::row_data::PhysicalRow::from_public(
         std::mem::take(&mut request.data), &column_names, &["deleted"],
     )?;

@@ -192,3 +192,34 @@ fn independently_registered_types_are_discoverable_without_core_catalog_changes(
     assert_eq!(registry.storage_type("sku"), Some("TEXT"));
     assert_eq!(registry.storage_type("unknown"), None);
 }
+
+#[test]
+fn prepared_index_projections_stop_at_the_first_error() {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+    use crate::catalog::row_data::PhysicalRow;
+    use super::{IndexProjection, IndexProjections};
+
+    struct Projection(Arc<Mutex<Vec<i64>>>, bool);
+    impl IndexProjection for Projection {
+        fn apply(&self, row_id: i64, row: &mut PhysicalRow<serde_json::Value>) -> Result<(), Status> {
+            self.0.lock().unwrap().push(row_id);
+            assert!(row.contains_key("7"));
+            if self.1 {
+                return Err(Status::failed_precondition("Invalid domain reference"));
+            }
+            Ok(())
+        }
+    }
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let projections = IndexProjections(vec![
+        Box::new(Projection(calls.clone(), false)),
+        Box::new(Projection(calls.clone(), true)),
+        Box::new(Projection(calls.clone(), false)),
+    ]);
+    let mut row = PhysicalRow::from_storage(HashMap::from([("7".to_string(), serde_json::json!(42))]));
+    let error = projections.apply(19, &mut row).unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.message(), "Invalid domain reference");
+    assert_eq!(*calls.lock().unwrap(), [19, 19]);
+}

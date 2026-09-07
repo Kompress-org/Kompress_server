@@ -29,22 +29,17 @@ impl Search2 for Search2Service {
         &self,
         request: Request<Search2Request>,
     ) -> Result<Response<Search2Response>, Status> {
-        if common::alias::canonical_table_name(&request.get_ref().table_name) == "ledger_accounts" {
-            rbac::authorize_account_catalog_search(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        if !crate::capabilities::registry().authorize_structured_search(
+            &self.db_pool, &role, &request.get_ref().profile_name, &request.get_ref().table_name,
+        ).await? {
+            rbac::authorize_table_for_role(
                 &self.db_pool,
-                &request,
-                &request.get_ref().profile_name,
-            )
-            .await?;
-        } else {
-            rbac::authorize_table(
-                &self.db_pool,
-                &request,
+                &role,
                 &request.get_ref().profile_name,
                 &request.get_ref().table_name,
                 rbac::action::READ,
-            )
-            .await?;
+            ).await?;
         }
         let req = request.into_inner();
 
@@ -198,9 +193,12 @@ async fn build_search_query(
     if let Some(text_query) = &request.text_query {
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
-            if common::alias::canonical_table_name(&request.table_name) == "ledger_accounts" {
+            if let Some(column) = crate::capabilities::registry().search_text_column(&request.table_name)
+                .map_err(|error| error.message().to_string())?
+            {
                 conditions.push(format!(
-                    "LOWER(t.full_path) LIKE ${}",
+                    "LOWER(t.\"{}\") LIKE ${}",
+                    column.replace('"', "\"\""),
                     bind_values.len()
                 ));
             } else {
@@ -388,13 +386,15 @@ async fn execute_query(
     column_mappings: &[TableColumnMapping],
     row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
-    let account_projection = super::account_projection::AccountPathProjection::load(
+    let physical_to_display = physical_to_display_map(column_mappings);
+    let projections = crate::capabilities::registry().public_projections(
         pool,
-        profile_name,
-        table_name,
-        &physical_to_display_map(column_mappings),
-    )
-    .await?;
+        &crate::capabilities::PublicProjectionContext {
+            profile_name,
+            table_name,
+            physical_to_display: &physical_to_display,
+        },
+    ).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         pool,
         profile_name,
@@ -406,7 +406,7 @@ async fn execute_query(
         resolved.table_definition_id,
     )
     .await?;
-    let row_display_columns = account_projection.row_display_columns(row_display_columns);
+    let row_display_columns = projections.row_display_columns(row_display_columns);
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
@@ -460,7 +460,7 @@ async fn execute_query(
             let id = row.try_get("id").map_err(|error| {
                 crate::error::internal(format!("Search id read failed: {}", error))
             })?;
-            account_projection.apply(id, &mut remapped_json)?;
+            projections.apply(id, &mut remapped_json)?;
             if let Some(object) = remapped_json.as_object_mut() {
                 crate::catalog::option_aliases::expose_json_output_aliases(
                     object,

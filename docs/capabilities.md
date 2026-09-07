@@ -22,6 +22,32 @@ request-local state. `Extensions` transports typed domain state without making
 the platform import domain types. It is not a persistent configuration format.
 Persisted definitions must be validated and versioned by their owning module.
 
+`Capability::value_bindings` loads module-owned adapters using the caller's
+database connection. Bindings register public aliases with `ColumnNames` before
+the platform constructs a `PhysicalRow`. CRUD, script hydration, and import
+staging use that same resolver, including its collision and unknown-name checks.
+Bindings may convert public output values and decorate read responses. These
+output methods receive public names after storage decoding, and must not feed
+their results back into internal row processing. Cached read plans retain the
+bindings through `Arc`; bindings must not retain a transaction or mutable
+request state.
+
+Search uses two prepared adapters. `IndexProjection` receives `PhysicalRow`
+values decoded from storage and preserves their physical keys. The indexer
+loads projections once per batch with its connection and reuses them for live
+rows and archived snapshots. `PublicProjection` receives already-mapped public
+JSON for structured-search responses and may supply virtual display fields.
+Both dispatchers stop on the first error. Accounting owns its path lookups and
+conversion in both adapters.
+
+Structured-search authorization normally uses table READ permission. A module
+may authorize a domain-owned search resource through
+`authorize_structured_search`; it must return true only after checking the
+authenticated role's access to that resource. Returning false uses ordinary
+table permission, and returning an error denies the request. Accounting uses
+this for account discovery by roles that may read an accounting-enabled table.
+The exception does not grant direct access to the underlying account rows.
+
 ## Execution
 
 Definition preparation runs before DDL. Definition hooks surround creation and
@@ -56,3 +82,17 @@ the migration connects actual platform call sites to these lifecycle boundaries.
 Verification for the foundation: `cargo test -p server --lib capabilities::tests`
 with the already-cached package, features, profile, and target configuration.
 Do not create another build graph just to run it in a constrained workspace.
+
+The binding alias tests are under `accounting::value_binding::tests`. They cover
+renames, duplicate canonical aliases, unknown names, and physical-looking public
+aliases. Run them with the same cached configuration as the foundation tests.
+The artifact-free boundary checks can be run from the repository root with
+`python3 -B server/tests/architecture/test_capability_boundaries.py`. These checks
+cover migrated record boundaries only; they do not prove Rust compilation or
+database behavior, or completion of the remaining search and profile migration.
+
+Search projection tests are under `accounting::index_projection::tests`,
+`accounting::public_projection::tests`, and the fulltext indexer's test module.
+The latter includes the existing account-path search-engine integration test
+and the new physical-row projection boundary test. Rust execution still needs
+the repository's cached package and feature configuration.

@@ -64,7 +64,7 @@ async fn expose_option_aliases(
     response: &mut SearchResponse,
 ) -> Result<(), Status> {
     let mut aliases_by_table = HashMap::new();
-    let mut accounts_by_table = HashMap::new();
+    let mut bindings_by_table = HashMap::new();
     for hit in &mut response.hits {
         if !aliases_by_table.contains_key(&hit.table_name) {
             let resolved = crate::catalog::table_resolution::resolve_visible_table(
@@ -79,10 +79,10 @@ async fn expose_option_aliases(
             )
             .await?;
             aliases_by_table.insert(hit.table_name.clone(), aliases);
-            let account = crate::tables_data::account_binding::load_account_binding(
+            let bindings = crate::capabilities::registry().load_value_bindings(
                 db_pool, resolved.table_definition_id,
             ).await?;
-            accounts_by_table.insert(hit.table_name.clone(), account);
+            bindings_by_table.insert(hit.table_name.clone(), bindings);
         }
         let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
             continue;
@@ -93,12 +93,14 @@ async fn expose_option_aliases(
             return Err(crate::error::internal("Indexed row data is not an object"));
         };
         crate::catalog::option_aliases::expose_json_output_aliases(object, aliases);
-        if let Some(Some(account)) = accounts_by_table.get(&hit.table_name) {
-            let column = account.expose_search_output(db_pool, profile_name, object).await?;
+        if let Some(bindings) = bindings_by_table.get(&hit.table_name) {
+            let fallback = bindings.expose_search_output(db_pool, profile_name, object).await?;
             for display_column in &mut hit.row_display_columns {
-                *display_column = account.expose_name(display_column).to_string();
+                *display_column = bindings.expose_name(display_column).to_string();
             }
-            if hit.row_display_columns.is_empty() {
+            if hit.row_display_columns.is_empty()
+                && let Some(column) = fallback
+            {
                 hit.row_display_columns.push(column);
                 hit.row_display_values.push(String::new());
             }

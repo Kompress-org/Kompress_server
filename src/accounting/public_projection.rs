@@ -4,7 +4,7 @@ use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN};
 use sqlx::PgPool;
 use tonic::Status;
 
-const LEDGER_ACCOUNTS_TABLE_NAME: &str = "ledger_accounts";
+use super::LEDGER_ACCOUNTS_TABLE_NAME;
 
 pub(super) struct AccountPathProjection {
     paths: HashMap<i64, String>,
@@ -41,8 +41,10 @@ impl AccountPathProjection {
             accounts_table,
         })
     }
+}
 
-    pub(super) fn apply(&self, row_id: i64, value: &mut serde_json::Value) -> Result<(), Status> {
+impl crate::capabilities::PublicProjection for AccountPathProjection {
+    fn apply(&self, row_id: i64, value: &mut serde_json::Value) -> Result<(), Status> {
         let Some(object) = value.as_object_mut() else {
             return Ok(());
         };
@@ -73,11 +75,48 @@ impl AccountPathProjection {
         Ok(())
     }
 
-    pub(super) fn row_display_columns(&self, columns: &[String]) -> Vec<String> {
+    fn row_display_columns(&self, _columns: &[String]) -> Option<Vec<String>> {
         if self.accounts_table {
-            vec![ACCOUNT_API_COLUMN.to_string()]
+            Some(vec![ACCOUNT_API_COLUMN.to_string()])
         } else {
-            columns.to_vec()
+            None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::PublicProjections;
+    use serde_json::json;
+
+    #[test]
+    fn prepared_public_projection_uses_public_aliases_only() {
+        let projections = PublicProjections(vec![Box::new(AccountPathProjection {
+            paths: HashMap::from([(42, "Assets/Bank".to_string())]),
+            account_column: Some("Renamed Account".to_string()),
+            accounts_table: false,
+        })]);
+        let mut output = json!({"Renamed Account": 42, "account_id": 99});
+        projections.apply(1, &mut output).unwrap();
+        assert_eq!(output, json!({"Renamed Account": "Assets/Bank", "account_id": 99}));
+        assert_eq!(projections.row_display_columns(&["Renamed Account".to_string()]), ["Renamed Account"]);
+        for value in [json!(99), json!(true), json!("Assets/Bank")] {
+            assert!(projections.apply(1, &mut json!({"Renamed Account": value})).is_err());
+        }
+    }
+
+    #[test]
+    fn managed_catalog_projection_exposes_the_row_path_as_its_display_value() {
+        let projections = PublicProjections(vec![Box::new(AccountPathProjection {
+            paths: HashMap::from([(42, "Assets/Bank".to_string())]),
+            account_column: None,
+            accounts_table: true,
+        })]);
+        let mut output = json!({"segment": "Bank"});
+        projections.apply(42, &mut output).unwrap();
+        assert_eq!(output, json!({"segment": "Bank", "account": "Assets/Bank"}));
+        assert_eq!(projections.row_display_columns(&["segment".to_string()]), ["account"]);
+        assert!(projections.apply(99, &mut json!({})).is_err());
     }
 }

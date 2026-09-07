@@ -149,43 +149,6 @@ pub async fn may_read_table_definition(
     enforce(role, &object, action::READ).map_err(|error| crate::error::internal(error.to_string()))
 }
 
-/// Allows the managed account catalogue to be searched without granting direct
-/// row access to its internal hierarchy table. Account paths are part of the
-/// public ACCOUNTING input contract, so a role that may read an accounting
-/// table in the profile may discover those paths while filling its forms.
-pub async fn authorize_account_catalog_search<T>(
-    pool: &PgPool,
-    request: &Request<T>,
-    profile: &str,
-) -> Result<(), Status> {
-    let role = role_of(pool, request).await?;
-    let accounting_tables = sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.id
-           FROM table_accounting_definitions accounting
-           JOIN table_definitions definition ON definition.id = accounting.table_definition_id
-           JOIN schemas schema ON schema.id = definition.schema_id
-           WHERE schema.name = $1 AND definition.deleted = FALSE"#,
-    )
-    .bind(profile)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to resolve accounting table access: {error}"))
-    })?;
-
-    for table_definition_id in accounting_tables {
-        if may_read_table_definition(pool, &role, table_definition_id).await? {
-            return Ok(());
-        }
-    }
-
-    Err(denied(
-        &role,
-        &table_object(profile, "ledger_accounts"),
-        action::READ,
-    ))
-}
-
 /// Whether a role may see that a table exists, which is what the maps a client
 /// navigates by are filtered on: the profile tree, the table catalog, and a
 /// profile's details.

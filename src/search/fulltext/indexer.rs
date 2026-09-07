@@ -370,48 +370,17 @@ async fn load_indexed_public_columns(
     Ok(columns)
 }
 
-async fn load_indexed_account_paths(
-    connection: &mut PgConnection,
-    profile_name: &str,
-    account_column: Option<&str>,
-) -> anyhow::Result<HashMap<i64, String>> {
-    if account_column.is_none() {
-        return Ok(HashMap::new());
-    }
-    let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
-        &mut *connection,
-        profile_name,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    Ok(crate::accounting::accounts::tracking::load_account_full_paths(
-        &mut *connection,
-        &accounts,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!(error.to_string()))?
-    .into_iter()
-    .collect())
-}
-
-fn project_account_path(
-    mut raw_json: Value,
-    account_column: Option<&str>,
-    account_paths: &HashMap<i64, String>,
+fn project_indexed_storage_row(
+    raw_json: Value,
+    row_id: i64,
+    projections: &crate::capabilities::IndexProjections,
 ) -> anyhow::Result<Value> {
-    let Some(column) = account_column else {
-        return Ok(raw_json);
+    let Value::Object(object) = raw_json else {
+        return Err(anyhow::anyhow!("Indexed storage row is not an object"));
     };
-    let Some(stored) = raw_json.get(column).filter(|value| !value.is_null()) else {
-        return Ok(raw_json);
-    };
-    let account_id = stored.as_i64()
-        .or_else(|| stored.as_str().and_then(|value| value.parse().ok()))
-        .ok_or_else(|| anyhow::anyhow!("Stored account reference in '{column}' is invalid"))?;
-    let path = account_paths.get(&account_id)
-        .ok_or_else(|| anyhow::anyhow!("Account {account_id} was not found"))?;
-    raw_json.as_object_mut().unwrap().insert(column.to_string(), Value::String(path.clone()));
-    Ok(raw_json)
+    let mut row = crate::catalog::row_data::PhysicalRow::from_storage(object.into_iter().collect());
+    projections.apply(row_id, &mut row)?;
+    Ok(Value::Object(row.into_inner().into_iter().collect()))
 }
 
 async fn load_indexed_temporal_columns(
@@ -1234,12 +1203,9 @@ async fn prepare_index_batch(
         load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
     let public_columns =
         load_indexed_public_columns(&mut *connection, resolved.table_definition_id).await?;
-    let account_binding = crate::tables_data::account_binding::load_account_binding(
-        &mut *connection, resolved.table_definition_id,
+    let projections = crate::capabilities::registry().index_projections(
+        &mut *connection, &data.profile_name, resolved.table_definition_id,
     ).await?;
-    let account_column = account_binding.as_ref().map(|binding| binding.physical_name());
-    let account_paths =
-        load_indexed_account_paths(&mut *connection, &data.profile_name, account_column).await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = ANY($1)",
         index_result_columns(&temporal_columns, true),
@@ -1256,15 +1222,14 @@ async fn prepare_index_batch(
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         let raw_json = remove_internal_columns(raw_json, &internal_columns);
-        let raw_json = project_account_path(raw_json, account_column, &account_paths)?;
+        let raw_json = project_indexed_storage_row(raw_json, row_id, &projections)?;
         prepared_rows.push((row_id, raw_json));
     }
     let archives = load_archived_rows(
         &mut *connection,
         resolved.table_definition_id,
         &data.row_ids,
-        account_column,
-        &account_paths,
+        &projections,
     ).await?;
     Ok(PreparedIndexBatch {
         profile_name: data.profile_name,
@@ -1421,8 +1386,7 @@ async fn load_archived_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
-    account_column: Option<&str>,
-    account_paths: &HashMap<i64, String>,
+    projections: &crate::capabilities::IndexProjections,
 ) -> anyhow::Result<Vec<(i64, i64, Value)>> {
     let archives = sqlx::query(
         r#"SELECT source_row_id, version_number, snapshot
@@ -1439,7 +1403,7 @@ async fn load_archived_rows(
         let source_row_id: i64 = archive.try_get("source_row_id")?;
         let version_number: i64 = archive.try_get("version_number")?;
         let snapshot: Value = archive.try_get("snapshot")?;
-        Ok((source_row_id, version_number, project_account_path(snapshot, account_column, account_paths)?))
+        Ok((source_row_id, version_number, project_indexed_storage_row(snapshot, source_row_id, projections)?))
     }).collect()
 }
 
@@ -1527,10 +1491,32 @@ fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::accounting::index_projection::project_account_path;
     use super::*;
     use common::search::{create_search_schema, json_path_term, register_tokenizers};
     use serde_json::json;
     use tantivy::Term;
+
+    #[test]
+    fn index_projection_boundary_decodes_storage_and_preserves_physical_keys() {
+        struct Projection;
+        impl crate::capabilities::IndexProjection for Projection {
+            fn apply(&self, row_id: i64, row: &mut crate::catalog::row_data::PhysicalRow<Value>) -> Result<(), tonic::Status> {
+                row.insert("7".to_string(), json!(row_id));
+                Ok(())
+            }
+        }
+        let projections = crate::capabilities::IndexProjections(vec![Box::new(Projection)]);
+        for row_id in [12, 19] {
+            assert_eq!(
+                project_indexed_storage_row(json!({"7": 42, "Renamed Account": 99}), row_id, &projections).unwrap(),
+                json!({"7": row_id, "Renamed Account": 99}),
+            );
+        }
+        assert!(project_indexed_storage_row(Value::Null, 1, &projections).is_err());
+        let empty = crate::capabilities::IndexProjections::default();
+        assert_eq!(project_indexed_storage_row(json!({"7": 42}), 1, &empty).unwrap(), json!({"7": 42}));
+    }
 
     #[test]
     fn scheduler_prioritizes_one_background_batch_after_interactive_burst() {
@@ -1825,18 +1811,6 @@ mod tests {
     }
 
     #[test]
-    fn accounting_reference_is_projected_as_its_public_path() {
-        assert_eq!(
-            project_account_path(
-                json!({"account_id": 1}),
-                Some("account_id"),
-                &HashMap::from([(1, "501/100".to_string())]),
-            ).unwrap(),
-            json!({"account_id": "501/100"})
-        );
-    }
-
-    #[test]
     fn account_full_path_is_searchable_in_dynamic_and_journal_columns() {
         for column in ["7", "account_id"] {
             let paths = HashMap::from([
@@ -1868,21 +1842,6 @@ mod tests {
             );
             assert_eq!(searcher.search(&query, &tantivy::collector::Count).unwrap(), 1);
         }
-    }
-
-    #[test]
-    fn account_full_path_projection_rejects_missing_and_invalid_references() {
-        let paths = HashMap::from([(42, "Assets/Bank/Main".to_string())]);
-        for raw in [json!({"7": 99}), json!({"7": true}), json!({"7": "Assets/Bank/Main"})] {
-            assert!(project_account_path(raw, Some("7"), &paths).is_err());
-        }
-        for raw in [json!({}), json!({"7": null})] {
-            assert_eq!(project_account_path(raw.clone(), Some("7"), &paths).unwrap(), raw);
-        }
-        assert_eq!(
-            project_account_path(json!({"7": "42", "account_id": 99}), Some("7"), &paths).unwrap(),
-            json!({"7": "Assets/Bank/Main", "account_id": 99}),
-        );
     }
 
     #[test]

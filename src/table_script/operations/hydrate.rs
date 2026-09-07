@@ -60,9 +60,8 @@ pub async fn hydrate_script_dependencies(
         &mut *transaction, resolved.table_definition_id, &[],
     ).await.map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
     let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
-    if let Some(binding) = crate::tables_data::account_binding::load_account_binding(&mut *transaction, resolved.table_definition_id).await? {
-        binding.add_input_name(&mut column_names)?;
-    }
+    crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
+        .add_input_names(&mut column_names)?;
     let row_data = PhysicalRow::from_public(
         std::mem::take(&mut request.row_data), &column_names, &["id", "deleted", "row_revision", "created_at"],
     )?;

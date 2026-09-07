@@ -191,3 +191,150 @@ pub(crate) async fn expose_account_output(
     data.insert(binding.public_name.clone(), account);
     Ok(())
 }
+
+impl crate::capabilities::ValueBinding for AccountBinding {
+    fn add_input_names(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
+        self.add_input_name(names)
+    }
+
+    fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
+        AccountBinding::expose_name(self, name)
+    }
+
+    fn expose_output<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        profile_name: &'a str,
+        _record_id: i64,
+        data: &'a mut HashMap<String, String>,
+    ) -> crate::capabilities::HookFuture<'a> {
+        Box::pin(expose_account_output(pool, profile_name, Some(self), data))
+    }
+
+    fn expose_search_output<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        profile_name: &'a str,
+        data: &'a mut serde_json::Map<String, serde_json::Value>,
+    ) -> crate::capabilities::HookFuture<'a, Option<String>> {
+        Box::pin(async move {
+            AccountBinding::expose_search_output(self, pool, profile_name, data).await.map(Some)
+        })
+    }
+
+    fn decorate_read_response<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        profile_name: &'a str,
+        table_definition_id: i64,
+        record_id: i64,
+        response: &'a mut common::proto::komp_ac::tables_data::GetTableDataResponse,
+    ) -> crate::capabilities::HookFuture<'a> {
+        Box::pin(async move {
+            response.journal_id = super::journal_id_for_source(
+                pool, profile_name, table_definition_id, record_id,
+            ).await?;
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::ValueBindings;
+    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use std::sync::Arc;
+
+    fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
+        ValueBindings(vec![Arc::new(AccountBinding {
+            public_name: public_name.to_string(),
+            mapped_name: "stored_alias".to_string(),
+            physical_name: physical_name.to_string(),
+            defines_account: false,
+        })])
+    }
+
+    #[test]
+    fn registered_bindings_resolve_renamed_aliases_and_reject_duplicate_or_unknown_input() {
+        for alias in ["Account", "Renamed Account"] {
+            let mut names = ColumnNames::default();
+            let bindings = bindings(alias, "7");
+            bindings.add_input_names(&mut names).unwrap();
+            let row = PhysicalRow::from_public(
+                HashMap::from([(alias.to_string(), 42)]), &names, &[],
+            ).unwrap();
+            assert_eq!(row.get("7"), Some(&42));
+            for invalid in ["7", "unknown"] {
+                assert!(PhysicalRow::from_public(
+                    HashMap::from([(invalid.to_string(), 42)]), &names, &[],
+                ).is_err());
+            }
+            assert!(PhysicalRow::from_public(
+                HashMap::from([(alias.to_string(), 42), (alias.to_uppercase(), 43)]), &names, &[],
+            ).is_err());
+            assert_eq!(bindings.clone().expose_name("stored_alias"), alias);
+            assert_eq!(bindings.expose_name("unrelated"), "unrelated");
+        }
+    }
+
+    #[test]
+    fn registered_bindings_preserve_physical_looking_aliases_and_reject_conflicts() {
+        let mut names = ColumnNames::default();
+        names.insert("Account", "7").unwrap();
+        bindings("7", "8").add_input_names(&mut names).unwrap();
+        let row = PhysicalRow::from_public(
+            HashMap::from([("Account".to_string(), 42), ("7".to_string(), 43)]), &names, &[],
+        ).unwrap();
+        assert_eq!(row.get("7"), Some(&42));
+        assert_eq!(row.get("8"), Some(&43));
+        assert!(bindings("ACCOUNT", "9").add_input_names(&mut names).is_err());
+    }
+}
+
+struct ManagedAccountBinding;
+
+impl crate::capabilities::ValueBinding for ManagedAccountBinding {
+    fn expose_output<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        profile_name: &'a str,
+        record_id: i64,
+        data: &'a mut HashMap<String, String>,
+    ) -> crate::capabilities::HookFuture<'a> {
+        Box::pin(async move {
+            let path = super::external_account_for_id(pool, profile_name, record_id).await?;
+            data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), path);
+            Ok(())
+        })
+    }
+}
+
+pub(crate) async fn load_value_bindings(
+    connection: &mut sqlx::PgConnection,
+    table_definition_id: i64,
+) -> Result<Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>, Status> {
+    let mut bindings: Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>> = Vec::new();
+    if let Some(binding) = load_account_binding(&mut *connection, table_definition_id).await? {
+        bindings.push(std::sync::Arc::new(binding));
+    }
+    let managed_accounts = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM table_definitions
+            WHERE id = $1
+              AND table_name = $2
+        )
+        "#,
+    )
+    .bind(table_definition_id)
+    .bind(super::LEDGER_ACCOUNTS_TABLE_NAME)
+    .fetch_one(connection)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load account table binding: {error}")))?;
+    if managed_accounts {
+        bindings.push(std::sync::Arc::new(ManagedAccountBinding));
+    }
+    Ok(bindings)
+}

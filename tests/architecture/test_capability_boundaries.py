@@ -1,0 +1,49 @@
+"""Artifact-free checks for the platform boundaries migrated to capabilities."""
+
+from pathlib import Path
+import re
+import unittest
+
+
+SOURCE = Path(__file__).resolve().parents[2] / "src"
+DOMAIN_IMPORT = re.compile(r"\b(?:crate|super)::(?:accounting|exchange_rates)::")
+DOMAIN_STORAGE = re.compile(r"\b(?:table_accounting_definitions|profile_account_definitions)\b")
+
+
+class CapabilityBoundaries(unittest.TestCase):
+    def test_dispatcher_only_names_domains_in_composition_root(self):
+        for path in (SOURCE / "capabilities").glob("*.rs"):
+            if path.name in {"builtins.rs", "tests.rs"}:
+                continue
+            with self.subTest(source=path.name):
+                self.assertIsNone(DOMAIN_IMPORT.search(path.read_text()))
+                self.assertIsNone(DOMAIN_STORAGE.search(path.read_text()))
+
+    def test_migrated_record_boundaries_do_not_access_accounting_internals(self):
+        paths = [
+            "tables_data/operations/post_table_data.rs",
+            "tables_data/operations/put_table_data.rs",
+            "tables_data/operations/delete_table_data.rs",
+            "tables_data/operations/get_table_data.rs",
+            "tables_data/import/staging.rs",
+            "table_script/operations/hydrate.rs",
+            "search/fulltext/grpc.rs",
+        ]
+        for relative in paths:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text()
+                self.assertIsNone(DOMAIN_IMPORT.search(source))
+                self.assertIsNone(DOMAIN_STORAGE.search(source))
+                self.assertNotIn("tables_data::account_binding", source)
+
+    def test_search_pipelines_do_not_own_accounting_rules(self):
+        for relative in ["search/fulltext/indexer.rs", "search/structured/grpc.rs", "auth/rbac/guard.rs"]:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
+                self.assertIsNone(DOMAIN_IMPORT.search(source))
+                self.assertIsNone(DOMAIN_STORAGE.search(source))
+                self.assertNotIn('"ledger_accounts"', source)
+
+
+if __name__ == "__main__":
+    unittest.main()

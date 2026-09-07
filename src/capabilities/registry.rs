@@ -123,6 +123,47 @@ pub(crate) trait Capability: Sync {
         Box::pin(async { Ok(()) })
     }
 
+    /// Return true only after authorizing a module-owned search resource.
+    /// False delegates to the platform's ordinary table READ permission.
+    fn authorize_structured_search<'a>(
+        &'a self,
+        _pool: &'a PgPool,
+        _role: &'a str,
+        _profile_name: &'a str,
+        _canonical_table_name: &'a str,
+    ) -> HookFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
+    fn search_text_column(&self, _canonical_table_name: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn public_projections<'a>(
+        &'a self,
+        _pool: &'a PgPool,
+        _context: &'a super::PublicProjectionContext<'_>,
+    ) -> HookFuture<'a, Vec<Box<dyn super::PublicProjection>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn index_projections<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _profile_name: &'a str,
+        _table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<Box<dyn super::IndexProjection>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn value_bindings<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<std::sync::Arc<dyn super::ValueBinding>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn row_input<'a>(
         &'a self,
         _pool: &'a PgPool,
@@ -369,6 +410,88 @@ impl<'a> CapabilityRegistry<'a> {
             entry.definition(tx, phase, table, columns, state).await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn authorize_structured_search(
+        &self,
+        pool: &PgPool,
+        role: &str,
+        profile_name: &str,
+        table_name: &str,
+    ) -> Result<bool, Status> {
+        self.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut authorized = false;
+        for entry in self.entries {
+            authorized |= entry.authorize_structured_search(pool, role, profile_name, &canonical).await?;
+        }
+        Ok(authorized)
+    }
+
+    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
+        self.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut column = None;
+        for entry in self.entries {
+            if let Some(next) = entry.search_text_column(&canonical) {
+                if column.is_some_and(|current| current != next) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
+                }
+                column = Some(next);
+            }
+        }
+        Ok(column)
+    }
+
+    pub(crate) async fn public_projections(
+        &self,
+        pool: &PgPool,
+        context: &super::PublicProjectionContext<'_>,
+    ) -> Result<super::PublicProjections, Status> {
+        self.validate()?;
+        let mut projections = super::PublicProjections::default();
+        for entry in self.entries {
+            projections.0.extend(entry.public_projections(pool, context).await?);
+        }
+        Ok(projections)
+    }
+
+    pub(crate) async fn index_projections(
+        &self,
+        connection: &mut PgConnection,
+        profile_name: &str,
+        table_definition_id: i64,
+    ) -> Result<super::IndexProjections, Status> {
+        self.validate()?;
+        let mut projections = super::IndexProjections::default();
+        for entry in self.entries {
+            projections.0.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
+        }
+        Ok(projections)
+    }
+
+    pub(crate) async fn value_bindings(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<super::ValueBindings, Status> {
+        self.validate()?;
+        let mut bindings = super::ValueBindings::default();
+        for entry in self.entries {
+            bindings.0.extend(entry.value_bindings(connection, table_definition_id).await?);
+        }
+        Ok(bindings)
+    }
+
+    pub(crate) async fn load_value_bindings(
+        &self,
+        pool: &PgPool,
+        table_definition_id: i64,
+    ) -> Result<super::ValueBindings, Status> {
+        let mut connection = pool.acquire().await.map_err(|error| {
+            crate::error::internal(format!("Failed to load value bindings: {error}"))
+        })?;
+        self.value_bindings(&mut connection, table_definition_id).await
     }
 
     pub(crate) async fn row_input(

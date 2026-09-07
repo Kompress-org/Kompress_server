@@ -17,6 +17,56 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
+    fn authorize_structured_search<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        role: &'a str,
+        profile_name: &'a str,
+        canonical_table_name: &'a str,
+    ) -> HookFuture<'a, bool> {
+        Box::pin(async move {
+            if canonical_table_name != super::LEDGER_ACCOUNTS_TABLE_NAME {
+                return Ok(false);
+            }
+            super::search::authorize_catalog_search(pool, role, profile_name).await?;
+            Ok(true)
+        })
+    }
+
+    fn search_text_column(&self, canonical_table_name: &str) -> Option<&'static str> {
+        (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME).then_some("full_path")
+    }
+
+    fn public_projections<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        context: &'a crate::capabilities::PublicProjectionContext<'_>,
+    ) -> HookFuture<'a, Vec<Box<dyn crate::capabilities::PublicProjection>>> {
+        Box::pin(async move {
+            let projection = super::public_projection::AccountPathProjection::load(
+                pool, context.profile_name, context.table_name, context.physical_to_display,
+            ).await?;
+            Ok(vec![Box::new(projection) as Box<dyn crate::capabilities::PublicProjection>])
+        })
+    }
+
+    fn index_projections<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        profile_name: &'a str,
+        table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<Box<dyn crate::capabilities::IndexProjection>>> {
+        Box::pin(super::index_projection::load(connection, profile_name, table_definition_id))
+    }
+
+    fn value_bindings<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>> {
+        Box::pin(super::value_binding::load_value_bindings(connection, table_definition_id))
+    }
+
     fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
         super::schema::COLUMN_TYPES
     }
@@ -161,12 +211,12 @@ impl Capability for AccountingCapability {
                 );
             }
             super::account_values::validate_account_group_values(input.data, &logical_types)?;
-            let binding = crate::tables_data::account_binding::load_account_binding(
+            let binding = crate::accounting::value_binding::load_account_binding(
                 pool,
                 input.table.table_definition_id,
             )
             .await?;
-            crate::tables_data::account_binding::resolve_account_input(
+            crate::accounting::value_binding::resolve_account_input(
                 pool,
                 input.table.profile_name,
                 input.table.table_definition_id,
