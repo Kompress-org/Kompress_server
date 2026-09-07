@@ -77,7 +77,7 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
 /// A compound definition row is required to be named after its own type, so the
 /// names this reports are the names a table will really get.
 fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Status> {
-    if !spec.compound && spec.name != "account" {
+    if !spec.declarable {
         return Ok(Vec::new());
     }
 
@@ -106,7 +106,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
     Ok(expanded
         .into_iter()
         .map(|expanded| expanded.definition)
-        .filter(|column| spec.name != "account" || column.field_type != "account")
+        .filter(|column| spec.compound || column.field_type != spec.name)
         .map(|column| GeneratedColumn {
             inherits_currency: COLUMN_TYPE_CATALOG
                 .iter()
@@ -264,16 +264,15 @@ mod tests {
         );
     }
 
-    /// Compound types and ACCOUNT expand into fixed names. The phone and IBAN
-    /// companions are named after the column that was declared, so there is no
-    /// name to report before that column has one.
+    /// Companion names use the type as their default prefix; clients substitute
+    /// the declared column name when presenting PHONE and IBAN companions.
     #[tokio::test]
-    async fn compound_and_account_types_report_generated_columns() {
+    async fn generated_types_report_their_companion_columns() {
         for entry in column_types().await {
             assert_eq!(
                 !entry.generated_columns.is_empty(),
-                entry.compound || entry.name == "account",
-                "`{}` reports generated columns when it is compound or ACCOUNT",
+                entry.compound || matches!(entry.name.as_str(), "account" | "phone" | "iban"),
+                "`{}` reports the companions its declaration generates",
                 entry.name
             );
         }
