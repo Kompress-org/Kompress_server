@@ -1,12 +1,6 @@
-use crate::accounting::table_definition::accounting_transfer_index_sql;
 use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
-use crate::accounting::{
-    clone_accounting_definitions, clone_accounting_transfer_definitions,
-    provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
-    require_account_catalog,
-};
 use crate::document_data::provision_enabled_invoice_templates_system_table;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::operations::post_table_definition::{
@@ -16,7 +10,6 @@ use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, f
 use crate::table_definition::managed_table::{
     link_version_column_name, managed_system_ddl,
 };
-use crate::accounting::schema::{ACCOUNT_FIELD_TYPE};
 use crate::table_definition::models::{map_field_type};
 use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{
@@ -42,8 +35,6 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
-    accounting: bool,
-    accounting_transfer: bool,
 }
 
 struct ColumnMapping {
@@ -164,7 +155,6 @@ async fn execute_copy_profile(
         load_source_tables(tx, source_schema_id).await?,
         selected_table_names,
     )?;
-    let mut copies_account_catalog = false;
     let mut copies_quantity_ledger = false;
     for table in &source_tables {
         let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns.clone())
@@ -174,63 +164,18 @@ async fn execute_copy_profile(
                     table.table_name
                 ))
             })?;
-        copies_account_catalog |= columns
-            .iter()
-            .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE));
         copies_quantity_ledger |= columns.iter().any(|column| column.quantity_ledger);
     }
-    if copies_account_catalog {
-        let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-            "SELECT accounting_currency FROM schemas WHERE id = $1",
-        )
-        .bind(target_schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to read target accounting currency: {error}"))
-        })?;
-        provision_journal_system_table(
-            tx,
-            target_schema_id,
-            target_profile_name,
-            accounting_currency.as_deref(),
-        )
-        .await?;
-        provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
-    }
+    let source_table_ids = source_tables.iter().map(|table| table.id).collect::<Vec<_>>();
+    crate::capabilities::registry().profile_copy(
+        tx, crate::capabilities::ProfileCopyPhase::BeforeTables,
+        &crate::capabilities::ProfileCopyContext {
+            source_schema_id, target_schema_id, target_profile_name,
+            source_table_ids: &source_table_ids, table_id_map: &HashMap::new(),
+        },
+    ).await?;
     if target_profile_is_new || copies_quantity_ledger {
         provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
-    }
-    let copied_accounting_definitions = source_tables
-        .iter()
-        .filter(|table| table.accounting)
-        .count();
-    if copied_accounting_definitions > 1 {
-        return Err(Status::failed_precondition(
-            "The selected tables contain more than one ACCOUNTING definition",
-        ));
-    }
-    if copied_accounting_definitions == 1 {
-        let target_has_accounting = sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1
-                   FROM table_accounting_definitions accounting
-                   JOIN table_definitions definition
-                     ON definition.id = accounting.table_definition_id
-                   WHERE definition.schema_id = $1
-               )"#,
-        )
-        .bind(target_schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Target ACCOUNTING definition lookup failed: {error}"))
-        })?;
-        if target_has_accounting {
-            return Err(Status::already_exists(
-                "The target profile already contains an ACCOUNTING definition",
-            ));
-        }
     }
     let mut table_id_map = HashMap::with_capacity(source_tables.len());
     let target_existing_tables = load_target_table_ids(tx, target_schema_id).await?;
@@ -299,31 +244,15 @@ async fn execute_copy_profile(
             target_table_id,
         )
         .await?;
-
-        if table.table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            crate::exchange_rates::constrain_custom_rate_table(
-                tx,
-                target_profile_name,
-                target_table_id,
-            )
-            .await?;
-        }
-
-        if let Some(account_column) = columns
-            .iter()
-            .find(|column| column.field_type == ACCOUNT_FIELD_TYPE)
-        {
-            register_account_catalog(
-                tx,
-                target_schema_id,
-                target_profile_name,
-                target_table_id,
-                &table.table_name,
-                &account_column.display_name,
-            )
-            .await?;
-        }
     }
+
+    crate::capabilities::registry().profile_copy(
+        tx, crate::capabilities::ProfileCopyPhase::TablesCreated,
+        &crate::capabilities::ProfileCopyContext {
+            source_schema_id, target_schema_id, target_profile_name,
+            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
+        },
+    ).await?;
 
     for link in &links {
         let source_id = mapped_table_id(&table_id_map, link.source_table_id)?;
@@ -376,18 +305,19 @@ async fn execute_copy_profile(
             &table.table_name,
             &columns,
             &indexes,
-            table.accounting_transfer,
             links.iter().filter(|link| link.source_table_id == table.id),
         )
         .await?;
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
-    if source_tables.iter().any(|table| table.accounting) {
-        require_account_catalog(tx, target_schema_id).await?;
-    }
-    clone_accounting_definitions(tx, &table_id_map).await?;
-    clone_accounting_transfer_definitions(tx, &table_id_map).await?;
+    crate::capabilities::registry().profile_copy(
+        tx, crate::capabilities::ProfileCopyPhase::AfterTables,
+        &crate::capabilities::ProfileCopyContext {
+            source_schema_id, target_schema_id, target_profile_name,
+            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
+        },
+    ).await?;
     copy_enabled_invoice_templates(
         tx,
         source_profile_name,
@@ -578,8 +508,8 @@ async fn get_or_create_target_schema(
 
     let target_schema_id = sqlx::query(
         r#"
-        INSERT INTO schemas (name, description, is_active, accounting_currency)
-        SELECT $1, description, is_active, accounting_currency
+        INSERT INTO schemas (name, description, is_active)
+        SELECT $1, description, is_active
         FROM schemas
         WHERE id = $2
         RETURNING id
@@ -592,48 +522,13 @@ async fn get_or_create_target_schema(
     .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?
     .get::<i64, _>("id");
 
-    sqlx::query(
-        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id, enabled_at)
-           SELECT $1, source_id, enabled_at
-           FROM profile_enabled_rate_sources
-           WHERE schema_id = $2"#,
-    )
-    .bind(target_schema_id)
-    .bind(source_schema_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!(
-        "Failed to copy enabled profile rate sources: {error}"
-    )))?;
-
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_sources
-           (schema_id, foreign_currency, source_id, enabled_at)
-           SELECT $1, foreign_currency, source_id, enabled_at
-           FROM profile_foreign_currency_sources WHERE schema_id = $2"#,
-    )
-    .bind(target_schema_id)
-    .bind(source_schema_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!(
-        "Failed to copy profile currency sources: {error}"
-    )))?;
-
-    sqlx::query(
-        r#"INSERT INTO profile_foreign_currency_source_defaults
-           (schema_id, foreign_currency, source_id, selected_at)
-           SELECT $1, foreign_currency, source_id, selected_at
-           FROM profile_foreign_currency_source_defaults
-           WHERE schema_id = $2 ORDER BY id"#,
-    )
-    .bind(target_schema_id)
-    .bind(source_schema_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!(
-        "Failed to copy profile default rate sources: {error}"
-    )))?;
+    crate::capabilities::registry().profile_copy(
+        tx, crate::capabilities::ProfileCopyPhase::ProfileCreated,
+        &crate::capabilities::ProfileCopyContext {
+            source_schema_id, target_schema_id, target_profile_name,
+            source_table_ids: &[], table_id_map: &HashMap::new(),
+        },
+    ).await?;
 
     ensure_physical_schema(tx, target_profile_name).await?;
     Ok((target_schema_id, true))
@@ -736,17 +631,7 @@ async fn load_source_tables(
         r#"
         SELECT definition.id, definition.table_name, definition.is_global, definition.columns,
                definition.indexes, definition.deleted, definition.row_display_columns,
-               definition.root_table_definition_id,
-               EXISTS (
-                   SELECT 1
-                   FROM table_accounting_definitions accounting
-                   WHERE accounting.table_definition_id = definition.id
-               ) AS accounting,
-               EXISTS (
-                   SELECT 1
-                   FROM table_accounting_transfer_definitions transfer
-                   WHERE transfer.table_definition_id = definition.id
-               ) AS accounting_transfer
+               definition.root_table_definition_id
         FROM table_definitions definition
         WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'
         ORDER BY definition.id
@@ -768,8 +653,6 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
-            accounting: row.get("accounting"),
-            accounting_transfer: row.get("accounting_transfer"),
         })
         .collect())
 }
@@ -1105,7 +988,6 @@ async fn create_indexes<'a>(
     table_name: &str,
     columns: &[ColumnMapping],
     indexes: &[String],
-    accounting_transfer: bool,
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
     for link in links {
@@ -1122,27 +1004,16 @@ async fn create_indexes<'a>(
             .map_err(|e| crate::error::internal(format!("Failed to create copied FK index: {}", e)))?;
     }
 
-    if accounting_transfer {
-        let column_names = columns
-            .iter()
-            .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
-            .collect::<Vec<_>>();
-        for index_sql in accounting_transfer_index_sql(
-            profile_name,
-            table_name,
-            &column_names,
-            indexes,
-        )? {
-            sqlx::query(sqlx::AssertSqlSafe(index_sql))
-                .execute(&mut **tx)
-                .await
-                .map_err(|e| {
-                    crate::error::internal(format!(
-                        "Failed to create copied accounting transfer index: {}",
-                        e
-                    ))
-                })?;
-        }
+    let index_columns = columns.iter().map(|column| crate::capabilities::IndexColumn {
+        display_name: &column.display_name,
+        physical_name: &column.physical_name,
+        field_type: &column.field_type,
+    }).collect::<Vec<_>>();
+    for index_sql in crate::capabilities::registry().indexes(&crate::capabilities::IndexContext {
+        profile_name, table_name, columns: &index_columns, explicit_indexes: indexes,
+    })? {
+        sqlx::query(sqlx::AssertSqlSafe(index_sql)).execute(&mut **tx).await
+            .map_err(|error| crate::error::internal(format!("Failed to create copied capability index: {error}")))?;
     }
 
     for display_name in indexes {

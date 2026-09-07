@@ -2,6 +2,8 @@ use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
+use crate::accounting::{provision_accounts_system_table, provision_journal_system_table, register_account_catalog, require_account_catalog};
+use crate::accounting::schema::ACCOUNT_FIELD_TYPE;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
 use common::proto::komp_ac::table_definition::{
@@ -761,9 +763,7 @@ async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) ->
     let row = sqlx::query(
         r#"SELECT definition.id, definition.table_name, definition.columns, definition.indexes,
                   definition.deleted, definition.row_display_columns, definition.root_table_definition_id,
-                  definition.is_global,
-                  EXISTS (SELECT 1 FROM table_accounting_definitions a WHERE a.table_definition_id = definition.id) AS accounting,
-                  EXISTS (SELECT 1 FROM table_accounting_transfer_definitions a WHERE a.table_definition_id = definition.id) AS accounting_transfer
+                  definition.is_global
            FROM table_definitions definition WHERE definition.id = $1 AND definition.table_kind = 'dynamic'"#,
     )
     .bind(id)
@@ -780,8 +780,6 @@ async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) ->
         indexes: row.get("indexes"),
         deleted: row.get("deleted"),
         row_display_columns: row.get("row_display_columns"),
-        accounting: row.get("accounting"),
-        accounting_transfer: row.get("accounting_transfer"),
     })
 }
 
@@ -1513,7 +1511,7 @@ async fn apply_blueprint(
         let key = (table.global, common::alias::canonical_table_name(&table.name));
         create_indexes(
             tx, if table.global { GLOBAL_SCHEMA_NAME } else { target }, &table.name, &mappings,
-            &indexes, table.accounting_transfer.is_some(), links_by_table.get(&key).into_iter().flatten(),
+            &indexes, links_by_table.get(&key).into_iter().flatten(),
         ).await?;
         insert_validations(tx, id, &table.validations).await?;
         insert_accounting_contracts(tx, id, table).await?;

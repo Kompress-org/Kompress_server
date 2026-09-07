@@ -11,12 +11,14 @@ mod context;
 mod definition;
 mod index_projection;
 mod public_projection;
+mod profile;
 mod registry;
 
 pub(crate) use bindings::{ValueBinding, ValueBindings};
 pub(crate) use builtins::registry;
 pub(crate) use context::*;
 pub(crate) use definition::*;
+pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};
 pub(crate) use index_projection::{IndexProjection, IndexProjections};
 pub(crate) use public_projection::{PublicProjection, PublicProjectionContext, PublicProjections};
 pub(crate) use registry::{Capability, CapabilityRegistry, HookFuture};

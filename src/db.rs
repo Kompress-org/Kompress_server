@@ -214,22 +214,8 @@ impl DatabaseRuntime {
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await?;
     let mut tx = pool.begin().await?;
-    let profiles = sqlx::query_as::<_, (i64, String)>(
-        r#"SELECT profile.id, profile.name
-           FROM schemas profile
-           JOIN table_definitions definition
-             ON definition.schema_id = profile.id
-           WHERE definition.table_name = 'ledger_accounts'
-             AND definition.table_kind = 'system'
-             AND definition.deleted = FALSE
-           ORDER BY profile.id"#,
-    ).fetch_all(&mut *tx).await?;
-    for (id, name) in profiles {
-        crate::accounting::periods::revaluation_setup::provision(&mut tx, id, &name)
-            .await.map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;
-        crate::accounting::periods::revaluation_setup::provision_currency(&mut tx, id, &name)
-            .await.map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;
-    }
+    crate::capabilities::registry().bootstrap(&mut tx).await
+        .map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;
     tx.commit().await?;
     Ok(())
 }

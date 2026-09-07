@@ -56,6 +56,14 @@ tables and carry their write/delete restrictions; duplicate owners are rejected.
 Accounting owns the generated posting-column metadata and account-hierarchy
 restrictions through these interfaces.
 
+Profile copying dispatches `ProfileCreated`, `BeforeTables`, `TablesCreated`,
+and `AfterTables` inside the copy transaction. Modules receive selected source
+IDs and the source-to-target ID map; physical column identities are preserved by
+the platform. Accounting copies its currency, provisions its storage, registers
+the copied account catalogue, and clones posting/transfer definitions. Exchange
+rates copies its profile settings and constrains copied rate tables. Startup
+provisioning and profile-deletion guards likewise dispatch to their owners.
+
 ## Execution
 
 Definition preparation runs before DDL. Definition hooks surround creation and

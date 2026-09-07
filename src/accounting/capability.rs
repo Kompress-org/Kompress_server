@@ -187,6 +187,27 @@ impl Capability for AccountingCapability {
         Box::pin(super::table_definition::definition(tx, phase, context, columns, state))
     }
 
+    fn profile_copy<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        phase: crate::capabilities::ProfileCopyPhase,
+        context: &'a crate::capabilities::ProfileCopyContext<'_>,
+    ) -> HookFuture<'a> {
+        Box::pin(super::profile::copy(tx, phase, context))
+    }
+
+    fn bootstrap<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>) -> HookFuture<'a> {
+        Box::pin(super::profile::bootstrap(tx))
+    }
+
+    fn delete_profile<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        schema_id: i64,
+    ) -> HookFuture<'a> {
+        Box::pin(super::profile::delete(tx, schema_id))
+    }
+
     fn row_input<'a>(
         &'a self,
         pool: &'a PgPool,

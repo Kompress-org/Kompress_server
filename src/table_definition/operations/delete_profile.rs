@@ -138,27 +138,6 @@ pub async fn delete_profile(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Document-data lookup failed: {error}")))?;
-    let has_journal_corrections = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)",
-    )
-    .bind(schema_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Journal-history lookup failed: {error}")))?;
-    let has_accounting_periods = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1)",
-    )
-    .bind(schema_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Accounting-period lookup failed: {error}")))?;
-    let has_profile_approval = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM accounting_profile_approvals WHERE schema_id = $1)",
-    )
-    .bind(schema_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Accounting-approval lookup failed: {error}")))?;
     let has_staged_import = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1)",
     )
@@ -177,9 +156,6 @@ pub async fn delete_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Posted-record history lookup failed: {error}")))?;
     if has_document_data
-        || has_journal_corrections
-        || has_accounting_periods
-        || has_profile_approval
         || has_staged_import
         || has_posted_record_history
     {
@@ -188,11 +164,7 @@ pub async fn delete_profile(
         ));
     }
 
-    sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
-        .bind(schema_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Account catalogue cleanup failed: {error}")))?;
+    crate::capabilities::registry().delete_profile(&mut transaction, schema_id).await?;
     sqlx::query("DELETE FROM table_scripts WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)

@@ -52,6 +52,14 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertIsNone(DOMAIN_STORAGE.search(source))
                 self.assertNotIn('"ledger_accounts"', source)
 
+    def test_profile_lifecycle_and_copy_dispatch_do_not_own_accounting_storage(self):
+        for relative in ["db.rs", "table_definition/operations/copy_profile.rs", "table_definition/operations/delete_profile.rs"]:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
+                self.assertIsNone(DOMAIN_IMPORT.search(source))
+                self.assertIsNone(DOMAIN_STORAGE.search(source))
+                self.assertNotRegex(source, r"\b(?:accounting_periods|accounting_profile_approvals|journal_line_corrections)\b")
+
 
 if __name__ == "__main__":
     unittest.main()

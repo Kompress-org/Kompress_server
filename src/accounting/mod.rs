@@ -6,6 +6,7 @@ pub(crate) mod index_projection;
 mod public_projection;
 mod search;
 mod metadata;
+mod profile;
 pub mod schema;
 pub(crate) mod table_definition;
 mod column_restrictions;

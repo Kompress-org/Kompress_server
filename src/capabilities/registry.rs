@@ -182,6 +182,27 @@ pub(crate) trait Capability: Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    fn profile_copy<'a, 'db>(
+        &'a self,
+        _tx: &'a mut Transaction<'db, Postgres>,
+        _phase: super::ProfileCopyPhase,
+        _context: &'a super::ProfileCopyContext<'_>,
+    ) -> HookFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn bootstrap<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>) -> HookFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn delete_profile<'a, 'db>(
+        &'a self,
+        _tx: &'a mut Transaction<'db, Postgres>,
+        _schema_id: i64,
+    ) -> HookFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn row_input<'a>(
         &'a self,
         _pool: &'a PgPool,
@@ -554,6 +575,35 @@ impl<'a> CapabilityRegistry<'a> {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;
         self.value_bindings(&mut connection, table_definition_id).await
+    }
+
+    pub(crate) async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: super::ProfileCopyPhase,
+        context: &super::ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.profile_copy(tx, phase, context).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.bootstrap(tx).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn delete_profile(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.delete_profile(tx, schema_id).await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn row_input(

@@ -16,6 +16,15 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
+    fn profile_copy<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        phase: crate::capabilities::ProfileCopyPhase,
+        context: &'a crate::capabilities::ProfileCopyContext<'_>,
+    ) -> crate::capabilities::HookFuture<'a> {
+        Box::pin(super::profile::copy(tx, phase, context))
+    }
+
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
         if common::alias::canonical_table_name(&request.table_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             return Err(Status::failed_precondition("custom_exchange_rates must be created with CreateCustomExchangeRatesTable"));

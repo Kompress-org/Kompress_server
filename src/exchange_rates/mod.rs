@@ -4,6 +4,7 @@
 //! accounting currency from one bilateral observation. There is deliberately
 //! no route graph, pivot, triangulation, or chained evidence model here.
 
+mod profile;
 mod conversion;
 pub(crate) mod capability;
 mod currency;
