@@ -616,7 +616,7 @@ impl<'a> CapabilityRegistry<'a> {
 
 impl CapabilityRegistry<'_> {
     pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
-        let selected = super::selection::for_table(&mut **tx, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.column_role(role)?;
         for entry in &selected.entries {
             if entry.column_roles().iter().any(|definition| definition.name == role) {
@@ -668,7 +668,7 @@ impl CapabilityRegistry<'_> {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<std::collections::HashMap<i64, ColumnRestrictions>, Status> {
-        let selected = super::selection::for_table(&mut *connection, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut connection, table_definition_id).await?;
         selected.validate()?;
         let mut restrictions = std::collections::HashMap::<i64, ColumnRestrictions>::new();
         for entry in &selected.entries {
@@ -689,7 +689,7 @@ impl CapabilityRegistry<'_> {
         table_definition_id: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
-        let selected = super::selection::for_table(&mut **tx, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.validate()?;
         for entry in &selected.entries {
             entry.remove_columns(tx, table_definition_id, physicals).await?;
@@ -705,7 +705,7 @@ impl CapabilityRegistry<'_> {
         columns: &[ManagedColumnDefinition],
         state: &Extensions,
     ) -> Result<(), Status> {
-        let selected = super::selection::for_profile(&mut **tx, table.profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
         for entry in &selected.entries {
             entry.definition(tx, phase, table, columns, state).await?;
@@ -750,7 +750,7 @@ impl CapabilityRegistry<'_> {
         profile_name: &str,
         table_definition_id: i64,
     ) -> Result<super::IndexProjections, Status> {
-        let selected = super::selection::for_profile(&mut *connection, profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut connection, profile_name).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
@@ -764,7 +764,7 @@ impl CapabilityRegistry<'_> {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<super::ValueBindings, Status> {
-        let selected = super::selection::for_table(&mut *connection, table_definition_id).await?;
+        let selected = super::selection::for_table_on(&mut connection, table_definition_id).await?;
         selected.validate()?;
         let mut values = Vec::new();
         for entry in &selected.entries {
@@ -790,7 +790,7 @@ impl CapabilityRegistry<'_> {
         phase: super::ProfileCopyPhase,
         context: &super::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
-        let selected = super::selection::for_schema(&mut **tx, context.source_schema_id).await?;
+        let selected = super::selection::for_schema_on(&mut **tx, context.source_schema_id).await?;
         selected.validate()?;
         for entry in &selected.entries {
             entry.profile_copy(tx, phase, context).await?;
@@ -804,7 +804,7 @@ impl CapabilityRegistry<'_> {
             .await
             .map_err(|error| crate::error::internal(format!("Failed to load module scopes: {error}")))?;
         for (schema_id, profile_name) in scopes {
-            let selected = super::selection::for_profile(&mut **tx, &profile_name).await?;
+            let selected = super::selection::for_profile_on(&mut **tx, &profile_name).await?;
             let context = super::ModuleContext {
                 schema_id,
                 profile_name: &profile_name,
@@ -821,7 +821,7 @@ impl CapabilityRegistry<'_> {
     }
 
     pub(crate) async fn delete_profile(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
-        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate()?;
         for entry in &selected.entries {
             entry.delete_profile(tx, schema_id).await?;
@@ -850,7 +850,7 @@ impl CapabilityRegistry<'_> {
         phase: RowPhase,
         context: &RowContext<'_>,
     ) -> Result<Extensions, Status> {
-        let selected = super::selection::for_profile(&mut **tx, context.table.profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, context.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(context.options)?;
         let mut output = Extensions::default();
@@ -865,7 +865,7 @@ impl CapabilityRegistry<'_> {
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_>,
     ) -> Result<Extensions, Status> {
-        let selected = super::selection::for_profile(&mut **tx, input.table.profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
         let mut state = Extensions::default();
@@ -885,7 +885,7 @@ impl CapabilityRegistry<'_> {
         operation: &str,
         input: &serde_json::Value,
     ) -> Result<serde_json::Value, Status> {
-        let selected = super::selection::for_profile(&mut **tx, context.profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, context.profile_name).await?;
         selected.operation_owner(capability, operation)?;
         for entry in &selected.entries {
             if entry.id() == capability {

@@ -336,7 +336,7 @@ impl CapabilityRegistry<'_> {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<BlueprintSettings, Status> {
-        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate()?;
         let mut settings = BlueprintSettings::new();
         for provider in selected.blueprints() {
@@ -361,7 +361,7 @@ impl CapabilityRegistry<'_> {
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintAction>, Status> {
-        let selected = super::selection::for_profile(&mut **tx, context.target_profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, context.target_profile_name).await?;
         selected.validate_profile_blueprint(settings)?;
         let mut actions = Vec::new();
         for provider in selected.blueprints() {
@@ -381,7 +381,7 @@ impl CapabilityRegistry<'_> {
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<BlueprintTableIds, Status> {
-        let selected = super::selection::for_profile(&mut **tx, context.target_profile_name).await?;
+        let selected = super::selection::for_profile_on(&mut **tx, context.target_profile_name).await?;
         selected.validate_profile_blueprint(settings)?;
         let mut provisioned = BlueprintTableIds::new();
         for provider in selected.blueprints() {
@@ -412,7 +412,7 @@ impl CapabilityRegistry<'_> {
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
     ) -> Result<BlueprintSettings, Status> {
-        let selected = super::selection::for_table(&mut **tx, table_id).await?;
+        let selected = super::selection::for_table_on(&mut **tx, table_id).await?;
         selected.validate()?;
         let mut settings = BlueprintSettings::new();
         for provider in selected.blueprints() {
@@ -436,7 +436,7 @@ impl CapabilityRegistry<'_> {
         schema_id: i64,
         table: &super::TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
-        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate_table_blueprint(table)?;
         let mut dependencies = Vec::new();
         for provider in selected.blueprints() {

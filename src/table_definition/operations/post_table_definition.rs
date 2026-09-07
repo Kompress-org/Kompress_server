@@ -512,7 +512,7 @@ pub(crate) async fn execute_table_definition(
         required_modules,
         prepared_modules,
     } = prepared;
-    let selected_modules = crate::capabilities::for_profile(&mut **tx, &profile_name).await?;
+    let selected_modules = crate::capabilities::for_profile_on(&mut **tx, &profile_name).await?;
     selected_modules.require_modules(&required_modules)?;
     if selected_modules.ids() != prepared_modules {
         return Err(Status::aborted("Module selection changed during table preparation; retry the request"));

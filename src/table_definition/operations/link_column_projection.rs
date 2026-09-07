@@ -112,7 +112,7 @@ pub(crate) async fn post_table_definition(
         definition.profile_name.clone()
     };
     let table_name = definition.table_name.clone();
-    let modules = crate::capabilities::for_profile(&mut *tx, &profile_name).await?;
+    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
     let prepared = prepare_table_definition(definition, &modules)?;
     let response = execute_table_definition(&mut tx, prepared).await?;
     let source_table = crate::catalog::table_resolution::resolve_visible_table(

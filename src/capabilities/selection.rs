@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     GetModuleConfigurationRequest, ModuleConfiguration, ModuleScope as ProtoScope,
     SetModuleConfigurationRequest, module_scope,
 };
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{CapabilityRegistry, ModuleContext, registry};
@@ -50,13 +50,10 @@ impl ModuleScope {
     }
 }
 
-pub(crate) async fn for_profile<'a>(
-    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+pub(crate) async fn for_profile_on(
+    connection: &mut PgConnection,
     profile_name: &str,
 ) -> Result<CapabilityRegistry<'static>, Status> {
-    let mut connection = executor.acquire().await.map_err(|error| {
-        crate::error::internal(format!("Failed to acquire module connection: {error}"))
-    })?;
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -82,13 +79,20 @@ pub(crate) async fn for_profile<'a>(
     registry().selected(&ids)
 }
 
-pub(crate) async fn for_schema<'a>(
-    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+pub(crate) async fn for_profile(
+    pool: &PgPool,
+    profile_name: &str,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut tx = pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+    })?;
+    for_profile_on(&mut tx, profile_name).await
+}
+
+pub(crate) async fn for_schema_on(
+    connection: &mut PgConnection,
     schema_id: i64,
 ) -> Result<CapabilityRegistry<'static>, Status> {
-    let mut connection = executor.acquire().await.map_err(|error| {
-        crate::error::internal(format!("Failed to acquire module connection: {error}"))
-    })?;
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -118,13 +122,20 @@ pub(crate) async fn for_schema<'a>(
     registry().selected(&ids)
 }
 
-pub(crate) async fn for_table<'a>(
-    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+pub(crate) async fn for_schema(
+    pool: &PgPool,
+    schema_id: i64,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut tx = pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+    })?;
+    for_schema_on(&mut tx, schema_id).await
+}
+
+pub(crate) async fn for_table_on(
+    connection: &mut PgConnection,
     table_definition_id: i64,
 ) -> Result<CapabilityRegistry<'static>, Status> {
-    let mut connection = executor.acquire().await.map_err(|error| {
-        crate::error::internal(format!("Failed to acquire module connection: {error}"))
-    })?;
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -156,12 +167,35 @@ pub(crate) async fn for_table<'a>(
     registry().selected(&ids)
 }
 
-pub(crate) async fn require_enabled<'a>(
-    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+pub(crate) async fn for_table(
+    pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut tx = pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start module selection transaction: {error}"))
+    })?;
+    for_table_on(&mut tx, table_definition_id).await
+}
+
+pub(crate) async fn require_enabled_on(
+    connection: &mut PgConnection,
     profile_name: &str,
     module: &str,
 ) -> Result<(), Status> {
-    if !for_profile(executor, profile_name).await?.contains(module) {
+    if !for_profile_on(connection, profile_name).await?.contains(module) {
+        return Err(Status::failed_precondition(format!(
+            "Module '{module}' is not enabled for '{profile_name}'"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn require_enabled(
+    pool: &PgPool,
+    profile_name: &str,
+    module: &str,
+) -> Result<(), Status> {
+    if !for_profile(pool, profile_name).await?.contains(module) {
         return Err(Status::failed_precondition(format!(
             "Module '{module}' is not enabled for '{profile_name}'"
         )));
@@ -311,7 +345,7 @@ pub(crate) async fn set_configuration(
     };
     let mut previous = Vec::new();
     for name in &affected {
-        previous.push(for_profile(&mut *tx, name).await?);
+        previous.push(for_profile_on(&mut tx, name).await?);
     }
     sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
         .bind(scope.name())
@@ -336,7 +370,7 @@ pub(crate) async fn set_configuration(
         })?;
     }
     for (name, previous) in affected.iter().zip(previous) {
-        let current = for_profile(&mut *tx, name).await?;
+        let current = for_profile_on(&mut tx, name).await?;
         let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
             .bind(name)
             .fetch_optional(&mut *tx)
@@ -411,7 +445,7 @@ pub(crate) async fn activate_profile(
     schema_id: i64,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let selected = for_profile(&mut **tx, profile_name).await?;
+    let selected = for_profile_on(&mut **tx, profile_name).await?;
     let context = ModuleContext {
         schema_id,
         profile_name,
@@ -452,7 +486,7 @@ pub(crate) async fn copy_selection(
         crate::error::internal(format!("Failed to load copied module selection: {error}"))
     })?;
     registry().selected(&source)?;
-    let target = for_profile(&mut **tx, target_profile).await?;
+    let target = for_profile_on(&mut **tx, target_profile).await?;
     for module in source {
         sqlx::query(
             r#"
@@ -469,7 +503,7 @@ pub(crate) async fn copy_selection(
             crate::error::internal(format!("Failed to copy profile module selection: {error}"))
         })?;
     }
-    let current = for_profile(&mut **tx, target_profile).await?;
+    let current = for_profile_on(&mut **tx, target_profile).await?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(target_profile)
         .fetch_one(&mut **tx)

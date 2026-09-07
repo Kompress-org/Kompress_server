@@ -303,7 +303,7 @@ pub(crate) async fn execute_add_columns(
     .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?;
     let max_ordinal = max_ordinal.max(stored_columns.len() as i32);
 
-    let modules = crate::capabilities::for_table(&mut **tx, table_def.id).await?;
+    let modules = crate::capabilities::for_table_on(&mut **tx, table_def.id).await?;
     modules.require_modules(&prepared.required_modules)?;
     modules.validate_field_types(prepared.columns.iter().map(|column| column.field_type.as_str()))?;
 

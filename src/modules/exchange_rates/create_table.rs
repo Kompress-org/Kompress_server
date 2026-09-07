@@ -28,7 +28,7 @@ pub async fn create_custom_exchange_rates_table(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    crate::capabilities::selection::require_enabled(&mut *tx, &profile_name, "exchange_rates").await?;
+    crate::capabilities::selection::require_enabled_on(&mut tx, &profile_name, "exchange_rates").await?;
     let schema_id =
         sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
             .bind(&profile_name)
@@ -59,7 +59,7 @@ pub async fn create_custom_exchange_rates_table(
         )));
     }
 
-    let modules = crate::capabilities::for_profile(&mut *tx, &profile_name).await?;
+    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
     let prepared = prepare_table_definition(PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),

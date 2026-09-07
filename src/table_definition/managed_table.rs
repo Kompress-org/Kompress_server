@@ -211,7 +211,7 @@ pub(crate) async fn create_managed_table(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
 ) -> Result<CreatedManagedTable, Status> {
-    let modules = crate::capabilities::for_profile(&mut **tx, &definition.profile_name).await?;
+    let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
     modules.validate_field_types(definition.columns.iter().map(|column| column.field_type.as_str()))?;
     let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
     let stored_columns_json = serde_json::to_value(&definition.stored_columns)
@@ -485,7 +485,7 @@ async fn generate_table_sql(
         physical_name: &column.physical_name,
         field_type: &column.field_type,
     }).collect::<Vec<_>>();
-    all_indexes.extend(crate::capabilities::for_profile(&mut **tx, &definition.profile_name).await?.indexes(&crate::capabilities::IndexContext {
+    all_indexes.extend(crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?.indexes(&crate::capabilities::IndexContext {
         profile_name: &definition.profile_name,
         table_name: &definition.table_name,
         columns: &capability_columns,

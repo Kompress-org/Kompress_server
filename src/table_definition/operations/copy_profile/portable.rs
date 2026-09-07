@@ -838,7 +838,7 @@ async fn plan_in_tx(
 
     for table in &blueprint.tables {
         let scope_name = if table.global { crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
-        let modules = crate::capabilities::for_profile(&mut **tx, scope_name).await?;
+        let modules = crate::capabilities::for_profile_on(&mut **tx, scope_name).await?;
         modules.validate_field_types(table.columns.iter().map(|column| column.field_type.as_str()))?;
         modules.validate_table_blueprint(table)?;
 

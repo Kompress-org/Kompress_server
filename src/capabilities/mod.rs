@@ -23,7 +23,9 @@ pub(crate) use bindings::{ValueBinding, ValueBindings};
 pub(crate) use blueprint::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext, BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds};
 pub(crate) use blueprint_contract::*;
 pub(crate) use builtins::registry;
-pub(crate) use selection::{ModuleScope, for_profile, for_schema, for_table};
+pub(crate) use selection::{
+    ModuleScope, for_profile, for_profile_on, for_schema, for_schema_on, for_table, for_table_on,
+};
 pub(crate) use context::*;
 pub(crate) use definition::*;
 pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};

@@ -170,7 +170,7 @@ pub async fn preview(
     tx: &mut Transaction<'_, Postgres>,
     request: &ConversionRequest,
 ) -> Result<ConversionResult, Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, &request.profile_name).await?;
+    let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     quote_with_provider(&mut **tx, request, module_id, &provider).await
 }
@@ -231,7 +231,7 @@ pub async fn convert(
     request: &ConversionRequest,
     context: ConversionContext,
 ) -> Result<ConversionReceipt, Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, &request.profile_name).await?;
+    let selected = crate::capabilities::for_profile_on(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     convert_with_provider(tx, request, context, module_id, &provider).await
 }
@@ -304,7 +304,7 @@ pub async fn validate_currency(
     currency: &'static iso::Currency,
     require_coverage: bool,
 ) -> Result<(), Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, profile_name).await?;
+    let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
     selected
         .currency_conversion()?
         .1
@@ -317,7 +317,7 @@ pub async fn validate_source(
     profile_name: &str,
     source_id: &str,
 ) -> Result<(), Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, profile_name).await?;
+    let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
     selected
         .currency_conversion()?
         .1

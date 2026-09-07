@@ -59,7 +59,7 @@ pub async fn apply_invoice_template_table(
         request.tables,
         request.field_bindings,
     )?;
-    let modules = crate::capabilities::for_profile(&mut *tx, &profile_name).await?;
+    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
     let mut prepared = approved
         .tables
         .into_iter()

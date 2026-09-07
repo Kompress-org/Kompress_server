@@ -281,7 +281,7 @@ pub async fn add_currency_source(
         .begin()
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    crate::capabilities::selection::require_enabled(&mut *tx, profile_name, "exchange_rates").await?;
+    crate::capabilities::selection::require_enabled_on(&mut tx, profile_name, "exchange_rates").await?;
     let profile = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
     )
