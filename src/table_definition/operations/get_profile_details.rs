@@ -9,7 +9,6 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
-use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
@@ -185,27 +184,8 @@ pub async fn get_profile_details(
         projections_by_table.entry(table_id).or_default().push((output, link, source));
     }
 
-    // Accounting provenance depends on stable physical-column metadata, so it
-    // is resolved here in one profile-wide query instead of giving the pure
-    // field-type behavior helper a database dependency.
-    let accounting_column_rows = sqlx::query(
-        r#"SELECT column_definition.table_definition_id, column_definition.display_name
-           FROM table_accounting_definitions accounting
-           JOIN table_definition_columns column_definition
-             ON column_definition.table_definition_id = accounting.table_definition_id
-            AND column_definition.physical_name IN (
-                accounting.name_physical_column,
-                accounting.account_physical_column,
-                accounting.tax_point_date_physical_column,
-                accounting.debit_physical_column,
-                accounting.credit_physical_column
-            )
-           WHERE accounting.table_definition_id = ANY($1)"#,
-    )
-    .bind(&visible_table_ids)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting column behavior: {error}")))?;
+    let module_column_metadata = crate::capabilities::registry()
+        .column_metadata_for_tables(db_pool, &visible_table_ids).await?;
     // Which column was generated from which, as recorded when they were
     // created -- the only thing that still knows, now that a companion need not
     // be named after its parent.
@@ -216,7 +196,7 @@ pub async fn get_profile_details(
                 crate::error::internal(format!("Failed to load generated column provenance: {error}"))
             })?;
     let column_id_rows = sqlx::query(
-        r#"SELECT table_definition_id, id, display_name, hidden_from_forms
+        r#"SELECT table_definition_id, id, physical_name, display_name, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = ANY($1)"#,
     )
@@ -225,6 +205,7 @@ pub async fn get_profile_details(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
     let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
+    let mut column_public_names = HashMap::new();
     for row in column_id_rows {
         let table_id: i64 = row.try_get("table_definition_id")
             .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
@@ -234,6 +215,9 @@ pub async fn get_profile_details(
             .map_err(|error| crate::error::internal(format!("Invalid column alias: {error}")))?;
         let hidden_from_forms: bool = row.try_get("hidden_from_forms")
             .map_err(|error| crate::error::internal(format!("Invalid column visibility: {error}")))?;
+        let physical_name: String = row.try_get("physical_name")
+            .map_err(|error| crate::error::internal(format!("Invalid physical column name: {error}")))?;
+        column_public_names.insert((table_id, physical_name), display_name.clone());
         column_behaviors_by_table.entry(table_id).or_default().insert(
             display_name,
             (column_id, hidden_from_forms),
@@ -301,13 +285,11 @@ pub async fn get_profile_details(
             .or_default()
             .insert(value, alias);
     }
-    let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
-    for column in accounting_column_rows {
-        let table_id: i64 = column.try_get("table_definition_id")
-            .map_err(|error| crate::error::internal(format!("Invalid accounting column table: {error}")))?;
-        let display_name: String = column.try_get("display_name")
-            .map_err(|error| crate::error::internal(format!("Invalid accounting column name: {error}")))?;
-        accounting_columns_by_table.entry(table_id).or_default().push(display_name);
+    let mut module_semantics_by_table = HashMap::<i64, HashMap<String, crate::table_definition::models::ColumnSemantics>>::new();
+    for (identity, semantics) in module_column_metadata {
+        if let Some(public_name) = column_public_names.get(&identity) {
+            module_semantics_by_table.entry(identity.0).or_default().insert(public_name.clone(), semantics);
+        }
     }
 
     let tables = table_records
@@ -338,12 +320,9 @@ pub async fn get_profile_details(
                     )
                 })
                 .collect::<HashMap<_, _>>();
-            for column_name in accounting_columns_by_table.remove(&rec.id).unwrap_or_default() {
+            for (column_name, metadata) in module_semantics_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(semantics) = column_semantics_by_name.get_mut(&column_name) {
-                    semantics.generated = true;
-                    semantics.read_only = false;
-                    semantics.generated_from = "accounting".to_string();
-                    semantics.renameable = true;
+                    *semantics = metadata;
                 }
             }
             for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
@@ -368,7 +347,8 @@ pub async fn get_profile_details(
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }
-            } else if table_name == LEDGER_ACCOUNTS_TABLE_NAME {
+            } else if crate::capabilities::registry().system_table_policy(&table_name)
+                .is_some_and(|policy| policy.write_error.is_some()) {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }

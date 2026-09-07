@@ -1,0 +1,112 @@
+use common::money::MoneyRounding;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct TableContract {
+    pub name: String,
+    pub global: bool,
+    pub create: bool,
+    pub root_table: Option<String>,
+    pub columns_json: Value,
+    pub indexes_json: Value,
+    pub row_display_columns: Vec<String>,
+    pub columns: Vec<ColumnContract>,
+    pub links: Vec<LinkContract>,
+    pub projections: Vec<ProjectionContract>,
+    pub validations: Vec<ValidationContract>,
+    pub scripts: Vec<ScriptContract>,
+    #[serde(flatten, deserialize_with = "deserialize_blueprint_settings")]
+    pub settings: super::BlueprintSettings,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ColumnContract {
+    pub ordinal: i32,
+    pub physical_name: String,
+    pub display_name: String,
+    pub field_type: String,
+    #[serde(with = "common::money::rounding_serde")]
+    pub rounding: MoneyRounding,
+    pub currency: Option<String>,
+    pub generated_from_physical_column: Option<String>,
+    pub generated_role: Option<String>,
+    pub hidden_from_forms: bool,
+    pub invoice_template_managed: bool,
+    pub quantity_ledger: bool,
+    pub boolean_ledger: i32,
+    pub option_aliases: Vec<OptionAliasContract>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OptionAliasContract {
+    pub canonical_value: String,
+    pub display_alias: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LinkContract {
+    pub physical_column: String,
+    pub target_global: bool,
+    pub target_table: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectionContract {
+    pub output_physical_column: String,
+    pub link_physical_column: String,
+    pub source_physical_column: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ValidationContract {
+    pub data_key: String,
+    pub config: Value,
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScriptContract {
+    pub target_column: String,
+    pub target_column_type: String,
+    pub script: String,
+    pub description: Option<String>,
+}
+
+pub(crate) fn deserialize_blueprint_settings<'de, D>(
+    deserializer: D,
+) -> Result<super::BlueprintSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct SettingsVisitor;
+    impl<'de> serde::de::Visitor<'de> for SettingsVisitor {
+        type Value = super::BlueprintSettings;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("unique blueprint setting fields")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut settings = super::BlueprintSettings::new();
+            while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                if settings.insert(key.clone(), value).is_some() {
+                    return Err(serde::de::Error::custom(format!(
+                        "Duplicate blueprint setting '{key}'"
+                    )));
+                }
+            }
+            Ok(settings)
+        }
+    }
+    deserializer.deserialize_map(SettingsVisitor)
+}

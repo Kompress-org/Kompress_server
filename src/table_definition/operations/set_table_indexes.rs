@@ -24,11 +24,10 @@ struct IndexedTable {
 
 #[derive(FromRow)]
 struct IndexedColumn {
+    id: i64,
     display_name: String,
     physical_name: String,
     is_link: bool,
-    is_account_catalog: bool,
-    is_transfer_period: bool,
 }
 
 pub async fn set_table_indexes(
@@ -100,24 +99,13 @@ pub async fn set_table_indexes(
     })?;
 
     let columns = sqlx::query_as::<_, IndexedColumn>(
-        r#"SELECT column_definition.display_name,
+        r#"SELECT column_definition.id, column_definition.display_name,
                   column_definition.physical_name,
                   EXISTS (
-                    SELECT 1 FROM table_definition_links link
-                    WHERE link.column_id = column_definition.id
-                  ) AS is_link,
-                  EXISTS (
-                    SELECT 1 FROM profile_account_definitions account_definition
-                    WHERE account_definition.account_column_id = column_definition.id
-                  ) AS is_account_catalog,
-                  EXISTS (
-                    SELECT 1 FROM table_accounting_transfer_definitions transfer
-                    WHERE transfer.table_definition_id = column_definition.table_definition_id
-                      AND column_definition.physical_name IN (
-                        transfer.source_period_physical_column,
-                        transfer.target_period_physical_column
-                      )
-                  ) AS is_transfer_period
+                      SELECT 1
+                      FROM table_definition_links link
+                      WHERE link.column_id = column_definition.id
+                  ) AS is_link
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1"#,
     )
@@ -125,6 +113,7 @@ pub async fn set_table_indexes(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    let restrictions = crate::capabilities::registry().column_restrictions(&mut *tx, table.id).await?;
     let columns_by_name = columns
         .iter()
         .map(|column| (column.display_name.as_str(), column))
@@ -133,9 +122,9 @@ pub async fn set_table_indexes(
         let column = columns_by_name.get(index.as_str()).ok_or_else(|| {
             Status::invalid_argument(format!("Index column '{index}' not found"))
         })?;
+        let manual_index = restrictions.get(&column.id).map(|restriction| restriction.manual_index).unwrap_or_default();
         let automatically_indexed = column.is_link
-            || column.is_account_catalog
-            || (column.is_transfer_period && !stored_indexes.iter().any(|stored| stored == index));
+            || !manual_index.allows(stored_indexes.iter().any(|stored| stored == index));
         if automatically_indexed {
             return Err(Status::invalid_argument(format!(
                 "Column '{index}' is indexed automatically"

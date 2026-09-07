@@ -35,11 +35,11 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
 
 pub(super) async fn column_metadata(
     pool: &PgPool,
-    table_definition_id: i64,
-) -> Result<Vec<(String, ColumnSemantics)>, Status> {
-    let columns = sqlx::query_scalar::<_, String>(
+    table_definition_ids: &[i64],
+) -> Result<Vec<(i64, String, ColumnSemantics)>, Status> {
+    let columns = sqlx::query_as::<_, (i64, String)>(
         r#"
-        SELECT column_definition.physical_name
+        SELECT column_definition.table_definition_id, column_definition.physical_name
         FROM table_accounting_definitions accounting
         JOIN table_definition_columns column_definition
           ON column_definition.table_definition_id = accounting.table_definition_id
@@ -50,10 +50,10 @@ pub(super) async fn column_metadata(
              accounting.debit_physical_column,
              accounting.credit_physical_column
          )
-        WHERE accounting.table_definition_id = $1
+        WHERE accounting.table_definition_id = ANY($1)
         "#,
     )
-    .bind(table_definition_id)
+    .bind(table_definition_ids)
     .fetch_all(pool)
     .await
     .map_err(|error| {
@@ -63,8 +63,9 @@ pub(super) async fn column_metadata(
     })?;
     Ok(columns
         .into_iter()
-        .map(|physical| {
+        .map(|(table_id, physical)| {
             (
+                table_id,
                 physical,
                 ColumnSemantics {
                     generated: true,

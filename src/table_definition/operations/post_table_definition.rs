@@ -16,7 +16,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::alias::{canonical_alias, canonical_table_name};
 use common::system_column::{
-    ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
+    is_system_column, system_column_name_list, system_column_names,
 };
 use sqlx::{Postgres, Transaction};
 use std::collections::HashSet;
@@ -154,7 +154,7 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
             "Column alias must contain a letter, number, punctuation mark, or non-emoji symbol",
         ));
     }
-    if canonical != ACCOUNT_API_COLUMN && is_system_column(&canonical) {
+    if is_system_column(&canonical) && !crate::capabilities::registry().allows_system_column_alias(&canonical) {
         return Err(Status::invalid_argument(format!(
             "Column alias cannot be a system column name: {}",
             system_column_names()
@@ -643,8 +643,10 @@ pub(crate) async fn execute_table_definition(
 mod tests {
     use super::*;
     use crate::accounting::schema::*;
-    use crate::accounting::{CUSTOM_EXCHANGE_RATES_TABLE_NAME, LEDGER_ACCOUNTS_TABLE_NAME};
+    use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
+    use crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
     use common::search::JOURNAL_TABLE_NAME;
+    use common::system_column::ACCOUNT_API_COLUMN;
     use crate::accounting::table_definition::AccountingDefinition;
     use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
 

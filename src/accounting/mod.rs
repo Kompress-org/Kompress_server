@@ -7,6 +7,8 @@ mod public_projection;
 mod search;
 mod metadata;
 mod profile;
+mod blueprint;
+mod column_roles;
 mod operations;
 pub mod schema;
 pub(crate) mod table_definition;
@@ -50,5 +52,5 @@ pub use reports::trial_balance::get_trial_balance;
 pub(crate) use posting::journal_id_for_source;
 pub use provisioning::provision_journal_system_table;
 pub use relations::{
-    CUSTOM_EXCHANGE_RATES_TABLE_NAME, GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
+    GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
 };

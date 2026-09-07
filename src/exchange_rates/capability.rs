@@ -16,6 +16,10 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
+    fn profile_blueprint(&self) -> Option<&dyn crate::capabilities::ProfileBlueprint> {
+        Some(&super::blueprint::RateBlueprint)
+    }
+
     fn profile_copy<'a, 'db>(
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
@@ -26,14 +30,14 @@ impl Capability for ExchangeRatesCapability {
     }
 
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
-        if common::alias::canonical_table_name(&request.table_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if common::alias::canonical_table_name(&request.table_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             return Err(Status::failed_precondition("custom_exchange_rates must be created with CreateCustomExchangeRatesTable"));
         }
         Ok(())
     }
 
     fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        if common::alias::canonical_table_name(new_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if common::alias::canonical_table_name(new_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             return Err(Status::invalid_argument("Table name 'custom_exchange_rates' is reserved"));
         }
         Ok(())
@@ -54,7 +58,7 @@ impl Capability for ExchangeRatesCapability {
                      AND definition.table_name = $2"#,
             )
             .bind(table_definition_id)
-            .bind(crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+            .bind(crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
             .fetch_all(connection)
             .await
             .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
@@ -62,12 +66,13 @@ impl Capability for ExchangeRatesCapability {
                 required: name != "note",
                 rename_error: matches!(name.as_str(), "rate_date" | "accounting_currency" | "accounting_units" | "foreign_currency" | "foreign_units" | "note").then_some("Core custom_exchange_rates columns cannot be renamed"),
                 remove_error: None,
+                manual_index: Default::default(),
             })).collect())
         })
     }
 
     fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
-        let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+        let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
         if custom_table {
             if global {
                 return Err(Status::invalid_argument("custom_exchange_rates must belong to one profile"));
@@ -128,7 +133,7 @@ impl Capability for ExchangeRatesCapability {
         _state: &'a mut Extensions,
     ) -> HookFuture<'a> {
         Box::pin(async move {
-            if input.table.table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            if input.table.table_name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
                 match input.mutation {
                     RowMutation::Insert => {
                         super::validate_custom_rate_post_input(input.data, input.names)?

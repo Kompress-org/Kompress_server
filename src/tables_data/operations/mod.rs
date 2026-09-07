@@ -1,7 +1,6 @@
 // server/src/tables_data/operations/mod.rs
 pub(crate) mod computed_value;
 pub mod delete_table_data;
-pub mod get_conversion_evidence;
 pub mod get_last_table_data;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
@@ -22,7 +21,7 @@ use super::status::{
 };
 
 pub use delete_table_data::delete_table_data;
-pub use get_conversion_evidence::list_conversion_evidence;
+pub use crate::exchange_rates::conversion_evidence::list_conversion_evidence;
 pub use get_last_table_data::{
     get_adjacent_table_data, get_adjacent_table_data_for_timezone_with_link_access,
     get_last_table_data,

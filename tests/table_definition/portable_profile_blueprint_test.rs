@@ -142,6 +142,59 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn portable_import_completes_manually_created_tables_and_preserves_rows() {
+    let source_pool = setup_isolated_db().await;
+    let target_pool = setup_isolated_db().await;
+    let source_profile = unique_profile_name();
+    let target_profile = unique_profile_name();
+    create_source_contract(&source_pool, &source_profile).await;
+    create_source_contract(&target_pool, &target_profile).await;
+    let source_table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id
+         FROM table_definitions definition
+         JOIN schemas profile
+             ON profile.id = definition.schema_id
+         WHERE profile.name = $1
+             AND definition.table_name = $2
+             AND definition.deleted = FALSE",
+    ).bind(&source_profile).bind(LOCAL_TABLE).fetch_one(&source_pool).await.expect("source table");
+    server::table_script::post_table_script(&source_pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: source_table_id, target_column: "note".into(),
+        script: "\"imported\"".into(), description: String::new(),
+    }).await.expect("source script");
+    post_table_definition(&source_pool, PostTableDefinitionRequest {
+        profile_name: source_profile.clone(), table_name: "remaining".into(),
+        columns: vec![column("note", "text")], ..Default::default()
+    }).await.expect("remaining source table");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO \"{}\".\"{}\" (\"2\")\n         VALUES ('keep me')",
+        target_profile, LOCAL_TABLE,
+    ))).execute(&target_pool).await.expect("existing destination row");
+    let blueprint_json = export(&source_pool, &source_profile).await;
+    for expected_created in [1, 0] {
+        let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
+            target_profile_name: target_profile.clone(), blueprint_json: blueprint_json.clone(),
+        }).await.expect("resumed preflight");
+        assert!(plan.can_import, "preflight conflicts: {:?}", plan.actions);
+        let result = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+            target_profile_name: target_profile.clone(), blueprint_json: blueprint_json.clone(),
+            expected_plan_sha256: plan.plan_sha256,
+        }).await.expect("resumed import");
+        assert_eq!(result.tables_created, expected_created);
+    }
+    let note: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT \"2\"\n         FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
+    ))).fetch_one(&target_pool).await.expect("preserved destination row");
+    assert_eq!(note, "keep me");
+    let restored: serde_json::Value = serde_json::from_str(&export(&target_pool, &target_profile).await).unwrap();
+    let table = restored["tables"].as_array().unwrap().iter()
+        .find(|table| table["name"] == LOCAL_TABLE).unwrap();
+    assert_eq!(table["scripts"].as_array().unwrap().len(), 1);
+    assert_eq!(table["scripts"][0]["script"], "\"imported\"");
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn differing_global_contract_blocks_the_entire_import() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;

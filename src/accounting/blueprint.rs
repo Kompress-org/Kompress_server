@@ -1,0 +1,644 @@
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+
+use super::schema::ACCOUNT_FIELD_TYPE;
+use super::{
+    provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
+    require_account_catalog,
+};
+use crate::capabilities::{
+    BlueprintAction, BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
+    BlueprintSettings, BlueprintTableIds, HookFuture, ProfileBlueprint, TableContract,
+};
+use crate::table_script::DependencyAnalyzer;
+
+pub(super) struct AccountingBlueprint;
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CurrencySettings {
+    accounting_currency: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct TableSettings {
+    accounting: Option<AccountingContract>,
+    accounting_transfer: Option<AccountingTransferContract>,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AccountingContract {
+    name: String,
+    account: String,
+    tax_point_date: String,
+    debit: String,
+    credit: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct AccountingTransferContract {
+    columns: Vec<String>,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(settings: &BlueprintSettings) -> Result<T, Status> {
+    serde_json::from_value(serde_json::to_value(settings).map_err(|error| {
+        crate::error::internal(format!("Failed to encode accounting blueprint: {error}"))
+    })?)
+    .map_err(|error| Status::invalid_argument(format!("Invalid accounting blueprint: {error}")))
+}
+
+fn encode<T: Serialize>(settings: T) -> Result<BlueprintSettings, Status> {
+    serde_json::from_value(serde_json::to_value(settings).map_err(|error| {
+        crate::error::internal(format!("Failed to encode accounting blueprint: {error}"))
+    })?)
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to encode accounting blueprint: {error}"))
+    })
+}
+
+fn decode_table(settings: &BlueprintSettings) -> Result<TableSettings, Status> {
+    let owned = settings
+        .iter()
+        .filter(|(key, _)| AccountingBlueprint.table_fields().contains(&key.as_str()))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    decode(&owned)
+}
+
+impl ProfileBlueprint for AccountingBlueprint {
+    fn fields(&self) -> &'static [&'static str] {
+        &["accounting_currency"]
+    }
+    fn table_fields(&self) -> &'static [&'static str] {
+        &["accounting", "accounting_transfer"]
+    }
+    fn provisioned_local_tables(&self) -> &'static [&'static str] {
+        &[super::LEDGER_ACCOUNTS_TABLE_NAME]
+    }
+
+    fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
+        decode::<CurrencySettings>(settings).map(|_| ())
+    }
+
+    fn normalize(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
+        encode(decode::<CurrencySettings>(&settings)?)
+    }
+
+    fn normalize_table(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
+        encode(decode::<TableSettings>(&settings)?)
+    }
+
+    fn validate_table(
+        &self,
+        table: &TableContract,
+        settings: &BlueprintSettings,
+    ) -> Result<(), Status> {
+        let settings: TableSettings = decode(settings)?;
+        let columns = table
+            .columns
+            .iter()
+            .map(|column| column.physical_name.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        if let Some(accounting) = &settings.accounting {
+            for physical in [
+                &accounting.name,
+                &accounting.account,
+                &accounting.tax_point_date,
+                &accounting.debit,
+                &accounting.credit,
+            ] {
+                if !columns.contains(physical.as_str()) {
+                    return Err(Status::invalid_argument(format!(
+                        "Blueprint accounting definition on '{}' references missing column '{}'",
+                        table.name, physical
+                    )));
+                }
+            }
+        }
+        if let Some(transfer) = &settings.accounting_transfer {
+            if transfer.columns.len() != 12
+                || transfer
+                    .columns
+                    .iter()
+                    .any(|physical| !columns.contains(physical.as_str()))
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Blueprint accounting-transfer definition on '{}' is incomplete",
+                    table.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn binding_column(
+        &self,
+        settings: &BlueprintSettings,
+        role: &str,
+    ) -> Result<Option<String>, Status> {
+        let settings: TableSettings = decode(settings)?;
+        Ok(settings.accounting.and_then(|accounting| match role {
+            "name" => Some(accounting.name),
+            "tax_point_date" => Some(accounting.tax_point_date),
+            "account" => Some(accounting.account),
+            "debit" => Some(accounting.debit),
+            "credit" => Some(accounting.credit),
+            _ => None,
+        }))
+    }
+
+    fn export<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        schema_id: i64,
+    ) -> HookFuture<'a, BlueprintSettings> {
+        Box::pin(async move {
+            let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
+                "SELECT accounting_currency
+                FROM schemas
+                WHERE id = $1",
+            )
+            .bind(schema_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(internal("Failed to load profile currency"))?;
+            encode(CurrencySettings {
+                accounting_currency,
+            })
+        })
+    }
+
+    fn export_table<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        table_id: i64,
+    ) -> HookFuture<'a, BlueprintSettings> {
+        Box::pin(export_table(tx, table_id))
+    }
+
+    fn table_dependencies<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        schema_id: i64,
+        table: &'a TableContract,
+    ) -> HookFuture<'a, Vec<(i64, String)>> {
+        Box::pin(async move {
+            if !table_requires_account_catalog(table)? {
+                return Ok(Vec::new());
+            }
+            let catalog_id = sqlx::query_scalar::<_, i64>(
+                "SELECT table_definition_id
+                FROM profile_account_definitions
+                WHERE schema_id = $1",
+            ).bind(schema_id).fetch_optional(&mut **tx).await
+                .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
+                .ok_or_else(|| Status::failed_precondition(format!(
+                    "Cannot export table '{}': it requires a dynamic ACCOUNT catalogue, but the profile has none", table.name
+                )))?;
+            Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
+        })
+    }
+
+    fn plan<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        context: &'a BlueprintPlanContext<'_>,
+        settings: &'a BlueprintSettings,
+    ) -> HookFuture<'a, Vec<BlueprintAction>> {
+        Box::pin(plan(tx, context, settings))
+    }
+
+    fn apply<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        phase: BlueprintImportPhase,
+        context: &'a BlueprintImportContext<'_>,
+        settings: &'a BlueprintSettings,
+    ) -> HookFuture<'a, BlueprintTableIds> {
+        Box::pin(apply(tx, phase, context, settings))
+    }
+}
+
+async fn export_table(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<BlueprintSettings, Status> {
+    let accounting = sqlx::query(
+        r#"SELECT name_physical_column, account_physical_column, tax_point_date_physical_column,
+                  debit_physical_column, credit_physical_column
+           FROM table_accounting_definitions
+           WHERE table_definition_id = $1"#,
+    )
+    .bind(table_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(internal("Failed to load accounting contract"))?
+    .map(|row| AccountingContract {
+        name: row.get("name_physical_column"),
+        account: row.get("account_physical_column"),
+        tax_point_date: row.get("tax_point_date_physical_column"),
+        debit: row.get("debit_physical_column"),
+        credit: row.get("credit_physical_column"),
+    });
+    let accounting_transfer = sqlx::query(
+        r#"SELECT source_period_physical_column, source_account_physical_column,
+                  source_book_balance_physical_column, source_book_currency_physical_column,
+                  source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
+                  target_period_physical_column, target_account_physical_column,
+                  target_book_balance_physical_column, target_book_currency_physical_column,
+                  target_denomination_quantity_physical_column, target_denomination_currency_physical_column
+           FROM table_accounting_transfer_definitions
+           WHERE table_definition_id = $1"#,
+    ).bind(table_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to load accounting transfer contract"))?
+        .map(|row| AccountingTransferContract { columns: (0..12).map(|index| row.get::<String, _>(index)).collect() });
+    encode(TableSettings {
+        accounting,
+        accounting_transfer,
+    })
+}
+
+async fn plan(
+    tx: &mut Transaction<'_, Postgres>,
+    context: &BlueprintPlanContext<'_>,
+    settings: &BlueprintSettings,
+) -> Result<Vec<BlueprintAction>, Status> {
+    let source: CurrencySettings = decode(settings)?;
+    let mut actions = Vec::new();
+    let dependents = account_catalog_dependents(context.tables)?;
+    let imports_catalog = context.tables.iter().any(|table| {
+        !table.global
+            && table
+                .columns
+                .iter()
+                .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+    });
+    let existing_catalog = match context.target_schema_id {
+        Some(schema_id) => sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+                SELECT 1
+                FROM profile_account_definitions account_catalog
+                JOIN table_definitions definition
+                  ON definition.id = account_catalog.table_definition_id
+                WHERE account_catalog.schema_id = $1
+                  AND definition.deleted = FALSE
+            )",
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal("Failed to inspect destination account catalogue"))?,
+        None => false,
+    };
+    if !dependents.is_empty() && !imports_catalog && !existing_catalog {
+        actions.push(action("conflict", format!("profile/{}/account-catalogue", context.target_profile_name), format!(
+            "A dynamic table with an ACCOUNT column is required by: {}. Include the ACCOUNT catalogue in the blueprint or create one in the destination first",
+            dependents.join(", "),
+        )));
+    }
+    if let Some(schema_id) = context.target_schema_id {
+        let target: Option<String> = sqlx::query_scalar(
+            "SELECT accounting_currency
+            FROM schemas
+            WHERE id = $1",
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal("Failed to inspect destination profile"))?;
+        if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
+            actions.push(action(
+                "conflict",
+                format!(
+                    "profile/{}/accounting_currency",
+                    context.target_profile_name
+                ),
+                format!(
+                    "source requires {:?}, destination has {:?}",
+                    source.accounting_currency, target
+                ),
+            ));
+        }
+    }
+    Ok(actions)
+}
+
+async fn apply(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: BlueprintImportPhase,
+    context: &BlueprintImportContext<'_>,
+    settings: &BlueprintSettings,
+) -> Result<BlueprintTableIds, Status> {
+    let source: CurrencySettings = decode(settings)?;
+    let mut provisioned = BlueprintTableIds::new();
+    if phase == BlueprintImportPhase::BeforeTables {
+        if context.target_is_new {
+            sqlx::query(
+                "UPDATE schemas
+                SET accounting_currency = $2
+                WHERE id = $1",
+            )
+            .bind(context.target_schema_id)
+            .bind(&source.accounting_currency)
+            .execute(&mut **tx)
+            .await
+            .map_err(internal("Failed to import profile currency"))?;
+        }
+        let copies_catalog = context
+            .tables
+            .iter()
+            .filter(|table| !table.global && table.create)
+            .any(|table| {
+                table
+                    .columns
+                    .iter()
+                    .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+            });
+        if copies_catalog || blueprint_requires_accounts_system_table(context.tables) {
+            provision_journal_system_table(
+                tx,
+                context.target_schema_id,
+                context.target_profile_name,
+                source.accounting_currency.as_deref(),
+            )
+            .await?;
+            provision_accounts_system_table(
+                tx,
+                context.target_schema_id,
+                context.target_profile_name,
+            )
+            .await?;
+            let id = sqlx::query_scalar::<_, i64>(
+                "SELECT id
+                FROM table_definitions
+                WHERE schema_id = $1
+                  AND canonical_table_name = $2
+                  AND is_global = FALSE
+                  AND deleted = FALSE",
+            )
+            .bind(context.target_schema_id)
+            .bind(common::alias::canonical_table_name(
+                super::LEDGER_ACCOUNTS_TABLE_NAME,
+            ))
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal("Failed to find provisioned ledger accounts table"))?
+            .ok_or_else(|| {
+                crate::error::internal("Provisioned ledger accounts table is missing")
+            })?;
+            provisioned.insert(
+                (
+                    false,
+                    common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME),
+                ),
+                id,
+            );
+        }
+    }
+    if phase == BlueprintImportPhase::TablesCreated {
+        for table in context.created_tables.iter().filter(|table| !table.global) {
+            if let Some(account_column) = table
+                .columns
+                .iter()
+                .find(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+            {
+                register_account_catalog(
+                    tx,
+                    context.target_schema_id,
+                    context.target_profile_name,
+                    context.table_id(table)?,
+                    &table.name,
+                    &account_column.display_name,
+                )
+                .await?;
+            }
+        }
+        if !account_catalog_dependents(context.tables)?.is_empty() {
+            require_account_catalog(tx, context.target_schema_id).await?;
+        }
+    }
+    if phase == BlueprintImportPhase::AfterTables {
+        for table in context.created_tables {
+            insert_accounting_contracts(tx, context.table_id(table)?, table).await?;
+        }
+    }
+    Ok(provisioned)
+}
+
+fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
+    !global
+        && common::alias::canonical_table_name(name)
+            == common::alias::canonical_table_name(super::LEDGER_ACCOUNTS_TABLE_NAME)
+}
+
+fn blueprint_requires_accounting(tables: &[TableContract]) -> Result<bool, Status> {
+    for table in tables.iter().filter(|table| !table.global && table.create) {
+        let settings = decode_table(&table.settings)?;
+        if settings.accounting.is_some()
+            || settings.accounting_transfer.is_some()
+            || table.columns.iter().any(|column| {
+                column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
+                    || column.field_type.eq_ignore_ascii_case("MONEY")
+            })
+            || table.links.iter().any(|link| {
+                is_provisioned_profile_system_table(link.target_global, &link.target_table)
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status> {
+    if table.global {
+        return Ok(false);
+    }
+    let settings = decode_table(&table.settings)?;
+    if settings.accounting.is_some()
+        || settings.accounting_transfer.is_some()
+        || table
+            .links
+            .iter()
+            .any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
+    {
+        return Ok(true);
+    }
+    let analyzer = DependencyAnalyzer::new(0);
+    for script in &table.scripts {
+        if analyzer
+            .analyze_script_dependencies(&script.script)
+            .map_err(Status::from)?
+            .iter()
+            .any(|dependency| {
+                is_provisioned_profile_system_table(false, &dependency.name_in_script)
+            })
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn account_catalog_dependents(tables: &[TableContract]) -> Result<Vec<String>, Status> {
+    let mut names = Vec::new();
+    for table in tables {
+        if table_requires_account_catalog(table)? {
+            names.push(table.name.clone());
+        }
+    }
+    Ok(names)
+}
+
+fn blueprint_requires_accounts_system_table(tables: &[TableContract]) -> bool {
+    tables
+        .iter()
+        .filter(|table| !table.global && table.create)
+        .any(|table| {
+            table.links.iter().any(|link| {
+                is_provisioned_profile_system_table(link.target_global, &link.target_table)
+            })
+        })
+}
+
+async fn insert_accounting_contracts(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    table: &TableContract,
+) -> Result<(), Status> {
+    let settings = decode_table(&table.settings)?;
+    if let Some(accounting) = &settings.accounting {
+        crate::accounting::register_accounting_definition(
+            tx,
+            table_id,
+            &accounting.name,
+            &accounting.account,
+            &accounting.tax_point_date,
+            &accounting.debit,
+            &accounting.credit,
+        )
+        .await?;
+    }
+    if let Some(transfer) = &settings.accounting_transfer {
+        if transfer.columns.len() != 12 {
+            return Err(Status::invalid_argument(format!(
+                "Accounting transfer definition for '{}' is incomplete",
+                table.name
+            )));
+        }
+        sqlx::query(
+            r#"INSERT INTO table_accounting_transfer_definitions
+               (table_definition_id, source_period_physical_column, source_account_physical_column,
+                source_book_balance_physical_column, source_book_currency_physical_column,
+                source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
+                target_period_physical_column, target_account_physical_column,
+                target_book_balance_physical_column, target_book_currency_physical_column,
+                target_denomination_quantity_physical_column, target_denomination_currency_physical_column)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
+        ).bind(table_id).bind(&transfer.columns[0]).bind(&transfer.columns[1]).bind(&transfer.columns[2])
+            .bind(&transfer.columns[3]).bind(&transfer.columns[4]).bind(&transfer.columns[5])
+            .bind(&transfer.columns[6]).bind(&transfer.columns[7]).bind(&transfer.columns[8])
+            .bind(&transfer.columns[9]).bind(&transfer.columns[10]).bind(&transfer.columns[11])
+            .execute(&mut **tx).await.map_err(internal("Failed to create imported accounting transfer definition"))?;
+    }
+    Ok(())
+}
+
+fn action(
+    action: impl Into<String>,
+    resource: impl Into<String>,
+    detail: impl Into<String>,
+) -> BlueprintAction {
+    BlueprintAction {
+        action: action.into(),
+        resource: resource.into(),
+        detail: detail.into(),
+    }
+}
+
+fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
+    move |error| crate::error::internal(format!("{prefix}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::{LinkContract, ScriptContract};
+
+    fn table(name: &str, create: bool) -> TableContract {
+        TableContract {
+            name: name.to_string(),
+            global: false,
+            create,
+            root_table: None,
+            columns_json: serde_json::json!([]),
+            indexes_json: serde_json::json!([]),
+            row_display_columns: Vec::new(),
+            columns: Vec::new(),
+            links: Vec::new(),
+            projections: Vec::new(),
+            validations: Vec::new(),
+            scripts: Vec::new(),
+            settings: serde_json::from_value(
+                serde_json::json!({ "accounting": null, "accounting_transfer": null }),
+            )
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn account_catalog_dependencies_include_accounting_transfers_and_ledger_links() {
+        let mut source = table("entries", true);
+        assert!(!table_requires_account_catalog(&source).unwrap());
+        source.settings = encode(TableSettings {
+            accounting: Some(AccountingContract {
+                name: "1".into(),
+                account: "2".into(),
+                tax_point_date: "3".into(),
+                debit: "4".into(),
+                credit: "5".into(),
+            }),
+            accounting_transfer: None,
+        })
+        .unwrap();
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.settings = encode(TableSettings {
+            accounting: None,
+            accounting_transfer: Some(AccountingTransferContract {
+                columns: Vec::new(),
+            }),
+        })
+        .unwrap();
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.settings = encode(TableSettings {
+            accounting: None,
+            accounting_transfer: None,
+        })
+        .unwrap();
+        source.links.push(LinkContract {
+            physical_column: "1".into(),
+            target_global: false,
+            target_table: "LEDGER_ACCOUNTS".into(),
+        });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.links[0].target_global = true;
+        assert!(!table_requires_account_catalog(&source).unwrap());
+    }
+
+    #[test]
+    fn account_catalog_dependencies_include_executable_ledger_script_references() {
+        let mut source = table("report", true);
+        source.scripts.push(ScriptContract {
+            target_column: "1".into(),
+            target_column_type: "text".into(),
+            script: "(steel_get_column \"ledger_accounts\" \"id\")".into(),
+            description: None,
+        });
+        assert!(table_requires_account_catalog(&source).unwrap());
+        source.scripts[0].script = "; ledger_accounts\n1".into();
+        assert!(!table_requires_account_catalog(&source).unwrap());
+    }
+}

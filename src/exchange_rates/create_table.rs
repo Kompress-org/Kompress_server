@@ -1,13 +1,13 @@
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::db::DatabaseContext;
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use super::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CreateCustomExchangeRatesTableRequest,
     CreateCustomExchangeRatesTableResponse, PostTableDefinitionRequest,
 };
 use tonic::Status;
 
-use super::post_table_definition::{
+use crate::table_definition::operations::post_table_definition::{
     execute_table_definition, is_reserved_schema, prepare_table_definition,
     validate_exact_identifier,
 };

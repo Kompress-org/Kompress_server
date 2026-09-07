@@ -5,6 +5,49 @@ use tonic::{Code, Status};
 
 use super::{Capability, CapabilityRegistry, Extensions};
 
+#[test]
+fn manual_index_policy_preserves_existing_indexes_without_permitting_new_ones() {
+    use super::ManualIndexPolicy;
+    assert!(ManualIndexPolicy::Allowed.allows(false));
+    assert!(ManualIndexPolicy::Allowed.allows(true));
+    assert!(!ManualIndexPolicy::ExistingOnly.allows(false));
+    assert!(ManualIndexPolicy::ExistingOnly.allows(true));
+    assert!(!ManualIndexPolicy::Forbidden.allows(false));
+    assert!(!ManualIndexPolicy::Forbidden.allows(true));
+    assert!(ManualIndexPolicy::Forbidden > ManualIndexPolicy::ExistingOnly);
+    assert!(ManualIndexPolicy::ExistingOnly > ManualIndexPolicy::Allowed);
+}
+
+#[test]
+fn registered_column_roles_require_unique_names_and_an_owned_column_type() {
+    use super::ColumnRole;
+    use crate::column_types::registry::ColumnTypeSpec;
+
+    struct Roles {
+        id: &'static str,
+        types: &'static [ColumnTypeSpec],
+        roles: &'static [ColumnRole],
+    }
+    impl Capability for Roles {
+        fn id(&self) -> &'static str { self.id }
+        fn column_types(&self) -> &'static [ColumnTypeSpec] { self.types }
+        fn column_roles(&self) -> &'static [ColumnRole] { self.roles }
+    }
+    let first = Roles {
+        id: "first", types: &[ColumnTypeSpec::compound("first_type")],
+        roles: &[ColumnRole { name: "shared", field_type: "first_type" }],
+    };
+    let second = Roles {
+        id: "second", types: &[ColumnTypeSpec::compound("second_type")],
+        roles: &[ColumnRole { name: "shared", field_type: "second_type" }],
+    };
+    assert_eq!(CapabilityRegistry::new(&[&first]).column_role("shared").unwrap().field_type, "first_type");
+    assert!(CapabilityRegistry::new(&[&first, &second]).validate().is_err());
+    let unowned = Roles { id: "unowned", types: &[], roles: first.roles };
+    assert!(CapabilityRegistry::new(&[&unowned]).validate().is_err());
+    assert!(CapabilityRegistry::new(&[&first]).column_role("missing").is_err());
+}
+
 struct Module<'a> {
     name: &'static str,
     operations: &'static [&'static str],

@@ -111,6 +111,37 @@ must follow the platform transaction and operation idempotency rules.
 
 ## Extending the boundary
 
+Portable profile settings use `ProfileBlueprint`, returned by a capability's
+`profile_blueprint` method. Declare the owned JSON field names, validate their
+typed representation, export their values, return preflight actions, and apply
+them in the caller's import transaction. The registry rejects unknown fields
+and duplicate ownership and passes each module only its declared settings.
+The existing flat JSON representation is retained; modules normalize their
+optional fields before contract comparison and plan hashing. The exchange-rate
+module owns rate-source settings, additive import behavior, default-source
+conflicts, and imported rate-table constraints in `exchange_rates/blueprint.rs`.
+Accounting owns currency settings, table definitions, catalogue dependencies,
+binding roles, and provisioned table identities in `accounting/blueprint.rs`.
+Import phases run before table creation, after physical tables and columns
+exist, and after links, indexes, and validations exist. Modules receive the
+tables actually created and their destination IDs; reused tables retain their
+validated definitions. Provisioned system-table IDs may only be returned in
+the first phase and must match the module's declared table names.
+
+Tests for this contract are under `capabilities::blueprint::tests`,
+`accounting::blueprint::tests`, `exchange_rates::blueprint::tests`, and the portable blueprint unit tests.
+They require the same cached Rust configuration as the other module tests.
+
+`column_roles` declares symbolic roles on a module's own column types. Invoice
+template bindings validate these declarations before creation and resolve each
+role to a physical column through `resolve_column_role` in the creation
+transaction. Public column aliases are resolved by the platform separately.
+Profile and table details use the same module metadata query; profile reads
+batch the visible table IDs and translate physical identities to public names
+only while building the response. Column restrictions also control manual
+indexes: modules may allow them, retain only already-declared ones, or forbid
+them when the module supplies its own index.
+
 Only add a new hook when a real integration requires it. A module must be able to
 leave unrelated lifecycle methods at their no-op defaults. Use explicit context
 fields rather than passing application state or service locators into modules.
@@ -126,8 +157,8 @@ renames, duplicate canonical aliases, unknown names, and physical-looking public
 aliases. Run them with the same cached configuration as the foundation tests.
 The artifact-free boundary checks can be run from the repository root with
 `python3 -B server/tests/architecture/test_capability_boundaries.py`. These checks
-cover migrated record boundaries only; they do not prove Rust compilation or
-database behavior, or completion of the remaining profile migration.
+cover the migrated record, definition, search, profile, and blueprint
+boundaries; they do not prove Rust compilation or database behavior.
 
 Search projection tests are under `accounting::index_projection::tests`,
 `accounting::public_projection::tests`, and the fulltext indexer's test module.
@@ -138,3 +169,26 @@ the repository's cached package and feature configuration.
 `accounting::metadata::tests` covers public account types and registered system
 table restrictions. `capabilities::tests` also checks duplicate system-table
 ownership. These Rust tests have not been executed in the constrained workspace.
+
+## Verification handoff
+
+The eight artifact-free architecture tests pass. Rust compilation and database
+tests were not run because the repository prohibits builds and the exact cached
+test configuration has not been established. Keep the existing package,
+features, profile, and target directory when running the following checks:
+
+- Library filters: `capabilities::`, `accounting::`,
+  `exchange_rates::blueprint::tests`, and
+  `table_definition::operations::copy_profile::portable::tests`.
+- Invoice-template and generated-alias library tests in
+  `table_definition::operations::create_invoice_template_table::tests` and
+  `table_definition::operations::post_table_definition::tests`.
+- The `mod` integration target: profile copying and portable blueprints,
+  profile details, column renaming, table indexes, accounting journal lifecycle,
+  record CRUD/imports, scripts, search, and exchange-rate tests. These cover
+  transaction rollback, existing catalogues, public aliases, generated metadata,
+  and the domain behavior behind the migrated dispatch boundaries.
+
+Direct domain imports remain at explicit service registration, typed API
+adapters, and diagnostic endpoints. Generic record, definition, metadata,
+search, and profile/blueprint operations dispatch through the registry.

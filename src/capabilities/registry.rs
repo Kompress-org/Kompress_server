@@ -24,6 +24,18 @@ pub(crate) type HookFuture<'a, T = ()> =
 pub(crate) trait Capability: Sync {
     fn id(&self) -> &'static str;
 
+    fn profile_blueprint(&self) -> Option<&dyn super::ProfileBlueprint> {
+        None
+    }
+
+    fn column_roles(&self) -> &'static [super::ColumnRole] { &[] }
+
+    fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
+
+    fn resolve_column_role<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _table_definition_id: i64, _role: &'a str) -> HookFuture<'a, String> {
+        Box::pin(async { Err(Status::failed_precondition("Capability does not resolve column roles")) })
+    }
+
     fn operations(&self) -> &'static [&'static str] {
         &[]
     }
@@ -91,8 +103,8 @@ pub(crate) trait Capability: Sync {
     fn column_metadata<'a>(
         &'a self,
         _pool: &'a PgPool,
-        _table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<(String, ColumnSemantics)>> {
+        _table_definition_ids: &'a [i64],
+    ) -> HookFuture<'a, Vec<(i64, String, ColumnSemantics)>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -261,9 +273,11 @@ impl<'a> CapabilityRegistry<'a> {
     /// Reject ambiguous dispatch before invoking any module. Order is explicit:
     /// cross-domain workflows should use named operations, not hidden hook order.
     pub(crate) fn validate(&self) -> Result<(), Status> {
+        self.validate_profile_blueprint_owners()?;
         let mut ids = HashSet::new();
         let mut types = HashSet::new();
         let mut system_tables = HashSet::new();
+        let mut column_roles = HashSet::new();
         for entry in self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
                 return Err(Status::failed_precondition(
@@ -273,6 +287,12 @@ impl<'a> CapabilityRegistry<'a> {
             for table in entry.system_tables() {
                 if !valid_name(table.name) || !system_tables.insert(table.name) {
                     return Err(Status::failed_precondition("Invalid or duplicate capability system table"));
+                }
+            }
+            for role in entry.column_roles() {
+                if !valid_name(role.name) || !column_roles.insert(role.name)
+                    || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability column role"));
                 }
             }
             let mut operations = HashSet::new();
@@ -296,6 +316,27 @@ impl<'a> CapabilityRegistry<'a> {
 
     pub(crate) fn column_types(&self) -> impl Iterator<Item = &'static ColumnTypeSpec> + '_ {
         self.entries.iter().flat_map(|entry| entry.column_types())
+    }
+
+    pub(crate) fn allows_system_column_alias(&self, canonical_alias: &str) -> bool {
+        self.entries.iter().any(|entry| entry.allows_system_column_alias(canonical_alias))
+    }
+
+    pub(crate) fn column_role(&self, role: &str) -> Result<&'static super::ColumnRole, Status> {
+        self.validate()?;
+        self.entries.iter().flat_map(|entry| entry.column_roles()).find(|definition| definition.name == role)
+            .ok_or_else(|| Status::invalid_argument(format!("Unknown column role '{role}'")))
+    }
+
+    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
+        self.column_role(role)?;
+        let owner = self.entries.iter().find(|entry| entry.column_roles().iter().any(|definition| definition.name == role))
+            .ok_or_else(|| crate::error::internal("Validated column role owner is missing"))?;
+        owner.resolve_column_role(tx, table_definition_id, role).await
+    }
+
+    pub(super) fn profile_blueprints(&self) -> impl Iterator<Item = &dyn super::ProfileBlueprint> + '_ {
+        self.entries.iter().filter_map(|entry| entry.profile_blueprint())
     }
 
     pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
@@ -398,11 +439,23 @@ impl<'a> CapabilityRegistry<'a> {
         pool: &PgPool,
         table_definition_id: i64,
     ) -> Result<std::collections::HashMap<String, ColumnSemantics>, Status> {
+        Ok(self.column_metadata_for_tables(pool, &[table_definition_id]).await?
+            .into_iter().map(|((_, physical), semantics)| (physical, semantics)).collect())
+    }
+
+    pub(crate) async fn column_metadata_for_tables(
+        &self,
+        pool: &PgPool,
+        table_definition_ids: &[i64],
+    ) -> Result<std::collections::HashMap<(i64, String), ColumnSemantics>, Status> {
         self.validate()?;
         let mut metadata = std::collections::HashMap::new();
         for entry in self.entries {
-            for (physical, semantics) in entry.column_metadata(pool, table_definition_id).await? {
-                if metadata.insert(physical, semantics).is_some() {
+            for (table_id, physical, semantics) in entry.column_metadata(pool, table_definition_ids).await? {
+                if !table_definition_ids.contains(&table_id) {
+                    return Err(Status::failed_precondition("Capability returned column metadata for an unrequested table"));
+                }
+                if metadata.insert((table_id, physical), semantics).is_some() {
                     return Err(Status::failed_precondition("Capabilities assigned conflicting column metadata"));
                 }
             }
@@ -421,6 +474,7 @@ impl<'a> CapabilityRegistry<'a> {
             for (id, next) in entry.column_restrictions(connection, table_definition_id).await? {
                 let current = restrictions.entry(id).or_default();
                 current.required |= next.required;
+                current.manual_index = current.manual_index.max(next.manual_index);
                 current.remove_error = current.remove_error.or(next.remove_error);
                 current.rename_error = current.rename_error.or(next.rename_error);
             }

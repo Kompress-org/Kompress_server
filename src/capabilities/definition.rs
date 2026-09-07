@@ -45,6 +45,25 @@ pub(crate) struct ColumnRestrictions {
     pub remove_error: Option<&'static str>,
     pub rename_error: Option<&'static str>,
     pub required: bool,
+    pub manual_index: ManualIndexPolicy,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ManualIndexPolicy {
+    #[default]
+    Allowed,
+    ExistingOnly,
+    Forbidden,
+}
+
+impl ManualIndexPolicy {
+    pub(crate) fn allows(self, already_stored: bool) -> bool {
+        match self {
+            Self::Allowed => true,
+            Self::ExistingOnly => already_stored,
+            Self::Forbidden => false,
+        }
+    }
 }
 
 pub(crate) struct IntrinsicOptions {
@@ -70,4 +89,9 @@ pub(crate) struct SystemTablePolicy {
     pub user_maintained: bool,
     pub write_error: Option<&'static str>,
     pub delete_error: Option<&'static str>,
+}
+
+pub(crate) struct ColumnRole {
+    pub name: &'static str,
+    pub field_type: &'static str,
 }

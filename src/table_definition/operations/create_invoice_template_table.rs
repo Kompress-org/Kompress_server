@@ -1,5 +1,4 @@
 use crate::db::DatabaseContext;
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
@@ -50,11 +49,6 @@ pub async fn apply_invoice_template_table(
         request.template_version_id,
     )
     .await?;
-    if canonical_table_name(&template.input_table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        return Err(Status::failed_precondition(
-            "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
-        ));
-    }
     let profile_name = request.profile_name.trim().to_string();
     let root_table_name = template.input_table_name.clone();
     let contract = parse_contract(&template.source_code)?;
@@ -257,11 +251,7 @@ fn validate_admin_bundle(
                 "The root table must be named '{input_table_name}'"
             )));
         }
-        if canonical_table_name(&definition.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            return Err(Status::failed_precondition(
-                "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
-            ));
-        }
+        crate::capabilities::registry().validate_public_definition(&definition)?;
         if definitions_by_scope
             .insert(collection_path.clone(), definition.clone())
             .is_some()
@@ -355,7 +345,7 @@ fn validate_admin_bundle(
             )));
         }
         match accounting_role {
-            Some(_) => {
+            Some(role) => {
                 if !column_name.is_empty() {
                     return Err(Status::invalid_argument(format!(
                         "Accounting binding '{}' cannot also name a regular column",
@@ -368,14 +358,10 @@ fn validate_admin_bundle(
                         binding.field_path
                     )));
                 }
-                if !definition
-                    .columns
-                    .iter()
-                    .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
-                {
+                let role_definition = crate::capabilities::registry().column_role(role)?;
+                if !definition.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(role_definition.field_type)) {
                     return Err(Status::invalid_argument(format!(
-                        "Table '{}' does not define an ACCOUNTING column",
-                        definition.table_name
+                        "Table '{}' does not define an {} column", definition.table_name, role_definition.field_type.to_ascii_uppercase()
                     )));
                 }
             }
@@ -387,7 +373,7 @@ fn validate_admin_bundle(
                     )));
                 }
                 if !definition.columns.iter().any(|column| {
-                    !column.field_type.eq_ignore_ascii_case("accounting")
+                    !crate::column_types::registry::column_type_catalog().iter().any(|spec| spec.compound && spec.describes(&column.field_type))
                         && canonical_alias(&column.name) == canonical_alias(column_name)
                 }) {
                     return Err(Status::invalid_argument(format!(
@@ -497,33 +483,7 @@ async fn persist_approved_bindings(
             ))
         })?;
         let (column_definition_id, accounting_role) = if let Some(role) = binding.accounting_role {
-            let accounting = sqlx::query_as::<_, (String, String, String, String, String)>(
-                r#"SELECT name_physical_column, tax_point_date_physical_column,
-                          account_physical_column, debit_physical_column, credit_physical_column
-                   FROM table_accounting_definitions
-                   WHERE table_definition_id = $1"#,
-            )
-            .bind(table_definition_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to resolve ACCOUNTING columns for '{table_name}': {error}"
-                ))
-            })?
-            .ok_or_else(|| {
-                crate::error::internal(format!(
-                    "Validated ACCOUNTING definition for '{table_name}' was not created"
-                ))
-            })?;
-            let physical_name = match role {
-                "name" => accounting.0,
-                "tax_point_date" => accounting.1,
-                "account" => accounting.2,
-                "debit" => accounting.3,
-                "credit" => accounting.4,
-                _ => return Err(crate::error::internal("Unknown validated accounting role")),
-            };
+            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role).await?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND physical_name = $2"#,

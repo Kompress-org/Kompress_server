@@ -1,9 +1,8 @@
+#[cfg(test)]
 use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
-use crate::accounting::{provision_accounts_system_table, provision_journal_system_table, register_account_catalog, require_account_catalog};
-use crate::accounting::schema::ACCOUNT_FIELD_TYPE;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
 use common::proto::komp_ac::table_definition::{
@@ -19,9 +18,7 @@ const FORMAT: &str = "komp-ac-profile-blueprint";
 const VERSION: u32 = 1;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
-    !global
-        && common::alias::canonical_table_name(name)
-            == common::alias::canonical_table_name(crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME)
+    crate::capabilities::registry().is_provisioned_blueprint_table(global, name)
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -38,116 +35,14 @@ struct Blueprint {
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
 struct ProfileContract {
     description: Option<String>,
     is_active: bool,
-    accounting_currency: Option<String>,
-    enabled_rate_sources: Vec<String>,
-    foreign_currency_sources: Vec<ForeignCurrencySource>,
-    foreign_currency_defaults: Vec<ForeignCurrencySource>,
+    #[serde(flatten, deserialize_with = "crate::capabilities::deserialize_blueprint_settings")]
+    settings: crate::capabilities::BlueprintSettings,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ForeignCurrencySource {
-    currency: String,
-    source: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TableContract {
-    name: String,
-    global: bool,
-    create: bool,
-    root_table: Option<String>,
-    columns_json: Value,
-    indexes_json: Value,
-    row_display_columns: Vec<String>,
-    columns: Vec<ColumnContract>,
-    links: Vec<LinkContract>,
-    projections: Vec<ProjectionContract>,
-    validations: Vec<ValidationContract>,
-    scripts: Vec<ScriptContract>,
-    accounting: Option<AccountingContract>,
-    accounting_transfer: Option<AccountingTransferContract>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ColumnContract {
-    ordinal: i32,
-    physical_name: String,
-    display_name: String,
-    field_type: String,
-    #[serde(with = "common::money::rounding_serde")]
-    rounding: MoneyRounding,
-    currency: Option<String>,
-    generated_from_physical_column: Option<String>,
-    generated_role: Option<String>,
-    hidden_from_forms: bool,
-    invoice_template_managed: bool,
-    quantity_ledger: bool,
-    boolean_ledger: i32,
-    option_aliases: Vec<OptionAliasContract>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-struct OptionAliasContract {
-    canonical_value: String,
-    display_alias: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-struct LinkContract {
-    physical_column: String,
-    target_global: bool,
-    target_table: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ProjectionContract {
-    output_physical_column: String,
-    link_physical_column: String,
-    source_physical_column: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ValidationContract {
-    data_key: String,
-    config: Value,
-    locked: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ScriptContract {
-    target_column: String,
-    target_column_type: String,
-    script: String,
-    description: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AccountingContract {
-    name: String,
-    account: String,
-    tax_point_date: String,
-    debit: String,
-    credit: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AccountingTransferContract {
-    columns: Vec<String>,
-}
+use crate::capabilities::{TableContract, ColumnContract, OptionAliasContract, LinkContract, ProjectionContract, ValidationContract, ScriptContract};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -182,12 +77,7 @@ struct InvoiceBindingContract {
     accounting_role: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-struct ActionRecord {
-    action: String,
-    resource: String,
-    detail: String,
-}
+use crate::capabilities::BlueprintAction as ActionRecord;
 
 struct Plan {
     actions: Vec<ActionRecord>,
@@ -289,7 +179,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     if json.len() > 16 * 1024 * 1024 {
         return Err(Status::invalid_argument("Blueprint exceeds the 16 MiB limit"));
     }
-    let blueprint: Blueprint = serde_json::from_str(json)
+    let mut blueprint: Blueprint = serde_json::from_str(json)
         .map_err(|error| Status::invalid_argument(format!("Invalid profile blueprint: {error}")))?;
     if blueprint.format != FORMAT || blueprint.version != VERSION {
         return Err(Status::failed_precondition(format!(
@@ -298,11 +188,16 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         )));
     }
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
+    crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
+    for table in &mut blueprint.tables {
+        crate::capabilities::registry().normalize_table_blueprint(table)?;
+    }
     validate_contract(&blueprint)?;
     Ok(blueprint)
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
+    crate::capabilities::registry().validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
         validate_table_identifier(&table.name, TableIdentifierKind::Reference { label: "Blueprint table name" })?;
@@ -401,19 +296,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 return Err(Status::invalid_argument(format!("Blueprint script on '{}' has an invalid or duplicate target column '{}'", table.name, script.target_column)));
             }
         }
-        if let Some(accounting) = &table.accounting {
-            for physical_name in [&accounting.name, &accounting.account, &accounting.tax_point_date, &accounting.debit, &accounting.credit] {
-                validate_physical_identifier(physical_name, "Blueprint accounting column")?;
-                if !column_names.contains(physical_name.as_str()) {
-                    return Err(Status::invalid_argument(format!("Blueprint accounting definition on '{}' references missing column '{}'", table.name, physical_name)));
-                }
-            }
-        }
-        if let Some(transfer) = &table.accounting_transfer {
-            if transfer.columns.len() != 12 || transfer.columns.iter().any(|physical_name| !column_names.contains(physical_name.as_str())) {
-                return Err(Status::invalid_argument(format!("Blueprint accounting-transfer definition on '{}' is incomplete", table.name)));
-            }
-        }
+        crate::capabilities::registry().validate_table_blueprint(table)?;
         if let Some(root) = &table.root_table {
             validate_table_identifier(root, TableIdentifierKind::Reference { label: "Blueprint family root" })?;
         }
@@ -493,16 +376,9 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             }
         }
         if let Some(role) = binding.accounting_role.as_deref() {
-            let expected_column = table.accounting.as_ref().and_then(|accounting| match role {
-                "name" => Some(accounting.name.as_str()),
-                "tax_point_date" => Some(accounting.tax_point_date.as_str()),
-                "account" => Some(accounting.account.as_str()),
-                "debit" => Some(accounting.debit.as_str()),
-                "credit" => Some(accounting.credit.as_str()),
-                _ => None,
-            });
-            if expected_column != Some(binding.column.as_str()) || binding.source_table.is_some() {
-                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an invalid accounting role", binding.field_path)));
+            let expected_column = crate::capabilities::registry().blueprint_binding_column(table, role)?;
+            if expected_column.as_deref() != Some(binding.column.as_str()) || binding.source_table.is_some() {
+                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an invalid binding role", binding.field_path)));
             }
         }
     }
@@ -625,16 +501,7 @@ async fn build_blueprint(
                 }
             }
         }
-        if table_requires_account_catalog(&source)? {
-            let catalog_id = sqlx::query_scalar::<_, i64>(
-                "SELECT table_definition_id FROM profile_account_definitions WHERE schema_id = $1",
-            ).bind(schema_id).fetch_optional(&mut **tx).await
-                .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
-                .ok_or_else(|| Status::failed_precondition(format!(
-                    "Cannot export table '{source_name}': it requires a dynamic ACCOUNT catalogue, but the profile has none"
-                )))?;
-            dependencies.push((catalog_id, "ACCOUNT catalogue".to_string()));
-        }
+        dependencies.extend(crate::capabilities::registry().blueprint_table_dependencies(tx, schema_id, &source).await?);
         for (target_id, dependency_kind) in dependencies {
             let target_metadata = sqlx::query_as::<_, (String, ManagedTableKind, String)>(
                 r#"SELECT definition.table_name, definition.table_kind, schema.name
@@ -863,55 +730,24 @@ async fn load_table_contract(
             target_column: row.get("target_column"), target_column_type: row.get("target_column_type"),
             script: row.get("script"), description: row.get("description"),
         }).collect();
-    let accounting = sqlx::query(
-        r#"SELECT name_physical_column, account_physical_column, tax_point_date_physical_column,
-                  debit_physical_column, credit_physical_column
-           FROM table_accounting_definitions WHERE table_definition_id = $1"#,
-    ).bind(id).fetch_optional(&mut **tx).await.map_err(internal("Failed to load accounting contract"))?
-        .map(|row| AccountingContract {
-            name: row.get("name_physical_column"), account: row.get("account_physical_column"),
-            tax_point_date: row.get("tax_point_date_physical_column"), debit: row.get("debit_physical_column"),
-            credit: row.get("credit_physical_column"),
-        });
-    let accounting_transfer = sqlx::query(
-        r#"SELECT source_period_physical_column, source_account_physical_column,
-                  source_book_balance_physical_column, source_book_currency_physical_column,
-                  source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
-                  target_period_physical_column, target_account_physical_column,
-                  target_book_balance_physical_column, target_book_currency_physical_column,
-                  target_denomination_quantity_physical_column, target_denomination_currency_physical_column
-           FROM table_accounting_transfer_definitions WHERE table_definition_id = $1"#,
-    ).bind(id).fetch_optional(&mut **tx).await.map_err(internal("Failed to load accounting transfer contract"))?
-        .map(|row| AccountingTransferContract { columns: (0..12).map(|index| row.get::<String, _>(index)).collect() });
+    let settings = crate::capabilities::registry().export_table_blueprint(tx, id).await?;
     Ok(TableContract {
         name: table.table_name, global, create, root_table, columns_json: table.columns,
         indexes_json: table.indexes, row_display_columns: table.row_display_columns,
-        columns, links, projections, validations, scripts, accounting, accounting_transfer,
+        columns, links, projections, validations, scripts, settings,
     })
 }
 
 async fn load_profile_contract(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<ProfileContract, Status> {
-    let row = sqlx::query("SELECT description, is_active, accounting_currency FROM schemas WHERE id = $1")
+    let row = sqlx::query(
+        "SELECT description, is_active
+        FROM schemas
+        WHERE id = $1",
+    )
         .bind(schema_id).fetch_one(&mut **tx).await.map_err(internal("Failed to load profile settings"))?;
-    let mut enabled_rate_sources = sqlx::query_scalar("SELECT source_id FROM profile_enabled_rate_sources WHERE schema_id = $1 ORDER BY source_id")
-        .bind(schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load profile rate sources"))?;
-    enabled_rate_sources.sort();
-    let mut foreign_currency_sources = sqlx::query_as::<_, (String, String)>(
-        "SELECT foreign_currency, source_id FROM profile_foreign_currency_sources WHERE schema_id = $1 ORDER BY foreign_currency, source_id",
-    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load foreign-currency sources"))?
-        .into_iter().map(|row| ForeignCurrencySource { currency: row.0, source: row.1 }).collect::<Vec<_>>();
-    foreign_currency_sources.sort();
-    let mut foreign_currency_defaults = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT DISTINCT ON (foreign_currency) foreign_currency, source_id
-           FROM profile_foreign_currency_source_defaults WHERE schema_id = $1
-           ORDER BY foreign_currency, id DESC"#,
-    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load foreign-currency defaults"))?
-        .into_iter().map(|row| ForeignCurrencySource { currency: row.0, source: row.1 }).collect::<Vec<_>>();
-    foreign_currency_defaults.sort();
     Ok(ProfileContract {
         description: row.get("description"), is_active: row.get::<Option<bool>, _>("is_active").unwrap_or(true),
-        accounting_currency: row.get("accounting_currency"), enabled_rate_sources,
-        foreign_currency_sources, foreign_currency_defaults,
+        settings: crate::capabilities::registry().export_profile_blueprint(tx, schema_id).await?,
     })
 }
 
@@ -989,36 +825,13 @@ async fn plan_in_tx(
 ) -> Result<Plan, Status> {
     let target_schema_id = get_schema_id(tx, target).await?;
     let mut actions = Vec::new();
-    let account_dependents = account_catalog_dependents(blueprint)?;
-    let imports_account_catalog = blueprint.tables.iter().any(|table| !table.global
-        && table.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)));
-    let existing_account_catalog = match target_schema_id {
-        Some(schema_id) => sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM profile_account_definitions account_catalog \
-             JOIN table_definitions definition ON definition.id = account_catalog.table_definition_id \
-             WHERE account_catalog.schema_id = $1 AND definition.deleted = FALSE)",
-        ).bind(schema_id).fetch_one(&mut **tx).await
-            .map_err(internal("Failed to inspect destination account catalogue"))?,
-        None => false,
-    };
-    if !account_dependents.is_empty() && !imports_account_catalog && !existing_account_catalog {
-        actions.push(action("conflict", format!("profile/{target}/account-catalogue"), format!(
-            "A dynamic table with an ACCOUNT column is required by: {}. Include the ACCOUNT catalogue in the blueprint or create one in the destination first",
-            account_dependents.join(", "),
-        )));
-    }
+    actions.extend(crate::capabilities::registry().plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
+        target_schema_id, target_profile_name: target, tables: &blueprint.tables,
+    }, &blueprint.profile.settings).await?);
     match target_schema_id {
-        Some(schema_id) => {
+        Some(_) => {
             actions.push(action("reuse", format!("profile/{target}"), "destination profile exists"));
-            let target_currency: Option<String> = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1")
-                .bind(schema_id).fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination profile"))?;
-            if blueprint_requires_accounting(blueprint) && target_currency != blueprint.profile.accounting_currency {
-                actions.push(action(
-                    "conflict", format!("profile/{target}/accounting_currency"),
-                    format!("source requires {:?}, destination has {:?}", blueprint.profile.accounting_currency, target_currency),
-                ));
-            }
-            plan_rate_settings(tx, schema_id, &blueprint.profile, &mut actions).await?;
+
         }
         None => actions.push(action("create", format!("profile/{target}"), "new empty profile")),
     }
@@ -1046,7 +859,9 @@ async fn plan_in_tx(
                 None => None,
             };
             let global = find_global_table(tx, &table.name).await?;
-            if local.is_some() || global.is_some() {
+            if let Some(id) = local {
+                compare_existing_table(tx, table, id, &format!("profile/{target}"), &mut actions).await?;
+            } else if global.is_some() {
                 actions.push(action("conflict", format!("profile/{target}/{}", table.name), "selected table name already exists in the destination's visible scope"));
             } else {
                 actions.push(action("create", format!("profile/{target}/{}", table.name), "selected blueprint table"));
@@ -1128,78 +943,6 @@ async fn lock_existing_destination_profile(
     Ok(())
 }
 
-fn blueprint_requires_accounting(blueprint: &Blueprint) -> bool {
-    blueprint.tables.iter().filter(|table| !table.global && table.create).any(|table| {
-        table.accounting.is_some() || table.accounting_transfer.is_some() || table.columns.iter().any(|column| {
-            column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
-                || column.field_type.eq_ignore_ascii_case("MONEY")
-        }) || table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
-    })
-}
-
-fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status> {
-    if table.global {
-        return Ok(false);
-    }
-    if table.accounting.is_some() || table.accounting_transfer.is_some()
-        || table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table)) {
-        return Ok(true);
-    }
-    let analyzer = DependencyAnalyzer::new(0);
-    for script in &table.scripts {
-        if analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?.iter()
-            .any(|dependency| is_provisioned_profile_system_table(false, &dependency.name_in_script)) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn account_catalog_dependents(blueprint: &Blueprint) -> Result<Vec<String>, Status> {
-    let mut names = Vec::new();
-    for table in &blueprint.tables {
-        if table_requires_account_catalog(table)? {
-            names.push(table.name.clone());
-        }
-    }
-    Ok(names)
-}
-
-fn blueprint_requires_accounts_system_table(blueprint: &Blueprint) -> bool {
-    blueprint.tables.iter().filter(|table| !table.global && table.create).any(|table| {
-        table.links.iter().any(|link| is_provisioned_profile_system_table(link.target_global, &link.target_table))
-    })
-}
-
-async fn plan_rate_settings(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    source: &ProfileContract,
-    actions: &mut Vec<ActionRecord>,
-) -> Result<(), Status> {
-    let target = load_profile_contract(tx, schema_id).await?;
-    for source_id in &source.enabled_rate_sources {
-        if !target.enabled_rate_sources.contains(source_id) {
-            actions.push(action("add", format!("profile-rate-source/{source_id}"), "required by the blueprint profile"));
-        }
-    }
-    for item in &source.foreign_currency_sources {
-        if !target.foreign_currency_sources.contains(item) {
-            actions.push(action("add", format!("profile-currency-source/{}/{}", item.currency, item.source), "required by the blueprint profile"));
-        }
-    }
-    for item in &source.foreign_currency_defaults {
-        if let Some(existing) = target.foreign_currency_defaults.iter().find(|candidate| candidate.currency == item.currency) {
-            if existing != item {
-                actions.push(action("conflict", format!("profile-currency-default/{}", item.currency), format!("source uses '{}', destination uses '{}'", item.source, existing.source)));
-            }
-        } else {
-            actions.push(action("add", format!("profile-currency-default/{}/{}", item.currency, item.source), "required by the blueprint profile"));
-        }
-    }
-    Ok(())
-}
-
 async fn compare_existing_table(
     tx: &mut Transaction<'_, Postgres>,
     expected: &TableContract,
@@ -1208,15 +951,32 @@ async fn compare_existing_table(
     actions: &mut Vec<ActionRecord>,
 ) -> Result<(), Status> {
     let actual = load_table_contract(tx, existing_id, false).await?;
-    let mut expected = expected.clone();
-    expected.create = false;
     let resource = format!("{scope}/{}", expected.name);
-    if actual == expected {
-        actions.push(action("reuse", resource, "semantic contract is identical"));
+    let mut normalized = expected.clone();
+    normalized.create = false;
+    if can_complete_existing_table(expected, &actual) {
+        let detail = if normalized == actual { "semantic contract is identical" }
+            else { "table definition matches; missing scripts and validations will be imported" };
+        actions.push(action("reuse", resource, detail));
     } else {
-        actions.push(action("conflict", resource, contract_difference(&expected, &actual)));
+        actions.push(action("conflict", resource, contract_difference(&normalized, &actual)));
     }
     Ok(())
+}
+
+fn can_complete_existing_table(expected: &TableContract, actual: &TableContract) -> bool {
+    let mut completed = actual.clone();
+    completed.create = expected.create;
+    if expected.global || !expected.create {
+        return completed == *expected;
+    }
+    if actual.scripts.iter().any(|script| !expected.scripts.contains(script))
+        || actual.validations.iter().any(|validation| !expected.validations.contains(validation)) {
+        return false;
+    }
+    completed.scripts = expected.scripts.clone();
+    completed.validations = expected.validations.clone();
+    completed == *expected
 }
 
 fn contract_difference(expected: &TableContract, actual: &TableContract) -> String {
@@ -1232,8 +992,8 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
         "Steel scripts differ".to_string()
     } else if expected.indexes_json != actual.indexes_json {
         "indexes differ".to_string()
-    } else if expected.accounting != actual.accounting || expected.accounting_transfer != actual.accounting_transfer {
-        "accounting behaviour differs".to_string()
+    } else if expected.settings != actual.settings {
+        "capability behaviour differs".to_string()
     } else if expected.root_table != actual.root_table || expected.row_display_columns != actual.row_display_columns {
         "table family or presentation contract differs".to_string()
     } else {
@@ -1394,27 +1154,21 @@ async fn apply_blueprint(
     if target_is_new || !blueprint.enabled_templates.is_empty() {
         provision_enabled_invoice_templates_system_table(tx, target_schema_id, target).await?;
     }
-    apply_rate_settings(tx, target_schema_id, &blueprint.profile).await?;
+    let mut ids = crate::capabilities::registry().apply_profile_blueprint(
+        tx, crate::capabilities::BlueprintImportPhase::BeforeTables,
+        &crate::capabilities::BlueprintImportContext {
+            target_schema_id, target_profile_name: target, target_is_new,
+            tables: &blueprint.tables, created_tables: &[], table_ids: &HashMap::new(),
+        }, &blueprint.profile.settings,
+    ).await?;
 
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
-    let copies_account_catalog = local_create.iter().any(|table| table.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)));
-    let needs_accounts_system_table = copies_account_catalog || blueprint_requires_accounts_system_table(blueprint);
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));
-    if needs_accounts_system_table {
-        provision_journal_system_table(tx, target_schema_id, target, blueprint.profile.accounting_currency.as_deref()).await?;
-        provision_accounts_system_table(tx, target_schema_id, target).await?;
-    }
     if target_is_new || copies_quantity_ledger {
         provision_quantity_ledger_system_table(tx, target_schema_id, target).await?;
     }
 
     let global_schema_id = ensure_global_schema_if_needed(tx, blueprint.tables.iter().any(|table| table.global)).await?;
-    let mut ids: HashMap<(bool, String), i64> = HashMap::new();
-    if needs_accounts_system_table {
-        let id = find_local_table(tx, target_schema_id, crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME).await?
-            .ok_or_else(|| crate::error::internal("Provisioned ledger accounts table is missing"))?;
-        ids.insert((false, common::alias::canonical_table_name(crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME)), id);
-    }
     let mut globals_created = 0;
     let mut globals_reused = 0;
     for table in blueprint.tables.iter().filter(|table| table.global) {
@@ -1435,9 +1189,14 @@ async fn apply_blueprint(
     }
     let mut tables_created = 0;
     for table in &local_create {
-        let id = insert_table_shell(tx, target_schema_id, table).await?;
+        let id = match find_local_table(tx, target_schema_id, &table.name).await? {
+            Some(id) => id,
+            None => {
+                tables_created += 1;
+                insert_table_shell(tx, target_schema_id, table).await?
+            }
+        };
         ids.insert((false, common::alias::canonical_table_name(&table.name)), id);
-        tables_created += 1;
     }
 
     let mut actually_created = Vec::new();
@@ -1455,19 +1214,14 @@ async fn apply_blueprint(
         insert_columns(tx, id, &table.columns).await?;
         let mappings = column_mappings(&table.columns)?;
         create_physical_table(tx, if table.global { GLOBAL_SCHEMA_NAME } else { target }, &table.name, &mappings, id).await?;
-        if !table.global && table.name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            crate::exchange_rates::constrain_custom_rate_table(tx, target, id).await?;
-        }
-        if !table.global {
-            if let Some(account_column) = table.columns.iter().find(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)) {
-                register_account_catalog(tx, target_schema_id, target, id, &table.name, &account_column.display_name).await?;
-            }
-        }
     }
-
-    if !account_catalog_dependents(blueprint)?.is_empty() {
-        require_account_catalog(tx, target_schema_id).await?;
-    }
+    crate::capabilities::registry().apply_profile_blueprint(
+        tx, crate::capabilities::BlueprintImportPhase::TablesCreated,
+        &crate::capabilities::BlueprintImportContext {
+            target_schema_id, target_profile_name: target, target_is_new,
+            tables: &blueprint.tables, created_tables: &actually_created, table_ids: &ids,
+        }, &blueprint.profile.settings,
+    ).await?;
 
     for table in &actually_created {
         if let Some(root) = &table.root_table {
@@ -1514,13 +1268,33 @@ async fn apply_blueprint(
             &indexes, links_by_table.get(&key).into_iter().flatten(),
         ).await?;
         insert_validations(tx, id, &table.validations).await?;
-        insert_accounting_contracts(tx, id, table).await?;
     }
+
+    crate::capabilities::registry().apply_profile_blueprint(
+        tx, crate::capabilities::BlueprintImportPhase::AfterTables,
+        &crate::capabilities::BlueprintImportContext {
+            target_schema_id, target_profile_name: target, target_is_new,
+            tables: &blueprint.tables, created_tables: &actually_created, table_ids: &ids,
+        }, &blueprint.profile.settings,
+    ).await?;
 
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
         let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
         insert_scripts(tx, schema_id, id, &table.scripts).await?;
+    }
+
+    for table in blueprint.tables.iter().filter(|table| !actually_created.contains(table)) {
+        let id = table_id(&ids, table.global, &table.name)?;
+        let actual = load_table_contract(tx, id, false).await?;
+        if !can_complete_existing_table(table, &actual) {
+            return Err(Status::failed_precondition(format!("Destination table '{}' changed after preflight", table.name)));
+        }
+        let validations = table.validations.iter().filter(|item| !actual.validations.contains(item)).cloned().collect::<Vec<_>>();
+        let scripts = table.scripts.iter().filter(|item| !actual.scripts.contains(item)).cloned().collect::<Vec<_>>();
+        insert_validations(tx, id, &validations).await?;
+        let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
+        insert_scripts(tx, schema_id, id, &scripts).await?;
     }
 
     let (template_ids, templates_created, templates_reused) = apply_templates(tx, &blueprint.templates).await?;
@@ -1603,8 +1377,11 @@ async fn ensure_destination_profile(
         return Ok((id, false));
     }
     let id = sqlx::query(
-        "INSERT INTO schemas (name, description, is_active, accounting_currency) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO NOTHING RETURNING id",
-    ).bind(target).bind(&source.description).bind(source.is_active).bind(&source.accounting_currency)
+        "INSERT INTO schemas (name, description, is_active)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (name) DO NOTHING
+        RETURNING id",
+    ).bind(target).bind(&source.description).bind(source.is_active)
         .fetch_optional(&mut **tx).await.map_err(internal("Failed to create destination profile metadata"))?
         .ok_or_else(|| Status::failed_precondition("Destination profile was created concurrently; run preflight again"))?.get("id");
     ensure_physical_schema(tx, target).await?;
@@ -1739,39 +1516,6 @@ async fn insert_validations(tx: &mut Transaction<'_, Postgres>, table_id: i64, v
     Ok(())
 }
 
-async fn insert_accounting_contracts(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    table: &TableContract,
-) -> Result<(), Status> {
-    if let Some(accounting) = &table.accounting {
-        crate::accounting::register_accounting_definition(
-            tx, table_id, &accounting.name, &accounting.account, &accounting.tax_point_date,
-            &accounting.debit, &accounting.credit,
-        ).await?;
-    }
-    if let Some(transfer) = &table.accounting_transfer {
-        if transfer.columns.len() != 12 {
-            return Err(Status::invalid_argument(format!("Accounting transfer definition for '{}' is incomplete", table.name)));
-        }
-        sqlx::query(
-            r#"INSERT INTO table_accounting_transfer_definitions
-               (table_definition_id, source_period_physical_column, source_account_physical_column,
-                source_book_balance_physical_column, source_book_currency_physical_column,
-                source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
-                target_period_physical_column, target_account_physical_column,
-                target_book_balance_physical_column, target_book_currency_physical_column,
-                target_denomination_quantity_physical_column, target_denomination_currency_physical_column)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
-        ).bind(table_id).bind(&transfer.columns[0]).bind(&transfer.columns[1]).bind(&transfer.columns[2])
-            .bind(&transfer.columns[3]).bind(&transfer.columns[4]).bind(&transfer.columns[5])
-            .bind(&transfer.columns[6]).bind(&transfer.columns[7]).bind(&transfer.columns[8])
-            .bind(&transfer.columns[9]).bind(&transfer.columns[10]).bind(&transfer.columns[11])
-            .execute(&mut **tx).await.map_err(internal("Failed to create imported accounting transfer definition"))?;
-    }
-    Ok(())
-}
-
 async fn insert_scripts(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -1790,38 +1534,6 @@ async fn insert_scripts(
         let mut dependencies = analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?;
         analyzer.resolve_dependencies(tx, table_id, &mut dependencies).await.map_err(Status::from)?;
         analyzer.save_dependencies(tx, script_id, table_id, &dependencies).await.map_err(Status::from)?;
-    }
-    Ok(())
-}
-
-async fn apply_rate_settings(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    profile: &ProfileContract,
-) -> Result<(), Status> {
-    for source in &profile.enabled_rate_sources {
-        sqlx::query(
-            "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-        ).bind(schema_id).bind(source).execute(&mut **tx).await
-            .map_err(internal("Failed to add imported rate source"))?;
-    }
-    for source in &profile.foreign_currency_sources {
-        sqlx::query(
-            "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        ).bind(schema_id).bind(&source.currency).bind(&source.source).execute(&mut **tx).await
-            .map_err(internal("Failed to add imported foreign-currency source"))?;
-    }
-    for source in &profile.foreign_currency_defaults {
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM profile_foreign_currency_source_defaults WHERE schema_id = $1 AND foreign_currency = $2)",
-        ).bind(schema_id).bind(&source.currency).fetch_one(&mut **tx).await
-            .map_err(internal("Failed to inspect imported currency default"))?;
-        if !exists {
-            sqlx::query(
-                "INSERT INTO profile_foreign_currency_source_defaults (schema_id, foreign_currency, source_id) VALUES ($1, $2, $3)",
-            ).bind(schema_id).bind(&source.currency).bind(&source.source).execute(&mut **tx).await
-                .map_err(internal("Failed to add imported currency default"))?;
-        }
     }
     Ok(())
 }
@@ -1972,9 +1684,10 @@ mod tests {
         Blueprint {
             format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),
             profile: ProfileContract {
-                description: None, is_active: true, accounting_currency: Some("EUR".into()),
-                enabled_rate_sources: Vec::new(), foreign_currency_sources: Vec::new(),
-                foreign_currency_defaults: Vec::new(),
+                description: None, is_active: true,
+                settings: serde_json::from_value(serde_json::json!({
+                    "accounting_currency": "EUR", "enabled_rate_sources": [], "foreign_currency_sources": [], "foreign_currency_defaults": [],
+                })).unwrap(),
             },
             tables, templates: Vec::new(), enabled_templates: Vec::new(),
             invoice_bindings: Vec::new(),
@@ -1987,8 +1700,68 @@ mod tests {
             columns_json: serde_json::json!([]), indexes_json: serde_json::json!([]),
             row_display_columns: Vec::new(), columns: Vec::new(), links: Vec::new(),
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
-            accounting: None, accounting_transfer: None,
+            settings: serde_json::from_value(serde_json::json!({ "accounting": null, "accounting_transfer": null })).unwrap(),
         }
+    }
+
+    #[test]
+    fn profile_settings_keep_the_flat_contract_and_reject_unknown_fields() {
+        let original = blueprint(Vec::new());
+        let mut serialized = serde_json::to_value(&original).unwrap();
+        assert!(serialized["profile"].get("settings").is_none());
+        assert_eq!(serialized["profile"]["enabled_rate_sources"], serde_json::json!([]));
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["profile"]["unknown_setting"] = true.into();
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap_err().code(), tonic::Code::InvalidArgument);
+    }
+
+    #[test]
+    fn table_settings_normalize_optional_fields_and_reject_unknown_or_duplicate_fields() {
+        let original = blueprint(vec![table("orders", true)]);
+        let mut serialized = serde_json::to_value(&original).unwrap();
+        serialized["tables"][0].as_object_mut().unwrap().remove("accounting");
+        serialized["tables"][0].as_object_mut().unwrap().remove("accounting_transfer");
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["tables"][0]["unknown_setting"] = true.into();
+        assert!(parse_blueprint(&serialized.to_string()).is_err());
+        let json = serde_json::to_string(&original).unwrap();
+        let duplicate_table = json.replacen("\"accounting\":null", "\"accounting\":null,\"accounting\":null", 1);
+        assert!(parse_blueprint(&duplicate_table).is_err());
+        let duplicate_profile = json.replacen("\"enabled_rate_sources\":[]", "\"enabled_rate_sources\":[],\"enabled_rate_sources\":[]", 1);
+        assert!(parse_blueprint(&duplicate_profile).is_err());
+    }
+
+    #[test]
+    fn existing_selected_table_can_receive_only_missing_configuration() {
+        let mut expected = table("orders", true);
+        expected.scripts.push(ScriptContract {
+            target_column: "1".into(), target_column_type: "TEXT".into(),
+            script: "\"imported\"".into(), description: None,
+        });
+        expected.validations.push(ValidationContract {
+            data_key: "1".into(), config: serde_json::json!({"allow_empty": false}), locked: false,
+        });
+        let mut actual = table("orders", false);
+        assert!(can_complete_existing_table(&expected, &actual));
+        actual.scripts = expected.scripts.clone();
+        assert!(can_complete_existing_table(&expected, &actual));
+        actual.validations = expected.validations.clone();
+        assert!(can_complete_existing_table(&expected, &actual));
+        actual.scripts[0].script = "\"user edit\"".into();
+        assert!(!can_complete_existing_table(&expected, &actual));
+        actual.scripts = expected.scripts.clone();
+        actual.validations[0].locked = true;
+        assert!(!can_complete_existing_table(&expected, &actual));
+        actual.validations = expected.validations.clone();
+        actual.row_display_columns.push("renamed".into());
+        assert!(!can_complete_existing_table(&expected, &actual));
+        expected.create = false;
+        assert!(!can_complete_existing_table(&expected, &table("orders", false)));
+        expected.create = true;
+        expected.global = true;
+        let mut global = table("orders", false);
+        global.global = true;
+        assert!(!can_complete_existing_table(&expected, &global));
     }
 
     #[test]
@@ -2035,39 +1808,6 @@ mod tests {
     fn blueprint_rejects_duplicate_table_identity() {
         let blueprint = blueprint(vec![table("orders", true), table("orders", false)]);
         assert!(validate_contract(&blueprint).is_err());
-    }
-
-    #[test]
-    fn account_catalog_dependencies_include_accounting_transfers_and_ledger_links() {
-        let mut source = table("entries", true);
-        assert!(!table_requires_account_catalog(&source).unwrap());
-        source.accounting = Some(AccountingContract {
-            name: "1".into(), account: "2".into(), tax_point_date: "3".into(),
-            debit: "4".into(), credit: "5".into(),
-        });
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.accounting = None;
-        source.accounting_transfer = Some(AccountingTransferContract { columns: Vec::new() });
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.accounting_transfer = None;
-        source.links.push(LinkContract {
-            physical_column: "1".into(), target_global: false, target_table: "LEDGER_ACCOUNTS".into(),
-        });
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.links[0].target_global = true;
-        assert!(!table_requires_account_catalog(&source).unwrap());
-    }
-
-    #[test]
-    fn account_catalog_dependencies_include_executable_ledger_script_references() {
-        let mut source = table("report", true);
-        source.scripts.push(ScriptContract {
-            target_column: "1".into(), target_column_type: "text".into(),
-            script: "(steel_get_column \"ledger_accounts\" \"id\")".into(), description: None,
-        });
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.scripts[0].script = "; ledger_accounts\n1".into();
-        assert!(!table_requires_account_catalog(&source).unwrap());
     }
 
     #[test]
@@ -2148,11 +1888,11 @@ mod tests {
     fn blueprint_accepts_provisioned_ledger_accounts_link() {
         let mut source = table("accounting", true);
         source.columns_json = serde_json::to_value(vec![ColumnDefinition {
-            name: "account".into(), field_type: ACCOUNT_FIELD_TYPE.into(), ..Default::default()
+            name: "account".into(), field_type: "ACCOUNT".into(), ..Default::default()
         }]).unwrap();
         source.columns.push(ColumnContract {
             ordinal: 1, physical_name: "1".into(), display_name: "account".into(),
-            field_type: ACCOUNT_FIELD_TYPE.into(), rounding: MoneyRounding::None, currency: None,
+            field_type: "ACCOUNT".into(), rounding: MoneyRounding::None, currency: None,
             generated_from_physical_column: None, generated_role: None,
             hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             quantity_ledger: false, boolean_ledger: 0,

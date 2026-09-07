@@ -17,6 +17,20 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
+    fn profile_blueprint(&self) -> Option<&dyn crate::capabilities::ProfileBlueprint> {
+        Some(&super::blueprint::AccountingBlueprint)
+    }
+
+    fn column_roles(&self) -> &'static [crate::capabilities::ColumnRole] { super::column_roles::ROLES }
+
+    fn allows_system_column_alias(&self, canonical_alias: &str) -> bool {
+        canonical_alias == common::system_column::ACCOUNT_API_COLUMN
+    }
+
+    fn resolve_column_role<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>, table_definition_id: i64, role: &'a str) -> HookFuture<'a, String> {
+        Box::pin(super::column_roles::resolve(tx, table_definition_id, role))
+    }
+
     fn operations(&self) -> &'static [&'static str] {
         &["close_journal", "reopen_journal"]
     }
@@ -168,9 +182,9 @@ impl Capability for AccountingCapability {
     fn column_metadata<'a>(
         &'a self,
         pool: &'a PgPool,
-        table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<(String, crate::table_definition::models::ColumnSemantics)>> {
-        Box::pin(super::metadata::column_metadata(pool, table_definition_id))
+        table_definition_ids: &'a [i64],
+    ) -> HookFuture<'a, Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>> {
+        Box::pin(super::metadata::column_metadata(pool, table_definition_ids))
     }
 
     fn column_restrictions<'a>(

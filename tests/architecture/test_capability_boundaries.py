@@ -11,6 +11,25 @@ DOMAIN_STORAGE = re.compile(r"\b(?:table_accounting_definitions|profile_account_
 
 
 class CapabilityBoundaries(unittest.TestCase):
+    def test_domain_imports_are_limited_to_modules_and_explicit_api_composition(self):
+        composition = {
+            "app/bootstrap.rs",
+            "app/exchange_rate_sources.rs",
+            "capabilities/builtins.rs",
+            "dump/grpc.rs",
+            "tables_data/grpc.rs",
+            "tables_data/operations/mod.rs",
+            "table_definition/operations/mod.rs",
+        }
+        for path in SOURCE.rglob("*.rs"):
+            relative = path.relative_to(SOURCE)
+            if relative.parts[0] in {"accounting", "exchange_rates", "migrations"} or relative.as_posix() in composition:
+                continue
+            source = path.read_text().split("\n#[cfg(test)]\nmod tests", 1)[0]
+            source = re.sub(r"(?m)^\s*//.*$", "", source)
+            with self.subTest(source=relative.as_posix()):
+                self.assertIsNone(DOMAIN_IMPORT.search(source))
+
     def test_dispatcher_only_names_domains_in_composition_root(self):
         for path in (SOURCE / "capabilities").glob("*.rs"):
             if path.name in {"builtins.rs", "tests.rs"}:
@@ -45,7 +64,7 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertNotIn('"ledger_accounts"', source)
 
     def test_metadata_and_system_table_guards_do_not_own_accounting_rules(self):
-        for relative in ["table_structure/query.rs", "catalog/system_table.rs", "table_script/operations/post.rs"]:
+        for relative in ["table_structure/query.rs", "catalog/system_table.rs", "table_script/operations/post.rs", "table_definition/operations/get_profile_details.rs", "table_definition/operations/create_invoice_template_table.rs", "table_definition/operations/set_table_indexes.rs"]:
             with self.subTest(source=relative):
                 source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
                 self.assertIsNone(DOMAIN_IMPORT.search(source))
@@ -53,7 +72,7 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertNotIn('"ledger_accounts"', source)
 
     def test_profile_lifecycle_and_copy_dispatch_do_not_own_accounting_storage(self):
-        for relative in ["db.rs", "table_definition/operations/copy_profile.rs", "table_definition/operations/delete_profile.rs"]:
+        for relative in ["db.rs", "table_definition/operations/copy_profile.rs", "table_definition/operations/copy_profile/portable.rs", "table_definition/operations/delete_profile.rs"]:
             with self.subTest(source=relative):
                 source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
                 self.assertIsNone(DOMAIN_IMPORT.search(source))
@@ -68,6 +87,16 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertIn("tx: &mut Transaction", body)
                 self.assertNotIn(".commit(", body)
                 self.assertNotIn(".begin(", body)
+
+    def test_portable_profile_rate_storage_belongs_to_the_registered_module(self):
+        source = (SOURCE / "table_definition/operations/copy_profile/portable.rs").read_text()
+        self.assertNotRegex(source, r"\bprofile_(?:enabled_rate_sources|foreign_currency_sources|foreign_currency_source_defaults)\b")
+        for operation in ["validate", "export", "plan", "apply"]:
+            self.assertIn("registry()." + operation + "_profile_blueprint(", source)
+        module = (SOURCE / "exchange_rates/blueprint.rs").read_text()
+        self.assertIn("impl ProfileBlueprint for RateBlueprint", module)
+        self.assertNotIn(".begin(", module)
+        self.assertNotIn(".commit(", module)
 
 
 if __name__ == "__main__":

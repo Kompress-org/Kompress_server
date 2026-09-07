@@ -4,13 +4,18 @@
 //! accounting currency from one bilateral observation. There is deliberately
 //! no route graph, pivot, triangulation, or chained evidence model here.
 
+pub const CUSTOM_EXCHANGE_RATES_TABLE_NAME: &str = "custom_exchange_rates";
+
 mod profile;
+mod blueprint;
 mod conversion;
 pub(crate) mod capability;
 mod currency;
 mod custom_rate;
+pub(crate) mod create_table;
 pub mod ecb;
 mod evidence;
+pub(crate) mod conversion_evidence;
 pub mod grpc;
 mod models;
 mod preview;

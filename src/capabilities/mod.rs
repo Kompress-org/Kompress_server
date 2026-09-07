@@ -6,6 +6,8 @@
 //! commit, start independent writes, or perform irreversible external effects.
 
 mod bindings;
+mod blueprint;
+mod blueprint_contract;
 mod builtins;
 mod context;
 mod definition;
@@ -15,6 +17,8 @@ mod profile;
 mod registry;
 
 pub(crate) use bindings::{ValueBinding, ValueBindings};
+pub(crate) use blueprint::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext, BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds};
+pub(crate) use blueprint_contract::*;
 pub(crate) use builtins::registry;
 pub(crate) use context::*;
 pub(crate) use definition::*;

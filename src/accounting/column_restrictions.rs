@@ -7,7 +7,7 @@ pub(crate) async fn load(
     connection: &mut PgConnection,
     table_id: i64,
 ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
-    let columns = sqlx::query_as::<_, (i64, bool, bool, bool)>(
+    let columns = sqlx::query_as::<_, (i64, bool, bool, bool, bool, bool)>(
         r#"SELECT column_definition.id,
                   EXISTS (
                       SELECT 1
@@ -56,7 +56,21 @@ pub(crate) async fn load(
                             posting.account_physical_column,
                             posting.tax_point_date_physical_column
                         )
-                  ) AS required
+                  ) AS required,
+                  EXISTS (
+                      SELECT 1
+                      FROM profile_account_definitions account
+                      WHERE account.account_column_id = column_definition.id
+                  ) AS account_catalog,
+                  EXISTS (
+                      SELECT 1
+                      FROM table_accounting_transfer_definitions transfer
+                      WHERE transfer.table_definition_id = column_definition.table_definition_id
+                        AND column_definition.physical_name IN (
+                            transfer.source_period_physical_column,
+                            transfer.target_period_physical_column
+                        )
+                  ) AS transfer_period
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1"#,
     )
@@ -68,11 +82,18 @@ pub(crate) async fn load(
             "Accounting column restrictions lookup failed: {error}"
         ))
     })?;
-    Ok(columns.into_iter().filter_map(|(id, posting, transfer, required)| {
+    Ok(columns.into_iter().filter_map(|(id, posting, transfer, required, account_catalog, transfer_period)| {
         (posting || transfer || required).then_some((id, ColumnRestrictions {
             remove_error: (posting || transfer).then_some("Backend-managed accounting columns cannot be removed through PutTableDefinition"),
             rename_error: transfer.then_some("Generated accounting transfer columns cannot be renamed"),
             required,
+            manual_index: if account_catalog {
+                crate::capabilities::ManualIndexPolicy::Forbidden
+            } else if transfer_period {
+                crate::capabilities::ManualIndexPolicy::ExistingOnly
+            } else {
+                crate::capabilities::ManualIndexPolicy::Allowed
+            },
         }))
     }).collect())
 }
