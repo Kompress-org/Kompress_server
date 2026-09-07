@@ -141,6 +141,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
         .expect("Migrations failed in the test database");
     let pool = server::db::DatabaseContext::uncached(pool);
     let profile_name = unique_profile_name();
+    crate::test_support::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
     let template_name = format!("xaa_{}", uuid::Uuid::new_v4().simple());
     post_table_definition(
         &pool,

@@ -42,13 +42,13 @@ async fn linked_tables() -> LinkedTables {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: parent_table.to_string(),
             columns: vec![column("name", "text")],
             row_display_columns: vec!["name".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -58,7 +58,7 @@ async fn linked_tables() -> LinkedTables {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: child_table.to_string(),
@@ -67,7 +67,7 @@ async fn linked_tables() -> LinkedTables {
                 column(LINK_ALIAS, &format!("link({parent_table})")),
             ],
             row_display_columns: vec!["label".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )

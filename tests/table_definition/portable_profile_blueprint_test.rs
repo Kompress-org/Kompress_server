@@ -20,10 +20,12 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     let target_pool = setup_isolated_db().await;
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
+    crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
+    crate::common::enable_profile_modules(&target_pool, &target_profile, &["accounting"]).await;
     post_table_definition(&source_pool, PostTableDefinitionRequest {
         profile_name: source_profile.clone(), table_name: ACCOUNT_TABLE.into(),
         columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(), ..Default::default()
+        rate_source_id: String::new(), ..Default::default()
     }).await.expect("source account catalogue");
     post_table_definition(&source_pool, PostTableDefinitionRequest {
         profile_name: source_profile.clone(), table_name: LOCAL_TABLE.into(),
@@ -56,7 +58,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     post_table_definition(&target_pool, PostTableDefinitionRequest {
         profile_name: target_profile.clone(), table_name: ACCOUNT_TABLE.into(),
         columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(), ..Default::default()
+        rate_source_id: String::new(), ..Default::default()
     }).await.expect("destination account catalogue");
     let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
         target_profile_name: target_profile, blueprint_json: edited,
@@ -79,8 +81,8 @@ async fn create_source_contract(pool: &DatabaseContext, profile: &str) {
         profile_name: profile.into(),
         table_name: LOCAL_TABLE.into(),
         columns: vec![column("tax code", &format!("link({GLOBAL_TABLE})")), column("note", "text")],
-        accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(),
+        accounting_currency: String::new(),
+        rate_source_id: String::new(),
         ..Default::default()
     }).await.expect("source local table");
 }
@@ -270,12 +272,14 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
     let target_pool = setup_isolated_db().await;
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
+    crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
+    crate::common::enable_profile_modules(&target_pool, &target_profile, &["accounting"]).await;
     post_table_definition(&source_pool, PostTableDefinitionRequest {
         profile_name: source_profile.clone(),
         table_name: ACCOUNT_TABLE.into(),
         columns: vec![column("account", "account"), column("note", "text")],
         accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         ..Default::default()
     }).await.expect("source accounting table");
 

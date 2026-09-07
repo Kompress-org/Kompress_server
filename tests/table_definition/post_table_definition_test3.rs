@@ -35,11 +35,11 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseCont
     let orders_table = format!("orders_collision_{}", unique_id);
 
     let customers_request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),
@@ -55,11 +55,11 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseCont
 
     let fk_column_name = customers_table.to_string();
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table,
         columns: vec![
@@ -104,9 +104,9 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: Database
     let pool = pool.await;
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![
@@ -140,9 +140,9 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: DatabaseConte
     let pool = pool.await;
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(),
@@ -173,9 +173,9 @@ async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
     let table_name = "my_invoices";
 
     let create_req = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "amount".into(),
@@ -193,9 +193,9 @@ async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
     )));
 
     let link_req_success = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "payments".into(),
         columns: vec![
@@ -225,9 +225,9 @@ async fn test_link_to_sanitized_table_name(#[future] pool: DatabaseContext) {
 async fn test_fail_on_true_self_referential_link(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "employees".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -255,9 +255,9 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: DatabaseContext
 async fn test_behavior_on_empty_profile_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "".into(),
         table_name: "table_in_empty_profile".into(),
         row_display_columns: Vec::new(),
@@ -289,9 +289,9 @@ async fn test_race_condition_on_table_creation(#[future] pool: DatabaseContext) 
         .as_nanos();
 
     let request1 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: format!("concurrent_profile_{}", unique_id),
         table_name: "racy_table".into(),
         columns: vec![

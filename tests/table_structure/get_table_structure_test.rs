@@ -33,11 +33,11 @@ async fn create_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -64,10 +64,10 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile_name.clone(),
             table_name: "customers".to_string(),
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             columns: vec![ColumnDefinition {
                 name: "name".to_string(),
                 field_type: "text".to_string(),

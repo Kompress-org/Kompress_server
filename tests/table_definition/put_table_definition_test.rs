@@ -34,8 +34,8 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str) -> i64 {
         PostTableDefinitionRequest {
             table_name: "orders".to_string(),
             profile_name: profile_name.to_string(),
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
             columns: vec![text_column("number"), text_column("obsolete")],
             indexes: vec!["obsolete".to_string()],
             row_display_columns: vec!["obsolete".to_string()],

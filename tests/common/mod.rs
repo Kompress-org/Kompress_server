@@ -419,9 +419,43 @@ pub async fn resolve_db_column_names(
         .collect()
 }
 
+pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, modules: &[&str]) {
+    let module_ids = modules.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
+    server::db::migrate_modules(pool.pool(), &module_ids)
+        .await
+        .expect("test profile module migrations must succeed");
+    let mut tx = pool.begin().await.expect("module fixture transaction must start");
+    sqlx::query(
+        r#"INSERT INTO profile_modules (scope_name, module_id)
+           SELECT $1, module_id
+           FROM UNNEST($2::TEXT[]) AS selected(module_id)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .bind(profile_name)
+    .bind(&module_ids)
+    .execute(&mut *tx)
+    .await
+    .expect("test profile modules must be selected");
+    if modules.contains(&"exchange_rates") {
+        let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+            .bind(profile_name)
+            .fetch_optional(&mut *tx)
+            .await
+            .expect("test profile metadata must be readable");
+        if let Some(schema_id) = schema_id {
+            server::modules::exchange_rates::provision_profile(&mut tx, schema_id, profile_name)
+                .await
+                .expect("test profile exchange-rate storage must be provisioned");
+        }
+    }
+    tx.commit().await.expect("module fixture transaction must commit");
+}
+
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+
+    enable_profile_modules(pool, profile_name, &["accounting", "exchange_rates"]).await;
 
     // These isolated fixtures insert profile metadata directly instead of using
     // the normal first-table profile creation path. Restore the production

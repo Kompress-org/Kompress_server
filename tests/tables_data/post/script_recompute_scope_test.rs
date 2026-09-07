@@ -70,9 +70,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -92,9 +92,9 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             columns: vec![

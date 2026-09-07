@@ -108,9 +108,9 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             columns: vec![text_column("total")],
@@ -123,9 +123,9 @@ async fn invoice_and_lines(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             columns: vec![
@@ -209,8 +209,8 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
-            accounting_currency: "EUR".into(),
+            rate_source_id: String::new(),
+            accounting_currency: String::new(),
             profile_name: PROFILE.to_string(),
             table_name: "report".to_string(),
             columns: vec![

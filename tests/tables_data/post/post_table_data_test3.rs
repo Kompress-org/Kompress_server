@@ -48,11 +48,11 @@ struct ForeignKeyTestContext {
 // Create a table with various data types for comprehensive testing
 async fn create_data_type_test_table(pool: &DatabaseContext, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
@@ -76,11 +76,11 @@ async fn create_data_type_test_table(pool: &DatabaseContext, table_name: &str, p
 async fn create_foreign_key_test_tables(pool: &DatabaseContext, profile_name: &str, category_table: &str, product_table: &str, order_table: &str) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: category_table.into(),
         columns: vec![
@@ -94,11 +94,11 @@ async fn create_foreign_key_test_tables(pool: &DatabaseContext, profile_name: &s
 
     // Create product table with a link to category
     let product_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
@@ -120,11 +120,11 @@ async fn create_foreign_key_test_tables(pool: &DatabaseContext, profile_name: &s
 
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![

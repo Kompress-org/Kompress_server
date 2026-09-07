@@ -28,11 +28,11 @@ async fn setup_test_environment(pool: &DatabaseContext) -> (String, String, i64)
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -231,11 +231,11 @@ async fn test_empty_table_count(#[future] pool: DatabaseContext) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,

@@ -33,11 +33,11 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -152,6 +152,7 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
         .await
         .expect("RBAC must initialize for profile details");
     let profile_name = unique_profile_name("accounting_column_behavior");
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -227,9 +228,9 @@ async fn managed_accounting_table_names_are_reserved() {
         let error = post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: "ecb".into(),
+                rate_source_id: String::new(),
                 global: false,
-                accounting_currency: "EUR".into(),
+                accounting_currency: String::new(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns: vec![ColumnDefinition { required: false,
@@ -344,11 +345,11 @@ async fn get_profile_details_describes_generated_phone_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -410,11 +411,11 @@ async fn get_profile_details_describes_generated_iban_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,

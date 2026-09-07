@@ -122,11 +122,11 @@ async fn existing_table(
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![TableColumnDefinition { linked_value: None, required: false,
@@ -226,11 +226,11 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let product_table = format!("products_adv_del_{}", unique_id);
 
     let category_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
         columns: vec![TableColumnDefinition { linked_value: None, required: false,
@@ -247,11 +247,11 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
         columns: vec![

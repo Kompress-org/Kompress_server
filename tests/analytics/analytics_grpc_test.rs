@@ -410,11 +410,11 @@ async fn create_runtime_table(pool: &DatabaseContext, profile_name: &str, table_
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             table_name: table_name.to_string(),
             columns: vec![
                 column("customer", "text"),

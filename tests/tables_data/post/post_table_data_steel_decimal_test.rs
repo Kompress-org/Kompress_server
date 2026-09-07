@@ -71,11 +71,11 @@ async fn discover_steel_decimal_output(
 async fn setup_test_schema(pool: &DatabaseContext, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
@@ -469,11 +469,11 @@ async fn test_advanced_math_functions(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
@@ -586,11 +586,11 @@ async fn test_financial_calculations(pool: sqlx::PgPool) {
     let pool = DatabaseContext::uncached(pool);
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![

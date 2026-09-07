@@ -25,11 +25,11 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![

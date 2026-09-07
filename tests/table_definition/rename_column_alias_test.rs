@@ -32,11 +32,11 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str, table_name: &s
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -876,11 +876,11 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
@@ -1082,11 +1082,11 @@ async fn a_column_alias_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
@@ -1128,11 +1128,11 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
@@ -1222,11 +1222,11 @@ async fn a_table_name_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition {
@@ -1334,11 +1334,11 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![

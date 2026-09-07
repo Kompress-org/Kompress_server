@@ -20,11 +20,11 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
 
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
         columns: vec![
@@ -41,11 +41,11 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
         columns: vec![
@@ -60,11 +60,11 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
 
     // Table with only INTEGER columns  
     let integer_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
         columns: vec![

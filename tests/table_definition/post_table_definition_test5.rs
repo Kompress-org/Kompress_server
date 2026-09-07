@@ -15,11 +15,11 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: DatabaseCont
     
     for reserved_name in reserved_names {
         let request = PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: reserved_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -49,11 +49,11 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: DatabaseConte
     
     for malicious_name in malicious_names {
         let request = PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: malicious_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -78,11 +78,11 @@ async fn test_schema_name_length_limits(#[future] pool: DatabaseContext) {
 
     let long_name = "a".repeat(64);
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: long_name,
         table_name: "test_table".into(),
         columns: vec![],
@@ -112,11 +112,11 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: DatabaseContext) 
     
     for unicode_name in unicode_names {
         let request = PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: unicode_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -140,11 +140,11 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
     let pool = pool.await;
 
     let req1 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "customers_146053".into(),
         columns: vec![],
@@ -154,11 +154,11 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
     post_table_definition(&pool, req1).await.unwrap();
 
     let req2 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "suppliers_146053".into(),
         columns: vec![],
@@ -168,11 +168,11 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
     post_table_definition(&pool, req2).await.unwrap();
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders_test".into(),
         columns: vec![
@@ -216,11 +216,11 @@ async fn test_cross_schema_references_prevented(#[future] pool: DatabaseContext)
     let profile_b = unique_profile_name();
 
     let req_a = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_a.into(),
         table_name: "users".into(),
         columns: vec![],
@@ -230,11 +230,11 @@ async fn test_cross_schema_references_prevented(#[future] pool: DatabaseContext)
     post_table_definition(&pool, req_a).await.unwrap();
 
     let req_b = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_b.into(),
         table_name: "orders".into(),
         columns: vec![
@@ -270,11 +270,11 @@ async fn test_concurrent_schema_creation(#[future] pool: DatabaseContext) {
         let profile_name = format!("{profile_prefix}_{i}");
         async move {
             let request = PostTableDefinitionRequest {
-                rate_source_id: "ecb".into(),
+                rate_source_id: String::new(),
                 foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
-                accounting_currency: "EUR".into(),
+                accounting_currency: String::new(),
                 profile_name,
                 table_name: "test_table".into(),
                 columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test_column".into(),
@@ -304,11 +304,11 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: DatabaseCont
 
     for i in 0..5 {
         let request = PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("target_table_{}", i),
             columns: vec![],
@@ -330,11 +330,11 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: DatabaseCont
         .collect();
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "many_links_table".into(),
         columns,
@@ -353,11 +353,11 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: DatabaseCont
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "".into(),
         table_name: "valid_table".into(),
         columns: vec![],
@@ -369,11 +369,11 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: DatabaseCont
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "".into(),
         columns: vec![],
@@ -395,11 +395,11 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
     let profile_b = unique_profile_name();
 
     let invalid_request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "TestSchema".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -413,11 +413,11 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
     assert!(err.message().contains("contains invalid characters"));
 
     let request1 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_a.clone().into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -427,11 +427,11 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
     post_table_definition(&pool, request1).await.unwrap();
 
     let request2 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_b.into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -442,11 +442,11 @@ async fn test_schema_name_case_sensitivity(#[future] pool: DatabaseContext) {
     assert!(result2.is_ok(), "Different schemas should allow same table names");
 
     let request3 = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: profile_a.into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -466,11 +466,11 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "test schema".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -482,11 +482,11 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "test table".into(),
         columns: vec![],
@@ -498,11 +498,11 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "test_table".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "test column".into(),
@@ -522,11 +522,11 @@ async fn test_whitespace_in_table_identifiers_rejected_and_column_alias_allowed(
 async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: "default ".into(),
         table_name: " strict_table".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "name".into(),

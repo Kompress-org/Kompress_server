@@ -13,13 +13,14 @@ use tonic::Code;
 use uuid::Uuid;
 
 async fn create_account_catalogue(pool: &DatabaseContext, profile_name: &str) {
+    crate::common::enable_profile_modules(pool, profile_name, &["accounting"]).await;
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
             profile_name: profile_name.to_string(),
             table_name: "chart_of_accounts".to_string(),
             accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             columns: vec![ColumnDefinition {
                 name: "account".to_string(),
                 field_type: "account".to_string(),
@@ -261,8 +262,8 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "used_orders".to_string(),
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
             columns: vec![ColumnDefinition {
                 name: "name".to_string(),
                 field_type: "text".to_string(),
@@ -357,8 +358,8 @@ async fn profile_deletion_fails_closed_when_a_managed_system_table_contains_rows
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "empty_user_table".to_string(),
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
             columns: vec![ColumnDefinition {
                 name: "name".to_string(),
                 field_type: "text".to_string(),
@@ -402,8 +403,8 @@ async fn profile_deletion_is_rejected_when_an_import_contains_staged_user_data()
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "empty_user_table".to_string(),
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
             columns: vec![ColumnDefinition {
                 name: "name".to_string(),
                 field_type: "text".to_string(),

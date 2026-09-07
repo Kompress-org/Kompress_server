@@ -49,12 +49,12 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             columns: vec![column("name", "text")],
             row_display_columns: vec!["name".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -271,12 +271,12 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             columns: vec![column("name", "text")],
             row_display_columns: vec!["name".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -650,7 +650,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
                 columns: vec![column("company", &format!("link({global_table})"))],
-                accounting_currency: "EUR".to_string(),
+                accounting_currency: String::new(),
                 ..Default::default()
             },
         )
@@ -729,11 +729,11 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
             columns: vec![column("company", &format!("link({global_table})"))],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -941,7 +941,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: companies.clone(),
             columns: vec![
@@ -950,7 +950,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
                 column("secret", "text"),
             ],
             row_display_columns: vec!["name".to_string(), "ico".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -959,14 +959,14 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
                 column("customer", &format!("link({companies})")),
                 column("supplier", &format!("link({companies})")),
             ],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -1329,7 +1329,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: companies.clone(),
             columns: vec![
@@ -1341,7 +1341,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 column("registered_on", "date"),
             ],
             row_display_columns: vec!["name".to_string(), "credit_limit".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -1350,12 +1350,12 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: products.clone(),
             columns: vec![column("sku", "text")],
             row_display_columns: vec!["sku".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -1364,14 +1364,14 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
                 column("company", &format!("link({companies})")),
                 column("product", &format!("link({products})")),
             ],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )

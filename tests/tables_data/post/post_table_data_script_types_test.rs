@@ -18,11 +18,11 @@ async fn create_text_script_table(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: "text_script_profile".to_string(),
             table_name: "documents".to_string(),
             columns: vec![
@@ -82,11 +82,11 @@ async fn create_money_script_table(pool: &DatabaseContext) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: "money_script_profile".to_string(),
             table_name: "invoices".to_string(),
             columns: vec![ColumnDefinition {

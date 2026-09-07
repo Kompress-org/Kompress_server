@@ -23,8 +23,8 @@ async fn create_table(pool: &DatabaseContext, profile_name: &str) {
         PostTableDefinitionRequest {
             profile_name: profile_name.to_string(),
             table_name: "records".to_string(),
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
+            accounting_currency: String::new(),
+            rate_source_id: String::new(),
             columns: vec![text_column("code"), text_column("name")],
             indexes: vec!["code".to_string()],
             ..Default::default()

@@ -35,11 +35,11 @@ async fn closed_pool(#[future] pool: DatabaseContext) -> DatabaseContext {
 async fn pool_with_preexisting_table(#[future] pool: DatabaseContext) -> DatabaseContext {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "customers".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -184,11 +184,11 @@ async fn test_create_table_success(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "invoices".into(),
         columns: vec![
@@ -266,11 +266,11 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
         columns: vec![
@@ -319,9 +319,9 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "reused_name".into(),
         row_display_columns: Vec::new(),
@@ -352,9 +352,9 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: DatabaseContext) {
 async fn test_fail_on_invalid_table_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "deleted".into(), // Reserved: a system column name
         row_display_columns: Vec::new(),
@@ -376,9 +376,9 @@ async fn test_fail_on_invalid_column_type(#[future] pool: DatabaseContext) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_col_type".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -409,9 +409,9 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: DatabaseConte
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_index".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -444,9 +444,9 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: DatabaseContext)
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -480,9 +480,9 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: DatabaseConte
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: unique_profile_name(),
         table_name: "wont_be_created".into(),
         row_display_columns: Vec::new(),
@@ -505,9 +505,9 @@ async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
     let bad_names = vec!["", " col", "col ", "col\nname", "🙂"];
     for name in bad_names {
         let request = PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "tbl_invalid_cols".into(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -534,9 +534,9 @@ async fn test_fail_on_invalid_column_names(#[future] pool: DatabaseContext) {
 async fn test_fail_on_system_column_name(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -608,9 +608,9 @@ async fn test_invalid_characters_are_rejected(#[future] pool: DatabaseContext) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!".into(), // Invalid characters
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -644,9 +644,9 @@ async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -679,9 +679,9 @@ async fn test_unicode_characters_are_rejected(#[future] pool: DatabaseContext) {
 async fn test_sql_injection_attempts_are_rejected(#[future] pool: DatabaseContext) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
         columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -731,11 +731,11 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
         ..Default::default()
     };
     let local = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![column.clone()],
-        accounting_currency: "EUR".to_string(),
+        accounting_currency: String::new(),
         ..Default::default()
     };
     let global = PostTableDefinitionRequest {
@@ -764,6 +764,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
 ) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
     let missing_profile_error = create_custom_exchange_rates_table(
         &pool,
         CreateCustomExchangeRatesTableRequest {

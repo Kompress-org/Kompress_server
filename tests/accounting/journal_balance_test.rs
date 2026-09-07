@@ -1091,6 +1091,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
 async fn account_catalog_provisions_books_before_accounting_uses_them() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("fresh_{}", Uuid::new_v4().simple());
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
 
     post_table_definition(
         &pool,
@@ -2517,6 +2518,21 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         .fetch_one(&pool)
         .await
         .expect("isolated profile must exist");
+    let columns_sql = r#"
+        SELECT definition.id, definition.table_name, column_definition.id,
+               column_definition.physical_name, column_definition.field_type
+        FROM table_definition_columns column_definition
+        JOIN table_definitions definition
+            ON definition.id = column_definition.table_definition_id
+        WHERE definition.schema_id = $1
+            AND definition.table_name IN ('general_ledger', 'journal_lines')
+        ORDER BY definition.table_name, column_definition.id
+    "#;
+    let columns_before = sqlx::query_as::<_, (i64, String, i64, String, String)>(columns_sql)
+        .bind(schema_id)
+        .fetch_all(&pool)
+        .await
+        .expect("journal columns must be readable before repeated provisioning");
     let mut tx = pool
         .begin()
         .await
@@ -2538,6 +2554,13 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("second repeated provisioning must succeed");
     tx.commit().await.expect("provisioning must commit");
+
+    let columns_after = sqlx::query_as::<_, (i64, String, i64, String, String)>(columns_sql)
+        .bind(schema_id)
+        .fetch_all(&pool)
+        .await
+        .expect("journal columns must be readable after repeated provisioning");
+    assert_eq!(columns_after, columns_before);
 
     let definition_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -2561,7 +2584,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 23);
+    assert_eq!(column_count, 24);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -2574,7 +2597,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .fetch_one(&pool)
     .await
     .expect("managed accounting validation defaults must be readable");
-    assert_eq!(validation_count, 23);
+    assert_eq!(validation_count, 24);
 
     let revision_trigger_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT

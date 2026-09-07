@@ -101,13 +101,13 @@ async fn linked_tables(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: PARENT_TABLE.to_string(),
             columns: parent_columns,
             row_display_columns: parent_display_columns,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -117,7 +117,7 @@ async fn linked_tables(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),
@@ -126,7 +126,7 @@ async fn linked_tables(
                 column(LINK_ALIAS, &format!("link({PARENT_TABLE})")),
             ],
             row_display_columns: vec!["label".to_string()],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     )
@@ -522,12 +522,12 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
     post_table_definition(
         &context.pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".to_string(),
+            rate_source_id: String::new(),
             global: true,
             profile_name: context.profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![column("name", "text")],
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             ..Default::default()
         },
     ).await.unwrap();

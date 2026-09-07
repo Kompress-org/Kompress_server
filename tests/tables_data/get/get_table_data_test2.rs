@@ -76,11 +76,11 @@ struct LargeDataContext {
 // Create a table with comprehensive data types for retrieval testing
 async fn create_comprehensive_data_table(pool: &DatabaseContext, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.into(),
         columns: vec![
@@ -180,11 +180,11 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
 
     // Create category table
     let category_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
         columns: vec![
@@ -198,11 +198,11 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
 
     // Create product table with FK to category
     let product_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
         columns: vec![
@@ -224,11 +224,11 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
 
     // Create order table with FKs to both category and product
     let order_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         columns: vec![
@@ -320,11 +320,11 @@ async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) ->
 
     // Create table with text fields
     let table_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         columns: vec![
@@ -924,11 +924,11 @@ async fn test_retrieve_deleted_record() {
 
     // Create a simple table
     let table_def = PostTableDefinitionRequest {
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
-        accounting_currency: "EUR".into(),
+        accounting_currency: String::new(),
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),
         columns: vec![

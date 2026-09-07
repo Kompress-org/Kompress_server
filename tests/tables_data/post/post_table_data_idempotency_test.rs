@@ -53,9 +53,9 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             profile_name: PROFILE.to_string(),
             table_name: PRODUCT_TABLE.to_string(),
             columns: vec![

@@ -63,7 +63,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             table_name: "customers".into(),
@@ -71,7 +71,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
             indexes: Vec::new(),
             profile_name: profile.clone(),
             row_display_columns: vec!["name".into()],
-            accounting_currency: "EUR".into(),
+            accounting_currency: String::new(),
             global: false,
         },
     )

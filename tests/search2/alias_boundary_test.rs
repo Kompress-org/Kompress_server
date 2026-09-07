@@ -38,11 +38,11 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -155,11 +155,11 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: "ecb".into(),
+                rate_source_id: String::new(),
                 foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
-                accounting_currency: "EUR".to_string(),
+                accounting_currency: String::new(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns,
@@ -220,11 +220,11 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { linked_value: None, required: false,
@@ -320,11 +320,11 @@ async fn legacy_search_omits_row_and_link_version_columns() {
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: "ecb".into(),
+                rate_source_id: String::new(),
                 foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
-                accounting_currency: "EUR".to_string(),
+                accounting_currency: String::new(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns,
@@ -375,9 +375,9 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -515,9 +515,9 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: "ecb".into(),
+                rate_source_id: String::new(),
                 global: false,
-                accounting_currency: "EUR".to_string(),
+                accounting_currency: String::new(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns: vec![ColumnDefinition {
@@ -585,9 +585,9 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
+            rate_source_id: String::new(),
             global: false,
-            accounting_currency: "EUR".to_string(),
+            accounting_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
@@ -692,8 +692,8 @@ async fn filtered_navigation_returns_live_record_and_filtered_bounds() {
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(),
         table_name: "records".into(),
-        accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(),
+        accounting_currency: String::new(),
+        rate_source_id: String::new(),
         columns: ["category", "name", "note"].into_iter().map(|name| ColumnDefinition {
             name: name.into(), field_type: "text".into(), ..Default::default()
         }).collect(),
@@ -786,11 +786,12 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     let pool = setup_isolated_db().await;
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile_name = unique_profile_name();
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting"]).await;
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: "accounts".into(),
         accounting_currency: "EUR".into(),
-        rate_source_id: "ecb".into(),
+        rate_source_id: String::new(),
         columns: vec![ColumnDefinition {
             name: "account_id".into(),
             field_type: "account".into(),

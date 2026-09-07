@@ -81,6 +81,7 @@ async fn import_contract_revision(pool: &DatabaseContext, profile_name: &str, ta
 async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = format!("neg_{}", Uuid::new_v4().simple());
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
