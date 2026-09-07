@@ -406,6 +406,10 @@ impl<'a> CapabilityRegistry<'a> {
         Ok(())
     }
 
+    pub(crate) fn validate_row_options(&self, options: &Extensions) -> Result<(), Status> {
+        self.require_modules(options.required_modules())
+    }
+
     pub(crate) fn definition_modules(&self, request: &PostTableDefinitionRequest) -> Vec<&'static str> {
         self.entries.iter().filter(|entry| entry.uses_definition(request)).map(|entry| entry.id()).collect()
     }
@@ -806,6 +810,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Extensions, Status> {
         let selected = super::selection::for_profile(pool, input.table.profile_name).await?;
         selected.validate()?;
+        selected.validate_row_options(input.options)?;
         let mut state = Extensions::default();
         for entry in &selected.entries {
             entry.row_input(pool, input, &mut state).await?;
@@ -821,6 +826,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Extensions, Status> {
         let selected = super::selection::for_profile(&mut **tx, context.table.profile_name).await?;
         selected.validate()?;
+        selected.validate_row_options(context.options)?;
         let mut output = Extensions::default();
         for entry in &selected.entries {
             entry.row(tx, phase, context, &mut output).await?;
@@ -835,6 +841,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Extensions, Status> {
         let selected = super::selection::for_profile(&mut **tx, input.table.profile_name).await?;
         selected.validate()?;
+        selected.validate_row_options(input.options)?;
         let mut state = Extensions::default();
         for entry in &selected.entries {
             entry.prepare_write(tx, input, &mut state).await?;

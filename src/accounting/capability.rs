@@ -139,7 +139,7 @@ impl Capability for AccountingCapability {
         super::schema::expand_column(column, context)
     }
 
-    fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
+    fn uses_definition(&self, request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest) -> bool {
         !request.accounting_currency.is_empty() || request.columns.iter().any(|column| {
             self.column_types().iter().any(|spec| spec.describes(&column.field_type))
         })

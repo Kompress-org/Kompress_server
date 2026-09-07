@@ -14,6 +14,9 @@ use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 #[derive(Default)]
 pub(crate) struct Extensions(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
 
+#[derive(Default)]
+struct RequiredModules(Vec<&'static str>);
+
 /// Immutable options can be shared across transaction retries. The fingerprint
 /// participates in the record operation's idempotency hash.
 #[derive(Clone, Debug)]
@@ -44,6 +47,20 @@ pub(crate) enum RowResponse<'a> {
 }
 
 impl Extensions {
+    pub(crate) fn require_module(&mut self, id: &'static str) {
+        if self.get::<RequiredModules>().is_none() {
+            self.insert(RequiredModules::default());
+        }
+        let modules = self.get_mut::<RequiredModules>().unwrap();
+        if !modules.0.contains(&id) {
+            modules.0.push(id);
+        }
+    }
+
+    pub(super) fn required_modules(&self) -> &[&'static str] {
+        self.get::<RequiredModules>().map(|modules| modules.0.as_slice()).unwrap_or(&[])
+    }
+
     pub(crate) fn insert<T: Any + Send + Sync>(&mut self, value: T) {
         self.0.insert(TypeId::of::<T>(), Box::new(value));
     }

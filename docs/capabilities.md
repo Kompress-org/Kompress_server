@@ -150,6 +150,11 @@ provisioning and profile-deletion guards likewise dispatch to their owners.
 
 Definition preparation runs before DDL. Definition hooks surround creation and
 cover changes and deletion. Row input hooks operate after public-name resolution.
+Accounting-specific record requests declare accounting as a required module in
+their request options. The adapters reject disabled accounting before entering
+the record pipeline, including before idempotency replay. Row input and
+transactional write hooks recheck those requirements against effective selection;
+a disabled module cannot silently discard its request options.
 Transactional row hooks run before and after storage changes. `AfterWrite`
 means before commit: an error must abort the entire record operation, including
 all domain writes. The registry propagates the first failure unchanged and does
