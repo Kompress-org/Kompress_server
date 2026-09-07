@@ -143,7 +143,10 @@ no provider fails and rolls back, including a newly created journal header.
 The `exchange_rates` module owns its SQL provisioning under
 `migrations/modules/exchange_rates`, its rate settings/import tables, and its
 managed `currency_conversions` and `currency_conversion_metadata` definitions.
-Activation/bootstrap applies its storage transactionally. The platform's global
+Activation/bootstrap runs its pending SQLx migrations inside the caller's
+transaction, tracking versions and checksums in
+`public._sqlx_migrations_exchange_rates`. A transaction-held table lock serializes
+module migration and managed-table provisioning. The platform's global
 migrations no longer create rate tables. The core profile accounting currency
 remains part of accounting infrastructure.
 

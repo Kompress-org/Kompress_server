@@ -696,6 +696,7 @@ mod tests {
         set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
         let installed: bool = sqlx::query_scalar(
             r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+                AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
                 AND to_regclass('first.currency_conversions') IS NOT NULL
                 AND to_regclass('first.currency_conversion_metadata') IS NOT NULL"#,
         ).fetch_one(&pool).await.unwrap();
@@ -708,5 +709,11 @@ mod tests {
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM profile_enabled_rate_sources WHERE schema_id = 2")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1);
+        let migrations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public._sqlx_migrations_exchange_rates")
+            .fetch_one(&pool).await.unwrap();
+        set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
+        let retained_migrations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public._sqlx_migrations_exchange_rates")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(retained_migrations, migrations);
     }
 }
