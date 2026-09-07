@@ -2,6 +2,10 @@ use std::fmt::Display;
 use tonic::Status;
 use uuid::Uuid;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct InternalErrorDetail(String);
+
 /// Records the full internal failure and returns a client-safe gRPC status.
 pub fn internal(detail: impl Display) -> Status {
     internal_with_visibility(
@@ -20,17 +24,19 @@ fn internal_with_visibility(detail: impl Display, reveal_detail: bool) -> Status
     let detail = detail.to_string();
     tracing::error!(%error_id, error = %detail, "request failed internally");
     crate::diagnostics::record_internal_error(error_id, detail.clone());
-    if is_retryable_transaction_detail(&detail) {
-        return Status::aborted(format!(
+    let mut status = if is_retryable_transaction_detail(&detail) {
+        Status::aborted(format!(
             "Concurrent database transaction conflict (reference: {error_id})"
-        ));
-    }
-    if reveal_detail {
-        return Status::internal(format!(
+        ))
+    } else if reveal_detail {
+        Status::internal(format!(
             "Internal server error: {detail} (reference: {error_id})"
-        ));
-    }
-    Status::internal(format!("Internal server error (reference: {error_id})"))
+        ))
+    } else {
+        Status::internal(format!("Internal server error (reference: {error_id})"))
+    };
+    status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
+    status
 }
 
 fn is_retryable_transaction_detail(detail: &str) -> bool {
@@ -51,6 +57,27 @@ fn database_message_starts_with(detail: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn internal_causes_survive_in_process_without_leaking_into_grpc_responses() {
+        for (detail, code) in [
+            ("Profile cleanup failed: database relation is missing", tonic::Code::Internal),
+            ("Profile cleanup failed: deadlock detected", tonic::Code::Aborted),
+        ] {
+            let status = super::internal_with_details(detail, false);
+            assert_eq!(status.code(), code);
+            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), detail);
+            assert!(format!("{status:?}").contains(detail));
+
+            let mut headers = Default::default();
+            status.add_header(&mut headers).unwrap();
+            let received = tonic::Status::from_header_map(&headers).unwrap();
+            assert_eq!(received.code(), code);
+            assert_eq!(received.message(), status.message());
+            assert!(std::error::Error::source(&received).is_none());
+            assert!(!format!("{received:?}").contains(detail));
+        }
+    }
+
     #[test]
     fn internal_details_are_not_returned_to_the_client() {
         let status = super::internal("password=secret database=production");

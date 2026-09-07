@@ -1177,6 +1177,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .expect("frozen balances must materialize into the transfer table");
     assert_eq!(generated.generated_row_count, 2);
 
+    set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {

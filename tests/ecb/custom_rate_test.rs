@@ -21,7 +21,7 @@ use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::{post_journal, post_journal_for_actor};
+use server::accounting::post_journal_for_actor;
 use server::modules::exchange_rates::{
     ACTIVE_RATE_INDEX, DirectConversion, DirectConversionContext, CurrencyCode,
     ExchangeRateError, convert_official,
@@ -1135,12 +1135,39 @@ async fn two_postings_on_one_day_can_use_different_rates() {
 #[tokio::test]
 async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            account: "501".to_string(),
+            denomination_currency: "USD".to_string(),
+        },
+    )
+    .await
+    .expect("foreign posting account must exist");
+    let actor = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE username = 'superadmin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("posting actor must exist");
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'd').await;
 
-    let error = post_journal(&pool, foreign_posting(&profile_name, "FX3", true))
+    let error = post_journal_for_actor(&pool, foreign_posting(&profile_name, "FX3", true), actor)
         .await
         .unwrap_err();
 
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("No custom USD rate"));
+    let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)
+           FROM "{}".general_ledger
+           WHERE journal_name = $1"#,
+        profile_name.replace('"', "\"\""),
+    )))
+    .bind("FX3")
+    .fetch_one(&pool)
+    .await
+    .expect("failed posting rollback must be inspectable");
+    assert_eq!(journal_count, 0);
 }
