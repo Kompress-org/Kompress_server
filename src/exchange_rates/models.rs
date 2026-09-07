@@ -154,7 +154,6 @@ impl DirectConversion {
             ConversionRate::Manual(_) => "manual",
         }
     }
-
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
