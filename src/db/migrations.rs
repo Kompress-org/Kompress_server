@@ -10,7 +10,7 @@ pub async fn migrate_modules(pool: &PgPool, module_ids: &[String]) -> Result<(),
         let mut connection = pool.acquire().await?;
         // Migration errors or cancellation must not leave a session lock in the pool.
         connection.close_on_drop();
-        migrator.run(&mut *connection).await?;
+        migrator.run_direct(None, &mut *connection, false).await?;
     }
     Ok(())
 }
