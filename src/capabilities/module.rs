@@ -34,6 +34,13 @@ impl Module {
         }
     }
 
+    pub(crate) fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        match self {
+            Self::Accounting(module) => Capability::migrations(module),
+            Self::ExchangeRates(module) => Capability::migrations(module),
+        }
+    }
+
     pub(crate) async fn activate(
         &self,
         tx: &mut Transaction<'_, Postgres>,

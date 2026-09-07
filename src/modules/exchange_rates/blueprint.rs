@@ -100,11 +100,6 @@ impl ProfileBlueprint for RateBlueprint {
 }
 
 async fn load(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<RateSettings, Status> {
-    if !super::provisioning::installed(tx).await? {
-        return Ok(RateSettings {
-            enabled_rate_sources: Vec::new(), foreign_currency_sources: Vec::new(), foreign_currency_defaults: Vec::new(),
-        });
-    }
     let mut enabled_rate_sources = sqlx::query_scalar(
         "SELECT source_id
         FROM profile_enabled_rate_sources
@@ -209,7 +204,6 @@ async fn apply(
     schema_id: i64,
     profile: &RateSettings,
 ) -> Result<(), Status> {
-    super::provisioning::ensure(tx).await?;
     for source in &profile.enabled_rate_sources {
         sqlx::query(
             "INSERT INTO profile_enabled_rate_sources (schema_id, source_id)

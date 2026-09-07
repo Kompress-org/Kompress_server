@@ -9,7 +9,6 @@ pub(super) async fn copy(
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
     if phase == ProfileCopyPhase::ProfileCreated {
-        super::provisioning::ensure(tx).await?;
         sqlx::query(
             r#"
             INSERT INTO profile_enabled_rate_sources (schema_id, source_id, enabled_at)

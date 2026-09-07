@@ -324,6 +324,8 @@ pub(crate) async fn set_configuration(
 ) -> Result<ModuleConfiguration, Status> {
     let scope = ModuleScope::from_proto(request.scope)?;
     registry().selected(&request.enabled_modules)?;
+    crate::db::migrate_modules(db.pool(), &request.enabled_modules).await
+        .map_err(|error| crate::error::internal(format!("Failed to migrate selected modules: {error}")))?;
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(|error| {
         crate::error::internal(format!(
@@ -715,5 +717,41 @@ mod tests {
         let retained_migrations: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM public._sqlx_migrations_exchange_rates")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(retained_migrations, migrations);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migration_failure_leaves_module_selection_unchanged(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        crate::db::migrate_modules(&pool, &["exchange_rates".into()]).await.unwrap();
+        sqlx::query(
+            "UPDATE public._sqlx_migrations_exchange_rates
+            SET checksum = $1",
+        ).bind(vec![0_u8]).execute(&pool).await.unwrap();
+        let db = DatabaseContext::new(pool.clone());
+        let error = set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::Internal);
+        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+        let absent: bool = sqlx::query_scalar("SELECT to_regclass('first.currency_conversions') IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(absent);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        sqlx::query(
+            "INSERT INTO table_definitions
+                (id, schema_id, table_name, table_kind, columns, indexes, deleted)
+            VALUES (10, 2, 'currency_conversions', 'system', '[]', '[]', TRUE)",
+        ).execute(&pool).await.unwrap();
+        let db = DatabaseContext::new(pool.clone());
+        let error = set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+        let installed: bool = sqlx::query_scalar(
+            "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+                AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(installed);
     }
 }

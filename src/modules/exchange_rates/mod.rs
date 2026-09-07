@@ -22,7 +22,6 @@ mod options;
 mod evidence;
 mod preview;
 pub(crate) mod storage;
-mod provisioning;
 pub use evidence::list_conversion_evidence;
 pub use preview::preview_direct_conversion;
 pub mod settings;
@@ -245,7 +244,6 @@ pub async fn provision_profile(
     if !matches_profile {
         return Err(tonic::Status::invalid_argument("Exchange-rate profile does not match its schema"));
     }
-    provisioning::ensure(tx).await?;
     if profile_name != crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME {
         storage::ensure(tx, schema_id, profile_name).await?;
     }

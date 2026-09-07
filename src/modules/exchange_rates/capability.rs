@@ -18,6 +18,10 @@ impl Capability for ExchangeRatesCapability {
     type PublicProjection = ();
     type ProfileBlueprint = super::blueprint::RateBlueprint;
 
+    fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        Some(sqlx::migrate!("./migrations/modules/exchange_rates"))
+    }
+
     async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
         super::provision_profile(tx, context.schema_id, context.profile_name).await
     }

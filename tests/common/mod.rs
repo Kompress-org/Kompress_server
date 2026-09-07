@@ -263,6 +263,8 @@ pub async fn test_profile_name(pool: &DatabaseContext) -> String {
 
 pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     let profile_name = unique_profile_name();
+    server::db::migrate_modules(pool.pool(), &["accounting".into(), "exchange_rates".into()])
+        .await.expect("Failed to migrate isolated test modules");
     let mut transaction = pool
         .begin()
         .await

@@ -140,15 +140,19 @@ key to an exchange-rate implementation table. Same-currency posting works with
 no conversion module and no rate-storage tables. A foreign-currency posting with
 no provider fails and rolls back, including a newly created journal header.
 
-The `exchange_rates` module owns its SQL provisioning under
+The `exchange_rates` module declares its SQL migrations under
 `migrations/modules/exchange_rates`, its rate settings/import tables, and its
 managed `currency_conversions` and `currency_conversion_metadata` definitions.
-Activation/bootstrap runs its pending SQLx migrations inside the caller's
-transaction, tracking versions and checksums in
-`public._sqlx_migrations_exchange_rates`. A transaction-held table lock serializes
-module migration and managed-table provisioning. The platform's global
-migrations no longer create rate tables. The core profile accounting currency
-remains part of accounting infrastructure.
+The application runner in `db/migrations.rs` runs core migrations first at
+startup, then the migration sets for distinct module IDs in `profile_modules`,
+before managed-table bootstrap. Module configuration requests run their requested
+modules' migrations before opening the activation transaction. SQLx uses its
+default locking and tracks each module in `public._sqlx_migrations_<module_id>`.
+Migration failure prevents activation. If activation itself fails, completed SQL
+migrations remain applied while module selection and managed profile changes
+roll back. Profile-copy and blueprint hooks use storage already migrated when
+the module was enabled. The core profile accounting currency remains part of
+accounting infrastructure.
 
 Within this module, a conversion row contains both amounts/currencies, actor,
 source, creation time, and a managed link to metadata. Metadata records rate and

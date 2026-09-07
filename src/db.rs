@@ -1,6 +1,8 @@
 pub use sqlx::postgres::PgPool;
 mod context;
+mod migrations;
 pub use context::DatabaseContext;
+pub use migrations::migrate_modules;
 use sqlx::postgres::PgPoolOptions;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -213,6 +215,7 @@ impl DatabaseRuntime {
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await?;
+    migrations::migrate_enabled(pool).await?;
     let mut tx = pool.begin().await?;
     crate::capabilities::registry().bootstrap(&mut tx).await
         .map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;

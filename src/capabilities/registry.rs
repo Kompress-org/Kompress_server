@@ -24,6 +24,10 @@ pub(crate) trait Capability: Sync {
 
     fn id(&self) -> &'static str;
 
+    fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        None
+    }
+
     async fn activate(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
@@ -296,6 +300,12 @@ impl<'a> CapabilityRegistry<'a> {
 
     pub(crate) fn ids(&self) -> Vec<&'static str> {
         self.entries.iter().map(|entry| entry.id()).collect()
+    }
+
+    pub(crate) fn migrations(&self) -> impl Iterator<Item = (&'static str, sqlx::migrate::Migrator)> + '_ {
+        self.entries.iter().filter_map(|module| {
+            module.migrations().map(|migrator| (module.id(), migrator))
+        })
     }
 
     pub(crate) fn contains(&self, id: &str) -> bool {
