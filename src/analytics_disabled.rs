@@ -1,7 +1,5 @@
 //! Analytics implementation used when the `datafusion` feature is disabled.
 
-use std::pin::Pin;
-
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
 pub use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
 use common::proto::komp_ac::analytics::{
@@ -39,9 +37,7 @@ impl AnalyticsServiceImpl {
 
 #[tonic::async_trait]
 impl AnalyticsService for AnalyticsServiceImpl {
-    type ExecuteAnalyticsQueryStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<AnalyticsResultBatch, Status>> + Send + 'static>,
-    >;
+    type ExecuteAnalyticsQueryStream = tokio_stream::Empty<Result<AnalyticsResultBatch, Status>>;
 
     async fn get_analytics_catalog(
         &self,

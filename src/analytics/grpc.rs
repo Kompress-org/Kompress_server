@@ -19,7 +19,6 @@ use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
 use prost::Message;
 use prost_types::NullValue;
-use std::pin::Pin;
 use std::time::Instant;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -89,9 +88,7 @@ impl AnalyticsServiceImpl {
 
 #[tonic::async_trait]
 impl AnalyticsService for AnalyticsServiceImpl {
-    type ExecuteAnalyticsQueryStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<AnalyticsResultBatch, Status>> + Send + 'static>,
-    >;
+    type ExecuteAnalyticsQueryStream = ReceiverStream<Result<AnalyticsResultBatch, Status>>;
 
     async fn get_analytics_catalog(
         &self,
@@ -135,7 +132,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
             stream_query(prepared, sender).await;
         });
 
-        Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+        Ok(Response::new(ReceiverStream::new(receiver)))
     }
 }
 
