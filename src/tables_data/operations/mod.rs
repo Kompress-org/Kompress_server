@@ -12,7 +12,7 @@ pub mod post_table_data;
 pub mod put_table_data;
 pub mod row_versioning;
 
-use super::account_binding::{expose_account_output, load_account_binding, resolve_account_input};
+use super::account_binding::{expose_account_output, load_account_binding};
 use super::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
@@ -40,11 +40,11 @@ pub use get_table_data_by_position::{
 };
 pub use get_table_data_count::get_table_data_count;
 pub use post_table_data::{
-    post_accounting_table_data_idempotent_for_timezone, post_table_data,
+    post_table_data,
     post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
 };
 pub use put_table_data::{
-    put_accounting_table_data_for_actor_timezone, put_table_data,
+    put_table_data,
     put_table_data_confirmed_for_actor_timezone, put_table_data_confirmed_for_timezone,
     put_table_data_for_actor_timezone, put_table_data_for_timezone,
 };

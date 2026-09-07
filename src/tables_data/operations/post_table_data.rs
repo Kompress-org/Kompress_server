@@ -1,12 +1,10 @@
 // src/tables_data/operations/post_table_data.rs
 
 use crate::table_definition::models::{
-    is_accounting_transfer_source_type, is_ledger_backed, map_field_type,
+    is_ledger_backed, map_field_type,
 };
-use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use prost::Message;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -20,7 +18,6 @@ use uuid::Uuid;
 use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::catalog::column_mapping::{
     CompanionColumns, dangling_link_status, load_table_column_mappings,
 };
@@ -31,7 +28,6 @@ use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::{apply_account_balance_side_defaults, validate_account_group_values};
 use crate::column_types::money::{
     money_from_decimal, parse_decimal_exact, round_money,
 };
@@ -39,7 +35,6 @@ use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
 };
-use crate::exchange_rates::{duplicate_custom_rate_status, validate_custom_rate_post_input};
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
@@ -50,7 +45,7 @@ use super::computed_value::{ComparedValueSource, values_match};
 use super::link_display::LinkDisplayCache;
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
-    resolve_account_input, wait_before_transaction_retry,
+    wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 
@@ -128,7 +123,7 @@ pub async fn post_table_data_idempotent_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_idempotent_with_selection_for_timezone(
+    post_table_data_idempotent_with_options_for_timezone(
         db_pool,
         request,
         None,
@@ -141,40 +136,17 @@ pub async fn post_table_data_idempotent_for_timezone(
     .await
 }
 
-pub async fn post_accounting_table_data_idempotent_for_timezone(
+pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
     db_pool: &PgPool,
     request: PostTableDataRequest,
-    exchange_rate_selection: ExchangeRateSelection,
+    capability_options: Option<crate::capabilities::RowOptions>,
     actor_id: Uuid,
     idempotency_key: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_idempotent_with_selection_for_timezone(
-        db_pool,
-        request,
-        Some(exchange_rate_selection),
-        actor_id,
-        idempotency_key,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-    )
-    .await
-}
-
-async fn post_table_data_idempotent_with_selection_for_timezone(
-    db_pool: &PgPool,
-    request: PostTableDataRequest,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
-    actor_id: Uuid,
-    idempotency_key: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, exchange_rate_selection.as_ref())?;
+    let request_hash = post_request_hash(&request, capability_options.as_ref())?;
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -183,7 +155,7 @@ async fn post_table_data_idempotent_with_selection_for_timezone(
         true,
         user_timezone,
         phone_country,
-        exchange_rate_selection,
+        capability_options,
         Some(actor_id),
         Some(PostIdempotency {
             actor_id,
@@ -204,7 +176,7 @@ struct PostIdempotency {
 
 fn post_request_hash(
     request: &PostTableDataRequest,
-    exchange_rate_selection: Option<&ExchangeRateSelection>,
+    capability_options: Option<&crate::capabilities::RowOptions>,
 ) -> Result<Vec<u8>, Status> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
@@ -214,10 +186,10 @@ fn post_request_hash(
     let mut hasher = Sha256::new();
     hash_bytes(&mut hasher, request.profile_name.as_bytes());
     hash_bytes(&mut hasher, request.table_name.as_bytes());
-    match exchange_rate_selection {
-        Some(selection) => {
+    match capability_options {
+        Some(options) => {
             hasher.update([1]);
-            hash_bytes(&mut hasher, &selection.encode_to_vec());
+            hash_bytes(&mut hasher, options.fingerprint());
         }
         None => hasher.update([0]),
     }
@@ -269,7 +241,7 @@ async fn post_table_data_with_script_engine(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     mut link_display_cache: Option<&mut LinkDisplayCache>,
@@ -285,7 +257,7 @@ async fn post_table_data_with_script_engine(
             queue_index_update,
             user_timezone,
             phone_country,
-            exchange_rate_selection.clone(),
+            capability_options.clone(),
             selected_by_user_id,
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
@@ -350,7 +322,7 @@ async fn post_table_data_attempt(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
@@ -413,15 +385,6 @@ async fn post_table_data_attempt(
             column_names.alias(&column.name)?
         )));
     }
-    if let Some(column) = stored_columns.iter().find(|column| {
-        is_accounting_transfer_source_type(&column.field_type)
-            && data.contains_key(&column.name)
-    }) {
-        return Err(Status::invalid_argument(format!(
-            "Accounting transfer source column '{}' is read-only",
-            column_names.alias(&column.name)?
-        )));
-    }
 
     let money_mappings = column_mappings
         .iter()
@@ -476,24 +439,36 @@ async fn post_table_data_attempt(
         &mut data,
     )
     .await?;
-    apply_account_balance_side_defaults(&mut data, &logical_types);
-    validate_account_group_values(&mut data, &logical_types)?;
-    if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        validate_custom_rate_post_input(&data, &column_names)?;
-    }
 
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    resolve_account_input(
+    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
-        table_def.id,
-        account_binding.as_ref(),
-        true,
-        &mut data,
+        &table_name,
     )
     .await?;
+    let empty_options = crate::capabilities::Extensions::default();
+    let capability_values = capability_options.as_ref().map(|options| options.values()).unwrap_or(&empty_options);
+    let capability_table = crate::capabilities::TableContext {
+        schema_id,
+        profile_name: &profile_name,
+        table_definition_id: table_def.id,
+        table_name: &table_name,
+        qualified_table: &qualified_table,
+    };
+    crate::capabilities::registry().row_input(
+        db_pool,
+        &mut crate::capabilities::RowInput {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            columns: &stored_columns,
+            names: &column_names,
+            data: &mut data,
+            options: capability_values,
+        },
+    ).await?;
 
     // A link may arrive as the name its target displays rows under rather than
     // as that row's id. This runs after the account binding, which resolves its
@@ -538,12 +513,7 @@ async fn post_table_data_attempt(
         string_data_for_scripts.insert(key.clone(), str_val);
     }
 
-    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
     let owns_transaction = external_transaction.is_none();
@@ -566,13 +536,18 @@ async fn post_table_data_attempt(
             })?;
     }
     let tx = transaction.as_mut();
-    let account_definition_path = crate::accounting::resolve_account_definition_input(
+
+    let capability_state = crate::capabilities::registry().prepare_write(
         &mut *tx,
-        &profile_name,
-        table_def.id,
-        &mut data,
-    )
-    .await?;
+        &mut crate::capabilities::RowInput {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            columns: &stored_columns,
+            names: &column_names,
+            data: &mut data,
+            options: capability_values,
+        },
+    ).await?;
     let link_writes =
         super::link_projections::resolve_writes(&mut *tx, table_def.id, &data, None)
             .await?;
@@ -759,6 +734,21 @@ async fn post_table_data_attempt(
     let mut columns_list = Vec::new();
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
+
+    crate::capabilities::registry().row(
+        &mut *tx,
+        crate::capabilities::RowPhase::BeforeWrite,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            record_id: None,
+            revision: 0,
+            actor_id: selected_by_user_id,
+            previous: None,
+            changes: Some(&data),
+            options: capability_values,
+        },
+    ).await?;
 
     for (col, proto_value) in data.into_inner() {
         let column_label = if system_columns_set.contains(col.as_str()) {
@@ -1063,19 +1053,10 @@ async fn post_table_data_attempt(
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
                 return Err(status);
             }
-            if let Some(status) = duplicate_custom_rate_status(&e) {
+            if let Some(status) = crate::capabilities::registry().storage_error(&e, &capability_state) {
                 return Err(status);
             }
             if let Some(db_err) = e.as_database_error() {
-                if db_err.code().as_deref() == Some("23505")
-                    && db_err.constraint() == Some("account_catalog_account_unique")
-                    && let Some(path) = &account_definition_path
-                {
-                    return Err(Status::already_exists(format!(
-                        "Account path '{}' already exists",
-                        path
-                    )));
-                }
                 match db_err.code().as_deref() {
                     // Says what the caller's own value was wrong about and
                     // names no column, so its wording is safe to pass on.
@@ -1164,19 +1145,20 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
-    crate::accounting::periods::revaluation::validate_catalogue(&mut *tx, &profile_name, table_def.id).await?;
-    let journal_id = crate::accounting::post_after_insert(
+    let capability_output = crate::capabilities::registry().row(
         &mut *tx,
-        schema_id,
-        table_def.id,
-        &table_name,
-        &qualified_table,
-        inserted_id,
-        row_revision,
-        exchange_rate_selection,
-        selected_by_user_id,
-    )
-    .await?;
+        crate::capabilities::RowPhase::AfterWrite,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Insert,
+            record_id: Some(inserted_id),
+            revision: row_revision,
+            actor_id: selected_by_user_id,
+            previous: None,
+            changes: None,
+            options: capability_values,
+        },
+    ).await?;
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,
@@ -1242,11 +1224,38 @@ async fn post_table_data_attempt(
         notify_indexer(indexer_tx, command);
     }
 
-    Ok(PostTableDataResponse {
+    let mut response = PostTableDataResponse {
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
         row_revision,
-        journal_id,
-    })
+        journal_id: None,
+    };
+    crate::capabilities::registry().decorate_response(
+        &capability_output, &mut crate::capabilities::RowResponse::Insert(&mut response),
+    );
+    Ok(response)
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+    use crate::capabilities::{Extensions, RowOptions};
+
+    #[test]
+    fn idempotency_includes_domain_options_and_ignores_input_map_order() {
+        let value = |text: &str| prost_types::Value { kind: Some(Kind::StringValue(text.to_string())) };
+        let mut request = PostTableDataRequest {
+            profile_name: "books".to_string(),
+            table_name: "entries".to_string(),
+            data: HashMap::from([("a".to_string(), value("1")), ("b".to_string(), value("2"))]),
+        };
+        let first = RowOptions::new(Extensions::default(), vec![1, 2]);
+        let second = RowOptions::new(Extensions::default(), vec![1, 3]);
+        let hash = post_request_hash(&request, Some(&first)).unwrap();
+        assert_ne!(hash, post_request_hash(&request, Some(&second)).unwrap());
+        assert_ne!(hash, post_request_hash(&request, None).unwrap());
+        request.data = HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
+        assert_eq!(hash, post_request_hash(&request, Some(&first.clone())).unwrap());
+    }
 }

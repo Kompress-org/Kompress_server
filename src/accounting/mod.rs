@@ -1,4 +1,7 @@
 pub mod accounts;
+pub(crate) mod capability;
+mod record_api;
+pub use record_api::{post_accounting_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone};
 mod definition;
 pub mod grpc;
 pub mod periods;

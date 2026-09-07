@@ -1,7 +1,9 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataResponse};
 use prost_types::Value;
 use uuid::Uuid;
 
@@ -11,6 +13,35 @@ use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 /// without depending on domain types. It is never persisted or sent to clients.
 #[derive(Default)]
 pub(crate) struct Extensions(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
+
+/// Immutable options can be shared across transaction retries. The fingerprint
+/// participates in the record operation's idempotency hash.
+#[derive(Clone, Debug)]
+pub(crate) struct RowOptions {
+    values: Arc<Extensions>,
+    fingerprint: Vec<u8>,
+}
+
+impl RowOptions {
+    pub(crate) fn new(values: Extensions, fingerprint: Vec<u8>) -> Self {
+        Self { values: Arc::new(values), fingerprint }
+    }
+
+    pub(crate) fn values(&self) -> &Extensions {
+        &self.values
+    }
+
+    pub(crate) fn fingerprint(&self) -> &[u8] {
+        &self.fingerprint
+    }
+}
+
+/// Domain adapters populate their existing public response fields here. The
+/// storage pipeline only carries the response and opaque hook output.
+pub(crate) enum RowResponse<'a> {
+    Insert(&'a mut PostTableDataResponse),
+    Update(&'a mut PutTableDataResponse),
+}
 
 impl Extensions {
     pub(crate) fn insert<T: Any + Send + Sync>(&mut self, value: T) {
@@ -63,10 +94,10 @@ pub(crate) enum RowPhase {
 pub(crate) struct RowContext<'a> {
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
-    pub record_id: i64,
+    pub record_id: Option<i64>,
     pub revision: i64,
     pub actor_id: Option<Uuid>,
-    pub previous: Option<&'a PhysicalRow<Value>>,
+    pub previous: Option<&'a PhysicalRow<String>>,
     pub changes: Option<&'a PhysicalRow<Value>>,
     pub options: &'a Extensions,
 }

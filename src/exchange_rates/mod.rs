@@ -5,6 +5,7 @@
 //! no route graph, pivot, triangulation, or chained evidence model here.
 
 mod conversion;
+pub(crate) mod capability;
 mod currency;
 mod custom_rate;
 pub mod ecb;

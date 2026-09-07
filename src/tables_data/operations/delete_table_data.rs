@@ -135,7 +135,6 @@ async fn delete_table_data_attempt(
             "Archive this row before deleting it because current records still use its version",
         ));
     }
-    crate::accounting::periods::revaluation::guard_rule_delete(&mut tx, resolved.table_definition_id).await?;
     crate::quantity_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,
@@ -151,13 +150,26 @@ async fn delete_table_data_attempt(
     )
     .await?;
 
-    crate::accounting::remove_account_row(
-        &mut tx,
-        &request.profile_name,
-        resolved.table_definition_id,
-        request.record_id,
-    )
-    .await?;
+    let capability_options = crate::capabilities::Extensions::default();
+    let capability_context = crate::capabilities::RowContext {
+        table: crate::capabilities::TableContext {
+            schema_id: resolved.schema_id,
+            profile_name: &request.profile_name,
+            table_definition_id: resolved.table_definition_id,
+            table_name: &resolved.table_name,
+            qualified_table: &qualified_table,
+        },
+        mutation: crate::capabilities::RowMutation::Delete,
+        record_id: Some(request.record_id),
+        revision: current_revision,
+        actor_id: None,
+        previous: None,
+        changes: None,
+        options: &capability_options,
+    };
+    crate::capabilities::registry().row(
+        &mut tx, crate::capabilities::RowPhase::BeforeWrite, &capability_context,
+    ).await?;
 
     // Perform soft delete using qualified table name
     let query = format!(
@@ -191,12 +203,9 @@ async fn delete_table_data_attempt(
     let success = rows_affected > 0;
 
     if success {
-        crate::accounting::soft_delete_source_lines(
-            &mut tx,
-            resolved.table_definition_id,
-            request.record_id,
-        )
-        .await?;
+        crate::capabilities::registry().row(
+            &mut tx, crate::capabilities::RowPhase::AfterWrite, &capability_context,
+        ).await?;
     }
     if success {
         enqueue_search_index_job(

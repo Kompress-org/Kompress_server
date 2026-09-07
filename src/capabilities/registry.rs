@@ -7,7 +7,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{
-    DefinitionPhase, Extensions, OperationContext, RowContext, RowInput, RowPhase, TableContext,
+    DefinitionPhase, Extensions, OperationContext, RowContext, RowInput, RowPhase, RowResponse, TableContext,
 };
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 
@@ -63,6 +63,21 @@ pub(crate) trait Capability: Sync {
     ) -> HookFuture<'a> {
         Box::pin(async { Ok(()) })
     }
+
+    fn prepare_write<'a, 'db>(
+        &'a self,
+        _tx: &'a mut Transaction<'db, Postgres>,
+        _input: &'a mut RowInput<'_>,
+        _state: &'a mut Extensions,
+    ) -> HookFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn storage_error(&self, _error: &sqlx::Error, _state: &Extensions) -> Option<Status> {
+        None
+    }
+
+    fn decorate_response(&self, _output: &Extensions, _response: &mut RowResponse<'_>) {}
 
     fn execute<'a, 'db>(
         &'a self,
@@ -160,6 +175,29 @@ impl<'a> CapabilityRegistry<'a> {
             entry.row(tx, phase, context, &mut output).await?;
         }
         Ok(output)
+    }
+
+    pub(crate) async fn prepare_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: &mut RowInput<'_>,
+    ) -> Result<Extensions, Status> {
+        self.validate()?;
+        let mut state = Extensions::default();
+        for entry in self.entries {
+            entry.prepare_write(tx, input, &mut state).await?;
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
+        self.entries.iter().find_map(|entry| entry.storage_error(error, state))
+    }
+
+    pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
+        for entry in self.entries {
+            entry.decorate_response(output, response);
+        }
     }
 
     pub(crate) fn operation_owner(

@@ -2,7 +2,6 @@
 
 use crate::table_script::dependencies::DependencyKind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Row};
@@ -13,8 +12,6 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::exchange_rates::{duplicate_custom_rate_status, validate_custom_rate_put_input};
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
@@ -25,7 +22,6 @@ use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::validate_account_group_values;
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::catalog::system_table::{
@@ -36,7 +32,7 @@ use crate::column_types::temporal::{
 };
 use crate::steel::execution;
 use crate::table_definition::models::{
-    is_accounting_transfer_source_type, is_ledger_backed, map_field_type,
+    is_ledger_backed, map_field_type,
 };
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
@@ -44,7 +40,6 @@ use tracing::{error, warn};
 
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
-    resolve_account_input,
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
@@ -131,25 +126,7 @@ pub async fn put_table_data_confirmed_for_actor_timezone(
     .await
 }
 
-pub async fn put_accounting_table_data_for_actor_timezone(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    exchange_rate_selection: ExchangeRateSelection,
-    actor_id: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    confirmed: bool,
-    expected_affected_profiles: Vec<String>,
-) -> Result<PutTableDataResponse, Status> {
-    put_table_data_with_confirmation_for_timezone(
-        db_pool, request, indexer_tx, user_timezone, phone_country, confirmed,
-        expected_affected_profiles, Some(exchange_rate_selection), Some(actor_id),
-    )
-    .await
-}
-
-async fn put_table_data_with_confirmation_for_timezone(
+pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -157,7 +134,7 @@ async fn put_table_data_with_confirmation_for_timezone(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
@@ -169,7 +146,7 @@ async fn put_table_data_with_confirmation_for_timezone(
             phone_country,
             confirmed,
             &expected_affected_profiles,
-            exchange_rate_selection.clone(),
+            capability_options.clone(),
             selected_by_user_id,
         )
         .await;
@@ -195,7 +172,7 @@ async fn put_table_data_attempt(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: &[String],
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
@@ -255,14 +232,7 @@ async fn put_table_data_attempt(
         &mut data,
         &stored_columns,
     )?;
-    if let Some(account_column) =
-        crate::accounting::account_column_physical_name(db_pool, table_def.id).await?
-        && data.contains_key(&account_column)
-    {
-        return Err(Status::failed_precondition(
-            "An ACCOUNT value cannot be changed after its row has been created",
-        ));
-    }
+
     if let Some(column) = stored_columns
         .iter()
         .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
@@ -272,24 +242,15 @@ async fn put_table_data_attempt(
             column_names.alias(&column.name)?
         )));
     }
-    if let Some(column) = stored_columns.iter().find(|column| {
-        is_accounting_transfer_source_type(&column.field_type)
-            && data.contains_key(&column.name)
-    }) {
-        return Err(Status::invalid_argument(format!(
-            "Accounting transfer source column '{}' is read-only",
-            column_names.alias(&column.name)?
-        )));
-    }
 
     let mut columns = Vec::new();
     let mut logical_types = HashMap::new();
-    for col_def in stored_columns {
-        let col_name = col_def.name;
+    for col_def in &stored_columns {
+        let col_name = col_def.name.clone();
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
             Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
         })?;
-        logical_types.insert(col_name.clone(), col_def.field_type);
+        logical_types.insert(col_name.clone(), col_def.field_type.clone());
         columns.push((col_name, sql_type));
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
@@ -316,23 +277,37 @@ async fn put_table_data_attempt(
         &mut data,
     )
     .await?;
-    validate_account_group_values(&mut data, &logical_types)?;
-    if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        validate_custom_rate_put_input(&data, &column_names)?;
-    }
+
     
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    resolve_account_input(
+    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
-        table_def.id,
-        account_binding.as_ref(),
-        false,
-        &mut data,
+        &table_name,
     )
     .await?;
+    let empty_options = crate::capabilities::Extensions::default();
+    let capability_values = capability_options.as_ref().map(|options| options.values()).unwrap_or(&empty_options);
+    let capability_table = crate::capabilities::TableContext {
+        schema_id,
+        profile_name: &profile_name,
+        table_definition_id: table_def.id,
+        table_name: &table_name,
+        qualified_table: &qualified_table,
+    };
+    crate::capabilities::registry().row_input(
+        db_pool,
+        &mut crate::capabilities::RowInput {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Update,
+            columns: &stored_columns,
+            names: &column_names,
+            data: &mut data,
+            options: capability_values,
+        },
+    ).await?;
 
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();
@@ -346,12 +321,7 @@ async fn put_table_data_attempt(
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &data)?;
 
-    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+
 
     let mut tx = db_pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start data transaction: {}", error))
@@ -484,7 +454,7 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
-    if !data.is_empty() || exchange_rate_selection.is_some() {
+    if !data.is_empty() || capability_options.is_some() {
         let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
             crate::error::internal(format!("Failed to read current row version: {}", e))
         })?;
@@ -554,6 +524,17 @@ async fn put_table_data_attempt(
         };
         current_row_data.insert(col_name.clone(), value);
     }
+    let capability_state = crate::capabilities::registry().prepare_write(
+        &mut tx,
+        &mut crate::capabilities::RowInput {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Update,
+            columns: &stored_columns,
+            names: &column_names,
+            data: &mut data,
+            options: capability_values,
+        },
+    ).await?;
     let link_writes = super::link_projections::resolve_writes_with_versions(
         &mut tx,
         table_def.id,
@@ -749,7 +730,21 @@ async fn put_table_data_attempt(
         }
     }
 
-    crate::accounting::periods::revaluation::guard_config_edit(&mut tx, table_def.id, &current_row_data, &data).await?;
+    crate::capabilities::registry().row(
+        &mut tx,
+        crate::capabilities::RowPhase::BeforeWrite,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Update,
+            record_id: Some(record_id),
+            revision: current_revision,
+            actor_id: selected_by_user_id,
+            previous: Some(&current_row_data),
+            changes: Some(&data),
+            options: capability_values,
+        },
+    ).await?;
+
 
     // Build parameterized UPDATE query with type-safe parameter binding
     let mut params = PgArguments::default();
@@ -1033,7 +1028,7 @@ async fn put_table_data_attempt(
 
     // A rate-only correction must still create a new source-row revision so
     // the replacement posting and its evidence identify a distinct fact.
-    if set_clauses.is_empty() && exchange_rate_selection.is_some() {
+    if set_clauses.is_empty() && capability_options.is_some() {
         set_clauses.push("\"row_revision\" = \"row_revision\"".to_string());
     }
 
@@ -1069,7 +1064,7 @@ async fn put_table_data_attempt(
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
                 return Err(status);
             }
-            if let Some(status) = duplicate_custom_rate_status(&e) {
+            if let Some(status) = crate::capabilities::registry().storage_error(&e, &capability_state) {
                 return Err(status);
             }
             // These two say what the caller's own value was wrong about and
@@ -1153,19 +1148,20 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
-    crate::accounting::periods::revaluation::validate_catalogue(&mut tx, &profile_name, table_def.id).await?;
-    let journal_id = crate::accounting::repost_after_update(
+    let capability_output = crate::capabilities::registry().row(
         &mut tx,
-        schema_id,
-        table_def.id,
-        &table_name,
-        &qualified_table,
-        updated_id,
-        row_revision,
-        exchange_rate_selection,
-        selected_by_user_id,
-    )
-    .await?;
+        crate::capabilities::RowPhase::AfterWrite,
+        &crate::capabilities::RowContext {
+            table: capability_table,
+            mutation: crate::capabilities::RowMutation::Update,
+            record_id: Some(updated_id),
+            revision: row_revision,
+            actor_id: selected_by_user_id,
+            previous: Some(&current_row_data),
+            changes: None,
+            options: capability_values,
+        },
+    ).await?;
     enqueue_search_index_job(
         &mut tx,
         &profile_name,
@@ -1187,13 +1183,17 @@ async fn put_table_data_attempt(
 
     notify_indexer(indexer_tx, command);
 
-    Ok(PutTableDataResponse {
+    let mut response = PutTableDataResponse {
         success: true,
         message: "Data updated successfully".into(),
         updated_id,
         row_revision,
-        journal_id,
-    })
+        journal_id: None,
+    };
+    crate::capabilities::registry().decorate_response(
+        &capability_output, &mut crate::capabilities::RowResponse::Update(&mut response),
+    );
+    Ok(response)
 }
 
 fn quote_identifier(identifier: &str) -> String {
