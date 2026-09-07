@@ -151,75 +151,71 @@ impl ProfileBlueprint for AccountingBlueprint {
         }))
     }
 
-    fn export<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn export(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
-        async move {
-            let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT accounting_currency
+    ) -> Result<BlueprintSettings, Status> {
+        let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT accounting_currency
                 FROM schemas
                 WHERE id = $1",
-            )
-            .bind(schema_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(internal("Failed to load profile currency"))?;
-            encode(CurrencySettings {
-                accounting_currency,
-            })
-        }
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(internal("Failed to load profile currency"))?;
+        encode(CurrencySettings {
+            accounting_currency,
+        })
     }
 
-    fn export_table<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn export_table(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
-    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
-        export_table(tx, table_id)
+    ) -> Result<BlueprintSettings, Status> {
+        export_table(tx, table_id).await
     }
 
-    fn table_dependencies<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn table_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-        table: &'a TableContract,
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, String)>, Status>> + Send + 'a {
-        async move {
-            if !table_requires_account_catalog(table)? {
-                return Ok(Vec::new());
-            }
-            let catalog_id = sqlx::query_scalar::<_, i64>(
-                "SELECT table_definition_id
+        table: &TableContract,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        if !table_requires_account_catalog(table)? {
+            return Ok(Vec::new());
+        }
+        let catalog_id = sqlx::query_scalar::<_, i64>(
+            "SELECT table_definition_id
                 FROM profile_account_definitions
                 WHERE schema_id = $1",
-            ).bind(schema_id).fetch_optional(&mut **tx).await
-                .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
-                .ok_or_else(|| Status::failed_precondition(format!(
-                    "Cannot export table '{}': it requires a dynamic ACCOUNT catalogue, but the profile has none", table.name
-                )))?;
-            Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
-        }
+        ).bind(schema_id).fetch_optional(&mut **tx).await
+            .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
+            .ok_or_else(|| Status::failed_precondition(format!(
+                "Cannot export table '{}': it requires a dynamic ACCOUNT catalogue, but the profile has none", table.name
+            )))?;
+        Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
     }
 
-    fn plan<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
-        context: &'a BlueprintPlanContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
-        plan(tx, context, settings)
+    async fn plan(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintPlanContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<Vec<BlueprintAction>, Status> {
+        plan(tx, context, settings).await
     }
 
-    fn apply<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
-        context: &'a BlueprintImportContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
-        apply(tx, phase, context, settings)
+        context: &BlueprintImportContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<BlueprintTableIds, Status> {
+        apply(tx, phase, context, settings).await
     }
 }
 

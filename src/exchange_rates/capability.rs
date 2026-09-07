@@ -20,13 +20,13 @@ impl Capability for ExchangeRatesCapability {
         Some(&super::blueprint::RateBlueprint)
     }
 
-    fn profile_copy<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: crate::capabilities::ProfileCopyPhase,
-        context: &'a crate::capabilities::ProfileCopyContext<'_>,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::profile::copy(tx, phase, context)
+        context: &crate::capabilities::ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
+        super::profile::copy(tx, phase, context).await
     }
 
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
@@ -43,32 +43,30 @@ impl Capability for ExchangeRatesCapability {
         Ok(())
     }
 
-    fn column_restrictions<'a>(
-        &'a self,
-        connection: &'a mut sqlx::PgConnection,
+    async fn column_restrictions(
+        &self,
+        connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status>> + Send + 'a {
-        async move {
-            let columns = sqlx::query_as::<_, (i64, String)>(
-                r#"SELECT column_definition.id, column_definition.display_name
+    ) -> Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status> {
+        let columns = sqlx::query_as::<_, (i64, String)>(
+            r#"SELECT column_definition.id, column_definition.display_name
                    FROM table_definition_columns column_definition
                    JOIN table_definitions definition
                      ON definition.id = column_definition.table_definition_id
                    WHERE definition.id = $1
                      AND definition.table_name = $2"#,
-            )
-            .bind(table_definition_id)
-            .bind(crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-            .fetch_all(connection)
-            .await
-            .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
-            Ok(columns.into_iter().map(|(id, name)| (id, crate::capabilities::ColumnRestrictions {
-                required: name != "note",
-                rename_error: matches!(name.as_str(), "rate_date" | "accounting_currency" | "accounting_units" | "foreign_currency" | "foreign_units" | "note").then_some("Core custom_exchange_rates columns cannot be renamed"),
-                remove_error: None,
-                manual_index: Default::default(),
-            })).collect())
-        }
+        )
+        .bind(table_definition_id)
+        .bind(crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+        .fetch_all(connection)
+        .await
+        .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
+        Ok(columns.into_iter().map(|(id, name)| (id, crate::capabilities::ColumnRestrictions {
+            required: name != "note",
+            rename_error: matches!(name.as_str(), "rate_date" | "accounting_currency" | "accounting_units" | "foreign_currency" | "foreign_units" | "note").then_some("Core custom_exchange_rates columns cannot be renamed"),
+            remove_error: None,
+            manual_index: Default::default(),
+        })).collect())
     }
 
     fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
@@ -103,49 +101,45 @@ impl Capability for ExchangeRatesCapability {
         })
     }
 
-    fn definition<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: crate::capabilities::DefinitionPhase,
-        context: crate::capabilities::DefinitionContext<'a>,
-        _columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
-        state: &'a Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        async move {
-            let Some(definition) = state.get::<RateDefinition>() else { return Ok(()); };
-            if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
-                let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
-                    "Creating profile '{}' requires accounting_currency and an initial rate source", context.profile_name,
-                )))?;
-                super::settings::insert_initial_currencies(tx, context.schema_id, settings).await?;
-            }
-            if phase == crate::capabilities::DefinitionPhase::AfterCreate && definition.custom_table {
-                super::constrain_custom_rate_table(tx, context.profile_name, context.table_definition_id.ok_or_else(|| crate::error::internal("Created table has no ID"))?).await?;
-            }
-            Ok(())
+        context: crate::capabilities::DefinitionContext<'_>,
+        _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
+        state: &Extensions,
+    ) -> Result<(), Status> {
+        let Some(definition) = state.get::<RateDefinition>() else { return Ok(()); };
+        if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
+            let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
+                "Creating profile '{}' requires accounting_currency and an initial rate source", context.profile_name,
+            )))?;
+            super::settings::insert_initial_currencies(tx, context.schema_id, settings).await?;
         }
+        if phase == crate::capabilities::DefinitionPhase::AfterCreate && definition.custom_table {
+            super::constrain_custom_rate_table(tx, context.profile_name, context.table_definition_id.ok_or_else(|| crate::error::internal("Created table has no ID"))?).await?;
+        }
+        Ok(())
     }
 
-    fn row_input<'a>(
-        &'a self,
-        _pool: &'a PgPool,
-        input: &'a mut RowInput<'_>,
-        _state: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        async move {
-            if input.table.table_name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-                match input.mutation {
-                    RowMutation::Insert => {
-                        super::validate_custom_rate_post_input(input.data, input.names)?
-                    }
-                    RowMutation::Update => {
-                        super::validate_custom_rate_put_input(input.data, input.names)?
-                    }
-                    RowMutation::Delete => {}
+    async fn row_input(
+        &self,
+        _pool: &PgPool,
+        input: &mut RowInput<'_>,
+        _state: &mut Extensions,
+    ) -> Result<(), Status> {
+        if input.table.table_name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            match input.mutation {
+                RowMutation::Insert => {
+                    super::validate_custom_rate_post_input(input.data, input.names)?
                 }
+                RowMutation::Update => {
+                    super::validate_custom_rate_put_input(input.data, input.names)?
+                }
+                RowMutation::Delete => {}
             }
-            Ok(())
         }
+        Ok(())
     }
 
     fn storage_error(&self, error: &sqlx::Error, _state: &Extensions) -> Option<Status> {

@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::future::Future;
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -27,7 +28,7 @@ pub(crate) trait Capability: Sync {
 
     fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
 
-    fn resolve_column_role<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _table_definition_id: i64, _role: &'a str) -> impl std::future::Future<Output = Result<String, Status>> + Send + 'a {
+    fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: &str) -> impl Future<Output = Result<String, Status>> + Send {
         async { Err(Status::failed_precondition("Capability does not resolve column roles")) }
     }
 
@@ -95,28 +96,28 @@ pub(crate) trait Capability: Sync {
 
     /// Metadata is keyed by physical column identity; the platform maps it to
     /// public names only while constructing the response.
-    fn column_metadata<'a>(
-        &'a self,
-        _pool: &'a PgPool,
-        _table_definition_ids: &'a [i64],
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, String, ColumnSemantics)>, Status>> + Send + 'a {
+    fn column_metadata(
+        &self,
+        _pool: &PgPool,
+        _table_definition_ids: &[i64],
+    ) -> impl Future<Output = Result<Vec<(i64, String, ColumnSemantics)>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn column_restrictions<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
+    fn column_restrictions(
+        &self,
+        _connection: &mut PgConnection,
         _table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, ColumnRestrictions)>, Status>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<(i64, ColumnRestrictions)>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn remove_columns<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn remove_columns(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _table_definition_id: i64,
-        _physicals: &'a [&'a str],
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        _physicals: &[&str],
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
@@ -137,26 +138,26 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
-    fn definition<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn definition(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _phase: DefinitionPhase,
-        _table: DefinitionContext<'a>,
-        _columns: &'a [ManagedColumnDefinition],
-        _state: &'a Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        _table: DefinitionContext<'_>,
+        _columns: &[ManagedColumnDefinition],
+        _state: &Extensions,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
     /// Return true only after authorizing a module-owned search resource.
     /// False delegates to the platform's ordinary table READ permission.
-    fn authorize_structured_search<'a>(
-        &'a self,
-        _pool: &'a PgPool,
-        _role: &'a str,
-        _profile_name: &'a str,
-        _canonical_table_name: &'a str,
-    ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
+    fn authorize_structured_search(
+        &self,
+        _pool: &PgPool,
+        _role: &str,
+        _profile_name: &str,
+        _canonical_table_name: &str,
+    ) -> impl Future<Output = Result<bool, Status>> + Send {
         async { Ok(false) }
     }
 
@@ -164,77 +165,77 @@ pub(crate) trait Capability: Sync {
         None
     }
 
-    fn public_projections<'a>(
-        &'a self,
-        _pool: &'a PgPool,
-        _context: &'a super::PublicProjectionContext<'_>,
-    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn super::PublicProjection>>, Status>> + Send + 'a {
+    fn public_projections(
+        &self,
+        _pool: &PgPool,
+        _context: &super::PublicProjectionContext<'_>,
+    ) -> impl Future<Output = Result<Vec<Box<dyn super::PublicProjection>>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn index_projections<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
-        _profile_name: &'a str,
+    fn index_projections(
+        &self,
+        _connection: &mut PgConnection,
+        _profile_name: &str,
         _table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn super::IndexProjection>>, Status>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<Box<dyn super::IndexProjection>>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn value_bindings<'a>(
-        &'a self,
-        _connection: &'a mut PgConnection,
+    fn value_bindings(
+        &self,
+        _connection: &mut PgConnection,
         _table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<std::sync::Arc<dyn super::ValueBinding>>, Status>> + Send + 'a {
+    ) -> impl Future<Output = Result<Vec<std::sync::Arc<dyn super::ValueBinding>>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn profile_copy<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn profile_copy(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _phase: super::ProfileCopyPhase,
-        _context: &'a super::ProfileCopyContext<'_>,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        _context: &super::ProfileCopyContext<'_>,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
-    fn bootstrap<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+    fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
-    fn delete_profile<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn delete_profile(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
-    fn row_input<'a>(
-        &'a self,
-        _pool: &'a PgPool,
-        _input: &'a mut RowInput<'_>,
-        _state: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+    fn row_input(
+        &self,
+        _pool: &PgPool,
+        _input: &mut RowInput<'_>,
+        _state: &mut Extensions,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
-    fn row<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn row(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _phase: RowPhase,
-        _context: &'a RowContext<'_>,
-        _output: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        _context: &RowContext<'_>,
+        _output: &mut Extensions,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
-    fn prepare_write<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
-        _input: &'a mut RowInput<'_>,
-        _state: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+    fn prepare_write(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _input: &mut RowInput<'_>,
+        _state: &mut Extensions,
+    ) -> impl Future<Output = Result<(), Status>> + Send {
         async { Ok(()) }
     }
 
@@ -244,13 +245,13 @@ pub(crate) trait Capability: Sync {
 
     fn decorate_response(&self, _output: &Extensions, _response: &mut RowResponse<'_>) {}
 
-    fn execute<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
-        _context: &'a OperationContext<'_>,
-        _operation: &'a str,
-        _input: &'a serde_json::Value,
-    ) -> impl std::future::Future<Output = Result<serde_json::Value, Status>> + Send + 'a {
+    fn execute(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: &OperationContext<'_>,
+        _operation: &str,
+        _input: &serde_json::Value,
+    ) -> impl Future<Output = Result<serde_json::Value, Status>> + Send {
         async { Err(Status::unimplemented("Operation is not implemented")) }
     }
 }

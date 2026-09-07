@@ -44,64 +44,58 @@ impl ProfileBlueprint for RateBlueprint {
         decode(settings).map(|_| ())
     }
 
-    fn export<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn export(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
-        async move {
-            let value = serde_json::to_value(load(tx, schema_id).await?).map_err(|error| {
-                crate::error::internal(format!("Failed to encode rate settings: {error}"))
-            })?;
-            serde_json::from_value(value).map_err(|error| {
-                crate::error::internal(format!("Failed to encode rate settings: {error}"))
-            })
-        }
+    ) -> Result<BlueprintSettings, Status> {
+        let value = serde_json::to_value(load(tx, schema_id).await?).map_err(|error| {
+            crate::error::internal(format!("Failed to encode rate settings: {error}"))
+        })?;
+        serde_json::from_value(value).map_err(|error| {
+            crate::error::internal(format!("Failed to encode rate settings: {error}"))
+        })
     }
 
-    fn plan<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
-        context: &'a BlueprintPlanContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
-        async move {
-            let Some(schema_id) = context.target_schema_id else {
-                return Ok(Vec::new());
-            };
-            let source = decode(settings)?;
-            let target = load(tx, schema_id).await?;
-            Ok(plan_settings(&source, &target))
-        }
+    async fn plan(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintPlanContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<Vec<BlueprintAction>, Status> {
+        let Some(schema_id) = context.target_schema_id else {
+            return Ok(Vec::new());
+        };
+        let source = decode(settings)?;
+        let target = load(tx, schema_id).await?;
+        Ok(plan_settings(&source, &target))
     }
 
-    fn apply<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
-        context: &'a BlueprintImportContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
-        async move {
-            if phase == BlueprintImportPhase::BeforeTables {
-                apply(tx, context.target_schema_id, &decode(settings)?).await?;
-            }
-            if phase == BlueprintImportPhase::TablesCreated {
-                for table in context.created_tables {
-                    if !table.global
-                        && table.name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-                    {
-                        super::constrain_custom_rate_table(
-                            tx,
-                            context.target_profile_name,
-                            context.table_id(table)?,
-                        )
-                        .await?;
-                    }
+        context: &BlueprintImportContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<BlueprintTableIds, Status> {
+        if phase == BlueprintImportPhase::BeforeTables {
+            apply(tx, context.target_schema_id, &decode(settings)?).await?;
+        }
+        if phase == BlueprintImportPhase::TablesCreated {
+            for table in context.created_tables {
+                if !table.global
+                    && table.name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
+                {
+                    super::constrain_custom_rate_table(
+                        tx,
+                        context.target_profile_name,
+                        context.table_id(table)?,
+                    )
+                    .await?;
                 }
             }
-            Ok(BlueprintTableIds::new())
         }
+        Ok(BlueprintTableIds::new())
     }
 }
 

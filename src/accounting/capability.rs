@@ -27,72 +27,68 @@ impl Capability for AccountingCapability {
         canonical_alias == common::system_column::ACCOUNT_API_COLUMN
     }
 
-    fn resolve_column_role<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>, table_definition_id: i64, role: &'a str) -> impl std::future::Future<Output = Result<String, Status>> + Send + 'a {
-        super::column_roles::resolve(tx, table_definition_id, role)
+    async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
+        super::column_roles::resolve(tx, table_definition_id, role).await
     }
 
     fn operations(&self) -> &'static [&'static str] {
         &["close_journal", "reopen_journal"]
     }
 
-    fn execute<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
-        context: &'a crate::capabilities::OperationContext<'_>,
-        operation: &'a str,
-        input: &'a serde_json::Value,
-    ) -> impl std::future::Future<Output = Result<serde_json::Value, Status>> + Send + 'a {
-        super::operations::execute(tx, context, operation, input)
+    async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &crate::capabilities::OperationContext<'_>,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> Result<serde_json::Value, Status> {
+        super::operations::execute(tx, context, operation, input).await
     }
 
-    fn authorize_structured_search<'a>(
-        &'a self,
-        pool: &'a PgPool,
-        role: &'a str,
-        profile_name: &'a str,
-        canonical_table_name: &'a str,
-    ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
-        async move {
-            if canonical_table_name != super::LEDGER_ACCOUNTS_TABLE_NAME {
-                return Ok(false);
-            }
-            super::search::authorize_catalog_search(pool, role, profile_name).await?;
-            Ok(true)
+    async fn authorize_structured_search(
+        &self,
+        pool: &PgPool,
+        role: &str,
+        profile_name: &str,
+        canonical_table_name: &str,
+    ) -> Result<bool, Status> {
+        if canonical_table_name != super::LEDGER_ACCOUNTS_TABLE_NAME {
+            return Ok(false);
         }
+        super::search::authorize_catalog_search(pool, role, profile_name).await?;
+        Ok(true)
     }
 
     fn search_text_column(&self, canonical_table_name: &str) -> Option<&'static str> {
         (canonical_table_name == super::LEDGER_ACCOUNTS_TABLE_NAME).then_some("full_path")
     }
 
-    fn public_projections<'a>(
-        &'a self,
-        pool: &'a PgPool,
-        context: &'a crate::capabilities::PublicProjectionContext<'_>,
-    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn crate::capabilities::PublicProjection>>, Status>> + Send + 'a {
-        async move {
-            let projection = super::public_projection::AccountPathProjection::load(
-                pool, context.profile_name, context.table_name, context.physical_to_display,
-            ).await?;
-            Ok(vec![Box::new(projection) as Box<dyn crate::capabilities::PublicProjection>])
-        }
+    async fn public_projections(
+        &self,
+        pool: &PgPool,
+        context: &crate::capabilities::PublicProjectionContext<'_>,
+    ) -> Result<Vec<Box<dyn crate::capabilities::PublicProjection>>, Status> {
+        let projection = super::public_projection::AccountPathProjection::load(
+            pool, context.profile_name, context.table_name, context.physical_to_display,
+        ).await?;
+        Ok(vec![Box::new(projection) as Box<dyn crate::capabilities::PublicProjection>])
     }
 
-    fn index_projections<'a>(
-        &'a self,
-        connection: &'a mut sqlx::PgConnection,
-        profile_name: &'a str,
+    async fn index_projections(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        profile_name: &str,
         table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn crate::capabilities::IndexProjection>>, Status>> + Send + 'a {
-        super::index_projection::load(connection, profile_name, table_definition_id)
+    ) -> Result<Vec<Box<dyn crate::capabilities::IndexProjection>>, Status> {
+        super::index_projection::load(connection, profile_name, table_definition_id).await
     }
 
-    fn value_bindings<'a>(
-        &'a self,
-        connection: &'a mut sqlx::PgConnection,
+    async fn value_bindings(
+        &self,
+        connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>, Status>> + Send + 'a {
-        super::value_binding::load_value_bindings(connection, table_definition_id)
+    ) -> Result<Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>, Status> {
+        super::value_binding::load_value_bindings(connection, table_definition_id).await
     }
 
     fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
@@ -179,141 +175,137 @@ impl Capability for AccountingCapability {
         super::metadata::column_presentation(context)
     }
 
-    fn column_metadata<'a>(
-        &'a self,
-        pool: &'a PgPool,
-        table_definition_ids: &'a [i64],
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>, Status>> + Send + 'a {
-        super::metadata::column_metadata(pool, table_definition_ids)
+    async fn column_metadata(
+        &self,
+        pool: &PgPool,
+        table_definition_ids: &[i64],
+    ) -> Result<Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>, Status> {
+        super::metadata::column_metadata(pool, table_definition_ids).await
     }
 
-    fn column_restrictions<'a>(
-        &'a self,
-        connection: &'a mut sqlx::PgConnection,
+    async fn column_restrictions(
+        &self,
+        connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status>> + Send + 'a {
-        super::column_restrictions::load(connection, table_definition_id)
+    ) -> Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status> {
+        super::column_restrictions::load(connection, table_definition_id).await
     }
 
-    fn remove_columns<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn remove_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         table_definition_id: i64,
-        physicals: &'a [&'a str],
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::periods::revaluation::guard_config_removal(tx, table_definition_id, physicals)
+        physicals: &[&str],
+    ) -> Result<(), Status> {
+        super::periods::revaluation::guard_config_removal(tx, table_definition_id, physicals).await
     }
 
-    fn definition<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: crate::capabilities::DefinitionPhase,
-        context: crate::capabilities::DefinitionContext<'a>,
-        columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
-        state: &'a Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::table_definition::definition(tx, phase, context, columns, state)
+        context: crate::capabilities::DefinitionContext<'_>,
+        columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
+        state: &Extensions,
+    ) -> Result<(), Status> {
+        super::table_definition::definition(tx, phase, context, columns, state).await
     }
 
-    fn profile_copy<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: crate::capabilities::ProfileCopyPhase,
-        context: &'a crate::capabilities::ProfileCopyContext<'_>,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::profile::copy(tx, phase, context)
+        context: &crate::capabilities::ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
+        super::profile::copy(tx, phase, context).await
     }
 
-    fn bootstrap<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::profile::bootstrap(tx)
+    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        super::profile::bootstrap(tx).await
     }
 
-    fn delete_profile<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        super::profile::delete(tx, schema_id)
+    ) -> Result<(), Status> {
+        super::profile::delete(tx, schema_id).await
     }
 
-    fn row_input<'a>(
-        &'a self,
-        pool: &'a PgPool,
-        input: &'a mut RowInput<'_>,
-        _state: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        async move {
-            if input.mutation == RowMutation::Update {
-                if let Some(column) =
-                    super::account_column_physical_name(pool, input.table.table_definition_id)
-                        .await?
-                    && input.data.contains_key(&column)
-                {
-                    return Err(Status::failed_precondition(
-                        "An ACCOUNT value cannot be changed after its row has been created",
-                    ));
-                }
+    async fn row_input(
+        &self,
+        pool: &PgPool,
+        input: &mut RowInput<'_>,
+        _state: &mut Extensions,
+    ) -> Result<(), Status> {
+        if input.mutation == RowMutation::Update {
+            if let Some(column) =
+                super::account_column_physical_name(pool, input.table.table_definition_id)
+                    .await?
+                && input.data.contains_key(&column)
+            {
+                return Err(Status::failed_precondition(
+                    "An ACCOUNT value cannot be changed after its row has been created",
+                ));
             }
-            if let Some(column) = input.columns.iter().find(|column| {
-                crate::accounting::schema::is_accounting_transfer_source_type(
-                    &column.field_type,
-                ) && input.data.contains_key(&column.name)
-            }) {
-                return Err(Status::invalid_argument(format!(
-                    "Accounting transfer source column '{}' is read-only",
-                    input.names.alias(&column.name)?,
-                )));
-            }
-            let logical_types = input
-                .columns
-                .iter()
-                .map(|column| (column.name.clone(), column.field_type.clone()))
-                .collect();
-            if input.mutation == RowMutation::Insert {
-                super::account_values::apply_account_balance_side_defaults(
-                    input.data,
-                    &logical_types,
-                );
-            }
-            super::account_values::validate_account_group_values(input.data, &logical_types)?;
-            let binding = crate::accounting::value_binding::load_account_binding(
-                pool,
-                input.table.table_definition_id,
-            )
-            .await?;
-            crate::accounting::value_binding::resolve_account_input(
-                pool,
+        }
+        if let Some(column) = input.columns.iter().find(|column| {
+            crate::accounting::schema::is_accounting_transfer_source_type(
+                &column.field_type,
+            ) && input.data.contains_key(&column.name)
+        }) {
+            return Err(Status::invalid_argument(format!(
+                "Accounting transfer source column '{}' is read-only",
+                input.names.alias(&column.name)?,
+            )));
+        }
+        let logical_types = input
+            .columns
+            .iter()
+            .map(|column| (column.name.clone(), column.field_type.clone()))
+            .collect();
+        if input.mutation == RowMutation::Insert {
+            super::account_values::apply_account_balance_side_defaults(
+                input.data,
+                &logical_types,
+            );
+        }
+        super::account_values::validate_account_group_values(input.data, &logical_types)?;
+        let binding = crate::accounting::value_binding::load_account_binding(
+            pool,
+            input.table.table_definition_id,
+        )
+        .await?;
+        crate::accounting::value_binding::resolve_account_input(
+            pool,
+            input.table.profile_name,
+            input.table.table_definition_id,
+            binding.as_ref(),
+            input.mutation == RowMutation::Insert,
+            input.data,
+        )
+        .await
+    }
+
+    async fn prepare_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        input: &mut RowInput<'_>,
+        state: &mut Extensions,
+    ) -> Result<(), Status> {
+        if input.mutation == RowMutation::Insert {
+            if let Some(path) = super::resolve_account_definition_input(
+                tx,
                 input.table.profile_name,
                 input.table.table_definition_id,
-                binding.as_ref(),
-                input.mutation == RowMutation::Insert,
                 input.data,
             )
-            .await
-        }
-    }
-
-    fn prepare_write<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
-        input: &'a mut RowInput<'_>,
-        state: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        async move {
-            if input.mutation == RowMutation::Insert {
-                if let Some(path) = super::resolve_account_definition_input(
-                    tx,
-                    input.table.profile_name,
-                    input.table.table_definition_id,
-                    input.data,
-                )
-                .await?
-                {
-                    state.insert(AccountDefinitionPath(path));
-                }
+            .await?
+            {
+                state.insert(AccountDefinitionPath(path));
             }
-            Ok(())
         }
+        Ok(())
     }
 
     fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
@@ -328,95 +320,93 @@ impl Capability for AccountingCapability {
         None
     }
 
-    fn row<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    async fn row(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
-        context: &'a RowContext<'_>,
-        output: &'a mut Extensions,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
-        async move {
-            let table = context.table;
-            let record_id = || {
-                context
-                    .record_id
-                    .ok_or_else(|| crate::error::internal("Stored row hook has no record ID"))
-            };
-            match (phase, context.mutation) {
-                (RowPhase::BeforeWrite, RowMutation::Insert) => {}
-                (RowPhase::BeforeWrite, RowMutation::Update) => {
-                    let previous = context
-                        .previous
-                        .ok_or_else(|| crate::error::internal("Update hook has no previous row"))?;
-                    let changes = context
-                        .changes
-                        .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
-                    super::periods::revaluation::guard_config_edit(
-                        tx,
-                        table.table_definition_id,
-                        previous,
-                        changes,
-                    )
-                    .await?;
-                }
-                (RowPhase::BeforeWrite, RowMutation::Delete) => {
-                    super::periods::revaluation::guard_rule_delete(tx, table.table_definition_id)
-                        .await?;
-                    super::remove_account_row(
-                        tx,
-                        table.profile_name,
-                        table.table_definition_id,
-                        record_id()?,
-                    )
-                    .await?;
-                }
-                (RowPhase::AfterWrite, RowMutation::Delete) => {
-                    super::soft_delete_source_lines(tx, table.table_definition_id, record_id()?)
-                        .await?;
-                }
-                (RowPhase::AfterWrite, mutation) => {
-                    super::periods::revaluation::validate_catalogue(
-                        tx,
-                        table.profile_name,
-                        table.table_definition_id,
-                    )
-                    .await?;
-                    let selection = context
-                        .options
-                        .get::<PostingOptions>()
-                        .map(|options| options.0.clone());
-                    let journal_id = if mutation == RowMutation::Insert {
-                        super::post_after_insert(
-                            tx,
-                            table.schema_id,
-                            table.table_definition_id,
-                            table.table_name,
-                            table.qualified_table,
-                            record_id()?,
-                            context.revision,
-                            selection,
-                            context.actor_id,
-                        )
-                        .await?
-                    } else {
-                        super::repost_after_update(
-                            tx,
-                            table.schema_id,
-                            table.table_definition_id,
-                            table.table_name,
-                            table.qualified_table,
-                            record_id()?,
-                            context.revision,
-                            selection,
-                            context.actor_id,
-                        )
-                        .await?
-                    };
-                    output.insert(PostingOutput(journal_id));
-                }
+        context: &RowContext<'_>,
+        output: &mut Extensions,
+    ) -> Result<(), Status> {
+        let table = context.table;
+        let record_id = || {
+            context
+                .record_id
+                .ok_or_else(|| crate::error::internal("Stored row hook has no record ID"))
+        };
+        match (phase, context.mutation) {
+            (RowPhase::BeforeWrite, RowMutation::Insert) => {}
+            (RowPhase::BeforeWrite, RowMutation::Update) => {
+                let previous = context
+                    .previous
+                    .ok_or_else(|| crate::error::internal("Update hook has no previous row"))?;
+                let changes = context
+                    .changes
+                    .ok_or_else(|| crate::error::internal("Update hook has no changes"))?;
+                super::periods::revaluation::guard_config_edit(
+                    tx,
+                    table.table_definition_id,
+                    previous,
+                    changes,
+                )
+                .await?;
             }
-            Ok(())
+            (RowPhase::BeforeWrite, RowMutation::Delete) => {
+                super::periods::revaluation::guard_rule_delete(tx, table.table_definition_id)
+                    .await?;
+                super::remove_account_row(
+                    tx,
+                    table.profile_name,
+                    table.table_definition_id,
+                    record_id()?,
+                )
+                .await?;
+            }
+            (RowPhase::AfterWrite, RowMutation::Delete) => {
+                super::soft_delete_source_lines(tx, table.table_definition_id, record_id()?)
+                    .await?;
+            }
+            (RowPhase::AfterWrite, mutation) => {
+                super::periods::revaluation::validate_catalogue(
+                    tx,
+                    table.profile_name,
+                    table.table_definition_id,
+                )
+                .await?;
+                let selection = context
+                    .options
+                    .get::<PostingOptions>()
+                    .map(|options| options.0.clone());
+                let journal_id = if mutation == RowMutation::Insert {
+                    super::post_after_insert(
+                        tx,
+                        table.schema_id,
+                        table.table_definition_id,
+                        table.table_name,
+                        table.qualified_table,
+                        record_id()?,
+                        context.revision,
+                        selection,
+                        context.actor_id,
+                    )
+                    .await?
+                } else {
+                    super::repost_after_update(
+                        tx,
+                        table.schema_id,
+                        table.table_definition_id,
+                        table.table_name,
+                        table.qualified_table,
+                        record_id()?,
+                        context.revision,
+                        selection,
+                        context.actor_id,
+                    )
+                    .await?
+                };
+                output.insert(PostingOutput(journal_id));
+            }
         }
+        Ok(())
     }
 
     fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {

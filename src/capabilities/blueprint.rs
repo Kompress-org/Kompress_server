@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -93,43 +94,43 @@ pub(crate) trait ProfileBlueprint: Sync {
         Ok(settings)
     }
 
-    fn export<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    fn export(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a;
+    ) -> impl Future<Output = Result<BlueprintSettings, Status>> + Send;
 
-    fn export_table<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn export_table(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _table_id: i64,
-    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+    ) -> impl Future<Output = Result<BlueprintSettings, Status>> + Send {
         async { Ok(BlueprintSettings::new()) }
     }
 
-    fn table_dependencies<'a, 'db>(
-        &'a self,
-        _tx: &'a mut Transaction<'db, Postgres>,
+    fn table_dependencies(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
-        _table: &'a super::TableContract,
-    ) -> impl std::future::Future<Output = Result<Vec<(i64, String)>, Status>> + Send + 'a {
+        _table: &super::TableContract,
+    ) -> impl Future<Output = Result<Vec<(i64, String)>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
-    fn plan<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
-        context: &'a BlueprintPlanContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a;
+    fn plan(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintPlanContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> impl Future<Output = Result<Vec<BlueprintAction>, Status>> + Send;
 
-    fn apply<'a, 'db>(
-        &'a self,
-        tx: &'a mut Transaction<'db, Postgres>,
+    fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
-        context: &'a BlueprintImportContext<'_>,
-        settings: &'a BlueprintSettings,
-    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a;
+        context: &BlueprintImportContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> impl Future<Output = Result<BlueprintTableIds, Status>> + Send;
 }
 
 pub(super) struct NoProfileBlueprint;
@@ -137,17 +138,14 @@ pub(super) struct NoProfileBlueprint;
 impl ProfileBlueprint for NoProfileBlueprint {
     fn fields(&self) -> &'static [&'static str] { &[] }
     fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
-    fn export<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _schema_id: i64)
-        -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
-        async { Ok(BlueprintSettings::new()) }
+    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<BlueprintSettings, Status> {
+        Ok(BlueprintSettings::new())
     }
-    fn plan<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _context: &'a BlueprintPlanContext<'_>, _settings: &'a BlueprintSettings)
-        -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
-        async { Ok(Vec::new()) }
+    async fn plan(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintPlanContext<'_>, _settings: &BlueprintSettings) -> Result<Vec<BlueprintAction>, Status> {
+        Ok(Vec::new())
     }
-    fn apply<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _phase: BlueprintImportPhase, _context: &'a BlueprintImportContext<'_>, _settings: &'a BlueprintSettings)
-        -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
-        async { Ok(BlueprintTableIds::new()) }
+    async fn apply(&self, _tx: &mut Transaction<'_, Postgres>, _phase: BlueprintImportPhase, _context: &BlueprintImportContext<'_>, _settings: &BlueprintSettings) -> Result<BlueprintTableIds, Status> {
+        Ok(BlueprintTableIds::new())
     }
 }
 
@@ -496,29 +494,29 @@ mod tests {
                 ))
             }
         }
-        fn export<'a, 'db>(
-            &'a self,
-            _tx: &'a mut Transaction<'db, Postgres>,
+        async fn export(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
             _schema_id: i64,
-        ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
-            async { unreachable!("validation must not access the database") }
+        ) -> Result<BlueprintSettings, Status> {
+            unreachable!("validation must not access the database")
         }
-        fn plan<'a, 'db>(
-            &'a self,
-            _tx: &'a mut Transaction<'db, Postgres>,
-            _context: &'a BlueprintPlanContext<'_>,
-            _settings: &'a BlueprintSettings,
-        ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
-            async { unreachable!("validation must not access the database") }
+        async fn plan(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
+            _context: &BlueprintPlanContext<'_>,
+            _settings: &BlueprintSettings,
+        ) -> Result<Vec<BlueprintAction>, Status> {
+            unreachable!("validation must not access the database")
         }
-        fn apply<'a, 'db>(
-            &'a self,
-            _tx: &'a mut Transaction<'db, Postgres>,
+        async fn apply(
+            &self,
+            _tx: &mut Transaction<'_, Postgres>,
             _phase: BlueprintImportPhase,
-            _context: &'a BlueprintImportContext<'_>,
-            _settings: &'a BlueprintSettings,
-        ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
-            async { unreachable!("validation must not access the database") }
+            _context: &BlueprintImportContext<'_>,
+            _settings: &BlueprintSettings,
+        ) -> Result<BlueprintTableIds, Status> {
+            unreachable!("validation must not access the database")
         }
     }
 

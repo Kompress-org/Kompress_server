@@ -13,6 +13,27 @@ the second; errors stop the sequence. The generic registry parameters let tests
 substitute concrete modules without introducing runtime registration.
 The composition root supplies accounting first and exchange rates second.
 
+Module implementations use ordinary `async fn` directly inside `impl Capability`
+or `impl ProfileBlueprint`. The traits retain the `Send` future guarantees and
+default hooks; modules override only the hooks they need. Borrowed parameters
+use inferred lifetimes unless a hook needs an explicit lifetime relationship.
+No registration macro or separate forwarding implementation is needed:
+
+```rust
+impl Capability for AccountingCapability {
+    fn id(&self) -> &'static str {
+        "accounting"
+    }
+
+    async fn bootstrap(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), Status> {
+        super::profile::bootstrap(tx).await
+    }
+}
+```
+
 This change covers capability and blueprint dispatch. Cached value bindings,
 prepared projections, and request-local state retain their existing storage
 and allocation behavior.

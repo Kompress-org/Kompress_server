@@ -16,29 +16,25 @@ async fn concrete_async_dispatch_is_send_ordered_and_stops_on_error() {
     struct Second<'a> { calls: &'a Mutex<Vec<u8>> }
     impl Capability for First<'_> {
         fn id(&self) -> &'static str { "first" }
-        fn authorize_structured_search<'a>(
-            &'a self, _pool: &'a sqlx::PgPool, _role: &'a str,
-            _profile_name: &'a str, _table_name: &'a str,
-        ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
-            async move {
-                std::future::ready(()).await;
-                self.calls.lock().unwrap().push(1);
-                if self.reject { return Err(Status::permission_denied("first rejected")); }
-                Ok(false)
-            }
+        async fn authorize_structured_search(
+            &self, _pool: &sqlx::PgPool, _role: &str,
+            _profile_name: &str, _table_name: &str,
+        ) -> Result<bool, Status> {
+            std::future::ready(()).await;
+            self.calls.lock().unwrap().push(1);
+            if self.reject { return Err(Status::permission_denied("first rejected")); }
+            Ok(false)
         }
     }
     impl Capability for Second<'_> {
         fn id(&self) -> &'static str { "second" }
-        fn authorize_structured_search<'a>(
-            &'a self, _pool: &'a sqlx::PgPool, _role: &'a str,
-            _profile_name: &'a str, _table_name: &'a str,
-        ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
-            async move {
-                std::future::ready(()).await;
-                self.calls.lock().unwrap().push(2);
-                Ok(true)
-            }
+        async fn authorize_structured_search(
+            &self, _pool: &sqlx::PgPool, _role: &str,
+            _profile_name: &str, _table_name: &str,
+        ) -> Result<bool, Status> {
+            std::future::ready(()).await;
+            self.calls.lock().unwrap().push(2);
+            Ok(true)
         }
     }
     fn require_send<T: Send>(value: T) -> T { value }
