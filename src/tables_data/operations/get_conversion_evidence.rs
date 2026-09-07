@@ -191,8 +191,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
     let accounting_currency: String = row.try_get("accounting_currency").map_err(row_read_error)?;
     let accounting_money = read_money(&row, "accounting_amount", &accounting_currency)?;
 
-    let rounding_method: String = row.try_get("rounding_method").map_err(row_read_error)?;
-    crate::column_types::money::stored_rounding(&rounding_method)?;
+    let rounding_method = crate::column_types::money::read_rounding(&row, "rounding_method")
+        .map_err(row_read_error)?;
     Ok(ConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
@@ -216,7 +216,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         determination_method: row
             .try_get("determination_method")
             .map_err(row_read_error)?,
-        rounding_method,
+        rounding_method: rounding_method.into(),
         rate_date,
         source_id: row.try_get("source_id").map_err(row_read_error)?,
         official_observation_id: row

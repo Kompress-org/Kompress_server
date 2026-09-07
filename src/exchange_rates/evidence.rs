@@ -82,7 +82,7 @@ async fn save_on_connection(
         .bind(conversion.accounting_currency().code()).bind(quote.accounting_units())
         .bind(quote.foreign_currency().code()).bind(quote.foreign_units()).bind(conversion.source_id())
         .bind(conversion.context().database_name()).bind(conversion.context().conversion_basis_date().to_sqlx())
-        .bind(conversion.determination_method()).bind(conversion.rounding_method())
+        .bind(conversion.determination_method()).bind(conversion.rounding().as_storage_str())
         .bind(conversion.rate_date().map(|date| date.to_sqlx())).bind(official_id)
         .bind(custom.map(|value| value.table_definition_id)).bind(custom.map(|value| value.record_id))
         .bind(custom.map(|value| value.row_revision)).bind(custom.map(|value| value.note.as_str()))

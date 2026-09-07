@@ -19,7 +19,7 @@ pub use gtin::validate_gtin_values;
 pub use iban::{NormalizedIban, enrich_iban_values, normalize_iban};
 pub use money::{
     IsoMoney, MoneyCalculation, add_money, divide_money, money_from_decimal, money_from_strings,
-    normalize_currency_code, require_iso_currency_code, round_money, stored_rounding,
+    normalize_currency_code, require_iso_currency_code, round_money,
     subtract_money,
 };
 pub use phone_number::{

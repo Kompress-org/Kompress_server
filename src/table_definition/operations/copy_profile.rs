@@ -1,3 +1,4 @@
+use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::accounting::{
@@ -49,7 +50,7 @@ struct ColumnMapping {
     display_name: String,
     field_type: String,
     sql_type: String,
-    rounding: String,
+    rounding: MoneyRounding,
     currency: Option<String>,
     /// Copied as it stands: the copy keeps the physical names of the table it
     /// came from, so a companion's parent is the same column in both.
@@ -809,7 +810,8 @@ async fn load_column_mappings(
                 display_name: row.get("display_name"),
                 sql_type: map_field_type(&field_type)?,
                 field_type,
-                rounding: row.get("rounding"),
+                rounding: crate::column_types::money::read_rounding(&row, "rounding")
+                    .map_err(|error| crate::error::internal(format!("Invalid column rounding: {error}")))?,
                 currency: row.get("currency"),
                 generated_from_physical_column: row.get("generated_from_physical_column"),
                 generated_role: row.get("generated_role"),
@@ -844,7 +846,7 @@ async fn copy_column_mappings(
         .bind(&column.display_name)
         .bind(common::alias::canonical_alias(&column.display_name))
         .bind(&column.field_type)
-        .bind(&column.rounding)
+        .bind(column.rounding.as_storage_str())
         .bind(&column.currency)
         .bind(&column.generated_from_physical_column)
         .bind(&column.generated_role)

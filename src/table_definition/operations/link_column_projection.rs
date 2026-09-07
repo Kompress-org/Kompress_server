@@ -347,12 +347,7 @@ async fn resolve_source_column(
         )));
     }
     map_field_type(&field_type)?;
-    let rounding: String = row.try_get("rounding").map_err(row_error)?;
-    let rounding = match rounding.as_str() {
-        "none" => MoneyRounding::None,
-        "half_up" => MoneyRounding::HalfUp,
-        _ => return Err(crate::error::internal("Projection source has invalid rounding metadata")),
-    };
+    let rounding = crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
     Ok(ResolvedProjection {
         definition: projection.clone(),

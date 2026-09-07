@@ -159,7 +159,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         name: column.display_name.clone(),
         field_type: column.field_type.clone(),
         is_system: false,
-        rounding: column.rounding.clone(),
+        rounding: column.rounding.into(),
         currency: column.currency.clone().unwrap_or_default(),
     }));
     columns.push(system_column("created_at", "timestamptz"));
@@ -187,7 +187,7 @@ fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
         name: name.to_string(),
         field_type: field_type.to_string(),
         is_system: true,
-        rounding: String::new(),
+        rounding: common::money::MoneyRounding::None.into(),
         currency: String::new(),
     }
 }
@@ -403,7 +403,7 @@ mod tests {
                 physical_name: "1".to_string(),
                 display_name: "customer".to_string(),
                 field_type: "link(address_book)".to_string(),
-                rounding: "none".to_string(),
+                rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),
             }],

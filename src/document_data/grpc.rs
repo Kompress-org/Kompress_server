@@ -500,7 +500,7 @@ fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
         schema_id: snapshot.schema_id,
         source_records,
         data_json,
-        change_kind: snapshot.change_kind,
+        change_kind: common::proto::komp_ac::document_data::DocumentDataChangeKind::from(snapshot.change_kind).into(),
         version_number: snapshot.version_number,
         created_at: snapshot.created_at.to_string(),
         updated_at: snapshot.updated_at.to_string(),

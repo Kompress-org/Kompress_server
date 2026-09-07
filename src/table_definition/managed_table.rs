@@ -280,10 +280,7 @@ pub(crate) async fn create_managed_table(
         .bind(&column.display_name)
         .bind(common::alias::canonical_alias(&column.display_name))
         .bind(&column.field_type)
-        .bind(match column.rounding {
-            MoneyRounding::None => "none",
-            MoneyRounding::HalfUp => "half_up",
-        })
+        .bind(column.rounding.as_storage_str())
         .bind(&column.currency)
         .bind(generated_from_physical_column)
         .bind(column.generated_role)

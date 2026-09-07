@@ -699,7 +699,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(response.foreign_units.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
-    assert_eq!(response.rounding_method, "none");
+    assert_eq!(response.rounding_method, i32::from(common::money::MoneyRounding::None));
     let evidence_count =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM exchange_rate_conversion_evidence")
             .fetch_one(&pool)

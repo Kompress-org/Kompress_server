@@ -98,7 +98,8 @@ pub(crate) struct Valuation {
     pub rate_source: String,
     pub accounting_units: String,
     pub foreign_units: String,
-    pub rounding: String,
+    #[serde(with = "common::money::rounding_serde")]
+    pub rounding: MoneyRounding,
     pub rate_evidence: serde_json::Value,
 }
 
@@ -737,7 +738,7 @@ pub(crate) async fn calculate(
             rate_source: String::new(),
             accounting_units: String::new(),
             foreign_units: String::new(),
-            rounding: "half_up".into(),
+            rounding: MoneyRounding::HalfUp,
             rate_evidence: serde_json::Value::Null,
             rule,
         };

@@ -1,3 +1,4 @@
+use common::money::MoneyRounding;
 use crate::table_script::dependencies::{AggregateOperation, DependencyKind};
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
@@ -23,7 +24,8 @@ const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 struct ScriptTargetMetadata {
     target_column_type: String,
     currency: Option<String>,
-    rounding: String,
+    #[sqlx(try_from = "String")]
+    rounding: MoneyRounding,
     physical_name: String,
 }
 
@@ -315,7 +317,7 @@ pub async fn prepare_script_context(
         aggregate_values,
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
-    ).with_money_rounding(crate::column_types::money::stored_rounding(&target.rounding)?))
+    ).with_money_rounding(target.rounding))
 }
 
 fn dependency_column_sql(
@@ -707,8 +709,21 @@ mod tests {
         assert_eq!(target.target_column_type, "money");
         assert_eq!(target.currency.as_deref(), Some("EUR"));
         assert_eq!(target.physical_name, "13");
-        assert_eq!(crate::column_types::money::stored_rounding(&target.rounding).unwrap(),
+        assert_eq!(target.rounding,
             common::proto::komp_ac::table_definition::MoneyRounding::HalfUp);
+
+        for invalid in ["", "NONE", "half-up", "unknown"] {
+            let row = sqlx::query(
+                r#"
+                SELECT '13'::text AS physical_name,
+                    $1::text AS rounding,
+                    'EUR'::text AS currency,
+                    'money'::text AS target_column_type
+                "#,
+            ).bind(invalid).fetch_one(&pool).await.unwrap();
+            assert!(<ScriptTargetMetadata as sqlx::FromRow<'_, sqlx::postgres::PgRow>>::from_row(&row).is_err());
+            assert!(crate::column_types::money::read_rounding(&row, "rounding").is_err());
+        }
     }
 
     #[test]

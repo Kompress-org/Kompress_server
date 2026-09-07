@@ -101,7 +101,7 @@ pub async fn preview_direct_conversion(
         accounting_currency: conversion.accounting_currency().code().to_string(),
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: conversion.determination_method().to_string(),
-        rounding_method: conversion.rounding_method().to_string(),
+        rounding_method: conversion.rounding().into(),
         rate_date: conversion.rate_date().map(|date| date.to_string()),
         accounting_units: conversion
             .quote()

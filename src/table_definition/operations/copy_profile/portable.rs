@@ -1,3 +1,4 @@
+use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
@@ -78,7 +79,8 @@ struct ColumnContract {
     physical_name: String,
     display_name: String,
     field_type: String,
-    rounding: String,
+    #[serde(with = "common::money::rounding_serde")]
+    rounding: MoneyRounding,
     currency: Option<String>,
     generated_from_physical_column: Option<String>,
     generated_role: Option<String>,
@@ -1658,7 +1660,7 @@ async fn insert_columns(
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"#,
         ).bind(table_id).bind(column.ordinal).bind(&column.physical_name).bind(&column.display_name)
             .bind(common::alias::canonical_alias(&column.display_name)).bind(&column.field_type)
-            .bind(&column.rounding).bind(&column.currency).bind(&column.generated_from_physical_column)
+            .bind(column.rounding.as_storage_str()).bind(&column.currency).bind(&column.generated_from_physical_column)
             .bind(&column.generated_role).bind(column.hidden_from_forms).bind(column.invoice_template_managed)
             .fetch_one(&mut **tx).await.map_err(internal("Failed to create imported column metadata"))?.get("id");
         for alias in &column.option_aliases {
@@ -1679,7 +1681,7 @@ fn column_mappings(columns: &[ColumnContract]) -> Result<Vec<ColumnMapping>, Sta
         display_name: column.display_name.clone(),
         field_type: column.field_type.clone(),
         sql_type: map_field_type(&column.field_type)?,
-        rounding: column.rounding.clone(),
+        rounding: column.rounding,
         currency: column.currency.clone(),
         generated_from_physical_column: column.generated_from_physical_column.clone(),
         generated_role: column.generated_role.clone(),
@@ -2115,7 +2117,7 @@ mod tests {
         table.columns_json = serde_json::to_value(vec![ColumnDefinition { name: "Total".into(), field_type: "TEXT".into(), ..Default::default() }]).unwrap();
         table.columns.push(ColumnContract {
             ordinal: 1, physical_name: "amount\" text) cascade --".into(), display_name: "Total".into(),
-            field_type: "TEXT".into(), rounding: "NONE".into(), currency: None,
+            field_type: "TEXT".into(), rounding: MoneyRounding::None, currency: None,
             generated_from_physical_column: None, generated_role: None,
             hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             quantity_ledger: false, boolean_ledger: 0,
@@ -2129,7 +2131,7 @@ mod tests {
         table.columns_json = serde_json::to_value(vec![ColumnDefinition { name: "Total".into(), field_type: "TEXT".into(), ..Default::default() }]).unwrap();
         table.columns.push(ColumnContract {
             ordinal: 1, physical_name: "1".into(), display_name: "Total".into(),
-            field_type: "TEXT".into(), rounding: "NONE".into(), currency: None,
+            field_type: "TEXT".into(), rounding: MoneyRounding::None, currency: None,
             generated_from_physical_column: None, generated_role: None,
             hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             quantity_ledger: false, boolean_ledger: 0,
@@ -2152,7 +2154,7 @@ mod tests {
         }]).unwrap();
         source.columns.push(ColumnContract {
             ordinal: 1, physical_name: "1".into(), display_name: "account".into(),
-            field_type: ACCOUNT_FIELD_TYPE.into(), rounding: "NONE".into(), currency: None,
+            field_type: ACCOUNT_FIELD_TYPE.into(), rounding: MoneyRounding::None, currency: None,
             generated_from_physical_column: None, generated_role: None,
             hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             quantity_ledger: false, boolean_ledger: 0,

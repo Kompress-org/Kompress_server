@@ -1,3 +1,4 @@
+use common::money::MoneyRounding;
 use crate::analytics::error::AnalyticsError;
 use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
 use sqlx::PgPool;
@@ -8,7 +9,7 @@ pub struct AnalyticsColumnMetadata {
     pub(crate) physical_name: String,
     pub display_name: String,
     pub field_type: String,
-    pub rounding: String,
+    pub rounding: MoneyRounding,
     pub currency: Option<String>,
     pub(crate) option_aliases: HashMap<String, String>,
 }
@@ -45,7 +46,8 @@ struct ColumnRow {
     physical_name: String,
     display_name: String,
     field_type: String,
-    rounding: String,
+    #[sqlx(try_from = "String")]
+    rounding: MoneyRounding,
     currency: Option<String>,
 }
 

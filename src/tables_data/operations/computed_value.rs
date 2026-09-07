@@ -2,7 +2,7 @@ use tonic::Status;
 
 use crate::catalog::column_mapping::TableColumnMapping;
 use crate::column_types::money::{
-    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
+    money_from_decimal, parse_decimal_exact, round_money,
 };
 
 #[derive(Clone, Copy)]
@@ -43,7 +43,7 @@ pub(super) fn values_match(
                         mapping.display_name
                     ))
                 })?;
-                let rounding = stored_rounding(&mapping.rounding)?;
+                let rounding = mapping.rounding;
                 let value = money_from_decimal(value, currency).map_err(crate::error::internal)?;
                 let computed =
                     money_from_decimal(computed, currency).map_err(crate::error::internal)?;
@@ -121,7 +121,7 @@ mod tests {
             physical_name: "1".to_string(),
             display_name: "computed".to_string(),
             field_type: field_type.to_string(),
-            rounding: "none".to_string(),
+            rounding: common::money::MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
             generated_role: None,
@@ -213,7 +213,7 @@ mod tests {
     fn money_compares_after_the_configured_currency_rounding() {
         let mut mapping = mapping("money");
         mapping.currency = Some("EUR".to_string());
-        mapping.rounding = "half_up".to_string();
+        mapping.rounding = common::money::MoneyRounding::HalfUp;
 
         assert!(
             values_match(
@@ -236,7 +236,7 @@ mod tests {
             .unwrap()
         );
 
-        mapping.rounding = "none".to_string();
+        mapping.rounding = common::money::MoneyRounding::None;
         assert!(
             !values_match(
                 "12.345",

@@ -69,15 +69,12 @@ pub fn round_money(money: IsoMoney, rounding: MoneyRounding) -> IsoMoney {
     }
 }
 
-pub fn stored_rounding(value: &str) -> Result<MoneyRounding, Status> {
-    match value {
-        "none" => Ok(MoneyRounding::None),
-        "half_up" => Ok(MoneyRounding::HalfUp),
-        _ => Err(crate::error::internal(format!(
-            "Stored money rounding policy is invalid: {}",
-            value
-        ))),
-    }
+pub fn read_rounding(row: &sqlx::postgres::PgRow, column: &str) -> Result<MoneyRounding, sqlx::Error> {
+    use sqlx::Row;
+    row.try_get::<String, _>(column)?.parse().map_err(|error| sqlx::Error::ColumnDecode {
+        index: column.to_string(),
+        source: Box::new(error),
+    })
 }
 
 #[cfg(test)]

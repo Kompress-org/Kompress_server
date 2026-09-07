@@ -33,7 +33,7 @@ use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::{apply_account_balance_side_defaults, validate_account_group_values};
 use crate::column_types::money::{
-    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
+    money_from_decimal, parse_decimal_exact, round_money,
 };
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
@@ -988,7 +988,7 @@ async fn post_table_data_attempt(
                             column_label
                         ))
                     })?;
-                    let rounding = stored_rounding(&mapping.rounding)?;
+                    let rounding = mapping.rounding;
                     *round_money(
                         money_from_decimal(decimal_val, currency)
                             .map_err(crate::error::internal)?,

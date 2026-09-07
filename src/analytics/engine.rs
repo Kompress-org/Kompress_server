@@ -494,7 +494,7 @@ mod tests {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),
                 field_type: "Integer".to_string(),
-                rounding: "none".to_string(),
+                rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::new(),
             }],
@@ -547,7 +547,7 @@ mod tests {
                 physical_name: "1".to_string(),
                 display_name: "status".to_string(),
                 field_type: "Text".to_string(),
-                rounding: "none".to_string(),
+                rounding: common::money::MoneyRounding::None,
                 currency: None,
                 option_aliases: HashMap::from([(
                     "draft".to_string(),

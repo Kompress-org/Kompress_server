@@ -1,3 +1,4 @@
+use common::money::MoneyRounding;
 use crate::catalog::object_naming::foreign_key_physical_column;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
@@ -12,7 +13,7 @@ pub struct TableColumnMapping {
     pub physical_name: String,
     pub display_name: String,
     pub field_type: String,
-    pub rounding: String,
+    pub rounding: MoneyRounding,
     pub currency: Option<String>,
     /// Physical column of whatever generated this one, and the role it plays
     /// for it. Both `None` for a column the user declared.
@@ -132,7 +133,7 @@ pub async fn load_table_column_mappings<'e, E: PgExecutor<'e>>(
                 physical_name: row.try_get("physical_name")?,
                 display_name: row.try_get("display_name")?,
                 field_type: row.try_get("field_type")?,
-                rounding: row.try_get("rounding")?,
+                rounding: crate::column_types::money::read_rounding(&row, "rounding")?,
                 currency: row.try_get("currency")?,
                 generated_from_physical_column: row.try_get("generated_from_physical_column")?,
                 generated_role: row.try_get("generated_role")?,
@@ -302,7 +303,7 @@ mod tests {
             physical_name: physical_name.to_string(),
             display_name: display_name.to_string(),
             field_type: "text".to_string(),
-            rounding: "none".to_string(),
+            rounding: common::money::MoneyRounding::None,
             currency: None,
             generated_from_physical_column: None,
             generated_role: None,

@@ -77,17 +77,18 @@ pub struct DocumentDataSnapshotInput {
     pub changed_by: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
 pub enum DocumentDataChangeKind {
     Generated,
     UserAdjustment,
 }
 
-impl DocumentDataChangeKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            DocumentDataChangeKind::Generated => "generated",
-            DocumentDataChangeKind::UserAdjustment => "user_adjustment",
+impl From<DocumentDataChangeKind> for common::proto::komp_ac::document_data::DocumentDataChangeKind {
+    fn from(value: DocumentDataChangeKind) -> Self {
+        match value {
+            DocumentDataChangeKind::Generated => Self::Generated,
+            DocumentDataChangeKind::UserAdjustment => Self::UserAdjustment,
         }
     }
 }
@@ -101,7 +102,7 @@ pub struct DocumentDataSnapshotRow {
     pub template_version_id: i64,
     pub data: Value,
     pub data_sha256: String,
-    pub change_kind: String,
+    pub change_kind: DocumentDataChangeKind,
     pub created_by: Option<Uuid>,
     pub updated_by: Option<Uuid>,
     pub version_number: i32,
@@ -446,7 +447,7 @@ pub async fn generate_document(
     .bind(input.created_by)
     .fetch_one(&mut *tx)
     .await
-    .map(row_to_snapshot)?;
+    .map(row_to_snapshot)??;
 
     tx.commit().await?;
     Ok(GeneratedDocumentResult {
@@ -672,14 +673,15 @@ pub async fn save_snapshot_version_with_window(
         .as_ref()
         .map(|row| {
             let sealed_at: Option<jiff_sqlx::Timestamp> = row.get("sealed_at");
-            let change_kind: String = row.get("change_kind");
+            let change_kind: DocumentDataChangeKind = row.try_get("change_kind")?;
             let updated_at: jiff_sqlx::Timestamp = row.get("updated_at");
-            sealed_at.is_none()
-                && change_kind == DocumentDataChangeKind::UserAdjustment.as_str()
+            Ok::<_, sqlx::Error>(sealed_at.is_none()
+                && change_kind == DocumentDataChangeKind::UserAdjustment
                 && input.change_kind == DocumentDataChangeKind::UserAdjustment
                 && Timestamp::now().duration_since(updated_at.to_jiff())
-                    <= SignedDuration::from_mins(window_minutes)
+                    <= SignedDuration::from_mins(window_minutes))
         })
+        .transpose()?
         .unwrap_or(false);
 
     let (action, snapshot) = if can_update_latest {
@@ -704,11 +706,11 @@ pub async fn save_snapshot_version_with_window(
         .bind(input.source_records)
         .bind(input.data)
         .bind(data_sha256)
-        .bind(input.change_kind.as_str())
+        .bind(input.change_kind)
         .bind(input.changed_by)
         .fetch_one(&mut *tx)
         .await?;
-        (SnapshotSaveAction::Updated, row_to_snapshot(row))
+        (SnapshotSaveAction::Updated, row_to_snapshot(row)?)
     } else {
         let next_version = latest
             .as_ref()
@@ -738,12 +740,12 @@ pub async fn save_snapshot_version_with_window(
         .bind(input.template_version_id)
         .bind(input.data)
         .bind(data_sha256)
-        .bind(input.change_kind.as_str())
+        .bind(input.change_kind)
         .bind(input.changed_by)
         .bind(next_version)
         .fetch_one(&mut *tx)
         .await?;
-        (SnapshotSaveAction::Created, row_to_snapshot(row))
+        (SnapshotSaveAction::Created, row_to_snapshot(row)?)
     };
 
     sqlx::query(
@@ -784,7 +786,7 @@ pub async fn seal_snapshot(
     .fetch_one(db)
     .await?;
 
-    Ok(row_to_snapshot(row))
+    row_to_snapshot(row)
 }
 
 pub async fn get_snapshot(db: &PgPool, id: i64) -> Result<Option<DocumentDataSnapshotRow>> {
@@ -798,7 +800,7 @@ pub async fn get_snapshot(db: &PgPool, id: i64) -> Result<Option<DocumentDataSna
     .fetch_optional(db)
     .await?;
 
-    Ok(row.map(row_to_snapshot))
+    row.map(row_to_snapshot).transpose()
 }
 
 pub async fn list_snapshots_for_run(
@@ -815,7 +817,7 @@ pub async fn list_snapshots_for_run(
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(row_to_snapshot).collect())
+    rows.into_iter().map(row_to_snapshot).collect()
 }
 
 pub async fn get_latest_snapshot_for_run(
@@ -832,7 +834,7 @@ pub async fn get_latest_snapshot_for_run(
     .fetch_optional(db)
     .await?;
 
-    Ok(row.map(row_to_snapshot))
+    row.map(row_to_snapshot).transpose()
 }
 
 pub async fn get_snapshot_version_for_run(
@@ -851,7 +853,7 @@ pub async fn get_snapshot_version_for_run(
     .fetch_optional(db)
     .await?;
 
-    Ok(row.map(row_to_snapshot))
+    row.map(row_to_snapshot).transpose()
 }
 
 pub async fn list_snapshots_for_record(
@@ -871,7 +873,7 @@ pub async fn list_snapshots_for_record(
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(row_to_snapshot).collect())
+    rows.into_iter().map(row_to_snapshot).collect()
 }
 
 pub async fn list_latest_document_archive_snapshots(
@@ -921,7 +923,7 @@ pub async fn list_latest_document_archive_snapshots(
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(row_to_snapshot).collect())
+    rows.into_iter().map(row_to_snapshot).collect()
 }
 
 fn row_to_run(row: sqlx::postgres::PgRow) -> DocumentDataRunRow {
@@ -934,8 +936,8 @@ fn row_to_run(row: sqlx::postgres::PgRow) -> DocumentDataRunRow {
     }
 }
 
-fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
-    DocumentDataSnapshotRow {
+fn row_to_snapshot(row: sqlx::postgres::PgRow) -> Result<DocumentDataSnapshotRow> {
+    Ok(DocumentDataSnapshotRow {
         id: row.get("id"),
         document_run_id: row.get("document_run_id"),
         schema_id: row.get("schema_id"),
@@ -943,7 +945,7 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
         template_version_id: row.get("template_version_id"),
         data: row.get("data"),
         data_sha256: row.get("data_sha256"),
-        change_kind: row.get("change_kind"),
+        change_kind: row.try_get("change_kind")?,
         created_by: row.get("created_by"),
         updated_by: row.get("updated_by"),
         version_number: row.get("version_number"),
@@ -952,7 +954,7 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
         sealed_at: row
             .get::<Option<jiff_sqlx::Timestamp>, _>("sealed_at")
             .map(|timestamp| timestamp.to_jiff()),
-    }
+    })
 }
 
 fn row_to_template_version(row: sqlx::postgres::PgRow) -> TypstTemplateVersionRow {
@@ -976,4 +978,28 @@ fn sha256_bytes(bytes: &[u8]) -> String {
 
 fn sha256_json(data: &Value) -> Result<String> {
     Ok(sha256_bytes(&serde_json::to_vec(data)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn snapshot_change_kind_storage_boundary(pool: PgPool) {
+        for (text, kind) in [
+            ("generated", DocumentDataChangeKind::Generated),
+            ("user_adjustment", DocumentDataChangeKind::UserAdjustment),
+        ] {
+            let decoded = sqlx::query_scalar::<_, DocumentDataChangeKind>("SELECT $1::text")
+                .bind(text).fetch_one(&pool).await.unwrap();
+            assert_eq!(decoded, kind);
+            let encoded = sqlx::query_scalar::<_, String>("SELECT $1::text")
+                .bind(kind).fetch_one(&pool).await.unwrap();
+            assert_eq!(encoded, text);
+        }
+        for text in ["", "Generated", "user-adjustment", "unknown"] {
+            assert!(sqlx::query_scalar::<_, DocumentDataChangeKind>("SELECT $1::text")
+                .bind(text).fetch_one(&pool).await.is_err());
+        }
+    }
 }

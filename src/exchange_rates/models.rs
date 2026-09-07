@@ -154,12 +154,7 @@ impl DirectConversion {
             ConversionRate::Manual(_) => "manual",
         }
     }
-    pub fn rounding_method(&self) -> &'static str {
-        match self.rounding {
-            common::proto::komp_ac::table_definition::MoneyRounding::None => "none",
-            common::proto::komp_ac::table_definition::MoneyRounding::HalfUp => "half_up",
-        }
-    }
+
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
