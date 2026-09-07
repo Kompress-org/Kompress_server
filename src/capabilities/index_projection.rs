@@ -10,12 +10,33 @@ pub(crate) trait IndexProjection: Send + Sync {
     fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status>;
 }
 
-#[derive(Default)]
-pub(crate) struct IndexProjections(pub(crate) Vec<Box<dyn IndexProjection>>);
+impl IndexProjection for () {
+    fn apply(&self, _row_id: i64, _row: &mut PhysicalRow<Value>) -> Result<(), Status> {
+        Ok(())
+    }
+}
 
-impl IndexProjections {
+pub(crate) struct IndexProjections<A: IndexProjection, B: IndexProjection> {
+    first: Vec<A>,
+    second: Vec<B>,
+}
+
+impl<A: IndexProjection, B: IndexProjection> Default for IndexProjections<A, B> {
+    fn default() -> Self {
+        Self::new(Vec::new(), Vec::new())
+    }
+}
+
+impl<A: IndexProjection, B: IndexProjection> IndexProjections<A, B> {
+    pub(crate) fn new(first: Vec<A>, second: Vec<B>) -> Self {
+        Self { first, second }
+    }
+
     pub(crate) fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status> {
-        for projection in &self.0 {
+        for projection in &self.first {
+            projection.apply(row_id, row)?;
+        }
+        for projection in &self.second {
             projection.apply(row_id, row)?;
         }
         Ok(())

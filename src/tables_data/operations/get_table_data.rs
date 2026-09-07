@@ -23,7 +23,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
-use crate::capabilities::ValueBindings;
+use crate::capabilities::BuiltinValueBindings;
 
 pub async fn get_table_data(
     db_pool: &DatabaseContext,
@@ -259,7 +259,7 @@ pub(crate) struct TableReadPlan {
     all_column_names: Vec<String>,
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
-    value_bindings: ValueBindings,
+    value_bindings: BuiltinValueBindings,
     option_aliases: crate::catalog::option_aliases::OutputAliases,
 }
 

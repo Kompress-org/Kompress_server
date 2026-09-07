@@ -20,19 +20,43 @@ pub(crate) trait PublicProjection: Send + Sync {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct PublicProjections(pub(crate) Vec<Box<dyn PublicProjection>>);
+impl PublicProjection for () {
+    fn apply(&self, _row_id: i64, _output: &mut Value) -> Result<(), Status> {
+        Ok(())
+    }
+}
 
-impl PublicProjections {
+pub(crate) struct PublicProjections<A: PublicProjection, B: PublicProjection> {
+    first: Vec<A>,
+    second: Vec<B>,
+}
+
+impl<A: PublicProjection, B: PublicProjection> Default for PublicProjections<A, B> {
+    fn default() -> Self {
+        Self::new(Vec::new(), Vec::new())
+    }
+}
+
+impl<A: PublicProjection, B: PublicProjection> PublicProjections<A, B> {
+    pub(crate) fn new(first: Vec<A>, second: Vec<B>) -> Self {
+        Self { first, second }
+    }
+
     pub(crate) fn apply(&self, row_id: i64, output: &mut Value) -> Result<(), Status> {
-        for projection in &self.0 {
+        for projection in &self.first {
+            projection.apply(row_id, output)?;
+        }
+        for projection in &self.second {
             projection.apply(row_id, output)?;
         }
         Ok(())
     }
 
     pub(crate) fn row_display_columns(&self, columns: &[String]) -> Vec<String> {
-        self.0.iter().fold(columns.to_vec(), |columns, projection| {
+        let columns = self.first.iter().fold(columns.to_vec(), |columns, projection| {
+            projection.row_display_columns(&columns).unwrap_or(columns)
+        });
+        self.second.iter().fold(columns, |columns, projection| {
             projection.row_display_columns(&columns).unwrap_or(columns)
         })
     }

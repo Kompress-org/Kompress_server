@@ -18,6 +18,10 @@ use super::{ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContex
 /// boundaries the domain needs. Database access is intentionally SQLx: module
 /// storage can participate in the exact transaction used for ordinary records.
 pub(crate) trait Capability: Sync {
+    type ValueBinding: super::ValueBinding;
+    type IndexProjection: super::IndexProjection;
+    type PublicProjection: super::PublicProjection;
+
     fn id(&self) -> &'static str;
 
     fn profile_blueprint(&self) -> Option<&impl super::ProfileBlueprint> {
@@ -169,7 +173,7 @@ pub(crate) trait Capability: Sync {
         &self,
         _pool: &PgPool,
         _context: &super::PublicProjectionContext<'_>,
-    ) -> impl Future<Output = Result<Vec<Box<dyn super::PublicProjection>>, Status>> + Send {
+    ) -> impl Future<Output = Result<Vec<Self::PublicProjection>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
@@ -178,7 +182,7 @@ pub(crate) trait Capability: Sync {
         _connection: &mut PgConnection,
         _profile_name: &str,
         _table_definition_id: i64,
-    ) -> impl Future<Output = Result<Vec<Box<dyn super::IndexProjection>>, Status>> + Send {
+    ) -> impl Future<Output = Result<Vec<Self::IndexProjection>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
@@ -186,7 +190,7 @@ pub(crate) trait Capability: Sync {
         &self,
         _connection: &mut PgConnection,
         _table_definition_id: i64,
-    ) -> impl Future<Output = Result<Vec<std::sync::Arc<dyn super::ValueBinding>>, Status>> + Send {
+    ) -> impl Future<Output = Result<Vec<Self::ValueBinding>, Status>> + Send {
         async { Ok(Vec::new()) }
     }
 
@@ -589,13 +593,11 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         &self,
         pool: &PgPool,
         context: &super::PublicProjectionContext<'_>,
-    ) -> Result<super::PublicProjections, Status> {
+    ) -> Result<super::PublicProjections<A::PublicProjection, B::PublicProjection>, Status> {
         self.validate()?;
-        let mut projections = super::PublicProjections::default();
-        for_each_capability!(self, entry, {
-            projections.0.extend(entry.public_projections(pool, context).await?);
-        });
-        Ok(projections)
+        let first = self.first.public_projections(pool, context).await?;
+        let second = self.second.public_projections(pool, context).await?;
+        Ok(super::PublicProjections::new(first, second))
     }
 
     pub(crate) async fn index_projections(
@@ -603,33 +605,29 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         connection: &mut PgConnection,
         profile_name: &str,
         table_definition_id: i64,
-    ) -> Result<super::IndexProjections, Status> {
+    ) -> Result<super::IndexProjections<A::IndexProjection, B::IndexProjection>, Status> {
         self.validate()?;
-        let mut projections = super::IndexProjections::default();
-        for_each_capability!(self, entry, {
-            projections.0.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
-        });
-        Ok(projections)
+        let first = self.first.index_projections(connection, profile_name, table_definition_id).await?;
+        let second = self.second.index_projections(connection, profile_name, table_definition_id).await?;
+        Ok(super::IndexProjections::new(first, second))
     }
 
     pub(crate) async fn value_bindings(
         &self,
         connection: &mut PgConnection,
         table_definition_id: i64,
-    ) -> Result<super::ValueBindings, Status> {
+    ) -> Result<super::ValueBindings<A::ValueBinding, B::ValueBinding>, Status> {
         self.validate()?;
-        let mut bindings = super::ValueBindings::default();
-        for_each_capability!(self, entry, {
-            bindings.0.extend(entry.value_bindings(connection, table_definition_id).await?);
-        });
-        Ok(bindings)
+        let first = self.first.value_bindings(connection, table_definition_id).await?;
+        let second = self.second.value_bindings(connection, table_definition_id).await?;
+        Ok(super::ValueBindings::new(first, second))
     }
 
     pub(crate) async fn load_value_bindings(
         &self,
         pool: &PgPool,
         table_definition_id: i64,
-    ) -> Result<super::ValueBindings, Status> {
+    ) -> Result<super::ValueBindings<A::ValueBinding, B::ValueBinding>, Status> {
         let mut connection = pool.acquire().await.map_err(|error| {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;

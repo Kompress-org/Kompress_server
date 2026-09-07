@@ -7,6 +7,10 @@ use super::{Capability, CapabilityRegistry, Extensions};
 
 pub(super) struct Empty;
 impl Capability for Empty {
+    type ValueBinding = ();
+    type IndexProjection = ();
+    type PublicProjection = ();
+
     fn id(&self) -> &'static str { "empty_test_module" }
 }
 
@@ -15,6 +19,10 @@ async fn concrete_async_dispatch_is_send_ordered_and_stops_on_error() {
     struct First<'a> { calls: &'a Mutex<Vec<u8>>, reject: bool }
     struct Second<'a> { calls: &'a Mutex<Vec<u8>> }
     impl Capability for First<'_> {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { "first" }
         async fn authorize_structured_search(
             &self, _pool: &sqlx::PgPool, _role: &str,
@@ -27,6 +35,10 @@ async fn concrete_async_dispatch_is_send_ordered_and_stops_on_error() {
         }
     }
     impl Capability for Second<'_> {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { "second" }
         async fn authorize_structured_search(
             &self, _pool: &sqlx::PgPool, _role: &str,
@@ -81,6 +93,10 @@ fn registered_column_roles_require_unique_names_and_an_owned_column_type() {
         roles: &'static [ColumnRole],
     }
     impl Capability for Roles {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { self.id }
         fn column_types(&self) -> &'static [ColumnTypeSpec] { self.types }
         fn column_roles(&self) -> &'static [ColumnRole] { self.roles }
@@ -108,6 +124,10 @@ struct Module<'a> {
 }
 
 impl Capability for Module<'_> {
+    type ValueBinding = ();
+    type IndexProjection = ();
+    type PublicProjection = ();
+
     fn id(&self) -> &'static str {
         self.name
     }
@@ -260,6 +280,10 @@ fn domain_type_registration_cannot_replace_platform_storage_types() {
 
     struct DomainType;
     impl Capability for DomainType {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { "inventory" }
         fn column_types(&self) -> &'static [ColumnTypeSpec] {
             &[ColumnTypeSpec::declarable("text")]
@@ -274,6 +298,10 @@ fn independently_registered_types_are_discoverable_without_core_catalog_changes(
 
     struct StockKeepingUnit;
     impl Capability for StockKeepingUnit {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { "inventory" }
         fn column_types(&self) -> &'static [ColumnTypeSpec] {
             &[ColumnTypeSpec::declarable("sku")]
@@ -307,23 +335,154 @@ fn prepared_index_projections_stop_at_the_first_error() {
             Ok(())
         }
     }
+    struct SecondProjection(Projection);
+    impl IndexProjection for SecondProjection {
+        fn apply(&self, row_id: i64, row: &mut PhysicalRow<serde_json::Value>) -> Result<(), Status> {
+            self.0.apply(row_id, row)
+        }
+    }
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let projections = IndexProjections(vec![
-        Box::new(Projection(calls.clone(), false)),
-        Box::new(Projection(calls.clone(), true)),
-        Box::new(Projection(calls.clone(), false)),
-    ]);
+    let projections = IndexProjections::new(vec![
+        Projection(calls.clone(), false),
+        Projection(calls.clone(), true),
+        Projection(calls.clone(), false),
+    ], vec![SecondProjection(Projection(calls.clone(), false))]);
     let mut row = PhysicalRow::from_storage(HashMap::from([("7".to_string(), serde_json::json!(42))]));
     let error = projections.apply(19, &mut row).unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert_eq!(error.message(), "Invalid domain reference");
     assert_eq!(*calls.lock().unwrap(), [19, 19]);
+    calls.lock().unwrap().clear();
+
+    let projections = IndexProjections::new(
+        vec![Projection(calls.clone(), false)],
+        vec![
+            SecondProjection(Projection(calls.clone(), true)),
+            SecondProjection(Projection(calls.clone(), false)),
+        ],
+    );
+    let error = projections.apply(23, &mut row).unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(*calls.lock().unwrap(), [23, 23]);
+}
+
+#[tokio::test]
+async fn prepared_value_bindings_preserve_order_fallback_and_errors_after_cloning() {
+    use std::collections::HashMap;
+    use serde_json::{Map, Value, json};
+    use sqlx::PgPool;
+    use super::{ValueBinding, ValueBindings};
+
+    struct First(bool);
+    impl ValueBinding for First {
+        fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
+            if name == "stored" { "first" } else { name }
+        }
+
+        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, data: &mut HashMap<String, String>) -> Result<(), Status> {
+            data.entry("calls".to_string()).or_default().push_str("first;");
+            if self.0 { return Err(Status::failed_precondition("binding rejected")); }
+            Ok(())
+        }
+
+        async fn expose_search_output(&self, _pool: &PgPool, _profile: &str, data: &mut Map<String, Value>) -> Result<Option<String>, Status> {
+            data.insert("first".to_string(), json!(true));
+            Ok(Some("first".to_string()))
+        }
+    }
+
+    struct Second;
+    impl ValueBinding for Second {
+        fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
+            if name == "first" { "second" } else { name }
+        }
+
+        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, data: &mut HashMap<String, String>) -> Result<(), Status> {
+            data.entry("calls".to_string()).or_default().push_str("second;");
+            Ok(())
+        }
+
+        async fn expose_search_output(&self, _pool: &PgPool, _profile: &str, data: &mut Map<String, Value>) -> Result<Option<String>, Status> {
+            assert_eq!(data.get("first"), Some(&json!(true)));
+            data.insert("second".to_string(), json!(true));
+            Ok(Some("second".to_string()))
+        }
+    }
+
+    fn require_send<T: Send>(value: T) -> T { value }
+
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+    let original = ValueBindings::new(vec![First(false)], vec![Second]);
+    let bindings = original.clone();
+    drop(original);
+    assert_eq!(bindings.expose_name("stored"), "second");
+    assert_eq!(bindings.expose_name("unrelated"), "unrelated");
+    let mut data = HashMap::new();
+    require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
+    assert_eq!(data["calls"], "first;second;");
+    let mut search = Map::new();
+    let fallback = require_send(bindings.expose_search_output(&pool, "profile", &mut search)).await.unwrap();
+    assert_eq!(fallback.as_deref(), Some("first"));
+    assert_eq!(search.get("second"), Some(&json!(true)));
+
+    let rejecting = ValueBindings::new(vec![First(false), First(true), First(false)], vec![Second]);
+    data.clear();
+    let error = require_send(rejecting.expose_output(&pool, "profile", 1, &mut data)).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(data["calls"], "first;first;");
+}
+
+#[test]
+fn prepared_public_projections_compose_display_columns_and_stop_on_error() {
+    use serde_json::{Value, json};
+    use super::{PublicProjection, PublicProjections};
+
+    struct First(bool);
+    impl PublicProjection for First {
+        fn apply(&self, _row_id: i64, output: &mut Value) -> Result<(), Status> {
+            output["first"] = json!(true);
+            if self.0 { return Err(Status::failed_precondition("projection rejected")); }
+            Ok(())
+        }
+
+        fn row_display_columns(&self, _columns: &[String]) -> Option<Vec<String>> {
+            Some(vec!["first".to_string()])
+        }
+    }
+
+    struct Second;
+    impl PublicProjection for Second {
+        fn apply(&self, _row_id: i64, output: &mut Value) -> Result<(), Status> {
+            assert_eq!(output["first"], json!(true));
+            output["second"] = json!(true);
+            Ok(())
+        }
+
+        fn row_display_columns(&self, columns: &[String]) -> Option<Vec<String>> {
+            Some(columns.iter().cloned().chain(["second".to_string()]).collect())
+        }
+    }
+
+    let projections = PublicProjections::new(vec![First(false)], vec![Second]);
+    let mut output = json!({});
+    projections.apply(1, &mut output).unwrap();
+    assert_eq!(output, json!({"first": true, "second": true}));
+    assert_eq!(projections.row_display_columns(&["original".to_string()]), ["first", "second"]);
+
+    let rejecting = PublicProjections::new(vec![First(true)], vec![Second]);
+    let mut output = json!({});
+    assert_eq!(rejecting.apply(1, &mut output).unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(output, json!({"first": true}));
 }
 
 #[test]
 fn system_table_registration_has_one_owner() {
     struct Domain(&'static str);
     impl Capability for Domain {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str { self.0 }
         fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
             &[super::SystemTablePolicy {

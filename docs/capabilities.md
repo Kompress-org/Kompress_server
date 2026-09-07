@@ -21,6 +21,10 @@ No registration macro or separate forwarding implementation is needed:
 
 ```rust
 impl Capability for AccountingCapability {
+    type ValueBinding = super::value_binding::AccountValueBinding;
+    type IndexProjection = super::index_projection::AccountIndexProjection;
+    type PublicProjection = super::public_projection::AccountPathProjection;
+
     fn id(&self) -> &'static str {
         "accounting"
     }
@@ -34,9 +38,20 @@ impl Capability for AccountingCapability {
 }
 ```
 
-This change covers capability and blueprint dispatch. Cached value bindings,
-prepared projections, and request-local state retain their existing storage
-and allocation behavior.
+Each capability declares its concrete value-binding, index-projection, and
+public-projection types. A module with no adapters uses `()` for those types
+and inherits the default loaders, which return empty vectors. The registry
+keeps the two modules' prepared adapters in separate typed collections and
+applies the first collection before the second. Adapter traits remain shared
+contracts; asynchronous binding implementations use ordinary `async fn`.
+The `ValueBinding` trait declares `impl Future + Send`, just like `Capability`.
+
+Cached value bindings share concrete slices through `Arc`; cloning a cached
+plan does not clone each binding. Accounting represents its account-reference
+and managed-account bindings with a module-owned enum. Projections are stored
+directly in typed vectors. These adapters use no trait objects or boxed
+futures, but their prepared data and collections still allocate. Request-local
+`Extensions` retains its existing typed storage.
 
 This is an internal Rust API, not a dynamic plugin ABI or a Cargo feature.
 Modules share the process and database. They are trusted application code, not

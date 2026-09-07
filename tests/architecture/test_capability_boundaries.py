@@ -14,13 +14,15 @@ class CapabilityBoundaries(unittest.TestCase):
     def test_capability_and_blueprint_dispatch_use_unboxed_static_calls(self):
         paths = [
             "capabilities/registry.rs", "capabilities/blueprint.rs", "capabilities/builtins.rs",
+            "capabilities/bindings.rs", "capabilities/index_projection.rs", "capabilities/public_projection.rs",
             "accounting/capability.rs", "accounting/blueprint.rs",
+            "accounting/value_binding.rs", "accounting/index_projection.rs", "accounting/public_projection.rs",
             "exchange_rates/capability.rs", "exchange_rates/blueprint.rs",
         ]
         for relative in paths:
             with self.subTest(source=relative):
                 source = (SOURCE / relative).read_text()
-                self.assertNotRegex(source, r"\bdyn\s+(?:[\w:]+::)?(?:Capability|ProfileBlueprint)\b")
+                self.assertNotRegex(source, r"\bdyn\s+(?:[\w:]+::)?(?:Capability|ProfileBlueprint|ValueBinding|IndexProjection|PublicProjection)\b")
                 self.assertNotIn("Box::pin", source)
                 self.assertNotIn("HookFuture", source)
         registry = (SOURCE / "capabilities/registry.rs").read_text()

@@ -6,7 +6,7 @@ use tonic::Status;
 
 use super::LEDGER_ACCOUNTS_TABLE_NAME;
 
-pub(super) struct AccountPathProjection {
+pub(crate) struct AccountPathProjection {
     paths: HashMap<i64, String>,
     account_column: Option<String>,
     accounts_table: bool,
@@ -92,11 +92,11 @@ mod tests {
 
     #[test]
     fn prepared_public_projection_uses_public_aliases_only() {
-        let projections = PublicProjections(vec![Box::new(AccountPathProjection {
+        let projections = PublicProjections::new(vec![AccountPathProjection {
             paths: HashMap::from([(42, "Assets/Bank".to_string())]),
             account_column: Some("Renamed Account".to_string()),
             accounts_table: false,
-        })]);
+        }], Vec::<()>::new());
         let mut output = json!({"Renamed Account": 42, "account_id": 99});
         projections.apply(1, &mut output).unwrap();
         assert_eq!(output, json!({"Renamed Account": "Assets/Bank", "account_id": 99}));
@@ -108,11 +108,11 @@ mod tests {
 
     #[test]
     fn managed_catalog_projection_exposes_the_row_path_as_its_display_value() {
-        let projections = PublicProjections(vec![Box::new(AccountPathProjection {
+        let projections = PublicProjections::new(vec![AccountPathProjection {
             paths: HashMap::from([(42, "Assets/Bank".to_string())]),
             account_column: None,
             accounts_table: true,
-        })]);
+        }], Vec::<()>::new());
         let mut output = json!({"segment": "Bank"});
         projections.apply(42, &mut output).unwrap();
         assert_eq!(output, json!({"segment": "Bank", "account": "Assets/Bank"}));

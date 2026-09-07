@@ -473,6 +473,10 @@ mod tests {
     }
 
     impl Capability for Module {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+
         fn id(&self) -> &'static str {
             self.id
         }

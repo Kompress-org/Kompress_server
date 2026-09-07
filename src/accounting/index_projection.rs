@@ -7,7 +7,7 @@ use tonic::Status;
 use crate::capabilities::IndexProjection;
 use crate::catalog::row_data::PhysicalRow;
 
-struct AccountIndexProjection {
+pub(crate) struct AccountIndexProjection {
     column: String,
     paths: HashMap<i64, String>,
 }
@@ -16,7 +16,7 @@ pub(crate) async fn load(
     connection: &mut PgConnection,
     profile_name: &str,
     table_definition_id: i64,
-) -> Result<Vec<Box<dyn IndexProjection>>, Status> {
+) -> Result<Vec<AccountIndexProjection>, Status> {
     let Some(binding) =
         super::value_binding::load_account_binding(&mut *connection, table_definition_id).await?
     else {
@@ -31,10 +31,10 @@ pub(crate) async fn load(
         .await?
         .into_iter()
         .collect();
-    Ok(vec![Box::new(AccountIndexProjection {
+    Ok(vec![AccountIndexProjection {
         column: binding.physical_name().to_string(),
         paths,
-    })])
+    }])
 }
 
 impl IndexProjection for AccountIndexProjection {
@@ -74,10 +74,10 @@ pub(crate) fn project_account_path(
     };
     let mut row = PhysicalRow::from_storage(object.into_iter().collect());
     let projections =
-        crate::capabilities::IndexProjections(vec![Box::new(AccountIndexProjection {
+        crate::capabilities::IndexProjections::new(vec![AccountIndexProjection {
             column: column.to_string(),
             paths: paths.clone(),
-        })]);
+        }], Vec::<()>::new());
     projections.apply(1, &mut row)?;
     Ok(Value::Object(row.into_inner().into_iter().collect()))
 }

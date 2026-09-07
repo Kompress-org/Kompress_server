@@ -13,6 +13,10 @@ struct PostingOutput(Option<i64>);
 struct AccountDefinitionPath(String);
 
 impl Capability for AccountingCapability {
+    type ValueBinding = super::value_binding::AccountValueBinding;
+    type IndexProjection = super::index_projection::AccountIndexProjection;
+    type PublicProjection = super::public_projection::AccountPathProjection;
+
     fn id(&self) -> &'static str {
         "accounting"
     }
@@ -67,11 +71,11 @@ impl Capability for AccountingCapability {
         &self,
         pool: &PgPool,
         context: &crate::capabilities::PublicProjectionContext<'_>,
-    ) -> Result<Vec<Box<dyn crate::capabilities::PublicProjection>>, Status> {
+    ) -> Result<Vec<Self::PublicProjection>, Status> {
         let projection = super::public_projection::AccountPathProjection::load(
             pool, context.profile_name, context.table_name, context.physical_to_display,
         ).await?;
-        Ok(vec![Box::new(projection) as Box<dyn crate::capabilities::PublicProjection>])
+        Ok(vec![projection])
     }
 
     async fn index_projections(
@@ -79,7 +83,7 @@ impl Capability for AccountingCapability {
         connection: &mut sqlx::PgConnection,
         profile_name: &str,
         table_definition_id: i64,
-    ) -> Result<Vec<Box<dyn crate::capabilities::IndexProjection>>, Status> {
+    ) -> Result<Vec<Self::IndexProjection>, Status> {
         super::index_projection::load(connection, profile_name, table_definition_id).await
     }
 
@@ -87,7 +91,7 @@ impl Capability for AccountingCapability {
         &self,
         connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> Result<Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>, Status> {
+    ) -> Result<Vec<Self::ValueBinding>, Status> {
         super::value_binding::load_value_bindings(connection, table_definition_id).await
     }
 

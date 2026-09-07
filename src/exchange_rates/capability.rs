@@ -12,6 +12,10 @@ struct RateDefinition {
 }
 
 impl Capability for ExchangeRatesCapability {
+    type ValueBinding = ();
+    type IndexProjection = ();
+    type PublicProjection = ();
+
     fn id(&self) -> &'static str {
         "exchange_rates"
     }
