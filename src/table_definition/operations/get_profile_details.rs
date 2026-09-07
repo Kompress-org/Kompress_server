@@ -425,7 +425,7 @@ pub async fn get_profile_details(
                 scripts,
                 row_display_columns: rec.row_display_columns,
                 column_behaviors,
-                table_kind: rec.table_kind.as_str().to_string(),
+                table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(rec.table_kind).into(),
                 global: rec.is_global,
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),

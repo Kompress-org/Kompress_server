@@ -26,7 +26,7 @@ impl From<CatalogTable> for Table {
             name: table.name,
             depends_on: table.depends_on,
             row_display_columns: table.row_display_columns,
-            table_kind: table.table_kind.as_str().to_string(),
+            table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(table.table_kind).into(),
             global: table.global,
             profile_name: table.profile_name,
         }

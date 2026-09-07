@@ -47,6 +47,15 @@ impl sqlx::Type<Postgres> for ManagedTableKind {
     }
 }
 
+impl From<ManagedTableKind> for common::proto::komp_ac::table_definition::ManagedTableKind {
+    fn from(kind: ManagedTableKind) -> Self {
+        match kind {
+            ManagedTableKind::Dynamic => Self::Dynamic,
+            ManagedTableKind::System => Self::System,
+        }
+    }
+}
+
 impl<'r> sqlx::Decode<'r, Postgres> for ManagedTableKind {
     fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
         let value = <String as sqlx::Decode<'r, Postgres>>::decode(value)?;
