@@ -2,7 +2,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use tonic::Status;
 
-use crate::capabilities::{Capability, Extensions, HookFuture, RowInput, RowMutation};
+use crate::capabilities::{Capability, Extensions, RowInput, RowMutation};
 
 pub(crate) struct ExchangeRatesCapability;
 
@@ -16,7 +16,7 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
-    fn profile_blueprint(&self) -> Option<&dyn crate::capabilities::ProfileBlueprint> {
+    fn profile_blueprint(&self) -> Option<&impl crate::capabilities::ProfileBlueprint> {
         Some(&super::blueprint::RateBlueprint)
     }
 
@@ -25,8 +25,8 @@ impl Capability for ExchangeRatesCapability {
         tx: &'a mut Transaction<'db, Postgres>,
         phase: crate::capabilities::ProfileCopyPhase,
         context: &'a crate::capabilities::ProfileCopyContext<'_>,
-    ) -> crate::capabilities::HookFuture<'a> {
-        Box::pin(super::profile::copy(tx, phase, context))
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::profile::copy(tx, phase, context)
     }
 
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
@@ -47,8 +47,8 @@ impl Capability for ExchangeRatesCapability {
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<(i64, crate::capabilities::ColumnRestrictions)>> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status>> + Send + 'a {
+        async move {
             let columns = sqlx::query_as::<_, (i64, String)>(
                 r#"SELECT column_definition.id, column_definition.display_name
                    FROM table_definition_columns column_definition
@@ -68,7 +68,7 @@ impl Capability for ExchangeRatesCapability {
                 remove_error: None,
                 manual_index: Default::default(),
             })).collect())
-        })
+        }
     }
 
     fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
@@ -110,8 +110,8 @@ impl Capability for ExchangeRatesCapability {
         context: crate::capabilities::DefinitionContext<'a>,
         _columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
         state: &'a Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        async move {
             let Some(definition) = state.get::<RateDefinition>() else { return Ok(()); };
             if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
                 let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
@@ -123,7 +123,7 @@ impl Capability for ExchangeRatesCapability {
                 super::constrain_custom_rate_table(tx, context.profile_name, context.table_definition_id.ok_or_else(|| crate::error::internal("Created table has no ID"))?).await?;
             }
             Ok(())
-        })
+        }
     }
 
     fn row_input<'a>(
@@ -131,8 +131,8 @@ impl Capability for ExchangeRatesCapability {
         _pool: &'a PgPool,
         input: &'a mut RowInput<'_>,
         _state: &'a mut Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        async move {
             if input.table.table_name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
                 match input.mutation {
                     RowMutation::Insert => {
@@ -145,7 +145,7 @@ impl Capability for ExchangeRatesCapability {
                 }
             }
             Ok(())
-        })
+        }
     }
 
     fn storage_error(&self, error: &sqlx::Error, _state: &Extensions) -> Option<Status> {

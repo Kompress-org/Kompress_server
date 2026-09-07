@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{BlueprintAction, BlueprintSettings, HookFuture, ProfileBlueprint};
+use crate::capabilities::{BlueprintAction, BlueprintSettings, ProfileBlueprint};
 use crate::capabilities::{
     BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext, BlueprintTableIds,
 };
@@ -48,15 +48,15 @@ impl ProfileBlueprint for RateBlueprint {
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
         schema_id: i64,
-    ) -> HookFuture<'a, BlueprintSettings> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+        async move {
             let value = serde_json::to_value(load(tx, schema_id).await?).map_err(|error| {
                 crate::error::internal(format!("Failed to encode rate settings: {error}"))
             })?;
             serde_json::from_value(value).map_err(|error| {
                 crate::error::internal(format!("Failed to encode rate settings: {error}"))
             })
-        })
+        }
     }
 
     fn plan<'a, 'db>(
@@ -64,15 +64,15 @@ impl ProfileBlueprint for RateBlueprint {
         tx: &'a mut Transaction<'db, Postgres>,
         context: &'a BlueprintPlanContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, Vec<BlueprintAction>> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
+        async move {
             let Some(schema_id) = context.target_schema_id else {
                 return Ok(Vec::new());
             };
             let source = decode(settings)?;
             let target = load(tx, schema_id).await?;
             Ok(plan_settings(&source, &target))
-        })
+        }
     }
 
     fn apply<'a, 'db>(
@@ -81,8 +81,8 @@ impl ProfileBlueprint for RateBlueprint {
         phase: BlueprintImportPhase,
         context: &'a BlueprintImportContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, BlueprintTableIds> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
+        async move {
             if phase == BlueprintImportPhase::BeforeTables {
                 apply(tx, context.target_schema_id, &decode(settings)?).await?;
             }
@@ -101,7 +101,7 @@ impl ProfileBlueprint for RateBlueprint {
                 }
             }
             Ok(BlueprintTableIds::new())
-        })
+        }
     }
 }
 

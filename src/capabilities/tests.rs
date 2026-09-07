@@ -5,6 +5,62 @@ use tonic::{Code, Status};
 
 use super::{Capability, CapabilityRegistry, Extensions};
 
+pub(super) struct Empty;
+impl Capability for Empty {
+    fn id(&self) -> &'static str { "empty_test_module" }
+}
+
+#[tokio::test]
+async fn concrete_async_dispatch_is_send_ordered_and_stops_on_error() {
+    struct First<'a> { calls: &'a Mutex<Vec<u8>>, reject: bool }
+    struct Second<'a> { calls: &'a Mutex<Vec<u8>> }
+    impl Capability for First<'_> {
+        fn id(&self) -> &'static str { "first" }
+        fn authorize_structured_search<'a>(
+            &'a self, _pool: &'a sqlx::PgPool, _role: &'a str,
+            _profile_name: &'a str, _table_name: &'a str,
+        ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
+            async move {
+                std::future::ready(()).await;
+                self.calls.lock().unwrap().push(1);
+                if self.reject { return Err(Status::permission_denied("first rejected")); }
+                Ok(false)
+            }
+        }
+    }
+    impl Capability for Second<'_> {
+        fn id(&self) -> &'static str { "second" }
+        fn authorize_structured_search<'a>(
+            &'a self, _pool: &'a sqlx::PgPool, _role: &'a str,
+            _profile_name: &'a str, _table_name: &'a str,
+        ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
+            async move {
+                std::future::ready(()).await;
+                self.calls.lock().unwrap().push(2);
+                Ok(true)
+            }
+        }
+    }
+    fn require_send<T: Send>(value: T) -> T { value }
+
+    // Lazy construction supplies the context without opening a database connection.
+    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+    let calls = Mutex::new(Vec::new());
+    let first = First { calls: &calls, reject: false };
+    let second = Second { calls: &calls };
+    let registry = CapabilityRegistry::new(&first, &second);
+    assert!(require_send(registry.authorize_structured_search(&pool, "role", "profile", "table")).await.unwrap());
+    assert_eq!(*calls.lock().unwrap(), vec![1, 2]);
+    calls.lock().unwrap().clear();
+
+    let reject = First { calls: &calls, reject: true };
+    let registry = CapabilityRegistry::new(&reject, &second);
+    let error = require_send(registry.authorize_structured_search(&pool, "role", "profile", "table")).await.unwrap_err();
+    assert_eq!(error.code(), Code::PermissionDenied);
+    assert_eq!(error.message(), "first rejected");
+    assert_eq!(*calls.lock().unwrap(), vec![1]);
+}
+
 #[test]
 fn manual_index_policy_preserves_existing_indexes_without_permitting_new_ones() {
     use super::ManualIndexPolicy;
@@ -41,11 +97,11 @@ fn registered_column_roles_require_unique_names_and_an_owned_column_type() {
         id: "second", types: &[ColumnTypeSpec::compound("second_type")],
         roles: &[ColumnRole { name: "shared", field_type: "second_type" }],
     };
-    assert_eq!(CapabilityRegistry::new(&[&first]).column_role("shared").unwrap().field_type, "first_type");
-    assert!(CapabilityRegistry::new(&[&first, &second]).validate().is_err());
+    assert_eq!(CapabilityRegistry::new(&first, &Empty).column_role("shared").unwrap().field_type, "first_type");
+    assert!(CapabilityRegistry::new(&first, &second).validate().is_err());
     let unowned = Roles { id: "unowned", types: &[], roles: first.roles };
-    assert!(CapabilityRegistry::new(&[&unowned]).validate().is_err());
-    assert!(CapabilityRegistry::new(&[&first]).column_role("missing").is_err());
+    assert!(CapabilityRegistry::new(&unowned, &Empty).validate().is_err());
+    assert!(CapabilityRegistry::new(&first, &Empty).column_role("missing").is_err());
 }
 
 struct Module<'a> {
@@ -94,8 +150,7 @@ fn registration_is_unambiguous_before_any_module_executes() {
         calls: &calls,
         fail: false,
     };
-    let entries: [&dyn Capability; 2] = [&first, &duplicate];
-    let registry = CapabilityRegistry::new(&entries);
+    let registry = CapabilityRegistry::new(&first, &duplicate);
     let error = registry
         .prepare_definition(&mut PostTableDefinitionRequest::default(), false)
         .unwrap_err();
@@ -109,7 +164,7 @@ fn registration_is_unambiguous_before_any_module_executes() {
         fail: false,
     };
     assert!(
-        CapabilityRegistry::new(&[&duplicate_operation])
+        CapabilityRegistry::new(&duplicate_operation, &Empty)
             .validate()
             .is_err()
     );
@@ -119,7 +174,7 @@ fn registration_is_unambiguous_before_any_module_executes() {
         calls: &calls,
         fail: false,
     };
-    assert!(CapabilityRegistry::new(&[&invalid]).validate().is_err());
+    assert!(CapabilityRegistry::new(&invalid, &Empty).validate().is_err());
 }
 
 #[test]
@@ -143,15 +198,19 @@ fn a_domain_rejection_stops_later_hooks_and_preserves_the_error() {
         calls: &calls,
         fail: false,
     };
-    let entries: [&dyn Capability; 3] = [&first, &reject, &last];
     let mut request = PostTableDefinitionRequest::default();
-    let error = CapabilityRegistry::new(&entries)
+    let error = CapabilityRegistry::new(&first, &reject)
         .prepare_definition(&mut request, false)
         .unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert_eq!(error.message(), "Domain rejected definition");
     assert_eq!(*calls.lock().unwrap(), vec!["first", "reject"]);
     assert_eq!(request.row_display_columns, vec!["first"]);
+    calls.lock().unwrap().clear();
+    let error = CapabilityRegistry::new(&reject, &last)
+        .prepare_definition(&mut PostTableDefinitionRequest::default(), false).unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(*calls.lock().unwrap(), vec!["reject"]);
 }
 
 #[test]
@@ -169,14 +228,13 @@ fn operation_names_are_scoped_to_their_domain() {
         calls: &calls,
         fail: false,
     };
-    let entries: [&dyn Capability; 2] = [&stock, &books];
-    let registry = CapabilityRegistry::new(&entries);
+    let registry = CapabilityRegistry::new(&stock, &books);
     assert_eq!(
-        registry.operation_owner("stock", "close").unwrap().id(),
+        registry.operation_owner("stock", "close").unwrap(),
         "stock"
     );
     assert_eq!(
-        registry.operation_owner("books", "close").unwrap().id(),
+        registry.operation_owner("books", "close").unwrap(),
         "books"
     );
     assert!(
@@ -211,7 +269,7 @@ fn domain_type_registration_cannot_replace_platform_storage_types() {
             &[ColumnTypeSpec::declarable("text")]
         }
     }
-    assert!(matches!(CapabilityRegistry::new(&[&DomainType]).validate(), Err(error) if error.code() == Code::FailedPrecondition));
+    assert!(matches!(CapabilityRegistry::new(&DomainType, &Empty).validate(), Err(error) if error.code() == Code::FailedPrecondition));
 }
 
 #[test]
@@ -228,8 +286,7 @@ fn independently_registered_types_are_discoverable_without_core_catalog_changes(
             (field_type == "sku").then_some("TEXT")
         }
     }
-    let entries: [&dyn Capability; 1] = [&StockKeepingUnit];
-    let registry = CapabilityRegistry::new(&entries);
+    let registry = CapabilityRegistry::new(&StockKeepingUnit, &Empty);
     registry.validate().unwrap();
     assert_eq!(registry.column_types().map(|spec| spec.name).collect::<Vec<_>>(), ["sku"]);
     assert_eq!(registry.storage_type("sku"), Some("TEXT"));
@@ -281,6 +338,5 @@ fn system_table_registration_has_one_owner() {
             }]
         }
     }
-    let entries: [&dyn Capability; 2] = [&Domain("inventory"), &Domain("warehouse")];
-    assert!(CapabilityRegistry::new(&entries).validate().is_err());
+    assert!(CapabilityRegistry::new(&Domain("inventory"), &Domain("warehouse")).validate().is_err());
 }

@@ -5,7 +5,8 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{CapabilityRegistry, HookFuture};
+use super::{Capability, CapabilityRegistry};
+use super::registry::for_each_capability;
 
 pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
 pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
@@ -96,14 +97,14 @@ pub(crate) trait ProfileBlueprint: Sync {
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
         schema_id: i64,
-    ) -> HookFuture<'a, BlueprintSettings>;
+    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a;
 
     fn export_table<'a, 'db>(
         &'a self,
         _tx: &'a mut Transaction<'db, Postgres>,
         _table_id: i64,
-    ) -> HookFuture<'a, BlueprintSettings> {
-        Box::pin(async { Ok(BlueprintSettings::new()) })
+    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+        async { Ok(BlueprintSettings::new()) }
     }
 
     fn table_dependencies<'a, 'db>(
@@ -111,8 +112,8 @@ pub(crate) trait ProfileBlueprint: Sync {
         _tx: &'a mut Transaction<'db, Postgres>,
         _schema_id: i64,
         _table: &'a super::TableContract,
-    ) -> HookFuture<'a, Vec<(i64, String)>> {
-        Box::pin(async { Ok(Vec::new()) })
+    ) -> impl std::future::Future<Output = Result<Vec<(i64, String)>, Status>> + Send + 'a {
+        async { Ok(Vec::new()) }
     }
 
     fn plan<'a, 'db>(
@@ -120,7 +121,7 @@ pub(crate) trait ProfileBlueprint: Sync {
         tx: &'a mut Transaction<'db, Postgres>,
         context: &'a BlueprintPlanContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, Vec<BlueprintAction>>;
+    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a;
 
     fn apply<'a, 'db>(
         &'a self,
@@ -128,11 +129,38 @@ pub(crate) trait ProfileBlueprint: Sync {
         phase: BlueprintImportPhase,
         context: &'a BlueprintImportContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, BlueprintTableIds>;
+    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a;
+}
+
+pub(super) struct NoProfileBlueprint;
+
+impl ProfileBlueprint for NoProfileBlueprint {
+    fn fields(&self) -> &'static [&'static str] { &[] }
+    fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
+    fn export<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _schema_id: i64)
+        -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+        async { Ok(BlueprintSettings::new()) }
+    }
+    fn plan<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _context: &'a BlueprintPlanContext<'_>, _settings: &'a BlueprintSettings)
+        -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
+        async { Ok(Vec::new()) }
+    }
+    fn apply<'a, 'db>(&'a self, _tx: &'a mut Transaction<'db, Postgres>, _phase: BlueprintImportPhase, _context: &'a BlueprintImportContext<'_>, _settings: &'a BlueprintSettings)
+        -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
+        async { Ok(BlueprintTableIds::new()) }
+    }
+}
+
+fn has_profile_field(provider: Option<&impl ProfileBlueprint>, key: &str) -> bool {
+    provider.is_some_and(|provider| provider.fields().contains(&key))
+}
+
+fn has_table_field(provider: Option<&impl ProfileBlueprint>, key: &str) -> bool {
+    provider.is_some_and(|provider| provider.table_fields().contains(&key))
 }
 
 fn owned_settings(
-    provider: &dyn ProfileBlueprint,
+    provider: &impl ProfileBlueprint,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -143,7 +171,7 @@ fn owned_settings(
 }
 
 fn owned_table_settings(
-    provider: &dyn ProfileBlueprint,
+    provider: &impl ProfileBlueprint,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -153,13 +181,21 @@ fn owned_table_settings(
         .collect()
 }
 
-impl CapabilityRegistry<'_> {
+macro_rules! for_each_blueprint {
+    ($registry:expr, $provider:ident, $body:block) => {
+        for_each_capability!($registry, entry, {
+            if let Some($provider) = entry.profile_blueprint() $body
+        })
+    };
+}
+
+impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
     pub(crate) fn normalize_profile_blueprint(
         &self,
         settings: &mut BlueprintSettings,
     ) -> Result<(), Status> {
         self.validate_profile_blueprint(settings)?;
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             let normalized = provider.normalize(owned_settings(provider, settings))?;
             if normalized
                 .keys()
@@ -171,7 +207,7 @@ impl CapabilityRegistry<'_> {
             }
             settings.retain(|key, _| !provider.fields().contains(&key.as_str()));
             settings.extend(normalized);
-        }
+        });
         self.validate_profile_blueprint(settings)
     }
 
@@ -180,7 +216,7 @@ impl CapabilityRegistry<'_> {
         table: &mut super::TableContract,
     ) -> Result<(), Status> {
         self.validate_table_blueprint(table)?;
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             let normalized =
                 provider.normalize_table(owned_table_settings(provider, &table.settings))?;
             if normalized
@@ -195,7 +231,7 @@ impl CapabilityRegistry<'_> {
                 .settings
                 .retain(|key, _| !provider.table_fields().contains(&key.as_str()));
             table.settings.extend(normalized);
-        }
+        });
         self.validate_table_blueprint(table)
     }
 
@@ -216,7 +252,7 @@ impl CapabilityRegistry<'_> {
             "scripts",
         ]);
         let mut system_tables = HashSet::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             for field in provider.fields() {
                 if field.is_empty() || !fields.insert(*field) {
                     return Err(Status::failed_precondition(
@@ -240,7 +276,7 @@ impl CapabilityRegistry<'_> {
                     ));
                 }
             }
-        }
+        });
         Ok(())
     }
 
@@ -250,18 +286,17 @@ impl CapabilityRegistry<'_> {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in settings.keys() {
-            if !self
-                .profile_blueprints()
-                .any(|provider| provider.fields().contains(&key.as_str()))
+            if !(has_profile_field(self.first.profile_blueprint(), key)
+                || has_profile_field(self.second.profile_blueprint(), key))
             {
                 return Err(Status::invalid_argument(format!(
                     "Unknown profile blueprint field '{key}'"
                 )));
             }
         }
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             provider.validate(&owned_settings(provider, settings))?;
-        }
+        });
         Ok(())
     }
 
@@ -272,7 +307,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<BlueprintSettings, Status> {
         self.validate()?;
         let mut settings = BlueprintSettings::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             let exported = provider.export(tx, schema_id).await?;
             if exported
                 .keys()
@@ -284,7 +319,7 @@ impl CapabilityRegistry<'_> {
             }
             provider.validate(&exported)?;
             settings.extend(exported);
-        }
+        });
         Ok(settings)
     }
 
@@ -296,13 +331,13 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Vec<BlueprintAction>, Status> {
         self.validate_profile_blueprint(settings)?;
         let mut actions = Vec::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             actions.extend(
                 provider
                     .plan(tx, context, &owned_settings(provider, settings))
                     .await?,
             );
-        }
+        });
         Ok(actions)
     }
 
@@ -315,7 +350,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<BlueprintTableIds, Status> {
         self.validate_profile_blueprint(settings)?;
         let mut provisioned = BlueprintTableIds::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             for ((global, name), id) in provider
                 .apply(tx, phase, context, &owned_settings(provider, settings))
                 .await?
@@ -334,18 +369,20 @@ impl CapabilityRegistry<'_> {
                     ));
                 }
             }
-        }
+        });
         Ok(provisioned)
     }
 
     pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
-        !global
-            && self.profile_blueprints().any(|provider| {
-                provider.provisioned_local_tables().iter().any(|owned| {
-                    common::alias::canonical_table_name(owned)
-                        == common::alias::canonical_table_name(name)
-                })
-            })
+        if global { return false; }
+        for_each_blueprint!(self, provider, {
+            if provider.provisioned_local_tables().iter().any(|owned| {
+                common::alias::canonical_table_name(owned) == common::alias::canonical_table_name(name)
+            }) {
+                return true;
+            }
+        });
+        false
     }
 
     pub(crate) fn validate_table_blueprint(
@@ -354,18 +391,17 @@ impl CapabilityRegistry<'_> {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in table.settings.keys() {
-            if !self
-                .profile_blueprints()
-                .any(|provider| provider.table_fields().contains(&key.as_str()))
+            if !(has_table_field(self.first.profile_blueprint(), key)
+                || has_table_field(self.second.profile_blueprint(), key))
             {
                 return Err(Status::invalid_argument(format!(
                     "Unknown table blueprint field '{key}'"
                 )));
             }
         }
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             provider.validate_table(table, &owned_table_settings(provider, &table.settings))?;
-        }
+        });
         Ok(())
     }
 
@@ -376,7 +412,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<BlueprintSettings, Status> {
         self.validate()?;
         let mut settings = BlueprintSettings::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             let exported = provider.export_table(tx, table_id).await?;
             if exported
                 .keys()
@@ -387,7 +423,7 @@ impl CapabilityRegistry<'_> {
                 ));
             }
             settings.extend(exported);
-        }
+        });
         Ok(settings)
     }
 
@@ -398,7 +434,7 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
         let mut column = None;
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             if let Some(candidate) =
                 provider.binding_column(&owned_table_settings(provider, &table.settings), role)?
             {
@@ -408,7 +444,7 @@ impl CapabilityRegistry<'_> {
                     ));
                 }
             }
-        }
+        });
         Ok(column)
     }
 
@@ -420,9 +456,9 @@ impl CapabilityRegistry<'_> {
     ) -> Result<Vec<(i64, String)>, Status> {
         self.validate_table_blueprint(table)?;
         let mut dependencies = Vec::new();
-        for provider in self.profile_blueprints() {
+        for_each_blueprint!(self, provider, {
             dependencies.extend(provider.table_dependencies(tx, schema_id, table).await?);
-        }
+        });
         Ok(dependencies)
     }
 }
@@ -431,6 +467,7 @@ impl CapabilityRegistry<'_> {
 mod tests {
     use super::*;
     use crate::capabilities::Capability;
+    use crate::capabilities::tests::Empty;
 
     struct Module {
         id: &'static str,
@@ -441,7 +478,7 @@ mod tests {
         fn id(&self) -> &'static str {
             self.id
         }
-        fn profile_blueprint(&self) -> Option<&dyn ProfileBlueprint> {
+        fn profile_blueprint(&self) -> Option<&impl ProfileBlueprint> {
             Some(self)
         }
     }
@@ -463,16 +500,16 @@ mod tests {
             &'a self,
             _tx: &'a mut Transaction<'db, Postgres>,
             _schema_id: i64,
-        ) -> HookFuture<'a, BlueprintSettings> {
-            Box::pin(async { unreachable!("validation must not access the database") })
+        ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+            async { unreachable!("validation must not access the database") }
         }
         fn plan<'a, 'db>(
             &'a self,
             _tx: &'a mut Transaction<'db, Postgres>,
             _context: &'a BlueprintPlanContext<'_>,
             _settings: &'a BlueprintSettings,
-        ) -> HookFuture<'a, Vec<BlueprintAction>> {
-            Box::pin(async { unreachable!("validation must not access the database") })
+        ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
+            async { unreachable!("validation must not access the database") }
         }
         fn apply<'a, 'db>(
             &'a self,
@@ -480,8 +517,8 @@ mod tests {
             _phase: BlueprintImportPhase,
             _context: &'a BlueprintImportContext<'_>,
             _settings: &'a BlueprintSettings,
-        ) -> HookFuture<'a, BlueprintTableIds> {
-            Box::pin(async { unreachable!("validation must not access the database") })
+        ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
+            async { unreachable!("validation must not access the database") }
         }
     }
 
@@ -500,11 +537,11 @@ mod tests {
             fields: &["description"],
         };
         assert!(
-            CapabilityRegistry::new(&[&first, &duplicate])
+            CapabilityRegistry::new(&first, &duplicate)
                 .validate()
                 .is_err()
         );
-        assert!(CapabilityRegistry::new(&[&reserved]).validate().is_err());
+        assert!(CapabilityRegistry::new(&reserved, &Empty).validate().is_err());
     }
 
     #[test]
@@ -517,8 +554,7 @@ mod tests {
             id: "second",
             fields: &["second_setting"],
         };
-        let entries: &[&dyn Capability] = &[&first, &second];
-        let registry = CapabilityRegistry::new(entries);
+        let registry = CapabilityRegistry::new(&first, &second);
         let mut settings = BlueprintSettings::from([
             ("first_setting".into(), Value::Null),
             ("second_setting".into(), Value::Null),

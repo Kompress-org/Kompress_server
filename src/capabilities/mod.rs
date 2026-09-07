@@ -16,7 +16,7 @@ mod public_projection;
 mod profile;
 mod registry;
 
-pub(crate) use bindings::{ValueBinding, ValueBindings};
+pub(crate) use bindings::{HookFuture, ValueBinding, ValueBindings};
 pub(crate) use blueprint::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext, BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds};
 pub(crate) use blueprint_contract::*;
 pub(crate) use builtins::registry;
@@ -25,7 +25,7 @@ pub(crate) use definition::*;
 pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};
 pub(crate) use index_projection::{IndexProjection, IndexProjections};
 pub(crate) use public_projection::{PublicProjection, PublicProjectionContext, PublicProjections};
-pub(crate) use registry::{Capability, CapabilityRegistry, HookFuture};
+pub(crate) use registry::{Capability, CapabilityRegistry};
 
 #[cfg(test)]
 mod tests;

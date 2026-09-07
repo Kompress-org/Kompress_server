@@ -2,7 +2,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::{
-    Capability, Extensions, HookFuture, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
+    Capability, Extensions, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
 };
 
 pub(crate) struct AccountingCapability;
@@ -17,7 +17,7 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
-    fn profile_blueprint(&self) -> Option<&dyn crate::capabilities::ProfileBlueprint> {
+    fn profile_blueprint(&self) -> Option<&impl crate::capabilities::ProfileBlueprint> {
         Some(&super::blueprint::AccountingBlueprint)
     }
 
@@ -27,8 +27,8 @@ impl Capability for AccountingCapability {
         canonical_alias == common::system_column::ACCOUNT_API_COLUMN
     }
 
-    fn resolve_column_role<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>, table_definition_id: i64, role: &'a str) -> HookFuture<'a, String> {
-        Box::pin(super::column_roles::resolve(tx, table_definition_id, role))
+    fn resolve_column_role<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>, table_definition_id: i64, role: &'a str) -> impl std::future::Future<Output = Result<String, Status>> + Send + 'a {
+        super::column_roles::resolve(tx, table_definition_id, role)
     }
 
     fn operations(&self) -> &'static [&'static str] {
@@ -41,8 +41,8 @@ impl Capability for AccountingCapability {
         context: &'a crate::capabilities::OperationContext<'_>,
         operation: &'a str,
         input: &'a serde_json::Value,
-    ) -> HookFuture<'a, serde_json::Value> {
-        Box::pin(super::operations::execute(tx, context, operation, input))
+    ) -> impl std::future::Future<Output = Result<serde_json::Value, Status>> + Send + 'a {
+        super::operations::execute(tx, context, operation, input)
     }
 
     fn authorize_structured_search<'a>(
@@ -51,14 +51,14 @@ impl Capability for AccountingCapability {
         role: &'a str,
         profile_name: &'a str,
         canonical_table_name: &'a str,
-    ) -> HookFuture<'a, bool> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<bool, Status>> + Send + 'a {
+        async move {
             if canonical_table_name != super::LEDGER_ACCOUNTS_TABLE_NAME {
                 return Ok(false);
             }
             super::search::authorize_catalog_search(pool, role, profile_name).await?;
             Ok(true)
-        })
+        }
     }
 
     fn search_text_column(&self, canonical_table_name: &str) -> Option<&'static str> {
@@ -69,13 +69,13 @@ impl Capability for AccountingCapability {
         &'a self,
         pool: &'a PgPool,
         context: &'a crate::capabilities::PublicProjectionContext<'_>,
-    ) -> HookFuture<'a, Vec<Box<dyn crate::capabilities::PublicProjection>>> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn crate::capabilities::PublicProjection>>, Status>> + Send + 'a {
+        async move {
             let projection = super::public_projection::AccountPathProjection::load(
                 pool, context.profile_name, context.table_name, context.physical_to_display,
             ).await?;
             Ok(vec![Box::new(projection) as Box<dyn crate::capabilities::PublicProjection>])
-        })
+        }
     }
 
     fn index_projections<'a>(
@@ -83,16 +83,16 @@ impl Capability for AccountingCapability {
         connection: &'a mut sqlx::PgConnection,
         profile_name: &'a str,
         table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<Box<dyn crate::capabilities::IndexProjection>>> {
-        Box::pin(super::index_projection::load(connection, profile_name, table_definition_id))
+    ) -> impl std::future::Future<Output = Result<Vec<Box<dyn crate::capabilities::IndexProjection>>, Status>> + Send + 'a {
+        super::index_projection::load(connection, profile_name, table_definition_id)
     }
 
     fn value_bindings<'a>(
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>> {
-        Box::pin(super::value_binding::load_value_bindings(connection, table_definition_id))
+    ) -> impl std::future::Future<Output = Result<Vec<std::sync::Arc<dyn crate::capabilities::ValueBinding>>, Status>> + Send + 'a {
+        super::value_binding::load_value_bindings(connection, table_definition_id)
     }
 
     fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
@@ -183,16 +183,16 @@ impl Capability for AccountingCapability {
         &'a self,
         pool: &'a PgPool,
         table_definition_ids: &'a [i64],
-    ) -> HookFuture<'a, Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>> {
-        Box::pin(super::metadata::column_metadata(pool, table_definition_ids))
+    ) -> impl std::future::Future<Output = Result<Vec<(i64, String, crate::table_definition::models::ColumnSemantics)>, Status>> + Send + 'a {
+        super::metadata::column_metadata(pool, table_definition_ids)
     }
 
     fn column_restrictions<'a>(
         &'a self,
         connection: &'a mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> HookFuture<'a, Vec<(i64, crate::capabilities::ColumnRestrictions)>> {
-        Box::pin(super::column_restrictions::load(connection, table_definition_id))
+    ) -> impl std::future::Future<Output = Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status>> + Send + 'a {
+        super::column_restrictions::load(connection, table_definition_id)
     }
 
     fn remove_columns<'a, 'db>(
@@ -200,8 +200,8 @@ impl Capability for AccountingCapability {
         tx: &'a mut Transaction<'db, Postgres>,
         table_definition_id: i64,
         physicals: &'a [&'a str],
-    ) -> HookFuture<'a> {
-        Box::pin(super::periods::revaluation::guard_config_removal(tx, table_definition_id, physicals))
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::periods::revaluation::guard_config_removal(tx, table_definition_id, physicals)
     }
 
     fn definition<'a, 'db>(
@@ -211,8 +211,8 @@ impl Capability for AccountingCapability {
         context: crate::capabilities::DefinitionContext<'a>,
         columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
         state: &'a Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(super::table_definition::definition(tx, phase, context, columns, state))
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::table_definition::definition(tx, phase, context, columns, state)
     }
 
     fn profile_copy<'a, 'db>(
@@ -220,20 +220,20 @@ impl Capability for AccountingCapability {
         tx: &'a mut Transaction<'db, Postgres>,
         phase: crate::capabilities::ProfileCopyPhase,
         context: &'a crate::capabilities::ProfileCopyContext<'_>,
-    ) -> HookFuture<'a> {
-        Box::pin(super::profile::copy(tx, phase, context))
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::profile::copy(tx, phase, context)
     }
 
-    fn bootstrap<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>) -> HookFuture<'a> {
-        Box::pin(super::profile::bootstrap(tx))
+    fn bootstrap<'a, 'db>(&'a self, tx: &'a mut Transaction<'db, Postgres>) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::profile::bootstrap(tx)
     }
 
     fn delete_profile<'a, 'db>(
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
         schema_id: i64,
-    ) -> HookFuture<'a> {
-        Box::pin(super::profile::delete(tx, schema_id))
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        super::profile::delete(tx, schema_id)
     }
 
     fn row_input<'a>(
@@ -241,8 +241,8 @@ impl Capability for AccountingCapability {
         pool: &'a PgPool,
         input: &'a mut RowInput<'_>,
         _state: &'a mut Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        async move {
             if input.mutation == RowMutation::Update {
                 if let Some(column) =
                     super::account_column_physical_name(pool, input.table.table_definition_id)
@@ -290,7 +290,7 @@ impl Capability for AccountingCapability {
                 input.data,
             )
             .await
-        })
+        }
     }
 
     fn prepare_write<'a, 'db>(
@@ -298,8 +298,8 @@ impl Capability for AccountingCapability {
         tx: &'a mut Transaction<'db, Postgres>,
         input: &'a mut RowInput<'_>,
         state: &'a mut Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        async move {
             if input.mutation == RowMutation::Insert {
                 if let Some(path) = super::resolve_account_definition_input(
                     tx,
@@ -313,7 +313,7 @@ impl Capability for AccountingCapability {
                 }
             }
             Ok(())
-        })
+        }
     }
 
     fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
@@ -334,8 +334,8 @@ impl Capability for AccountingCapability {
         phase: RowPhase,
         context: &'a RowContext<'_>,
         output: &'a mut Extensions,
-    ) -> HookFuture<'a> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<(), Status>> + Send + 'a {
+        async move {
             let table = context.table;
             let record_id = || {
                 context
@@ -416,7 +416,7 @@ impl Capability for AccountingCapability {
                 }
             }
             Ok(())
-        })
+        }
     }
 
     fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {

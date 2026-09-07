@@ -5,6 +5,18 @@ registry. The composition root is `capabilities/builtins.rs`. Adding a module
 means implementing `Capability` and registering it there. The dispatcher and
 shared context contain no accounting, inventory, or other domain types.
 
+The registry holds statically typed references to its two built-in modules.
+`Capability` and `ProfileBlueprint` are compile-time contracts: their async
+methods return concrete `Send` futures through `impl Future`, rather than
+boxed futures. Dispatch expands to direct calls to the first module and then
+the second; errors stop the sequence. The generic registry parameters let tests
+substitute concrete modules without introducing runtime registration.
+The composition root supplies accounting first and exchange rates second.
+
+This change covers capability and blueprint dispatch. Cached value bindings,
+prepared projections, and request-local state retain their existing storage
+and allocation behavior.
+
 This is an internal Rust API, not a dynamic plugin ABI or a Cargo feature.
 Modules share the process and database. They are trusted application code, not
 sandboxed extensions. Keeping storage and business decisions inside the domain
@@ -172,7 +184,7 @@ ownership. These Rust tests have not been executed in the constrained workspace.
 
 ## Verification handoff
 
-The eight artifact-free architecture tests pass. Rust compilation and database
+The artifact-free architecture tests pass. Rust compilation and database
 tests were not run because the repository prohibits builds and the exact cached
 test configuration has not been established. Keep the existing package,
 features, profile, and target directory when running the following checks:

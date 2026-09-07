@@ -9,7 +9,7 @@ use super::{
 };
 use crate::capabilities::{
     BlueprintAction, BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
-    BlueprintSettings, BlueprintTableIds, HookFuture, ProfileBlueprint, TableContract,
+    BlueprintSettings, BlueprintTableIds, ProfileBlueprint, TableContract,
 };
 use crate::table_script::DependencyAnalyzer;
 
@@ -155,8 +155,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
         schema_id: i64,
-    ) -> HookFuture<'a, BlueprintSettings> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+        async move {
             let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
                 "SELECT accounting_currency
                 FROM schemas
@@ -169,15 +169,15 @@ impl ProfileBlueprint for AccountingBlueprint {
             encode(CurrencySettings {
                 accounting_currency,
             })
-        })
+        }
     }
 
     fn export_table<'a, 'db>(
         &'a self,
         tx: &'a mut Transaction<'db, Postgres>,
         table_id: i64,
-    ) -> HookFuture<'a, BlueprintSettings> {
-        Box::pin(export_table(tx, table_id))
+    ) -> impl std::future::Future<Output = Result<BlueprintSettings, Status>> + Send + 'a {
+        export_table(tx, table_id)
     }
 
     fn table_dependencies<'a, 'db>(
@@ -185,8 +185,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         tx: &'a mut Transaction<'db, Postgres>,
         schema_id: i64,
         table: &'a TableContract,
-    ) -> HookFuture<'a, Vec<(i64, String)>> {
-        Box::pin(async move {
+    ) -> impl std::future::Future<Output = Result<Vec<(i64, String)>, Status>> + Send + 'a {
+        async move {
             if !table_requires_account_catalog(table)? {
                 return Ok(Vec::new());
             }
@@ -200,7 +200,7 @@ impl ProfileBlueprint for AccountingBlueprint {
                     "Cannot export table '{}': it requires a dynamic ACCOUNT catalogue, but the profile has none", table.name
                 )))?;
             Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
-        })
+        }
     }
 
     fn plan<'a, 'db>(
@@ -208,8 +208,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         tx: &'a mut Transaction<'db, Postgres>,
         context: &'a BlueprintPlanContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, Vec<BlueprintAction>> {
-        Box::pin(plan(tx, context, settings))
+    ) -> impl std::future::Future<Output = Result<Vec<BlueprintAction>, Status>> + Send + 'a {
+        plan(tx, context, settings)
     }
 
     fn apply<'a, 'db>(
@@ -218,8 +218,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         phase: BlueprintImportPhase,
         context: &'a BlueprintImportContext<'_>,
         settings: &'a BlueprintSettings,
-    ) -> HookFuture<'a, BlueprintTableIds> {
-        Box::pin(apply(tx, phase, context, settings))
+    ) -> impl std::future::Future<Output = Result<BlueprintTableIds, Status>> + Send + 'a {
+        apply(tx, phase, context, settings)
     }
 }
 

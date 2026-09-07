@@ -11,6 +11,23 @@ DOMAIN_STORAGE = re.compile(r"\b(?:table_accounting_definitions|profile_account_
 
 
 class CapabilityBoundaries(unittest.TestCase):
+    def test_capability_and_blueprint_dispatch_use_unboxed_static_calls(self):
+        paths = [
+            "capabilities/registry.rs", "capabilities/blueprint.rs", "capabilities/builtins.rs",
+            "accounting/capability.rs", "accounting/blueprint.rs",
+            "exchange_rates/capability.rs", "exchange_rates/blueprint.rs",
+        ]
+        for relative in paths:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text()
+                self.assertNotRegex(source, r"\bdyn\s+(?:[\w:]+::)?(?:Capability|ProfileBlueprint)\b")
+                self.assertNotIn("Box::pin", source)
+                self.assertNotIn("HookFuture", source)
+        registry = (SOURCE / "capabilities/registry.rs").read_text()
+        self.assertIn("first: &'a A", registry)
+        self.assertIn("second: &'a B", registry)
+        self.assertLess(registry.index("$registry.first"), registry.index("$registry.second"))
+
     def test_domain_imports_are_limited_to_modules_and_explicit_api_composition(self):
         composition = {
             "app/bootstrap.rs",
