@@ -1,6 +1,7 @@
 use crate::db::DatabaseContext;
 use std::collections::HashSet;
 
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
@@ -15,7 +16,8 @@ struct DisplayTable {
     id: i64,
     row_revision: i64,
     row_display_columns: Vec<String>,
-    table_kind: String,
+    #[sqlx(try_from = "String")]
+    table_kind: ManagedTableKind,
 }
 
 #[derive(FromRow)]
@@ -78,7 +80,7 @@ pub async fn set_row_display_columns(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table.table_kind != "dynamic" {
+    if table.table_kind != ManagedTableKind::Dynamic {
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));

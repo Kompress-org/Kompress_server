@@ -25,6 +25,18 @@ impl ManagedTableKind {
     }
 }
 
+impl TryFrom<String> for ManagedTableKind {
+    type Error = anyhow::Error;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "dynamic" => Ok(Self::Dynamic),
+            "system" => Ok(Self::System),
+            _ => Err(anyhow::anyhow!("Unknown managed table kind '{value}'")),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ManagedColumnDefinition {
     pub(crate) ordinal: i32,
