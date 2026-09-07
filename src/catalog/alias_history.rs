@@ -2,14 +2,15 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 pub(crate) enum AliasKind {
     Column,
     Option,
 }
 
 impl AliasKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Column => "column",
             Self::Option => "option",

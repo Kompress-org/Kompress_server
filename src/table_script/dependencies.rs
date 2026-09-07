@@ -224,68 +224,17 @@ impl std::str::FromStr for DependencyKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AggregateOperation {
-    Sum,
-    Min,
-    Max,
-    Count,
-    CountDistinct,
-    Any,
-    All,
-    CountRows,
-    Exists,
-}
-
-impl AggregateOperation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sum => "sum",
-            Self::Min => "min",
-            Self::Max => "max",
-            Self::Count => "count",
-            Self::CountDistinct => "count_distinct",
-            Self::Any => "any",
-            Self::All => "all",
-            Self::CountRows => "count_rows",
-            Self::Exists => "exists",
+impl From<DependencyKind> for common::proto::komp_ac::table_script::ScriptDependencyKind {
+    fn from(kind: DependencyKind) -> Self {
+        match kind {
+            DependencyKind::ColumnAccess => Self::ColumnAccess,
+            DependencyKind::LedgerEffect => Self::LedgerEffect,
+            DependencyKind::RelatedAggregate => Self::RelatedAggregate,
         }
     }
 }
 
-impl std::str::FromStr for AggregateOperation {
-    type Err = serde::de::value::Error;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        Self::deserialize(serde::de::value::StrDeserializer::new(value))
-    }
-}
-
-impl std::fmt::Display for AggregateOperation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LedgerEffectOperation {
-    Add,
-    #[serde(rename = "sub")]
-    Subtract,
-    Boolean,
-}
-
-impl LedgerEffectOperation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Add => "add",
-            Self::Subtract => "sub",
-            Self::Boolean => "boolean",
-        }
-    }
-}
+pub use common::script_operations::{AggregateOperation, LedgerEffectOperation};
 
 /// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]

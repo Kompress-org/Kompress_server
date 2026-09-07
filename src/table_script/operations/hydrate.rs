@@ -236,7 +236,7 @@ pub async fn hydrate_script_dependencies(
         let column = aggregate.column.as_deref()
             .map(|column| naming.column_to_alias(&aggregate.target_table, column)).transpose()?;
         aggregates.push(HydratedAggregateValue {
-            operation: aggregate.operation.as_str().to_string(),
+            operation: common::proto::komp_ac::table_script::AggregateOperation::from(aggregate.operation).into(),
             target_table: aggregate.target_table,
             column: column.unwrap_or_default(),
             via_table: aggregate.via_table,

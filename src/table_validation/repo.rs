@@ -5,6 +5,13 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use common::alias::canonical_alias;
 
+#[derive(Clone, Copy, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+enum ValidationSetItemKind {
+    GlobalRule,
+    InlineRule,
+}
+
 pub struct ValidationRuleRow {
     pub data_key: String,
     pub display_name: Option<String>,
@@ -456,9 +463,9 @@ fn validation_set_rows_from_flat_rows(
             continue;
         };
 
-        let item_kind: String = row.get("item_kind");
-        let item = match item_kind.as_str() {
-            "global_rule" => ValidationSetItemRow::GlobalRule {
+        let item_kind: ValidationSetItemKind = row.try_get("item_kind")?;
+        let item = match item_kind {
+            ValidationSetItemKind::GlobalRule => ValidationSetItemRow::GlobalRule {
                 id: row.get::<Option<i64>, _>("global_rule_id").ok_or_else(|| {
                     anyhow::anyhow!("Validation set references a missing global rule")
                 })?,
@@ -475,7 +482,7 @@ fn validation_set_rows_from_flat_rows(
                     })?,
                 position,
             },
-            "inline_rule" => ValidationSetItemRow::InlineRule {
+            ValidationSetItemKind::InlineRule => ValidationSetItemRow::InlineRule {
                 name: row.get("inline_name"),
                 description: row.get("inline_description"),
                 config: row
@@ -485,12 +492,6 @@ fn validation_set_rows_from_flat_rows(
                     })?,
                 position,
             },
-            _ => {
-                return Err(anyhow::anyhow!(
-                    "Validation set contains unknown item kind '{}'",
-                    item_kind
-                ));
-            }
         };
 
         let set = sets

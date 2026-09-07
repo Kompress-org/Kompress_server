@@ -5,6 +5,7 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, PgPool};
 use tonic::Status;
 use uuid::Uuid;
+use crate::catalog::alias_history::AliasKind;
 
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 
@@ -12,7 +13,7 @@ use crate::table_definition::operations::post_table_definition::validate_profile
 struct AliasChangeHistoryRow {
     id: i64,
     change_set_id: Uuid,
-    alias_kind: String,
+    alias_kind: AliasKind,
     profile_name: String,
     table_definition_id: i64,
     table_name: String,
@@ -44,14 +45,14 @@ pub async fn get_alias_change_history(
     }
     let alias_kind = match AliasChangeKind::try_from(request.alias_kind) {
         Ok(AliasChangeKind::Unspecified) => None,
-        Ok(AliasChangeKind::Column) => Some("column"),
-        Ok(AliasChangeKind::Option) => Some("option"),
+        Ok(AliasChangeKind::Column) => Some(AliasKind::Column),
+        Ok(AliasChangeKind::Option) => Some(AliasKind::Option),
         Err(_) => return Err(Status::invalid_argument("alias_kind is invalid")),
     };
     let option_value = request.option_value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    if alias_kind == Some("column") && option_value.is_some() {
+    if alias_kind == Some(AliasKind::Column) && option_value.is_some() {
         return Err(Status::invalid_argument(
             "option_value cannot filter column alias history",
         ));
@@ -82,7 +83,7 @@ pub async fn get_alias_change_history(
     .bind(&profile_name)
     .bind(request.table_definition_id)
     .bind(request.column_id)
-    .bind(alias_kind)
+    .bind(alias_kind.map(AliasKind::as_str))
     .bind(option_value)
     .bind(limit)
     .fetch_all(db_pool)
@@ -101,10 +102,9 @@ pub async fn get_alias_change_history(
         AliasChangeHistoryEntry {
             id: row.id,
             change_set_id: row.change_set_id.to_string(),
-            alias_kind: match row.alias_kind.as_str() {
-                "column" => AliasChangeKind::Column as i32,
-                "option" => AliasChangeKind::Option as i32,
-                _ => AliasChangeKind::Unspecified as i32,
+            alias_kind: match row.alias_kind {
+                AliasKind::Column => AliasChangeKind::Column as i32,
+                AliasKind::Option => AliasChangeKind::Option as i32,
             },
             profile_name: row.profile_name,
             table_definition_id: row.table_definition_id,

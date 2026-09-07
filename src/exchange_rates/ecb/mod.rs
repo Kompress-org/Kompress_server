@@ -20,4 +20,4 @@ pub(crate) use repo::ecb_observation_on_connection;
 pub use repo::{latest_verified_coverage, observation_on, required_publication_date};
 pub use scheduler::{latest_verifiable_date, next_import_at, spawn_ecb_importer};
 pub use source::{ECB_DIRECT_RATE_SOURCE, ECB_SOURCE_ID};
-pub use status::{EcbImportBatchRow, EcbPipelineStatus, ecb_pipeline_status};
+pub use status::{EcbImportBatchRow, EcbPipelineStatus, ImportBatchStatus, ecb_pipeline_status};

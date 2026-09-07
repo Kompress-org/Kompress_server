@@ -114,7 +114,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .collect::<Vec<_>>();
     assert_eq!(managed_tables.len(), 2);
     assert!(managed_tables.iter().all(|table| {
-        table.table_kind == "system"
+        table.table_kind == common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
             && table
                 .column_behaviors
                 .values()
@@ -309,7 +309,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
         .iter()
         .find(|table| table.name == "quantity_ledger")
         .expect("new profiles retain their managed quantity ledger");
-    assert_eq!(quantity_ledger.table_kind, "system");
+    assert_eq!(quantity_ledger.table_kind, common::proto::komp_ac::table_definition::ManagedTableKind::System as i32);
 
     let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);
     sqlx::query(sqlx::AssertSqlSafe(insert))

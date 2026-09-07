@@ -35,17 +35,20 @@ impl EcbService for EcbServiceImpl {
         .map_err(|error| crate::error::internal(error.to_string()))?;
         let currency_coverage = rows
             .into_iter()
-            .map(|row| EcbCurrencyCoverage {
+            .map(|row| Ok(EcbCurrencyCoverage {
                 currency: row.get("currency"),
-                status: row.get("status"),
+                status: common::proto::komp_ac::ecb::CurrencyCoverageStatus::from(
+                    row.try_get::<super::status::CurrencyCoverageStatus, _>("status")
+                        .map_err(crate::error::internal)?,
+                ).into(),
                 verified_from_date: row
                     .get::<Option<jiff_sqlx::Date>, _>("verified_from_date")
                     .map(|date| date.to_jiff().to_string()),
                 verified_through_date: row
                     .get::<Option<jiff_sqlx::Date>, _>("verified_through_date")
                     .map(|date| date.to_jiff().to_string()),
-            })
-            .collect();
+            }))
+            .collect::<Result<Vec<_>, Status>>()?;
         Ok(Response::new(GetEcbPipelineStatusResponse {
             verified_through_date: status.verified_through_date.map(|date| date.to_string()),
             latest_verifiable_date: status.latest_verifiable_date.to_string(),
@@ -69,7 +72,7 @@ impl EcbService for EcbServiceImpl {
 fn batch_message(batch: EcbImportBatchRow) -> EcbImportBatch {
     EcbImportBatch {
         batch_id: batch.batch_id,
-        status: batch.status.as_str().to_string(),
+        status: common::proto::komp_ac::ecb::ImportBatchStatus::from(batch.status).into(),
         requested_from: batch.requested_from.to_string(),
         requested_through: batch.requested_through.to_string(),
         endpoint: batch.endpoint,

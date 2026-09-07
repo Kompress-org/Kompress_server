@@ -61,7 +61,7 @@ pub async fn get_table_scripts(
                     name_in_script,
                 }) => (
                     naming.column_to_alias(&target_table, &column)?,
-                    String::new(),
+                    None,
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
@@ -71,7 +71,9 @@ pub async fn get_table_scripts(
                     name_in_script,
                 }) => (
                     naming.column_to_alias(&target_table, &column)?,
-                    operation.as_str().to_string(),
+                    Some(common::proto::komp_ac::table_script::script_dependency::Operation::LedgerOperation(
+                        common::proto::komp_ac::table_script::LedgerEffectOperation::from(operation).into(),
+                    )),
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
@@ -86,11 +88,13 @@ pub async fn get_table_scripts(
                         Some(column) => naming.column_to_alias(&target_table, &column)?,
                         None => String::new(),
                     };
-                    (column, operation.as_str().to_string(), via_table, target_table.clone())
+                    (column, Some(common::proto::komp_ac::table_script::script_dependency::Operation::AggregateOperation(
+                        common::proto::komp_ac::table_script::AggregateOperation::from(operation).into(),
+                    )), via_table, target_table.clone())
                 }
                 None => (
                     String::new(),
-                    String::new(),
+                    None,
                     String::new(),
                     target_table.clone(),
                 ),
@@ -98,7 +102,7 @@ pub async fn get_table_scripts(
 
             response_dependencies.push(ScriptDependency {
                 target_table: dependency.target_table_name,
-                dependency_type: dependency.dependency_type.as_str().to_string(),
+                dependency_type: common::proto::komp_ac::table_script::ScriptDependencyKind::from(dependency.dependency_type).into(),
                 column,
                 operation,
                 via_table,

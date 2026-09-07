@@ -31,12 +31,28 @@ pub enum ImportBatchStatus {
     Failed,
 }
 
-impl ImportBatchStatus {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Succeeded => "succeeded",
-            Self::Failed => "failed",
+impl From<ImportBatchStatus> for common::proto::komp_ac::ecb::ImportBatchStatus {
+    fn from(status: ImportBatchStatus) -> Self {
+        match status {
+            ImportBatchStatus::Running => Self::Running,
+            ImportBatchStatus::Succeeded => Self::Succeeded,
+            ImportBatchStatus::Failed => Self::Failed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+pub(crate) enum CurrencyCoverageStatus {
+    Pending,
+    Complete,
+}
+
+impl From<CurrencyCoverageStatus> for common::proto::komp_ac::ecb::CurrencyCoverageStatus {
+    fn from(status: CurrencyCoverageStatus) -> Self {
+        match status {
+            CurrencyCoverageStatus::Pending => Self::Pending,
+            CurrencyCoverageStatus::Complete => Self::Complete,
         }
     }
 }
