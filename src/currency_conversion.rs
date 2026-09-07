@@ -84,8 +84,8 @@ impl Selection {
 }
 
 #[derive(Clone, Debug)]
-pub struct ConversionRequest<'a> {
-    pub profile_name: &'a str,
+pub struct ConversionRequest {
+    pub profile_name: String,
     pub original: IsoMoney,
     pub target_currency: &'static iso::Currency,
     pub basis_date: Date,
@@ -118,7 +118,7 @@ pub(crate) trait CurrencyConversion: Sync {
     fn quote(
         &self,
         connection: &mut PgConnection,
-        request: &ConversionRequest<'_>,
+        request: &ConversionRequest,
     ) -> impl std::future::Future<Output = Result<ConversionQuote, Status>> + Send;
     fn validate_currency(
         &self,
@@ -154,28 +154,28 @@ pub struct RecordReference {
     pub column_physical_name: String,
 }
 
-pub enum ConversionTarget<'a> {
-    Record(&'a RecordReference),
-    Operation { name: &'a str, reference: &'a str },
+pub enum ConversionTarget {
+    Record(RecordReference),
+    Operation { name: String, reference: String },
 }
 
-pub struct ConversionContext<'a> {
+pub struct ConversionContext {
     pub actor: Uuid,
-    pub target: ConversionTarget<'a>,
+    pub target: ConversionTarget,
 }
 
 pub async fn preview(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ConversionRequest<'_>,
+    request: &ConversionRequest,
 ) -> Result<ConversionResult, Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, request.profile_name).await?;
+    let selected = crate::capabilities::for_profile(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     quote_with_provider(&mut **tx, request, module_id, &provider).await
 }
 
 async fn quote_with_provider(
     connection: &mut PgConnection,
-    request: &ConversionRequest<'_>,
+    request: &ConversionRequest,
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionResult, Status> {
@@ -226,28 +226,28 @@ async fn quote_with_provider(
 /// The caller must commit or roll back this transaction with its business operation.
 pub async fn convert(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ConversionRequest<'_>,
-    context: ConversionContext<'_>,
+    request: &ConversionRequest,
+    context: ConversionContext,
 ) -> Result<ConversionReceipt, Status> {
-    let selected = crate::capabilities::for_profile(&mut **tx, request.profile_name).await?;
+    let selected = crate::capabilities::for_profile(&mut **tx, &request.profile_name).await?;
     let (module_id, provider) = selected.currency_conversion()?;
     convert_with_provider(tx, request, context, module_id, &provider).await
 }
 
 async fn convert_with_provider(
     tx: &mut Transaction<'_, Postgres>,
-    request: &ConversionRequest<'_>,
-    context: ConversionContext<'_>,
+    request: &ConversionRequest,
+    context: ConversionContext,
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionReceipt, Status> {
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(request.profile_name)
+        .bind(&request.profile_name)
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?
         .ok_or_else(|| Status::not_found("Conversion profile does not exist"))?;
-    let (table_id, row_id, revision, column, operation, reference) = match context.target {
+    let (table_id, row_id, revision, column, operation, reference) = match &context.target {
         ConversionTarget::Record(target) => {
             if target.record_id <= 0
                 || target.row_revision <= 0
@@ -294,7 +294,7 @@ async fn convert_with_provider(
                     "Conversion operation name and reference are required",
                 ));
             }
-            (None, None, None, None, Some(name), Some(reference))
+            (None, None, None, None, Some(name.as_str()), Some(reference.as_str()))
         }
     };
     let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;

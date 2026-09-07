@@ -10,7 +10,7 @@ impl CurrencyConversion for CorporateConversion {
     async fn quote(
         &self,
         _connection: &mut PgConnection,
-        request: &ConversionRequest<'_>,
+        request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
         Ok(ConversionQuote {
             converted: IsoMoney::from_decimal(
@@ -46,9 +46,9 @@ impl CurrencyConversion for CorporateConversion {
     }
 }
 
-fn request() -> ConversionRequest<'static> {
+fn request() -> ConversionRequest {
     ConversionRequest {
-        profile_name: "company",
+        profile_name: "company".into(),
         original: IsoMoney::from_decimal(Decimal::from(10), iso::USD),
         target_currency: iso::EUR,
         basis_date: date(2026, 9, 7),
@@ -102,12 +102,12 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
     actor
 }
 
-fn context(actor: Uuid) -> ConversionContext<'static> {
+fn context(actor: Uuid) -> ConversionContext {
     ConversionContext {
         actor,
         target: ConversionTarget::Operation {
-            name: "invoice_posting",
-            reference: "invoice-42",
+            name: "invoice_posting".into(),
+            reference: "invoice-42".into(),
         },
     }
 }
@@ -229,7 +229,7 @@ async fn provider_currency_and_target_profile_are_checked_before_recording(pool:
     };
     let foreign_profile = ConversionContext {
         actor,
-        target: ConversionTarget::Record(&target),
+        target: ConversionTarget::Record(target.clone()),
     };
     assert_eq!(
         convert_with_provider(
@@ -255,7 +255,7 @@ async fn provider_currency_and_target_profile_are_checked_before_recording(pool:
             &request(),
             ConversionContext {
                 actor,
-                target: ConversionTarget::Record(&alias)
+                target: ConversionTarget::Record(alias)
             },
             "conversions2",
             &provider
@@ -289,14 +289,17 @@ fn selection_rejects_unknown_or_unspecified_protocol_values() {
 
 #[test]
 fn conversion_dispatch_rejects_ambiguity_instead_of_choosing_by_order() {
-    let module = crate::capabilities::module::Module::ExchangeRates(
-        crate::modules::exchange_rates::capability::ExchangeRatesCapability,
-    );
-    let selected = crate::capabilities::CapabilityRegistry::new(vec![&module, &module]);
-    assert_eq!(
-        selected.currency_conversion().err().unwrap().code(),
-        tonic::Code::FailedPrecondition
-    );
-    let selected = crate::capabilities::CapabilityRegistry::new(vec![&module]);
-    assert_eq!(selected.currency_conversion().unwrap().0, "exchange_rates");
+    let selected = {
+        let module = crate::capabilities::module::Module::ExchangeRates(
+            crate::modules::exchange_rates::capability::ExchangeRatesCapability,
+        );
+        let selected = crate::capabilities::CapabilityRegistry::new(vec![&module, &module]);
+        assert_eq!(
+            selected.currency_conversion().err().unwrap().code(),
+            tonic::Code::FailedPrecondition
+        );
+        let selected = crate::capabilities::CapabilityRegistry::new(vec![&module]);
+        selected.currency_conversion().unwrap()
+    };
+    assert_eq!(selected.0, "exchange_rates");
 }

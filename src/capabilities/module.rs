@@ -20,10 +20,10 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    pub(crate) fn currency_conversion(&self) -> Option<ModuleConversion<'_>> {
+    pub(crate) fn currency_conversion(&self) -> Option<ModuleConversion> {
         match self {
             Self::Accounting(_) => None,
-            Self::ExchangeRates(module) => Some(ModuleConversion::ExchangeRates(module)),
+            Self::ExchangeRates(module) => Some(ModuleConversion::ExchangeRates(*module)),
         }
     }
 
@@ -556,12 +556,12 @@ impl Module {
     }
 }
 
-pub(crate) enum ModuleConversion<'a> {
-    ExchangeRates(&'a ExchangeRatesCapability),
+pub(crate) enum ModuleConversion {
+    ExchangeRates(ExchangeRatesCapability),
 }
 
-impl crate::currency_conversion::CurrencyConversion for ModuleConversion<'_> {
-    async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest<'_>) -> Result<crate::currency_conversion::ConversionQuote, Status> {
+impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
+    async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest) -> Result<crate::currency_conversion::ConversionQuote, Status> {
         use crate::currency_conversion::CurrencyConversion;
         match self {
             Self::ExchangeRates(module) => module.quote(connection, request).await,

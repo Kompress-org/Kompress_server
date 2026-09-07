@@ -768,7 +768,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         column_physical_name: "column_0".to_string(),
     };
     let conversion = currency_conversion::convert(&mut transaction, &ConversionRequest {
-        profile_name: &profile_name,
+        profile_name: profile_name.clone(),
         original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
         target_currency: rusty_money::iso::EUR,
         basis_date: monday,
@@ -776,7 +776,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         selection: None,
     }, ConversionContext {
         actor: selected_by_user_id,
-        target: ConversionTarget::Record(&target),
+        target: ConversionTarget::Record(target),
     }).await.unwrap();
     let evidence_id = conversion.evidence_id;
     transaction.commit().await.unwrap();

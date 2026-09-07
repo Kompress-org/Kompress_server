@@ -323,7 +323,7 @@ impl<'a> CapabilityRegistry<'a> {
         Ok(())
     }
 
-    pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::module::ModuleConversion<'_>), Status> {
+    pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::module::ModuleConversion), Status> {
         self.validate_conversion_selection()?;
         self.entries.iter().find_map(|entry| entry.currency_conversion().map(|provider| (entry.id(), provider)))
             .ok_or_else(|| Status::failed_precondition("No currency-conversion module is enabled for this profile"))

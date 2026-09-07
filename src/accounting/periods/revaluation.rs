@@ -758,7 +758,7 @@ pub(crate) async fn calculate(
                     ..Default::default()
                 })?;
             let request = ConversionRequest {
-                profile_name: relations.profile_name(),
+                profile_name: relations.profile_name().to_string(),
                 original: quantity,
                 target_currency: zero_book.currency(),
                 basis_date: end,
@@ -769,7 +769,7 @@ pub(crate) async fn calculate(
             let conversion = if let Some(actor) = actor {
                 crate::currency_conversion::convert(tx, &request, ConversionContext {
                     actor,
-                    target: ConversionTarget::Operation { name: "accounting_period_close", reference: &reference },
+                    target: ConversionTarget::Operation { name: "accounting_period_close".into(), reference },
                 }).await.map(|receipt| receipt.conversion)
             } else {
                 crate::currency_conversion::preview(tx, &request).await

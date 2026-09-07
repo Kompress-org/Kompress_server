@@ -10,7 +10,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
     async fn quote(
         &self,
         connection: &mut PgConnection,
-        request: &ConversionRequest<'_>,
+        request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
         if request.original.currency() == request.target_currency && request.selection.is_some() {
             return Err(Status::invalid_argument(
@@ -19,7 +19,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         }
         self.validate_currency(
             connection,
-            request.profile_name,
+            &request.profile_name,
             request.original.currency(),
             true,
         )
@@ -36,7 +36,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         let source = selection.source();
         let conversion = super::convert_to_accounting_with_selection_on_connection(
             connection,
-            request.profile_name,
+            &request.profile_name,
             request.original,
             selection,
         )

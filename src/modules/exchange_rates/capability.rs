@@ -4,6 +4,7 @@ use tonic::Status;
 
 use crate::capabilities::{Capability, Extensions, RowInput, RowMutation};
 
+#[derive(Clone, Copy)]
 pub(crate) struct ExchangeRatesCapability;
 
 struct RateDefinition {

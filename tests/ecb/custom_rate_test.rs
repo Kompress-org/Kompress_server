@@ -909,7 +909,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         column_physical_name: "column_0".to_string(),
     };
     let conversion = currency_conversion::convert(&mut tx, &ConversionRequest {
-        profile_name: &profile_name,
+        profile_name: profile_name.clone(),
         original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
         target_currency: rusty_money::iso::EUR,
         basis_date: date(MONDAY),
@@ -921,7 +921,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         }).unwrap()),
     }, ConversionContext {
         actor: selected_by_user_id,
-        target: ConversionTarget::Record(&target),
+        target: ConversionTarget::Record(target),
     }).await.unwrap();
     let evidence_id = conversion.evidence_id;
     tx.commit().await.unwrap();

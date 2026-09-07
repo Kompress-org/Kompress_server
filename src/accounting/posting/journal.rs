@@ -1601,7 +1601,7 @@ pub(super) async fn prepare_journal_amount(
         });
     }
     let request = ConversionRequest {
-        profile_name: relations.profile_name(),
+        profile_name: relations.profile_name().to_string(),
         original: *money,
         target_currency: require_iso_currency_code(accounting_currency).map_err(Status::invalid_argument)?,
         basis_date: conversion_basis_date,
@@ -1619,7 +1619,7 @@ pub(super) async fn prepare_journal_amount(
     })?;
     let conversion = crate::currency_conversion::convert(tx, &request, ConversionContext {
         actor,
-        target: ConversionTarget::Record(&posted_value),
+        target: ConversionTarget::Record(posted_value),
     }).await?;
     Ok(PreparedJournalAmount {
         amount: *conversion.conversion.converted.amount(),
