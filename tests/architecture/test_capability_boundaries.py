@@ -25,6 +25,17 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertNotRegex(source, r"\bdyn\s+(?:[\w:]+::)?(?:Capability|ProfileBlueprint|ValueBinding|IndexProjection|PublicProjection)\b")
                 self.assertNotIn("Box::pin", source)
                 self.assertNotIn("HookFuture", source)
+                self.assertNotRegex(source, r"\bimpl\s+(?:[\w:]+::)?Future\b")
+        for relative, concrete in [
+            ("capabilities/registry.rs", "BuiltinCapabilityRegistry"),
+            ("capabilities/blueprint.rs", "BuiltinCapabilityRegistry"),
+            ("capabilities/bindings.rs", "BuiltinValueBindings"),
+        ]:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text()
+                marker = "impl super::" + concrete + " {"
+                self.assertIn(marker, source)
+                self.assertNotIn("pub(crate) async fn", source.split(marker, 1)[0])
         registry = (SOURCE / "capabilities/registry.rs").read_text()
         self.assertIn("first: &'a A", registry)
         self.assertIn("second: &'a B", registry)

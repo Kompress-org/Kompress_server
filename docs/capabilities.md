@@ -6,24 +6,27 @@ means implementing `Capability` and registering it there. The dispatcher and
 shared context contain no accounting, inventory, or other domain types.
 
 The registry holds statically typed references to its two built-in modules.
-`Capability` and `ProfileBlueprint` are compile-time contracts: their async
-methods return concrete `Send` futures through `impl Future`, rather than
-boxed futures. Dispatch expands to direct calls to the first module and then
-the second; errors stop the sequence. The generic registry parameters let tests
-substitute concrete modules without introducing runtime registration.
 The composition root supplies accounting first and exchange rates second.
+Async coordination is implemented only for `BuiltinCapabilityRegistry`, the
+concrete registry type fixed there. Dispatch expands to direct calls to the
+first module and then the second; errors stop the sequence. Synchronous
+coordination remains generic, allowing policy and metadata tests to substitute
+modules. Async dispatch tests exercise the built-in modules.
 
-Module implementations use ordinary `async fn` directly inside `impl Capability`
-or `impl ProfileBlueprint`. The traits retain the `Send` future guarantees and
-default hooks; modules override only the hooks they need. Borrowed parameters
-use inferred lifetimes unless a hook needs an explicit lifetime relationship.
-No registration macro or separate forwarding implementation is needed:
+`Capability`, `ProfileBlueprint`, and `ValueBinding` use ordinary `async fn`
+in both their traits and implementations. Their callers know the concrete
+implementations, so Rust can check future `Send` requirements at the server's
+call sites without explicit future bounds on every trait method. The traits
+retain default hooks; modules override only the hooks they need. Borrowed
+parameters use inferred lifetimes unless a hook needs an explicit lifetime
+relationship. No macro generates trait signatures or future bounds:
 
 ```rust
 impl Capability for AccountingCapability {
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
     type PublicProjection = super::public_projection::AccountPathProjection;
+    type ProfileBlueprint = super::blueprint::AccountingBlueprint;
 
     fn id(&self) -> &'static str {
         "accounting"
@@ -38,13 +41,16 @@ impl Capability for AccountingCapability {
 }
 ```
 
-Each capability declares its concrete value-binding, index-projection, and
-public-projection types. A module with no adapters uses `()` for those types
-and inherits the default loaders, which return empty vectors. The registry
+Each capability declares its concrete value-binding, index-projection,
+public-projection, and profile-blueprint types. A module with no adapters uses
+`()` for those types and inherits the default loaders, which return empty
+vectors, and the default blueprint getter, which returns `None`. The registry
 keeps the two modules' prepared adapters in separate typed collections and
 applies the first collection before the second. Adapter traits remain shared
-contracts; asynchronous binding implementations use ordinary `async fn`.
-The `ValueBinding` trait declares `impl Future + Send`, just like `Capability`.
+contracts. Async binding coordination is implemented only for the concrete
+`BuiltinValueBindings` collection. The generic collection supports synchronous
+name resolution and shared ownership. Adding another built-in module requires
+updating the composition types and the relevant dispatcher calls.
 
 Cached value bindings share concrete slices through `Arc`; cloning a cached
 plan does not clone each binding. Accounting represents its account-reference

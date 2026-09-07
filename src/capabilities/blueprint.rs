@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::future::Future;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -94,48 +93,46 @@ pub(crate) trait ProfileBlueprint: Sync {
         Ok(settings)
     }
 
-    fn export(
+    async fn export(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
-    ) -> impl Future<Output = Result<BlueprintSettings, Status>> + Send;
+    ) -> Result<BlueprintSettings, Status>;
 
-    fn export_table(
+    async fn export_table(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _table_id: i64,
-    ) -> impl Future<Output = Result<BlueprintSettings, Status>> + Send {
-        async { Ok(BlueprintSettings::new()) }
+    ) -> Result<BlueprintSettings, Status> {
+        Ok(BlueprintSettings::new())
     }
 
-    fn table_dependencies(
+    async fn table_dependencies(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
         _table: &super::TableContract,
-    ) -> impl Future<Output = Result<Vec<(i64, String)>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
     }
 
-    fn plan(
+    async fn plan(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> impl Future<Output = Result<Vec<BlueprintAction>, Status>> + Send;
+    ) -> Result<Vec<BlueprintAction>, Status>;
 
-    fn apply(
+    async fn apply(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> impl Future<Output = Result<BlueprintTableIds, Status>> + Send;
+    ) -> Result<BlueprintTableIds, Status>;
 }
 
-pub(super) struct NoProfileBlueprint;
-
-impl ProfileBlueprint for NoProfileBlueprint {
+impl ProfileBlueprint for () {
     fn fields(&self) -> &'static [&'static str] { &[] }
     fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
     async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<BlueprintSettings, Status> {
@@ -298,6 +295,61 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
         Ok(())
     }
 
+    pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
+        if global { return false; }
+        for_each_blueprint!(self, provider, {
+            if provider.provisioned_local_tables().iter().any(|owned| {
+                common::alias::canonical_table_name(owned) == common::alias::canonical_table_name(name)
+            }) {
+                return true;
+            }
+        });
+        false
+    }
+
+    pub(crate) fn validate_table_blueprint(
+        &self,
+        table: &super::TableContract,
+    ) -> Result<(), Status> {
+        self.validate()?;
+        for key in table.settings.keys() {
+            if !(has_table_field(self.first.profile_blueprint(), key)
+                || has_table_field(self.second.profile_blueprint(), key))
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Unknown table blueprint field '{key}'"
+                )));
+            }
+        }
+        for_each_blueprint!(self, provider, {
+            provider.validate_table(table, &owned_table_settings(provider, &table.settings))?;
+        });
+        Ok(())
+    }
+
+    pub(crate) fn blueprint_binding_column(
+        &self,
+        table: &super::TableContract,
+        role: &str,
+    ) -> Result<Option<String>, Status> {
+        self.validate_table_blueprint(table)?;
+        let mut column = None;
+        for_each_blueprint!(self, provider, {
+            if let Some(candidate) =
+                provider.binding_column(&owned_table_settings(provider, &table.settings), role)?
+            {
+                if column.replace(candidate).is_some() {
+                    return Err(Status::failed_precondition(
+                        "Ambiguous blueprint binding role",
+                    ));
+                }
+            }
+        });
+        Ok(column)
+    }
+}
+
+impl super::BuiltinCapabilityRegistry {
     pub(crate) async fn export_profile_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -371,38 +423,6 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
         Ok(provisioned)
     }
 
-    pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
-        if global { return false; }
-        for_each_blueprint!(self, provider, {
-            if provider.provisioned_local_tables().iter().any(|owned| {
-                common::alias::canonical_table_name(owned) == common::alias::canonical_table_name(name)
-            }) {
-                return true;
-            }
-        });
-        false
-    }
-
-    pub(crate) fn validate_table_blueprint(
-        &self,
-        table: &super::TableContract,
-    ) -> Result<(), Status> {
-        self.validate()?;
-        for key in table.settings.keys() {
-            if !(has_table_field(self.first.profile_blueprint(), key)
-                || has_table_field(self.second.profile_blueprint(), key))
-            {
-                return Err(Status::invalid_argument(format!(
-                    "Unknown table blueprint field '{key}'"
-                )));
-            }
-        }
-        for_each_blueprint!(self, provider, {
-            provider.validate_table(table, &owned_table_settings(provider, &table.settings))?;
-        });
-        Ok(())
-    }
-
     pub(crate) async fn export_table_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -423,27 +443,6 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
             settings.extend(exported);
         });
         Ok(settings)
-    }
-
-    pub(crate) fn blueprint_binding_column(
-        &self,
-        table: &super::TableContract,
-        role: &str,
-    ) -> Result<Option<String>, Status> {
-        self.validate_table_blueprint(table)?;
-        let mut column = None;
-        for_each_blueprint!(self, provider, {
-            if let Some(candidate) =
-                provider.binding_column(&owned_table_settings(provider, &table.settings), role)?
-            {
-                if column.replace(candidate).is_some() {
-                    return Err(Status::failed_precondition(
-                        "Ambiguous blueprint binding role",
-                    ));
-                }
-            }
-        });
-        Ok(column)
     }
 
     pub(crate) async fn blueprint_table_dependencies(
@@ -476,11 +475,12 @@ mod tests {
         type ValueBinding = ();
         type IndexProjection = ();
         type PublicProjection = ();
+        type ProfileBlueprint = Self;
 
         fn id(&self) -> &'static str {
             self.id
         }
-        fn profile_blueprint(&self) -> Option<&impl ProfileBlueprint> {
+        fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
             Some(self)
         }
     }

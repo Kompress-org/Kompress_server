@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::future::Future;
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
@@ -21,19 +20,20 @@ pub(crate) trait Capability: Sync {
     type ValueBinding: super::ValueBinding;
     type IndexProjection: super::IndexProjection;
     type PublicProjection: super::PublicProjection;
+    type ProfileBlueprint: super::ProfileBlueprint;
 
     fn id(&self) -> &'static str;
 
-    fn profile_blueprint(&self) -> Option<&impl super::ProfileBlueprint> {
-        None::<&super::blueprint::NoProfileBlueprint>
+    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
+        None
     }
 
     fn column_roles(&self) -> &'static [super::ColumnRole] { &[] }
 
     fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
 
-    fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: &str) -> impl Future<Output = Result<String, Status>> + Send {
-        async { Err(Status::failed_precondition("Capability does not resolve column roles")) }
+    async fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: &str) -> Result<String, Status> {
+        Err(Status::failed_precondition("Capability does not resolve column roles"))
     }
 
     fn operations(&self) -> &'static [&'static str] {
@@ -100,29 +100,29 @@ pub(crate) trait Capability: Sync {
 
     /// Metadata is keyed by physical column identity; the platform maps it to
     /// public names only while constructing the response.
-    fn column_metadata(
+    async fn column_metadata(
         &self,
         _pool: &PgPool,
         _table_definition_ids: &[i64],
-    ) -> impl Future<Output = Result<Vec<(i64, String, ColumnSemantics)>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<(i64, String, ColumnSemantics)>, Status> {
+        Ok(Vec::new())
     }
 
-    fn column_restrictions(
+    async fn column_restrictions(
         &self,
         _connection: &mut PgConnection,
         _table_definition_id: i64,
-    ) -> impl Future<Output = Result<Vec<(i64, ColumnRestrictions)>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+        Ok(Vec::new())
     }
 
-    fn remove_columns(
+    async fn remove_columns(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _table_definition_id: i64,
         _physicals: &[&str],
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
     fn validate_table_rename(&self, _new_name: &str) -> Result<(), Status> {
@@ -142,105 +142,105 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
-    fn definition(
+    async fn definition(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _phase: DefinitionPhase,
         _table: DefinitionContext<'_>,
         _columns: &[ManagedColumnDefinition],
         _state: &Extensions,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
     /// Return true only after authorizing a module-owned search resource.
     /// False delegates to the platform's ordinary table READ permission.
-    fn authorize_structured_search(
+    async fn authorize_structured_search(
         &self,
         _pool: &PgPool,
         _role: &str,
         _profile_name: &str,
         _canonical_table_name: &str,
-    ) -> impl Future<Output = Result<bool, Status>> + Send {
-        async { Ok(false) }
+    ) -> Result<bool, Status> {
+        Ok(false)
     }
 
     fn search_text_column(&self, _canonical_table_name: &str) -> Option<&'static str> {
         None
     }
 
-    fn public_projections(
+    async fn public_projections(
         &self,
         _pool: &PgPool,
         _context: &super::PublicProjectionContext<'_>,
-    ) -> impl Future<Output = Result<Vec<Self::PublicProjection>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<Self::PublicProjection>, Status> {
+        Ok(Vec::new())
     }
 
-    fn index_projections(
+    async fn index_projections(
         &self,
         _connection: &mut PgConnection,
         _profile_name: &str,
         _table_definition_id: i64,
-    ) -> impl Future<Output = Result<Vec<Self::IndexProjection>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<Self::IndexProjection>, Status> {
+        Ok(Vec::new())
     }
 
-    fn value_bindings(
+    async fn value_bindings(
         &self,
         _connection: &mut PgConnection,
         _table_definition_id: i64,
-    ) -> impl Future<Output = Result<Vec<Self::ValueBinding>, Status>> + Send {
-        async { Ok(Vec::new()) }
+    ) -> Result<Vec<Self::ValueBinding>, Status> {
+        Ok(Vec::new())
     }
 
-    fn profile_copy(
+    async fn profile_copy(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _phase: super::ProfileCopyPhase,
         _context: &super::ProfileCopyContext<'_>,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
-    fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    async fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        Ok(())
     }
 
-    fn delete_profile(
+    async fn delete_profile(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _schema_id: i64,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
-    fn row_input(
+    async fn row_input(
         &self,
         _pool: &PgPool,
         _input: &mut RowInput<'_>,
         _state: &mut Extensions,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
-    fn row(
+    async fn row(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _phase: RowPhase,
         _context: &RowContext<'_>,
         _output: &mut Extensions,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
-    fn prepare_write(
+    async fn prepare_write(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _input: &mut RowInput<'_>,
         _state: &mut Extensions,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 
     fn storage_error(&self, _error: &sqlx::Error, _state: &Extensions) -> Option<Status> {
@@ -249,14 +249,14 @@ pub(crate) trait Capability: Sync {
 
     fn decorate_response(&self, _output: &Extensions, _response: &mut RowResponse<'_>) {}
 
-    fn execute(
+    async fn execute(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _context: &OperationContext<'_>,
         _operation: &str,
         _input: &serde_json::Value,
-    ) -> impl Future<Output = Result<serde_json::Value, Status>> + Send {
-        async { Err(Status::unimplemented("Operation is not implemented")) }
+    ) -> Result<serde_json::Value, Status> {
+        Err(Status::unimplemented("Operation is not implemented"))
     }
 }
 
@@ -336,16 +336,6 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         self.validate()?;
         self.first.column_roles().iter().chain(self.second.column_roles()).find(|definition| definition.name == role)
             .ok_or_else(|| Status::invalid_argument(format!("Unknown column role '{role}'")))
-    }
-
-    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
-        self.column_role(role)?;
-        for_each_capability!(self, entry, {
-            if entry.column_roles().iter().any(|definition| definition.name == role) {
-                return entry.resolve_column_role(tx, table_definition_id, role).await;
-            }
-        });
-        Err(crate::error::internal("Validated column role owner is missing"))
     }
 
     pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
@@ -443,6 +433,99 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         Ok(presentation)
     }
 
+    pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
+        for_each_capability!(self, entry, {
+            entry.validate_table_rename(new_name)?;
+        });
+        Ok(())
+    }
+
+    pub(crate) fn validate_column_additions(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
+        self.validate_declarations(columns)?;
+        for column in columns {
+            if self.column_types().any(|spec| spec.describes(&column.field_type) && spec.creation_only) {
+                return Err(Status::invalid_argument(format!("{} must be selected when the table is created", column.field_type.to_ascii_uppercase())));
+            }
+            self.column_policy(column, &Extensions::default())?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare_definition(
+        &self,
+        request: &mut PostTableDefinitionRequest,
+        global: bool,
+    ) -> Result<Extensions, Status> {
+        self.validate()?;
+        let mut state = Extensions::default();
+        for_each_capability!(self, entry, {
+            entry.prepare_definition(request, global, &mut state)?;
+        });
+        Ok(state)
+    }
+
+    pub(crate) fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
+        self.validate()?;
+        for_each_capability!(self, entry, {
+            entry.validate_public_definition(request)?;
+        });
+        Ok(())
+    }
+
+    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
+        self.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut column = None;
+        for_each_capability!(self, entry, {
+            if let Some(next) = entry.search_text_column(&canonical) {
+                if column.is_some_and(|current| current != next) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
+                }
+                column = Some(next);
+            }
+        });
+        Ok(column)
+    }
+
+    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
+        self.first.storage_error(error, state).or_else(|| self.second.storage_error(error, state))
+    }
+
+    pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
+        for_each_capability!(self, entry, {
+            entry.decorate_response(output, response);
+        });
+    }
+
+    pub(crate) fn operation_owner(
+        &self,
+        capability: &str,
+        operation: &str,
+    ) -> Result<&'static str, Status> {
+        self.validate()?;
+        for_each_capability!(self, entry, {
+            if entry.id() == capability {
+                if !entry.operations().contains(&operation) {
+                    return Err(Status::not_found("Unknown capability operation"));
+                }
+                return Ok(entry.id());
+            }
+        });
+        Err(Status::not_found("Unknown capability"))
+    }
+}
+
+impl super::BuiltinCapabilityRegistry {
+    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
+        self.column_role(role)?;
+        for_each_capability!(self, entry, {
+            if entry.column_roles().iter().any(|definition| definition.name == role) {
+                return entry.resolve_column_role(tx, table_definition_id, role).await;
+            }
+        });
+        Err(crate::error::internal("Validated column role owner is missing"))
+    }
+
     pub(crate) async fn column_metadata(
         &self,
         pool: &PgPool,
@@ -504,45 +587,6 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         Ok(())
     }
 
-    pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        for_each_capability!(self, entry, {
-            entry.validate_table_rename(new_name)?;
-        });
-        Ok(())
-    }
-
-    pub(crate) fn validate_column_additions(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
-        self.validate_declarations(columns)?;
-        for column in columns {
-            if self.column_types().any(|spec| spec.describes(&column.field_type) && spec.creation_only) {
-                return Err(Status::invalid_argument(format!("{} must be selected when the table is created", column.field_type.to_ascii_uppercase())));
-            }
-            self.column_policy(column, &Extensions::default())?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn prepare_definition(
-        &self,
-        request: &mut PostTableDefinitionRequest,
-        global: bool,
-    ) -> Result<Extensions, Status> {
-        self.validate()?;
-        let mut state = Extensions::default();
-        for_each_capability!(self, entry, {
-            entry.prepare_definition(request, global, &mut state)?;
-        });
-        Ok(state)
-    }
-
-    pub(crate) fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
-            entry.validate_public_definition(request)?;
-        });
-        Ok(())
-    }
-
     pub(crate) async fn definition(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -574,26 +618,11 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         Ok(authorized)
     }
 
-    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
-        self.validate()?;
-        let canonical = common::alias::canonical_table_name(table_name);
-        let mut column = None;
-        for_each_capability!(self, entry, {
-            if let Some(next) = entry.search_text_column(&canonical) {
-                if column.is_some_and(|current| current != next) {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
-                }
-                column = Some(next);
-            }
-        });
-        Ok(column)
-    }
-
     pub(crate) async fn public_projections(
         &self,
         pool: &PgPool,
         context: &super::PublicProjectionContext<'_>,
-    ) -> Result<super::PublicProjections<A::PublicProjection, B::PublicProjection>, Status> {
+    ) -> Result<super::BuiltinPublicProjections, Status> {
         self.validate()?;
         let first = self.first.public_projections(pool, context).await?;
         let second = self.second.public_projections(pool, context).await?;
@@ -605,7 +634,7 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         connection: &mut PgConnection,
         profile_name: &str,
         table_definition_id: i64,
-    ) -> Result<super::IndexProjections<A::IndexProjection, B::IndexProjection>, Status> {
+    ) -> Result<super::BuiltinIndexProjections, Status> {
         self.validate()?;
         let first = self.first.index_projections(connection, profile_name, table_definition_id).await?;
         let second = self.second.index_projections(connection, profile_name, table_definition_id).await?;
@@ -616,7 +645,7 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         &self,
         connection: &mut PgConnection,
         table_definition_id: i64,
-    ) -> Result<super::ValueBindings<A::ValueBinding, B::ValueBinding>, Status> {
+    ) -> Result<super::BuiltinValueBindings, Status> {
         self.validate()?;
         let first = self.first.value_bindings(connection, table_definition_id).await?;
         let second = self.second.value_bindings(connection, table_definition_id).await?;
@@ -627,7 +656,7 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         &self,
         pool: &PgPool,
         table_definition_id: i64,
-    ) -> Result<super::ValueBindings<A::ValueBinding, B::ValueBinding>, Status> {
+    ) -> Result<super::BuiltinValueBindings, Status> {
         let mut connection = pool.acquire().await.map_err(|error| {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;
@@ -701,33 +730,6 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
             entry.prepare_write(tx, input, &mut state).await?;
         });
         Ok(state)
-    }
-
-    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
-        self.first.storage_error(error, state).or_else(|| self.second.storage_error(error, state))
-    }
-
-    pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
-        for_each_capability!(self, entry, {
-            entry.decorate_response(output, response);
-        });
-    }
-
-    pub(crate) fn operation_owner(
-        &self,
-        capability: &str,
-        operation: &str,
-    ) -> Result<&'static str, Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
-            if entry.id() == capability {
-                if !entry.operations().contains(&operation) {
-                    return Err(Status::not_found("Unknown capability operation"));
-                }
-                return Ok(entry.id());
-            }
-        });
-        Err(Status::not_found("Unknown capability"))
     }
 
     /// Composable inside a larger domain workflow. The caller owns transaction

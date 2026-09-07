@@ -16,12 +16,13 @@ impl Capability for AccountingCapability {
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
     type PublicProjection = super::public_projection::AccountPathProjection;
+    type ProfileBlueprint = super::blueprint::AccountingBlueprint;
 
     fn id(&self) -> &'static str {
         "accounting"
     }
 
-    fn profile_blueprint(&self) -> Option<&impl crate::capabilities::ProfileBlueprint> {
+    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
         Some(&super::blueprint::AccountingBlueprint)
     }
 

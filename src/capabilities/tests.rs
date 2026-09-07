@@ -10,63 +10,38 @@ impl Capability for Empty {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
+    type ProfileBlueprint = ();
 
     fn id(&self) -> &'static str { "empty_test_module" }
 }
 
 #[tokio::test]
-async fn concrete_async_dispatch_is_send_ordered_and_stops_on_error() {
-    struct First<'a> { calls: &'a Mutex<Vec<u8>>, reject: bool }
-    struct Second<'a> { calls: &'a Mutex<Vec<u8>> }
-    impl Capability for First<'_> {
-        type ValueBinding = ();
-        type IndexProjection = ();
-        type PublicProjection = ();
-
-        fn id(&self) -> &'static str { "first" }
-        async fn authorize_structured_search(
-            &self, _pool: &sqlx::PgPool, _role: &str,
-            _profile_name: &str, _table_name: &str,
-        ) -> Result<bool, Status> {
-            std::future::ready(()).await;
-            self.calls.lock().unwrap().push(1);
-            if self.reject { return Err(Status::permission_denied("first rejected")); }
-            Ok(false)
-        }
-    }
-    impl Capability for Second<'_> {
-        type ValueBinding = ();
-        type IndexProjection = ();
-        type PublicProjection = ();
-
-        fn id(&self) -> &'static str { "second" }
-        async fn authorize_structured_search(
-            &self, _pool: &sqlx::PgPool, _role: &str,
-            _profile_name: &str, _table_name: &str,
-        ) -> Result<bool, Status> {
-            std::future::ready(()).await;
-            self.calls.lock().unwrap().push(2);
-            Ok(true)
-        }
-    }
+async fn builtin_async_dispatch_is_send_and_skips_unrelated_tables() {
     fn require_send<T: Send>(value: T) -> T { value }
+
+    fn transaction_futures_are_send(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) {
+        let registry = super::registry();
+        drop(require_send(registry.bootstrap(tx)));
+        drop(require_send(registry.export_profile_blueprint(tx, 1)));
+        drop(require_send(registry.delete_profile(tx, 1)));
+    }
+    let _ = transaction_futures_are_send;
 
     // Lazy construction supplies the context without opening a database connection.
     let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
-    let calls = Mutex::new(Vec::new());
-    let first = First { calls: &calls, reject: false };
-    let second = Second { calls: &calls };
-    let registry = CapabilityRegistry::new(&first, &second);
-    assert!(require_send(registry.authorize_structured_search(&pool, "role", "profile", "table")).await.unwrap());
-    assert_eq!(*calls.lock().unwrap(), vec![1, 2]);
-    calls.lock().unwrap().clear();
-
-    let reject = First { calls: &calls, reject: true };
-    let registry = CapabilityRegistry::new(&reject, &second);
-    let error = require_send(registry.authorize_structured_search(&pool, "role", "profile", "table")).await.unwrap_err();
-    assert_eq!(error.code(), Code::PermissionDenied);
-    assert_eq!(error.message(), "first rejected");
-    assert_eq!(*calls.lock().unwrap(), vec![1]);
+    let registry = super::registry();
+    assert!(!require_send(registry.authorize_structured_search(&pool, "role", "profile", "unrelated")).await.unwrap());
+    let names = std::collections::HashMap::new();
+    let context = super::PublicProjectionContext {
+        profile_name: "profile",
+        table_name: "unrelated",
+        physical_to_display: &names,
+    };
+    let projections = require_send(registry.public_projections(&pool, &context)).await.unwrap();
+    let mut output = serde_json::json!({"untouched": 42});
+    projections.apply(1, &mut output).unwrap();
+    assert_eq!(output, serde_json::json!({"untouched": 42}));
+    assert!(require_send(registry.second.public_projections(&pool, &context)).await.unwrap().is_empty());
 }
 
 #[test]
@@ -96,6 +71,7 @@ fn registered_column_roles_require_unique_names_and_an_owned_column_type() {
         type ValueBinding = ();
         type IndexProjection = ();
         type PublicProjection = ();
+        type ProfileBlueprint = ();
 
         fn id(&self) -> &'static str { self.id }
         fn column_types(&self) -> &'static [ColumnTypeSpec] { self.types }
@@ -127,6 +103,7 @@ impl Capability for Module<'_> {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
+    type ProfileBlueprint = ();
 
     fn id(&self) -> &'static str {
         self.name
@@ -283,6 +260,7 @@ fn domain_type_registration_cannot_replace_platform_storage_types() {
         type ValueBinding = ();
         type IndexProjection = ();
         type PublicProjection = ();
+        type ProfileBlueprint = ();
 
         fn id(&self) -> &'static str { "inventory" }
         fn column_types(&self) -> &'static [ColumnTypeSpec] {
@@ -301,6 +279,7 @@ fn independently_registered_types_are_discoverable_without_core_catalog_changes(
         type ValueBinding = ();
         type IndexProjection = ();
         type PublicProjection = ();
+        type ProfileBlueprint = ();
 
         fn id(&self) -> &'static str { "inventory" }
         fn column_types(&self) -> &'static [ColumnTypeSpec] {
@@ -366,28 +345,20 @@ fn prepared_index_projections_stop_at_the_first_error() {
     assert_eq!(*calls.lock().unwrap(), [23, 23]);
 }
 
-#[tokio::test]
-async fn prepared_value_bindings_preserve_order_fallback_and_errors_after_cloning() {
+#[test]
+fn prepared_value_bindings_chain_names_after_cloning() {
     use std::collections::HashMap;
-    use serde_json::{Map, Value, json};
     use sqlx::PgPool;
     use super::{ValueBinding, ValueBindings};
 
-    struct First(bool);
+    struct First;
     impl ValueBinding for First {
         fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
             if name == "stored" { "first" } else { name }
         }
 
-        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, data: &mut HashMap<String, String>) -> Result<(), Status> {
-            data.entry("calls".to_string()).or_default().push_str("first;");
-            if self.0 { return Err(Status::failed_precondition("binding rejected")); }
+        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, _data: &mut HashMap<String, String>) -> Result<(), Status> {
             Ok(())
-        }
-
-        async fn expose_search_output(&self, _pool: &PgPool, _profile: &str, data: &mut Map<String, Value>) -> Result<Option<String>, Status> {
-            data.insert("first".to_string(), json!(true));
-            Ok(Some("first".to_string()))
         }
     }
 
@@ -397,39 +368,16 @@ async fn prepared_value_bindings_preserve_order_fallback_and_errors_after_clonin
             if name == "first" { "second" } else { name }
         }
 
-        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, data: &mut HashMap<String, String>) -> Result<(), Status> {
-            data.entry("calls".to_string()).or_default().push_str("second;");
+        async fn expose_output(&self, _pool: &PgPool, _profile: &str, _id: i64, _data: &mut HashMap<String, String>) -> Result<(), Status> {
             Ok(())
-        }
-
-        async fn expose_search_output(&self, _pool: &PgPool, _profile: &str, data: &mut Map<String, Value>) -> Result<Option<String>, Status> {
-            assert_eq!(data.get("first"), Some(&json!(true)));
-            data.insert("second".to_string(), json!(true));
-            Ok(Some("second".to_string()))
         }
     }
 
-    fn require_send<T: Send>(value: T) -> T { value }
-
-    let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
-    let original = ValueBindings::new(vec![First(false)], vec![Second]);
+    let original = ValueBindings::new(vec![First], vec![Second]);
     let bindings = original.clone();
     drop(original);
     assert_eq!(bindings.expose_name("stored"), "second");
     assert_eq!(bindings.expose_name("unrelated"), "unrelated");
-    let mut data = HashMap::new();
-    require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
-    assert_eq!(data["calls"], "first;second;");
-    let mut search = Map::new();
-    let fallback = require_send(bindings.expose_search_output(&pool, "profile", &mut search)).await.unwrap();
-    assert_eq!(fallback.as_deref(), Some("first"));
-    assert_eq!(search.get("second"), Some(&json!(true)));
-
-    let rejecting = ValueBindings::new(vec![First(false), First(true), First(false)], vec![Second]);
-    data.clear();
-    let error = require_send(rejecting.expose_output(&pool, "profile", 1, &mut data)).await.unwrap_err();
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    assert_eq!(data["calls"], "first;first;");
 }
 
 #[test]
@@ -482,6 +430,7 @@ fn system_table_registration_has_one_owner() {
         type ValueBinding = ();
         type IndexProjection = ();
         type PublicProjection = ();
+        type ProfileBlueprint = ();
 
         fn id(&self) -> &'static str { self.0 }
         fn system_tables(&self) -> &'static [super::SystemTablePolicy] {

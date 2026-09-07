@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 
 use common::proto::komp_ac::tables_data::GetTableDataResponse;
@@ -20,32 +19,32 @@ pub(crate) trait ValueBinding: Send + Sync {
         name
     }
 
-    fn expose_output(
+    async fn expose_output(
         &self,
         pool: &PgPool,
         profile_name: &str,
         record_id: i64,
         data: &mut HashMap<String, String>,
-    ) -> impl Future<Output = Result<(), Status>> + Send;
+    ) -> Result<(), Status>;
 
-    fn expose_search_output(
+    async fn expose_search_output(
         &self,
         _pool: &PgPool,
         _profile_name: &str,
         _data: &mut serde_json::Map<String, serde_json::Value>,
-    ) -> impl Future<Output = Result<Option<String>, Status>> + Send {
-        async { Ok(None) }
+    ) -> Result<Option<String>, Status> {
+        Ok(None)
     }
 
-    fn decorate_read_response(
+    async fn decorate_read_response(
         &self,
         _pool: &PgPool,
         _profile_name: &str,
         _table_definition_id: i64,
         _record_id: i64,
         _response: &mut GetTableDataResponse,
-    ) -> impl Future<Output = Result<(), Status>> + Send {
-        async { Ok(()) }
+    ) -> Result<(), Status> {
+        Ok(())
     }
 }
 
@@ -99,7 +98,9 @@ impl<A: ValueBinding, B: ValueBinding> ValueBindings<A, B> {
             .fold(name, |name, binding| binding.expose_name(name));
         self.second.iter().fold(name, |name, binding| binding.expose_name(name))
     }
+}
 
+impl super::BuiltinValueBindings {
     pub(crate) async fn expose_output(
         &self,
         pool: &PgPool,

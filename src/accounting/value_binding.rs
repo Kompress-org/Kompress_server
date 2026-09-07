@@ -250,6 +250,52 @@ mod tests {
         })], Vec::new())
     }
 
+    #[tokio::test]
+    async fn builtin_bindings_preserve_order_fallback_and_errors_after_cloning() {
+        use crate::capabilities::BuiltinValueBindings;
+        use serde_json::{Value, json};
+
+        fn require_send<T: Send>(value: T) -> T { value }
+        fn binding(mapped: &str, public: &str) -> AccountValueBinding {
+            AccountValueBinding::Account(AccountBinding {
+                public_name: public.to_string(),
+                mapped_name: mapped.to_string(),
+                physical_name: "7".to_string(),
+                defines_account: false,
+            })
+        }
+
+        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        let original = BuiltinValueBindings::new(vec![binding("stored", "first"), binding("first", "second")], Vec::new());
+        let bindings = original.clone();
+        drop(original);
+        assert_eq!(bindings.expose_name("stored"), "second");
+
+        let mut data = HashMap::from([("stored".to_string(), String::new())]);
+        require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
+        assert_eq!(data, HashMap::from([("second".to_string(), String::new())]));
+
+        let Value::Object(mut search) = json!({"stored": ""}) else { unreachable!() };
+        let fallback = require_send(bindings.expose_search_output(&pool, "profile", &mut search)).await.unwrap();
+        assert_eq!(fallback.as_deref(), Some("first"));
+        assert_eq!(Value::Object(search), json!({"second": ""}));
+
+        let mut data = HashMap::from([
+            ("stored".to_string(), "invalid".to_string()),
+            ("first".to_string(), String::new()),
+        ]);
+        assert!(require_send(bindings.expose_output(&pool, "profile", 1, &mut data)).await.is_err());
+        assert!(data.contains_key("first"));
+        assert!(!data.contains_key("second"));
+
+        let empty = BuiltinValueBindings::default();
+        let before = data.clone();
+        require_send(empty.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
+        assert_eq!(data, before);
+        let mut response = common::proto::komp_ac::tables_data::GetTableDataResponse::default();
+        require_send(empty.decorate_read_response(&pool, "profile", 1, 1, &mut response)).await.unwrap();
+    }
+
     #[test]
     fn registered_bindings_resolve_renamed_aliases_and_reject_duplicate_or_unknown_input() {
         for alias in ["Account", "Renamed Account"] {

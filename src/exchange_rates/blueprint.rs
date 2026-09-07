@@ -7,7 +7,7 @@ use crate::capabilities::{
     BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext, BlueprintTableIds,
 };
 
-pub(super) struct RateBlueprint;
+pub(crate) struct RateBlueprint;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]

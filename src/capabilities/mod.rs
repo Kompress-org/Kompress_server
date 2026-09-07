@@ -19,7 +19,7 @@ mod registry;
 pub(crate) use bindings::{ValueBinding, ValueBindings};
 pub(crate) use blueprint::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext, BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds};
 pub(crate) use blueprint_contract::*;
-pub(crate) use builtins::{registry, BuiltinValueBindings};
+pub(crate) use builtins::{registry, BuiltinCapabilityRegistry, BuiltinValueBindings, BuiltinIndexProjections, BuiltinPublicProjections};
 pub(crate) use context::*;
 pub(crate) use definition::*;
 pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};

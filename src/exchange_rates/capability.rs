@@ -15,12 +15,13 @@ impl Capability for ExchangeRatesCapability {
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
+    type ProfileBlueprint = super::blueprint::RateBlueprint;
 
     fn id(&self) -> &'static str {
         "exchange_rates"
     }
 
-    fn profile_blueprint(&self) -> Option<&impl crate::capabilities::ProfileBlueprint> {
+    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
         Some(&super::blueprint::RateBlueprint)
     }
 

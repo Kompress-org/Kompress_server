@@ -13,7 +13,7 @@ use crate::capabilities::{
 };
 use crate::table_script::DependencyAnalyzer;
 
-pub(super) struct AccountingBlueprint;
+pub(crate) struct AccountingBlueprint;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
