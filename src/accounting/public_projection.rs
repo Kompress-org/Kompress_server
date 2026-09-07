@@ -96,7 +96,7 @@ mod tests {
             paths: HashMap::from([(42, "Assets/Bank".to_string())]),
             account_column: Some("Renamed Account".to_string()),
             accounts_table: false,
-        }], Vec::<()>::new());
+        }]);
         let mut output = json!({"Renamed Account": 42, "account_id": 99});
         projections.apply(1, &mut output).unwrap();
         assert_eq!(output, json!({"Renamed Account": "Assets/Bank", "account_id": 99}));
@@ -112,7 +112,7 @@ mod tests {
             paths: HashMap::from([(42, "Assets/Bank".to_string())]),
             account_column: None,
             accounts_table: true,
-        }], Vec::<()>::new());
+        }]);
         let mut output = json!({"segment": "Bank"});
         projections.apply(42, &mut output).unwrap();
         assert_eq!(output, json!({"segment": "Bank", "account": "Assets/Bank"}));

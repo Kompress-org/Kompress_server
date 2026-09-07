@@ -21,6 +21,26 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
+    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        let configured = sqlx::query_scalar::<_, bool>(
+            r#"
+            SELECT EXISTS (
+                SELECT 1
+                FROM profile_enabled_rate_sources
+                WHERE schema_id = $1
+            )
+            "#,
+        )
+        .bind(context.schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to inspect exchange-rate module usage: {error}")))?;
+        if configured {
+            return Err(Status::failed_precondition("Exchange rates cannot be disabled while the profile has configured rate sources"));
+        }
+        Ok(())
+    }
+
     fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
         Some(&super::blueprint::RateBlueprint)
     }

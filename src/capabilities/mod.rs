@@ -1,5 +1,6 @@
 //! Built-in domain capabilities. Domain implementations register in `builtins`;
-//! dispatch and shared context must not depend on any domain implementation.
+//! `module` provides exhaustive enum dispatch. Registry orchestration and shared
+//! context do not depend on domain implementations.
 //!
 //! Hooks execute sequentially in registration order. A hook error aborts the
 //! operation; the caller must roll back the shared transaction. Hooks must not
@@ -15,11 +16,14 @@ mod index_projection;
 mod public_projection;
 mod profile;
 mod registry;
+pub(crate) mod module;
+pub(crate) mod selection;
 
 pub(crate) use bindings::{ValueBinding, ValueBindings};
 pub(crate) use blueprint::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintPlanContext, BlueprintImportContext, BlueprintImportPhase, BlueprintTableIds};
 pub(crate) use blueprint_contract::*;
-pub(crate) use builtins::{registry, BuiltinCapabilityRegistry, BuiltinValueBindings, BuiltinIndexProjections, BuiltinPublicProjections};
+pub(crate) use builtins::registry;
+pub(crate) use selection::{ModuleScope, for_profile, for_schema, for_table};
 pub(crate) use context::*;
 pub(crate) use definition::*;
 pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};

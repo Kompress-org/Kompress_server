@@ -373,7 +373,7 @@ async fn load_indexed_public_columns(
 fn project_indexed_storage_row(
     raw_json: Value,
     row_id: i64,
-    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection, impl crate::capabilities::IndexProjection>,
+    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Value> {
     let Value::Object(object) = raw_json else {
         return Err(anyhow::anyhow!("Indexed storage row is not an object"));
@@ -1386,7 +1386,7 @@ async fn load_archived_rows(
     connection: &mut PgConnection,
     table_definition_id: i64,
     row_ids: &[i64],
-    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection, impl crate::capabilities::IndexProjection>,
+    projections: &crate::capabilities::IndexProjections<impl crate::capabilities::IndexProjection>,
 ) -> anyhow::Result<Vec<(i64, i64, Value)>> {
     let archives = sqlx::query(
         r#"SELECT source_row_id, version_number, snapshot
@@ -1506,7 +1506,7 @@ mod tests {
                 Ok(())
             }
         }
-        let projections = crate::capabilities::IndexProjections::new(vec![Projection], Vec::<()>::new());
+        let projections = crate::capabilities::IndexProjections::new(vec![Projection]);
         for row_id in [12, 19] {
             assert_eq!(
                 project_indexed_storage_row(json!({"7": 42, "Renamed Account": 99}), row_id, &projections).unwrap(),
@@ -1514,7 +1514,7 @@ mod tests {
             );
         }
         assert!(project_indexed_storage_row(Value::Null, 1, &projections).is_err());
-        let empty = crate::capabilities::IndexProjections::<(), ()>::default();
+        let empty = crate::capabilities::IndexProjections::<()>::default();
         assert_eq!(project_indexed_storage_row(json!({"7": 42}), 1, &empty).unwrap(), json!({"7": 42}));
     }
 

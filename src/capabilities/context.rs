@@ -131,3 +131,10 @@ pub(crate) struct OperationContext<'a> {
     pub role: &'a str,
     pub profile_name: &'a str,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct ModuleContext<'a> {
+    pub schema_id: i64,
+    pub profile_name: &'a str,
+    pub global: bool,
+}

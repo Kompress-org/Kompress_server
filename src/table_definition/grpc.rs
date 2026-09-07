@@ -24,6 +24,7 @@ use common::proto::komp_ac::{
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteProfileRequest,
         DeleteProfileResponse, DeleteTableRequest, DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetTableCatalogRequest,
+        GetModuleConfigurationRequest, SetModuleConfigurationRequest, ModuleConfiguration,
         GetTableCatalogResponse, ListColumnTypesResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
         PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
@@ -51,6 +52,24 @@ impl TableDefinitionService {
 
 #[tonic::async_trait]
 impl TableDefinition for TableDefinitionService {
+    async fn get_module_configuration(
+        &self,
+        request: Request<GetModuleConfigurationRequest>,
+    ) -> Result<Response<ModuleConfiguration>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = crate::capabilities::selection::get_configuration(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_module_configuration(
+        &self,
+        request: Request<SetModuleConfigurationRequest>,
+    ) -> Result<Response<ModuleConfiguration>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let response = crate::capabilities::selection::set_configuration(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
     async fn post_table_definition(
         &self,
         request: Request<PostTableDefinitionRequest>,

@@ -140,12 +140,16 @@ async fn execute_copy_profile(
     target_profile_name: &str,
     selected_table_names: &[String],
 ) -> Result<CopyStats, Status> {
+    crate::capabilities::selection::lock_configuration(tx).await?;
     let source_schema_id = get_schema_id(tx, source_profile_name)
         .await?
         .ok_or_else(|| Status::not_found("Source profile not found"))?;
 
     let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
+    if !target_profile_is_new {
+        crate::capabilities::selection::copy_selection(tx, source_profile_name, target_profile_name).await?;
+    }
     if target_profile_is_new {
         provision_enabled_invoice_templates_system_table(tx, target_schema_id, target_profile_name)
             .await?;
@@ -522,6 +526,12 @@ async fn get_or_create_target_schema(
     .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?
     .get::<i64, _>("id");
 
+    let source_profile_name = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+        .bind(source_schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to resolve copied module scope: {error}")))?;
+    crate::capabilities::selection::copy_selection(tx, &source_profile_name, target_profile_name).await?;
     crate::capabilities::registry().profile_copy(
         tx, crate::capabilities::ProfileCopyPhase::ProfileCreated,
         &crate::capabilities::ProfileCopyContext {

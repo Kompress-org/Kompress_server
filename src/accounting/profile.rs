@@ -174,7 +174,7 @@ async fn copied_posting_count(
     })
 }
 
-pub(super) async fn bootstrap(tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+pub(super) async fn bootstrap(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
     let profiles = sqlx::query_as::<_, (i64, String)>(
         r#"SELECT profile.id, profile.name
            FROM schemas profile
@@ -183,8 +183,10 @@ pub(super) async fn bootstrap(tx: &mut Transaction<'_, Postgres>) -> Result<(), 
            WHERE definition.table_name = 'ledger_accounts'
              AND definition.table_kind = 'system'
              AND definition.deleted = FALSE
+             AND profile.id = $1
            ORDER BY profile.id"#,
     )
+    .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -193,6 +195,25 @@ pub(super) async fn bootstrap(tx: &mut Transaction<'_, Postgres>) -> Result<(), 
     for (id, name) in profiles {
         crate::accounting::periods::revaluation_setup::provision(tx, id, &name).await?;
         crate::accounting::periods::revaluation_setup::provision_currency(tx, id, &name).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    let has_data = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM accounting_profile_approvals WHERE schema_id = $1)
+            OR EXISTS (SELECT 1 FROM journal_line_corrections WHERE schema_id = $1)
+        "#,
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting module usage: {error}")))?;
+    if has_data {
+        return Err(Status::failed_precondition("Accounting cannot be disabled while the profile contains accounting configuration or history"));
     }
     Ok(())
 }

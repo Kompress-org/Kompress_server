@@ -241,18 +241,18 @@ mod tests {
     use crate::capabilities::ValueBindings;
     use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 
-    fn bindings(public_name: &str, physical_name: &str) -> ValueBindings<AccountValueBinding, ()> {
-        ValueBindings::new(vec![AccountValueBinding::Account(AccountBinding {
+    fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
+        ValueBindings::new(vec![crate::capabilities::module::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
             public_name: public_name.to_string(),
             mapped_name: "stored_alias".to_string(),
             physical_name: physical_name.to_string(),
             defines_account: false,
-        })], Vec::new())
+        }))])
     }
 
     #[tokio::test]
     async fn builtin_bindings_preserve_order_fallback_and_errors_after_cloning() {
-        use crate::capabilities::BuiltinValueBindings;
+        use crate::capabilities::ValueBindings;
         use serde_json::{Value, json};
 
         fn require_send<T: Send>(value: T) -> T { value }
@@ -266,7 +266,7 @@ mod tests {
         }
 
         let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
-        let original = BuiltinValueBindings::new(vec![binding("stored", "first"), binding("first", "second")], Vec::new());
+        let original = ValueBindings::new(vec![binding("stored", "first"), binding("first", "second")].into_iter().map(crate::capabilities::module::ModuleValueBinding::Accounting).collect());
         let bindings = original.clone();
         drop(original);
         assert_eq!(bindings.expose_name("stored"), "second");
@@ -288,7 +288,7 @@ mod tests {
         assert!(data.contains_key("first"));
         assert!(!data.contains_key("second"));
 
-        let empty = BuiltinValueBindings::default();
+        let empty = ValueBindings::default();
         let before = data.clone();
         require_send(empty.expose_output(&pool, "profile", 1, &mut data)).await.unwrap();
         assert_eq!(data, before);

@@ -17,12 +17,28 @@ use super::{ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContex
 /// boundaries the domain needs. Database access is intentionally SQLx: module
 /// storage can participate in the exact transaction used for ordinary records.
 pub(crate) trait Capability: Sync {
-    type ValueBinding: super::ValueBinding;
-    type IndexProjection: super::IndexProjection;
-    type PublicProjection: super::PublicProjection;
+    type ValueBinding: super::ValueBinding + 'static;
+    type IndexProjection: super::IndexProjection + 'static;
+    type PublicProjection: super::PublicProjection + 'static;
     type ProfileBlueprint: super::ProfileBlueprint;
 
     fn id(&self) -> &'static str;
+
+    async fn activate(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
+    async fn validate_deactivation(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
 
     fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
         None
@@ -129,6 +145,12 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
+    fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
+        request.columns.iter().any(|column| {
+            self.column_types().iter().any(|spec| spec.describes(&column.field_type))
+        })
+    }
+
     fn prepare_definition(
         &self,
         _request: &mut PostTableDefinitionRequest,
@@ -203,7 +225,7 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
-    async fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+    async fn bootstrap(&self, _tx: &mut Transaction<'_, Postgres>, _context: super::ModuleContext<'_>) -> Result<(), Status> {
         Ok(())
     }
 
@@ -260,24 +282,41 @@ pub(crate) trait Capability: Sync {
     }
 }
 
-// This expands to two concrete calls, in order. It introduces no erased
-// module type, iterator of trait objects, or allocation for dispatch.
-macro_rules! for_each_capability {
-    ($registry:expr, $entry:ident, $body:block) => {{
-        { let $entry = $registry.first; $body }
-        { let $entry = $registry.second; $body }
-    }};
-}
-pub(super) use for_each_capability;
-
-pub(crate) struct CapabilityRegistry<'a, A: Capability, B: Capability> {
-    pub(super) first: &'a A,
-    pub(super) second: &'a B,
+#[derive(Clone)]
+pub(crate) struct CapabilityRegistry<'a> {
+    pub(super) entries: Vec<&'a super::module::Module>,
 }
 
-impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
-    pub(crate) const fn new(first: &'a A, second: &'a B) -> Self {
-        Self { first, second }
+impl<'a> CapabilityRegistry<'a> {
+    pub(crate) fn new(entries: Vec<&'a super::module::Module>) -> Self {
+        Self { entries }
+    }
+
+    pub(crate) fn ids(&self) -> Vec<&'static str> {
+        self.entries.iter().map(|entry| entry.id()).collect()
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry.id() == id)
+    }
+
+    pub(crate) fn selected(&self, ids: &[String]) -> Result<Self, Status> {
+        let mut unique = HashSet::new();
+        for id in ids {
+            if !unique.insert(id.as_str()) {
+                return Err(Status::invalid_argument(format!("Duplicate module '{id}'")));
+            }
+            if !self.contains(id) {
+                return Err(Status::failed_precondition(format!("Module '{id}' is not installed")));
+            }
+        }
+        let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
+        selected.validate()?;
+        Ok(selected)
+    }
+
+    pub(super) fn blueprints(&self) -> impl Iterator<Item = super::module::ModuleBlueprint<'_>> + '_ {
+        self.entries.iter().filter_map(|entry| entry.profile_blueprint())
     }
 
     /// Reject ambiguous dispatch before invoking any module. Order is explicit:
@@ -288,7 +327,7 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         let mut types = HashSet::new();
         let mut system_tables = HashSet::new();
         let mut column_roles = HashSet::new();
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
                 return Err(Status::failed_precondition(
                     "Invalid or duplicate capability ID",
@@ -320,49 +359,82 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
                     return Err(Status::failed_precondition("Invalid or duplicate capability column type"));
                 }
             }
-        });
+        }
         Ok(())
     }
 
     pub(crate) fn column_types(&self) -> impl Iterator<Item = &'static ColumnTypeSpec> + '_ {
-        self.first.column_types().iter().chain(self.second.column_types())
+        self.entries.iter().flat_map(|entry| entry.column_types())
     }
 
     pub(crate) fn allows_system_column_alias(&self, canonical_alias: &str) -> bool {
-        self.first.allows_system_column_alias(canonical_alias) || self.second.allows_system_column_alias(canonical_alias)
+        self.entries.iter().any(|entry| entry.allows_system_column_alias(canonical_alias))
     }
 
     pub(crate) fn column_role(&self, role: &str) -> Result<&'static super::ColumnRole, Status> {
         self.validate()?;
-        self.first.column_roles().iter().chain(self.second.column_roles()).find(|definition| definition.name == role)
+        self.entries.iter().flat_map(|entry| entry.column_roles()).find(|definition| definition.name == role)
             .ok_or_else(|| Status::invalid_argument(format!("Unknown column role '{role}'")))
     }
 
     pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
-        self.first.storage_type(field_type).or_else(|| self.second.storage_type(field_type))
+        self.entries.iter().find_map(|entry| entry.storage_type(field_type))
     }
 
     pub(crate) fn validation_type(&self, field_type: &str) -> Option<&'static str> {
-        self.first.validation_type(field_type).or_else(|| self.second.validation_type(field_type))
+        self.entries.iter().find_map(|entry| entry.validation_type(field_type))
     }
 
     pub(crate) fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
-        self.first.intrinsic_options(field_type).or_else(|| self.second.intrinsic_options(field_type))
+        self.entries.iter().find_map(|entry| entry.intrinsic_options(field_type))
     }
 
     pub(crate) fn decimal_type(&self, field_type: &str) -> bool {
-        self.first.decimal_type(field_type) || self.second.decimal_type(field_type)
+        self.entries.iter().any(|entry| entry.decimal_type(field_type))
     }
 
     pub(crate) fn column_semantics(&self, field_type: &str) -> Option<ColumnSemantics> {
-        self.first.column_semantics(field_type).or_else(|| self.second.column_semantics(field_type))
+        self.entries.iter().find_map(|entry| entry.column_semantics(field_type))
+    }
+
+    pub(crate) fn require_modules(&self, ids: &[&str]) -> Result<(), Status> {
+        for id in ids {
+            if !self.contains(id) {
+                return Err(Status::failed_precondition(format!("Module '{id}' is not enabled for this scope")));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn definition_modules(&self, request: &PostTableDefinitionRequest) -> Vec<&'static str> {
+        self.entries.iter().filter(|entry| entry.uses_definition(request)).map(|entry| entry.id()).collect()
+    }
+
+    pub(crate) fn validate_field_types<'b>(&self, field_types: impl IntoIterator<Item = &'b str>) -> Result<(), Status> {
+        let installed = super::registry();
+        for field_type in field_types {
+            if let Some(owner) = installed.entries.iter().find(|entry| {
+                entry.column_types().iter().any(|spec| spec.describes(field_type))
+            }) {
+                self.require_modules(&[owner.id()])?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_declarations(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
         self.validate()?;
-        for_each_capability!(self, entry, {
+        for column in columns {
+            let installed = super::registry();
+            if let Some(owner) = installed.entries.iter().find(|entry| entry.column_types().iter().any(|spec| spec.describes(&column.field_type))) {
+                if !self.contains(owner.id()) {
+                    return Err(Status::failed_precondition(format!("Module '{}' is not enabled for this scope", owner.id())));
+                }
+            }
+        }
+        for entry in &self.entries {
             entry.validate_declarations(columns)?;
-        });
+        }
         Ok(())
     }
 
@@ -371,23 +443,23 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         column: &ColumnDefinition,
         context: &mut ExpansionContext<'_>,
     ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             if let Some(columns) = entry.expand_column(column, context)? {
                 return Ok(Some(columns));
             }
-        });
+        }
         Ok(None)
     }
 
     pub(crate) fn definition_column_names(&self, state: &Extensions, names: &mut HashSet<String>) {
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             entry.definition_column_names(state, names);
-        });
+        }
     }
 
     pub(crate) fn column_policy(&self, column: &ColumnDefinition, state: &Extensions) -> Result<ColumnPolicy, Status> {
         let mut policy = ColumnPolicy::default();
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             let next = entry.column_policy(column, state)?;
             policy.required |= next.required;
             if let Some(name) = next.physical_name {
@@ -396,31 +468,31 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
                 }
                 policy.physical_name = Some(name);
             }
-        });
+        }
         Ok(policy)
     }
 
     pub(crate) fn indexes(&self, context: &IndexContext<'_>) -> Result<Vec<String>, Status> {
         let mut indexes = Vec::new();
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             indexes.extend(entry.indexes(context)?);
-        });
+        }
         Ok(indexes)
     }
 
     pub(crate) fn reserved_table(&self, canonical_name: &str) -> bool {
-        self.first.reserved_tables().contains(&canonical_name) || self.second.reserved_tables().contains(&canonical_name)
+        self.entries.iter().any(|entry| entry.reserved_tables().contains(&canonical_name))
     }
 
     pub(crate) fn system_table_policy(&self, table_name: &str) -> Option<&'static super::SystemTablePolicy> {
         let canonical = common::alias::canonical_table_name(table_name);
-        self.first.system_tables().iter().chain(self.second.system_tables()).find(|policy| policy.name == canonical)
+        self.entries.iter().flat_map(|entry| entry.system_tables()).find(|policy| policy.name == canonical)
     }
 
     pub(crate) fn column_presentation(&self, context: &super::ColumnPresentationContext<'_>) -> Result<super::ColumnPresentation, Status> {
         self.validate()?;
         let mut presentation = super::ColumnPresentation::default();
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             let next = entry.column_presentation(context);
             presentation.read_only |= next.read_only;
             if let Some(data_type) = next.data_type {
@@ -429,14 +501,14 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
                 }
                 presentation.data_type = Some(data_type);
             }
-        });
+        }
         Ok(presentation)
     }
 
     pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             entry.validate_table_rename(new_name)?;
-        });
+        }
         Ok(())
     }
 
@@ -458,17 +530,17 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
     ) -> Result<Extensions, Status> {
         self.validate()?;
         let mut state = Extensions::default();
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             entry.prepare_definition(request, global, &mut state)?;
-        });
+        }
         Ok(state)
     }
 
     pub(crate) fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
         self.validate()?;
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             entry.validate_public_definition(request)?;
-        });
+        }
         Ok(())
     }
 
@@ -476,25 +548,25 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         self.validate()?;
         let canonical = common::alias::canonical_table_name(table_name);
         let mut column = None;
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             if let Some(next) = entry.search_text_column(&canonical) {
                 if column.is_some_and(|current| current != next) {
                     return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
                 }
                 column = Some(next);
             }
-        });
+        }
         Ok(column)
     }
 
     pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
-        self.first.storage_error(error, state).or_else(|| self.second.storage_error(error, state))
+        self.entries.iter().find_map(|entry| entry.storage_error(error, state))
     }
 
     pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             entry.decorate_response(output, response);
-        });
+        }
     }
 
     pub(crate) fn operation_owner(
@@ -503,26 +575,27 @@ impl<'a, A: Capability, B: Capability> CapabilityRegistry<'a, A, B> {
         operation: &str,
     ) -> Result<&'static str, Status> {
         self.validate()?;
-        for_each_capability!(self, entry, {
+        for entry in &self.entries {
             if entry.id() == capability {
                 if !entry.operations().contains(&operation) {
                     return Err(Status::not_found("Unknown capability operation"));
                 }
                 return Ok(entry.id());
             }
-        });
+        }
         Err(Status::not_found("Unknown capability"))
     }
 }
 
-impl super::BuiltinCapabilityRegistry {
+impl CapabilityRegistry<'_> {
     pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
-        self.column_role(role)?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_table(&mut **tx, table_definition_id).await?;
+        selected.column_role(role)?;
+        for entry in &selected.entries {
             if entry.column_roles().iter().any(|definition| definition.name == role) {
                 return entry.resolve_column_role(tx, table_definition_id, role).await;
             }
-        });
+        }
         Err(crate::error::internal("Validated column role owner is missing"))
     }
 
@@ -542,16 +615,24 @@ impl super::BuiltinCapabilityRegistry {
     ) -> Result<std::collections::HashMap<(i64, String), ColumnSemantics>, Status> {
         self.validate()?;
         let mut metadata = std::collections::HashMap::new();
-        for_each_capability!(self, entry, {
-            for (table_id, physical, semantics) in entry.column_metadata(pool, table_definition_ids).await? {
-                if !table_definition_ids.contains(&table_id) {
+        let mut enabled_tables = Vec::new();
+        for table_id in table_definition_ids {
+            enabled_tables.push((*table_id, super::selection::for_table(pool, *table_id).await?));
+        }
+        for entry in &self.entries {
+            let owned: Vec<_> = enabled_tables.iter()
+                .filter(|(_, selected)| selected.contains(entry.id()))
+                .map(|(id, _)| *id).collect();
+            if owned.is_empty() { continue; }
+            for (table_id, physical, semantics) in entry.column_metadata(pool, &owned).await? {
+                if !owned.contains(&table_id) {
                     return Err(Status::failed_precondition("Capability returned column metadata for an unrequested table"));
                 }
                 if metadata.insert((table_id, physical), semantics).is_some() {
                     return Err(Status::failed_precondition("Capabilities assigned conflicting column metadata"));
                 }
             }
-        });
+        }
         Ok(metadata)
     }
 
@@ -560,9 +641,10 @@ impl super::BuiltinCapabilityRegistry {
         connection: &mut PgConnection,
         table_definition_id: i64,
     ) -> Result<std::collections::HashMap<i64, ColumnRestrictions>, Status> {
-        self.validate()?;
+        let selected = super::selection::for_table(&mut *connection, table_definition_id).await?;
+        selected.validate()?;
         let mut restrictions = std::collections::HashMap::<i64, ColumnRestrictions>::new();
-        for_each_capability!(self, entry, {
+        for entry in &selected.entries {
             for (id, next) in entry.column_restrictions(connection, table_definition_id).await? {
                 let current = restrictions.entry(id).or_default();
                 current.required |= next.required;
@@ -570,7 +652,7 @@ impl super::BuiltinCapabilityRegistry {
                 current.remove_error = current.remove_error.or(next.remove_error);
                 current.rename_error = current.rename_error.or(next.rename_error);
             }
-        });
+        }
         Ok(restrictions)
     }
 
@@ -580,10 +662,11 @@ impl super::BuiltinCapabilityRegistry {
         table_definition_id: i64,
         physicals: &[&str],
     ) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_table(&mut **tx, table_definition_id).await?;
+        selected.validate()?;
+        for entry in &selected.entries {
             entry.remove_columns(tx, table_definition_id, physicals).await?;
-        });
+        }
         Ok(())
     }
 
@@ -595,10 +678,11 @@ impl super::BuiltinCapabilityRegistry {
         columns: &[ManagedColumnDefinition],
         state: &Extensions,
     ) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_profile(&mut **tx, table.profile_name).await?;
+        selected.validate()?;
+        for entry in &selected.entries {
             entry.definition(tx, phase, table, columns, state).await?;
-        });
+        }
         Ok(())
     }
 
@@ -609,12 +693,13 @@ impl super::BuiltinCapabilityRegistry {
         profile_name: &str,
         table_name: &str,
     ) -> Result<bool, Status> {
-        self.validate()?;
+        let selected = super::selection::for_profile(pool, profile_name).await?;
+        selected.validate()?;
         let canonical = common::alias::canonical_table_name(table_name);
         let mut authorized = false;
-        for_each_capability!(self, entry, {
+        for entry in &selected.entries {
             authorized |= entry.authorize_structured_search(pool, role, profile_name, &canonical).await?;
-        });
+        }
         Ok(authorized)
     }
 
@@ -622,11 +707,14 @@ impl super::BuiltinCapabilityRegistry {
         &self,
         pool: &PgPool,
         context: &super::PublicProjectionContext<'_>,
-    ) -> Result<super::BuiltinPublicProjections, Status> {
-        self.validate()?;
-        let first = self.first.public_projections(pool, context).await?;
-        let second = self.second.public_projections(pool, context).await?;
-        Ok(super::PublicProjections::new(first, second))
+    ) -> Result<super::PublicProjections, Status> {
+        let selected = super::selection::for_profile(pool, context.profile_name).await?;
+        selected.validate()?;
+        let mut values = Vec::new();
+        for entry in &selected.entries {
+            values.extend(entry.public_projections(pool, context).await?);
+        }
+        Ok(super::PublicProjections::new(values))
     }
 
     pub(crate) async fn index_projections(
@@ -634,29 +722,35 @@ impl super::BuiltinCapabilityRegistry {
         connection: &mut PgConnection,
         profile_name: &str,
         table_definition_id: i64,
-    ) -> Result<super::BuiltinIndexProjections, Status> {
-        self.validate()?;
-        let first = self.first.index_projections(connection, profile_name, table_definition_id).await?;
-        let second = self.second.index_projections(connection, profile_name, table_definition_id).await?;
-        Ok(super::IndexProjections::new(first, second))
+    ) -> Result<super::IndexProjections, Status> {
+        let selected = super::selection::for_profile(&mut *connection, profile_name).await?;
+        selected.validate()?;
+        let mut values = Vec::new();
+        for entry in &selected.entries {
+            values.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
+        }
+        Ok(super::IndexProjections::new(values))
     }
 
     pub(crate) async fn value_bindings(
         &self,
         connection: &mut PgConnection,
         table_definition_id: i64,
-    ) -> Result<super::BuiltinValueBindings, Status> {
-        self.validate()?;
-        let first = self.first.value_bindings(connection, table_definition_id).await?;
-        let second = self.second.value_bindings(connection, table_definition_id).await?;
-        Ok(super::ValueBindings::new(first, second))
+    ) -> Result<super::ValueBindings, Status> {
+        let selected = super::selection::for_table(&mut *connection, table_definition_id).await?;
+        selected.validate()?;
+        let mut values = Vec::new();
+        for entry in &selected.entries {
+            values.extend(entry.value_bindings(connection, table_definition_id).await?);
+        }
+        Ok(super::ValueBindings::new(values))
     }
 
     pub(crate) async fn load_value_bindings(
         &self,
         pool: &PgPool,
         table_definition_id: i64,
-    ) -> Result<super::BuiltinValueBindings, Status> {
+    ) -> Result<super::ValueBindings, Status> {
         let mut connection = pool.acquire().await.map_err(|error| {
             crate::error::internal(format!("Failed to load value bindings: {error}"))
         })?;
@@ -669,26 +763,39 @@ impl super::BuiltinCapabilityRegistry {
         phase: super::ProfileCopyPhase,
         context: &super::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_schema(&mut **tx, context.source_schema_id).await?;
+        selected.validate()?;
+        for entry in &selected.entries {
             entry.profile_copy(tx, phase, context).await?;
-        });
+        }
         Ok(())
     }
 
     pub(crate) async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
-            entry.bootstrap(tx).await?;
-        });
+        let scopes = sqlx::query_as::<_, (i64, String)>("SELECT id, name FROM schemas ORDER BY id")
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to load module scopes: {error}")))?;
+        for (schema_id, profile_name) in scopes {
+            let selected = super::selection::for_profile(&mut **tx, &profile_name).await?;
+            let context = super::ModuleContext {
+                schema_id,
+                profile_name: &profile_name,
+                global: profile_name == crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME,
+            };
+            for entry in &selected.entries {
+                entry.bootstrap(tx, context).await?;
+            }
+        }
         Ok(())
     }
 
     pub(crate) async fn delete_profile(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
-        self.validate()?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        selected.validate()?;
+        for entry in &selected.entries {
             entry.delete_profile(tx, schema_id).await?;
-        });
+        }
         Ok(())
     }
 
@@ -697,11 +804,12 @@ impl super::BuiltinCapabilityRegistry {
         pool: &PgPool,
         input: &mut RowInput<'_>,
     ) -> Result<Extensions, Status> {
-        self.validate()?;
+        let selected = super::selection::for_profile(pool, input.table.profile_name).await?;
+        selected.validate()?;
         let mut state = Extensions::default();
-        for_each_capability!(self, entry, {
+        for entry in &selected.entries {
             entry.row_input(pool, input, &mut state).await?;
-        });
+        }
         Ok(state)
     }
 
@@ -711,11 +819,12 @@ impl super::BuiltinCapabilityRegistry {
         phase: RowPhase,
         context: &RowContext<'_>,
     ) -> Result<Extensions, Status> {
-        self.validate()?;
+        let selected = super::selection::for_profile(&mut **tx, context.table.profile_name).await?;
+        selected.validate()?;
         let mut output = Extensions::default();
-        for_each_capability!(self, entry, {
+        for entry in &selected.entries {
             entry.row(tx, phase, context, &mut output).await?;
-        });
+        }
         Ok(output)
     }
 
@@ -724,11 +833,12 @@ impl super::BuiltinCapabilityRegistry {
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_>,
     ) -> Result<Extensions, Status> {
-        self.validate()?;
+        let selected = super::selection::for_profile(&mut **tx, input.table.profile_name).await?;
+        selected.validate()?;
         let mut state = Extensions::default();
-        for_each_capability!(self, entry, {
+        for entry in &selected.entries {
             entry.prepare_write(tx, input, &mut state).await?;
-        });
+        }
         Ok(state)
     }
 
@@ -742,12 +852,13 @@ impl super::BuiltinCapabilityRegistry {
         operation: &str,
         input: &serde_json::Value,
     ) -> Result<serde_json::Value, Status> {
-        self.operation_owner(capability, operation)?;
-        for_each_capability!(self, entry, {
+        let selected = super::selection::for_profile(&mut **tx, context.profile_name).await?;
+        selected.operation_owner(capability, operation)?;
+        for entry in &selected.entries {
             if entry.id() == capability {
                 return entry.execute(tx, context, operation, input).await;
             }
-        });
+        }
         Err(Status::not_found("Unknown capability"))
     }
 }

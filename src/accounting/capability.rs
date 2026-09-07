@@ -139,6 +139,12 @@ impl Capability for AccountingCapability {
         super::schema::expand_column(column, context)
     }
 
+    fn uses_definition(&self, request: &PostTableDefinitionRequest) -> bool {
+        !request.accounting_currency.is_empty() || request.columns.iter().any(|column| {
+            self.column_types().iter().any(|spec| spec.describes(&column.field_type))
+        })
+    }
+
     fn prepare_definition(
         &self,
         request: &mut common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
@@ -225,8 +231,16 @@ impl Capability for AccountingCapability {
         super::profile::copy(tx, phase, context).await
     }
 
-    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
-        super::profile::bootstrap(tx).await
+    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        super::profile::bootstrap(tx, context.schema_id).await
+    }
+
+    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        super::profile::bootstrap(tx, context.schema_id).await
+    }
+
+    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        super::profile::validate_deactivation(tx, context.schema_id).await
     }
 
     async fn delete_profile(

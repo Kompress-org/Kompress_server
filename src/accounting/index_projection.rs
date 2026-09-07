@@ -77,7 +77,7 @@ pub(crate) fn project_account_path(
         crate::capabilities::IndexProjections::new(vec![AccountIndexProjection {
             column: column.to_string(),
             paths: paths.clone(),
-        }], Vec::<()>::new());
+        }]);
     projections.apply(1, &mut row)?;
     Ok(Value::Object(row.into_inner().into_iter().collect()))
 }

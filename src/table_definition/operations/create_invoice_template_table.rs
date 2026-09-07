@@ -59,11 +59,12 @@ pub async fn apply_invoice_template_table(
         request.tables,
         request.field_bindings,
     )?;
+    let modules = crate::capabilities::for_profile(&mut *tx, &profile_name).await?;
     let mut prepared = approved
         .tables
         .into_iter()
         .map(|table| {
-            let definition = prepare_table_definition(table.definition)?;
+            let definition = prepare_table_definition(table.definition, &modules)?;
             Ok((table.collection_path, table.parent_collection_path, table.table_name, definition))
         })
         .collect::<Result<Vec<_>, Status>>()?;

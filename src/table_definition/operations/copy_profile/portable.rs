@@ -837,6 +837,11 @@ async fn plan_in_tx(
     }
 
     for table in &blueprint.tables {
+        let scope_name = if table.global { crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
+        let modules = crate::capabilities::for_profile(&mut **tx, scope_name).await?;
+        modules.validate_field_types(table.columns.iter().map(|column| column.field_type.as_str()))?;
+        modules.validate_table_blueprint(table)?;
+
         if table.global {
             let existing = find_global_table(tx, &table.name).await?;
             match existing {
@@ -1151,6 +1156,9 @@ async fn apply_blueprint(
     blueprint: &Blueprint,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
+    if target_is_new {
+        crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
+    }
     if target_is_new || !blueprint.enabled_templates.is_empty() {
         provision_enabled_invoice_templates_system_table(tx, target_schema_id, target).await?;
     }

@@ -353,7 +353,15 @@ pub fn expand_generated_columns(
     columns: Vec<ColumnDefinition>,
     aliases: &GeneratedAliases,
 ) -> Result<Vec<ExpandedColumn>, Status> {
-    crate::capabilities::registry().validate_declarations(&columns)?;
+    expand_generated_columns_with_modules(columns, aliases, &crate::capabilities::registry())
+}
+
+pub(crate) fn expand_generated_columns_with_modules(
+    columns: Vec<ColumnDefinition>,
+    aliases: &GeneratedAliases,
+    modules: &crate::capabilities::CapabilityRegistry<'_>,
+) -> Result<Vec<ExpandedColumn>, Status> {
+    modules.validate_declarations(&columns)?;
     let requested_names = columns
         .iter()
         .map(|column| canonical_alias(&column.name))
@@ -375,7 +383,7 @@ pub fn expand_generated_columns(
         }
         let field_type = column.field_type.to_ascii_lowercase();
         let source_name = column.name.clone();
-        if let Some(domain_columns) = crate::capabilities::registry().expand_column(
+        if let Some(domain_columns) = modules.expand_column(
             &column,
             &mut crate::capabilities::ExpansionContext {
                 aliases,

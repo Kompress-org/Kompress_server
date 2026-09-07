@@ -59,6 +59,7 @@ pub(crate) struct PreparedAddColumns {
     profile_name: String,
     table_name: String,
     columns: Vec<PreparedColumn>,
+    required_modules: Vec<&'static str>,
     indexes: Vec<String>,
 }
 
@@ -117,6 +118,11 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         ));
     }
     crate::capabilities::registry().validate_column_additions(&request.columns)?;
+    let required_modules = crate::capabilities::registry().definition_modules(
+        &common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+            columns: request.columns.clone(), ..Default::default()
+        },
+    );
     for column in &request.columns {
         validate_ledger_configuration(column)?;
     }
@@ -209,6 +215,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         profile_name,
         table_name,
         columns,
+        required_modules,
         indexes,
     })
 }
@@ -295,6 +302,10 @@ pub(crate) async fn execute_add_columns(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?;
     let max_ordinal = max_ordinal.max(stored_columns.len() as i32);
+
+    let modules = crate::capabilities::for_table(&mut **tx, table_def.id).await?;
+    modules.require_modules(&prepared.required_modules)?;
+    modules.validate_field_types(prepared.columns.iter().map(|column| column.field_type.as_str()))?;
 
     let additions = prepared
         .columns

@@ -26,38 +26,29 @@ impl PublicProjection for () {
     }
 }
 
-pub(crate) struct PublicProjections<A: PublicProjection, B: PublicProjection> {
-    first: Vec<A>,
-    second: Vec<B>,
+pub(crate) struct PublicProjections<T = super::module::ModulePublicProjection> {
+    values: Vec<T>,
 }
 
-impl<A: PublicProjection, B: PublicProjection> Default for PublicProjections<A, B> {
-    fn default() -> Self {
-        Self::new(Vec::new(), Vec::new())
-    }
-}
-
-impl<A: PublicProjection, B: PublicProjection> PublicProjections<A, B> {
-    pub(crate) fn new(first: Vec<A>, second: Vec<B>) -> Self {
-        Self { first, second }
+impl<T: PublicProjection> PublicProjections<T> {
+    pub(crate) fn new(values: Vec<T>) -> Self {
+        Self { values }
     }
 
     pub(crate) fn apply(&self, row_id: i64, output: &mut Value) -> Result<(), Status> {
-        for projection in &self.first {
-            projection.apply(row_id, output)?;
-        }
-        for projection in &self.second {
+        for projection in &self.values {
             projection.apply(row_id, output)?;
         }
         Ok(())
     }
 
     pub(crate) fn row_display_columns(&self, columns: &[String]) -> Vec<String> {
-        let columns = self.first.iter().fold(columns.to_vec(), |columns, projection| {
-            projection.row_display_columns(&columns).unwrap_or(columns)
-        });
-        self.second.iter().fold(columns, |columns, projection| {
+        self.values.iter().fold(columns.to_vec(), |columns, projection| {
             projection.row_display_columns(&columns).unwrap_or(columns)
         })
     }
+}
+
+impl<T> Default for PublicProjections<T> {
+    fn default() -> Self { Self { values: Vec::new() } }
 }

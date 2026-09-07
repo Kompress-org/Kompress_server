@@ -1,17 +1,45 @@
 # Built-in domain capabilities
 
-The server's `capabilities` module coordinates Rust domain modules through a
-registry. The composition root is `capabilities/builtins.rs`. Adding a module
-means implementing `Capability` and registering it there. The dispatcher and
-shared context contain no accounting, inventory, or other domain types.
+The server's `capabilities` module coordinates compiled Rust domain modules.
+`capabilities/module.rs` declares the `Module` enum and explicitly forwards
+hooks to each concrete implementation. `capabilities/builtins.rs` registers
+instances in execution order. The registry contains a vector of references to
+those enum values; there is no fixed module count. Errors stop hook execution.
 
-The registry holds statically typed references to its two built-in modules.
-The composition root supplies accounting first and exchange rates second.
-Async coordination is implemented only for `BuiltinCapabilityRegistry`, the
-concrete registry type fixed there. Dispatch expands to direct calls to the
-first module and then the second; errors stop the sequence. Synchronous
-coordination remains generic, allowing policy and metadata tests to substitute
-modules. Async dispatch tests exercise the built-in modules.
+Adding a module means implementing `Capability`, adding its `Module` variant
+and exhaustive dispatch arms, and registering it in `builtins.rs`. Add the
+corresponding variants to the blueprint, value-binding, index-projection, and
+public-projection enums as well; associated types let unused adapters remain
+`()`. Rebuild the application to include the new module. Rust's exhaustive
+matches identify missing dispatch arms. Shared context and registry orchestration
+do not import domain implementation types.
+
+Module selection is persisted in `profile_modules` using stable module IDs.
+`GetModuleConfiguration` and `SetModuleConfiguration` require profile-structure
+permission. Their typed `ModuleScope` selects either `global` or a profile name.
+Setting configuration replaces that scope's locally selected IDs; an empty
+list clears local selections. The response lists installed, locally selected,
+inherited, and effective modules. Unknown and duplicate IDs are rejected.
+
+A profile's effective modules are the union of global and local selections.
+Global selections cannot be disabled locally. A future profile can be configured
+before its first table is created; otherwise new profiles inherit only global
+selections. The migration explicitly selects the existing two modules for
+existing non-global profiles, preserving their existing domain structures.
+Newly compiled modules are available but disabled until selected.
+
+Runtime async coordinators resolve effective selection from the operation's
+profile, schema, or table. Pure installed-catalogue queries still describe all
+compiled types and protect reserved names. Table preparation uses the selected
+modules and rejects saving a preparation made under a different selection.
+Configuration writes serialize against transactional module dispatch, activate
+newly enabled modules, invalidate cached read plans, and queue affected tables
+for reindexing. Disabling a module is rejected while its structures, configuration,
+or history still require it. Module dependency rules are not enforced yet.
+
+Profile copies also copy local selections. Deleting a profile removes its local
+selection. Blueprint imports use the destination's effective modules: configure
+the destination before planning an import that requires additional modules.
 
 `Capability`, `ProfileBlueprint`, and `ValueBinding` use ordinary `async fn`
 in both their traits and implementations. Their callers know the concrete
@@ -35,8 +63,9 @@ impl Capability for AccountingCapability {
     async fn bootstrap(
         &self,
         tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
     ) -> Result<(), Status> {
-        super::profile::bootstrap(tx).await
+        super::profile::bootstrap(tx, context.schema_id).await
     }
 }
 ```
@@ -45,12 +74,11 @@ Each capability declares its concrete value-binding, index-projection,
 public-projection, and profile-blueprint types. A module with no adapters uses
 `()` for those types and inherits the default loaders, which return empty
 vectors, and the default blueprint getter, which returns `None`. The registry
-keeps the two modules' prepared adapters in separate typed collections and
-applies the first collection before the second. Adapter traits remain shared
-contracts. Async binding coordination is implemented only for the concrete
-`BuiltinValueBindings` collection. The generic collection supports synchronous
-name resolution and shared ownership. Adding another built-in module requires
-updating the composition types and the relevant dispatcher calls.
+wraps prepared adapters in their corresponding module enums and preserves
+registration order in a single collection. Adapter traits remain shared
+contracts. `ValueBindings` holds concrete `ModuleValueBinding` values, so its
+async calls retain native futures. Synchronous index and public projection
+collections accept one element type, defaulting to their module enums.
 
 Cached value bindings share concrete slices through `Arc`; cloning a cached
 plan does not clone each binding. Accounting represents its account-reference

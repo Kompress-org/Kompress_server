@@ -60,47 +60,31 @@ impl ValueBinding for () {
     }
 }
 
-pub(crate) struct ValueBindings<A: ValueBinding, B: ValueBinding> {
-    first: Arc<[A]>,
-    second: Arc<[B]>,
+#[derive(Clone, Default)]
+pub(crate) struct ValueBindings {
+    values: Arc<[super::module::ModuleValueBinding]>,
 }
 
-impl<A: ValueBinding, B: ValueBinding> Clone for ValueBindings<A, B> {
-    fn clone(&self) -> Self {
-        Self { first: self.first.clone(), second: self.second.clone() }
-    }
-}
-
-impl<A: ValueBinding, B: ValueBinding> Default for ValueBindings<A, B> {
-    fn default() -> Self {
-        Self::new(Vec::new(), Vec::new())
-    }
-}
-
-impl<A: ValueBinding, B: ValueBinding> ValueBindings<A, B> {
-    pub(crate) fn new(first: Vec<A>, second: Vec<B>) -> Self {
-        Self { first: first.into(), second: second.into() }
+impl ValueBindings {
+    pub(crate) fn new(values: Vec<super::module::ModuleValueBinding>) -> Self {
+        Self { values: values.into() }
     }
 
     pub(crate) fn add_input_names(&self, names: &mut ColumnNames) -> Result<(), Status> {
-        for binding in self.first.iter() {
-            binding.add_input_names(names)?;
-        }
-        for binding in self.second.iter() {
+        for binding in self.values.iter() {
             binding.add_input_names(names)?;
         }
         Ok(())
     }
 
     pub(crate) fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
-        let name = self.first
+        self.values
             .iter()
-            .fold(name, |name, binding| binding.expose_name(name));
-        self.second.iter().fold(name, |name, binding| binding.expose_name(name))
+            .fold(name, |name, binding| binding.expose_name(name))
     }
 }
 
-impl super::BuiltinValueBindings {
+impl ValueBindings {
     pub(crate) async fn expose_output(
         &self,
         pool: &PgPool,
@@ -108,12 +92,7 @@ impl super::BuiltinValueBindings {
         record_id: i64,
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status> {
-        for binding in self.first.iter() {
-            binding
-                .expose_output(pool, profile_name, record_id, data)
-                .await?;
-        }
-        for binding in self.second.iter() {
+        for binding in self.values.iter() {
             binding
                 .expose_output(pool, profile_name, record_id, data)
                 .await?;
@@ -128,13 +107,7 @@ impl super::BuiltinValueBindings {
         data: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<String>, Status> {
         let mut fallback = None;
-        for binding in self.first.iter() {
-            let next = binding
-                .expose_search_output(pool, profile_name, data)
-                .await?;
-            fallback = fallback.or(next);
-        }
-        for binding in self.second.iter() {
+        for binding in self.values.iter() {
             let next = binding
                 .expose_search_output(pool, profile_name, data)
                 .await?;
@@ -151,18 +124,7 @@ impl super::BuiltinValueBindings {
         record_id: i64,
         response: &mut GetTableDataResponse,
     ) -> Result<(), Status> {
-        for binding in self.first.iter() {
-            binding
-                .decorate_read_response(
-                    pool,
-                    profile_name,
-                    table_definition_id,
-                    record_id,
-                    response,
-                )
-                .await?;
-        }
-        for binding in self.second.iter() {
+        for binding in self.values.iter() {
             binding
                 .decorate_read_response(
                     pool,

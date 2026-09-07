@@ -9,7 +9,7 @@ use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledg
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
-use crate::table_definition::models::{GeneratedAliases, expand_generated_columns, link_target, is_ledger_backed, map_field_type, validate_ledger_configuration};
+use crate::table_definition::models::{GeneratedAliases, expand_generated_columns_with_modules, link_target, is_ledger_backed, map_field_type, validate_ledger_configuration};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
@@ -36,6 +36,8 @@ pub(crate) struct PreparedTableDefinition {
     links: Vec<(String, String)>,
     row_display_columns: Vec<String>,
     capability_state: crate::capabilities::Extensions,
+    required_modules: Vec<&'static str>,
+    prepared_modules: Vec<&'static str>,
 }
 
 type SqlColumnDefinition = ManagedColumnDefinition;
@@ -246,14 +248,16 @@ pub(crate) fn validate_table_identifier(
 
 pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
+    modules: &crate::capabilities::CapabilityRegistry<'_>,
 ) -> Result<PreparedTableDefinition, Status> {
     let global = request.global;
-    prepare_table_definition_with_scope(request, global)
+    prepare_table_definition_with_scope(request, global, modules)
 }
 
 fn prepare_table_definition_with_scope(
     mut request: PostTableDefinitionRequest,
     global: bool,
+    modules: &crate::capabilities::CapabilityRegistry<'_>,
 ) -> Result<PreparedTableDefinition, Status> {
     // What the generated columns will be called. Resolved once, up front, so
     // every check below reads the name the table will really carry.
@@ -271,7 +275,9 @@ fn prepare_table_definition_with_scope(
     }
 
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
-    let capability_state = crate::capabilities::registry().prepare_definition(&mut request, global)?;
+    let required_modules = crate::capabilities::registry().definition_modules(&request);
+    modules.require_modules(&required_modules)?;
+    let capability_state = modules.prepare_definition(&mut request, global)?;
     let row_display_columns = request.row_display_columns.clone();
     if global && request.columns.iter().any(is_ledger_backed) {
         return Err(Status::invalid_argument("Global tables cannot use ledger-backed columns"));
@@ -284,8 +290,8 @@ fn prepare_table_definition_with_scope(
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
-    crate::capabilities::registry().definition_column_names(&capability_state, &mut requested_column_names);
-    let columns = expand_generated_columns(request.columns, &aliases)?;
+    modules.definition_column_names(&capability_state, &mut requested_column_names);
+    let columns = expand_generated_columns_with_modules(request.columns, &aliases, modules)?;
     // A link is a column like any other, so it is picked out of the column list
     // rather than declared beside it. Two links to one table are simply two
     // columns, which is what lets an invoice name a supplier and a buyer.
@@ -298,7 +304,7 @@ fn prepare_table_definition_with_scope(
         let generated_from = expanded.generated_from.clone();
         let generated_role = expanded.generated_role;
         let col_def = expanded.definition;
-        let policy = crate::capabilities::registry().column_policy(&col_def, &capability_state)?;
+        let policy = modules.column_policy(&col_def, &capability_state)?;
         let col_name = validate_column_alias(&col_def.name)?;
 
         if !seen_columns.insert(canonical_alias(&col_name)) {
@@ -441,6 +447,8 @@ fn prepare_table_definition_with_scope(
         links,
         row_display_columns,
         capability_state,
+        required_modules,
+        prepared_modules: modules.ids(),
     })
 }
 
@@ -456,7 +464,9 @@ pub async fn post_table_definition(
     {
         return super::link_column_projection::post_table_definition(db_pool, request).await;
     }
-    let prepared = prepare_table_definition(request)?;
+    let scope_name = if request.global { GLOBAL_SCHEMA_NAME } else { &request.profile_name };
+    let modules = crate::capabilities::for_profile(&**db_pool, scope_name).await?;
+    let prepared = prepare_table_definition(request, &modules)?;
 
     save_table_definition(db_pool, prepared).await
 }
@@ -499,7 +509,14 @@ pub(crate) async fn execute_table_definition(
         links,
         row_display_columns,
         capability_state,
+        required_modules,
+        prepared_modules,
     } = prepared;
+    let selected_modules = crate::capabilities::for_profile(&mut **tx, &profile_name).await?;
+    selected_modules.require_modules(&required_modules)?;
+    if selected_modules.ids() != prepared_modules {
+        return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
+    }
     let uses_quantity_ledger = sql_columns.iter().any(|column| column.quantity_ledger);
 
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -564,6 +581,7 @@ pub(crate) async fn execute_table_definition(
         profile_is_new,
     };
     if profile_is_new {
+        crate::capabilities::selection::activate_profile(tx, schema_id, &profile_name).await?;
         crate::capabilities::registry().definition(
             tx, crate::capabilities::DefinitionPhase::ProfileCreated,
             definition_context, &sql_columns, &capability_state,
@@ -649,6 +667,10 @@ mod tests {
     use common::system_column::ACCOUNT_API_COLUMN;
     use crate::accounting::table_definition::AccountingDefinition;
     use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
+
+    fn prepare_table_definition(request: PostTableDefinitionRequest) -> Result<PreparedTableDefinition, Status> {
+        super::prepare_table_definition(request, &crate::capabilities::registry())
+    }
 
     #[test]
     fn existing_table_scope_accepts_only_the_internal_global_profile() {

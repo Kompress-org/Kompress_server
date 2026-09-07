@@ -5,8 +5,7 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{Capability, CapabilityRegistry};
-use super::registry::for_each_capability;
+use super::{CapabilityRegistry, module::ModuleBlueprint};
 
 pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
 pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
@@ -146,16 +145,8 @@ impl ProfileBlueprint for () {
     }
 }
 
-fn has_profile_field(provider: Option<&impl ProfileBlueprint>, key: &str) -> bool {
-    provider.is_some_and(|provider| provider.fields().contains(&key))
-}
-
-fn has_table_field(provider: Option<&impl ProfileBlueprint>, key: &str) -> bool {
-    provider.is_some_and(|provider| provider.table_fields().contains(&key))
-}
-
 fn owned_settings(
-    provider: &impl ProfileBlueprint,
+    provider: &ModuleBlueprint<'_>,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -166,7 +157,7 @@ fn owned_settings(
 }
 
 fn owned_table_settings(
-    provider: &impl ProfileBlueprint,
+    provider: &ModuleBlueprint<'_>,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -176,22 +167,14 @@ fn owned_table_settings(
         .collect()
 }
 
-macro_rules! for_each_blueprint {
-    ($registry:expr, $provider:ident, $body:block) => {
-        for_each_capability!($registry, entry, {
-            if let Some($provider) = entry.profile_blueprint() $body
-        })
-    };
-}
-
-impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
+impl CapabilityRegistry<'_> {
     pub(crate) fn normalize_profile_blueprint(
         &self,
         settings: &mut BlueprintSettings,
     ) -> Result<(), Status> {
         self.validate_profile_blueprint(settings)?;
-        for_each_blueprint!(self, provider, {
-            let normalized = provider.normalize(owned_settings(provider, settings))?;
+        for provider in self.blueprints() {
+            let normalized = provider.normalize(owned_settings(&provider, settings))?;
             if normalized
                 .keys()
                 .any(|key| !provider.fields().contains(&key.as_str()))
@@ -202,7 +185,7 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
             }
             settings.retain(|key, _| !provider.fields().contains(&key.as_str()));
             settings.extend(normalized);
-        });
+        }
         self.validate_profile_blueprint(settings)
     }
 
@@ -211,9 +194,9 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
         table: &mut super::TableContract,
     ) -> Result<(), Status> {
         self.validate_table_blueprint(table)?;
-        for_each_blueprint!(self, provider, {
+        for provider in self.blueprints() {
             let normalized =
-                provider.normalize_table(owned_table_settings(provider, &table.settings))?;
+                provider.normalize_table(owned_table_settings(&provider, &table.settings))?;
             if normalized
                 .keys()
                 .any(|key| !provider.table_fields().contains(&key.as_str()))
@@ -226,7 +209,7 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
                 .settings
                 .retain(|key, _| !provider.table_fields().contains(&key.as_str()));
             table.settings.extend(normalized);
-        });
+        }
         self.validate_table_blueprint(table)
     }
 
@@ -247,7 +230,7 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
             "scripts",
         ]);
         let mut system_tables = HashSet::new();
-        for_each_blueprint!(self, provider, {
+        for provider in self.blueprints() {
             for field in provider.fields() {
                 if field.is_empty() || !fields.insert(*field) {
                     return Err(Status::failed_precondition(
@@ -271,7 +254,7 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
                     ));
                 }
             }
-        });
+        }
         Ok(())
     }
 
@@ -281,29 +264,28 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in settings.keys() {
-            if !(has_profile_field(self.first.profile_blueprint(), key)
-                || has_profile_field(self.second.profile_blueprint(), key))
+            if !self.blueprints().any(|provider| provider.fields().contains(&key.as_str()))
             {
                 return Err(Status::invalid_argument(format!(
                     "Unknown profile blueprint field '{key}'"
                 )));
             }
         }
-        for_each_blueprint!(self, provider, {
-            provider.validate(&owned_settings(provider, settings))?;
-        });
+        for provider in self.blueprints() {
+            provider.validate(&owned_settings(&provider, settings))?;
+        }
         Ok(())
     }
 
     pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
         if global { return false; }
-        for_each_blueprint!(self, provider, {
+        for provider in self.blueprints() {
             if provider.provisioned_local_tables().iter().any(|owned| {
                 common::alias::canonical_table_name(owned) == common::alias::canonical_table_name(name)
             }) {
                 return true;
             }
-        });
+        }
         false
     }
 
@@ -313,17 +295,16 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
     ) -> Result<(), Status> {
         self.validate()?;
         for key in table.settings.keys() {
-            if !(has_table_field(self.first.profile_blueprint(), key)
-                || has_table_field(self.second.profile_blueprint(), key))
+            if !self.blueprints().any(|provider| provider.table_fields().contains(&key.as_str()))
             {
                 return Err(Status::invalid_argument(format!(
                     "Unknown table blueprint field '{key}'"
                 )));
             }
         }
-        for_each_blueprint!(self, provider, {
-            provider.validate_table(table, &owned_table_settings(provider, &table.settings))?;
-        });
+        for provider in self.blueprints() {
+            provider.validate_table(table, &owned_table_settings(&provider, &table.settings))?;
+        }
         Ok(())
     }
 
@@ -334,9 +315,9 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
         let mut column = None;
-        for_each_blueprint!(self, provider, {
+        for provider in self.blueprints() {
             if let Some(candidate) =
-                provider.binding_column(&owned_table_settings(provider, &table.settings), role)?
+                provider.binding_column(&owned_table_settings(&provider, &table.settings), role)?
             {
                 if column.replace(candidate).is_some() {
                     return Err(Status::failed_precondition(
@@ -344,20 +325,21 @@ impl<A: Capability, B: Capability> CapabilityRegistry<'_, A, B> {
                     ));
                 }
             }
-        });
+        }
         Ok(column)
     }
 }
 
-impl super::BuiltinCapabilityRegistry {
+impl CapabilityRegistry<'_> {
     pub(crate) async fn export_profile_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<BlueprintSettings, Status> {
-        self.validate()?;
+        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        selected.validate()?;
         let mut settings = BlueprintSettings::new();
-        for_each_blueprint!(self, provider, {
+        for provider in selected.blueprints() {
             let exported = provider.export(tx, schema_id).await?;
             if exported
                 .keys()
@@ -369,7 +351,7 @@ impl super::BuiltinCapabilityRegistry {
             }
             provider.validate(&exported)?;
             settings.extend(exported);
-        });
+        }
         Ok(settings)
     }
 
@@ -379,15 +361,16 @@ impl super::BuiltinCapabilityRegistry {
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintAction>, Status> {
-        self.validate_profile_blueprint(settings)?;
+        let selected = super::selection::for_profile(&mut **tx, context.target_profile_name).await?;
+        selected.validate_profile_blueprint(settings)?;
         let mut actions = Vec::new();
-        for_each_blueprint!(self, provider, {
+        for provider in selected.blueprints() {
             actions.extend(
                 provider
-                    .plan(tx, context, &owned_settings(provider, settings))
+                    .plan(tx, context, &owned_settings(&provider, settings))
                     .await?,
             );
-        });
+        }
         Ok(actions)
     }
 
@@ -398,11 +381,12 @@ impl super::BuiltinCapabilityRegistry {
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<BlueprintTableIds, Status> {
-        self.validate_profile_blueprint(settings)?;
+        let selected = super::selection::for_profile(&mut **tx, context.target_profile_name).await?;
+        selected.validate_profile_blueprint(settings)?;
         let mut provisioned = BlueprintTableIds::new();
-        for_each_blueprint!(self, provider, {
+        for provider in selected.blueprints() {
             for ((global, name), id) in provider
-                .apply(tx, phase, context, &owned_settings(provider, settings))
+                .apply(tx, phase, context, &owned_settings(&provider, settings))
                 .await?
             {
                 let name = common::alias::canonical_table_name(&name);
@@ -419,7 +403,7 @@ impl super::BuiltinCapabilityRegistry {
                     ));
                 }
             }
-        });
+        }
         Ok(provisioned)
     }
 
@@ -428,9 +412,10 @@ impl super::BuiltinCapabilityRegistry {
         tx: &mut Transaction<'_, Postgres>,
         table_id: i64,
     ) -> Result<BlueprintSettings, Status> {
-        self.validate()?;
+        let selected = super::selection::for_table(&mut **tx, table_id).await?;
+        selected.validate()?;
         let mut settings = BlueprintSettings::new();
-        for_each_blueprint!(self, provider, {
+        for provider in selected.blueprints() {
             let exported = provider.export_table(tx, table_id).await?;
             if exported
                 .keys()
@@ -441,7 +426,7 @@ impl super::BuiltinCapabilityRegistry {
                 ));
             }
             settings.extend(exported);
-        });
+        }
         Ok(settings)
     }
 
@@ -451,11 +436,12 @@ impl super::BuiltinCapabilityRegistry {
         schema_id: i64,
         table: &super::TableContract,
     ) -> Result<Vec<(i64, String)>, Status> {
-        self.validate_table_blueprint(table)?;
+        let selected = super::selection::for_schema(&mut **tx, schema_id).await?;
+        selected.validate_table_blueprint(table)?;
         let mut dependencies = Vec::new();
-        for_each_blueprint!(self, provider, {
+        for provider in selected.blueprints() {
             dependencies.extend(provider.table_dependencies(tx, schema_id, table).await?);
-        });
+        }
         Ok(dependencies)
     }
 }
@@ -463,115 +449,27 @@ impl super::BuiltinCapabilityRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::Capability;
-    use crate::capabilities::tests::Empty;
 
-    struct Module {
-        id: &'static str,
-        fields: &'static [&'static str],
-    }
-
-    impl Capability for Module {
-        type ValueBinding = ();
-        type IndexProjection = ();
-        type PublicProjection = ();
-        type ProfileBlueprint = Self;
-
-        fn id(&self) -> &'static str {
-            self.id
-        }
-        fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
-            Some(self)
-        }
-    }
-
-    impl ProfileBlueprint for Module {
-        fn fields(&self) -> &'static [&'static str] {
-            self.fields
-        }
-        fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
-            if settings.len() == 1 && settings.contains_key(self.fields[0]) {
-                Ok(())
-            } else {
-                Err(Status::invalid_argument(
-                    "Missing field or another module's fields were passed",
-                ))
-            }
-        }
-        async fn export(
-            &self,
-            _tx: &mut Transaction<'_, Postgres>,
-            _schema_id: i64,
-        ) -> Result<BlueprintSettings, Status> {
-            unreachable!("validation must not access the database")
-        }
-        async fn plan(
-            &self,
-            _tx: &mut Transaction<'_, Postgres>,
-            _context: &BlueprintPlanContext<'_>,
-            _settings: &BlueprintSettings,
-        ) -> Result<Vec<BlueprintAction>, Status> {
-            unreachable!("validation must not access the database")
-        }
-        async fn apply(
-            &self,
-            _tx: &mut Transaction<'_, Postgres>,
-            _phase: BlueprintImportPhase,
-            _context: &BlueprintImportContext<'_>,
-            _settings: &BlueprintSettings,
-        ) -> Result<BlueprintTableIds, Status> {
-            unreachable!("validation must not access the database")
-        }
+    #[test]
+    fn selected_blueprint_providers_reject_unknown_or_disabled_settings() {
+        let empty = crate::capabilities::registry().selected(&[]).unwrap();
+        empty.validate_profile_blueprint(&BlueprintSettings::new()).unwrap();
+        let settings = BlueprintSettings::from([("accounting_currency".into(), Value::String("EUR".into()))]);
+        assert_eq!(empty.validate_profile_blueprint(&settings).unwrap_err().code(), tonic::Code::InvalidArgument);
+        let accounting = crate::capabilities::registry().selected(&["accounting".into()]).unwrap();
+        accounting.validate_profile_blueprint(&settings).unwrap();
+        let mut unknown = settings.clone();
+        unknown.insert("unknown".into(), Value::Null);
+        assert!(accounting.validate_profile_blueprint(&unknown).is_err());
+        assert!(crate::capabilities::registry().selected(&["exchange_rates".into()]).unwrap()
+            .validate_profile_blueprint(&settings).is_err());
     }
 
     #[test]
-    fn profile_fields_have_one_owner_and_cannot_shadow_core_fields() {
-        let first = Module {
-            id: "first",
-            fields: &["setting"],
-        };
-        let duplicate = Module {
-            id: "second",
-            fields: &["setting"],
-        };
-        let reserved = Module {
-            id: "reserved",
-            fields: &["description"],
-        };
-        assert!(
-            CapabilityRegistry::new(&first, &duplicate)
-                .validate()
-                .is_err()
-        );
-        assert!(CapabilityRegistry::new(&reserved, &Empty).validate().is_err());
-    }
-
-    #[test]
-    fn validation_rejects_unknown_and_missing_fields_and_isolates_each_owner() {
-        let first = Module {
-            id: "first",
-            fields: &["first_setting"],
-        };
-        let second = Module {
-            id: "second",
-            fields: &["second_setting"],
-        };
-        let registry = CapabilityRegistry::new(&first, &second);
-        let mut settings = BlueprintSettings::from([
-            ("first_setting".into(), Value::Null),
-            ("second_setting".into(), Value::Null),
-        ]);
-        registry.validate_profile_blueprint(&settings).unwrap();
-        settings.insert("unknown".into(), Value::Null);
-        assert_eq!(
-            registry
-                .validate_profile_blueprint(&settings)
-                .unwrap_err()
-                .code(),
-            tonic::Code::InvalidArgument
-        );
-        settings.remove("unknown");
-        settings.remove("second_setting");
-        assert!(registry.validate_profile_blueprint(&settings).is_err());
+    fn builtin_blueprint_owners_are_unambiguous() {
+        let registry = crate::capabilities::registry();
+        registry.validate_profile_blueprint_owners().unwrap();
+        let duplicate = CapabilityRegistry::new(vec![registry.entries[0], registry.entries[0]]);
+        assert!(duplicate.validate_profile_blueprint_owners().is_err());
     }
 }

@@ -1,0 +1,671 @@
+use std::collections::BTreeSet;
+
+use common::proto::komp_ac::table_definition::{
+    GetModuleConfigurationRequest, ModuleConfiguration, ModuleScope as ProtoScope,
+    SetModuleConfigurationRequest, module_scope,
+};
+use sqlx::{PgExecutor, Postgres, Transaction};
+use tonic::Status;
+
+use super::{CapabilityRegistry, ModuleContext, registry};
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::db::DatabaseContext;
+
+const SELECTION_LOCK: i64 = 20_260_907_001;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ModuleScope {
+    Global,
+    Profile(String),
+}
+
+impl ModuleScope {
+    pub(crate) fn from_proto(scope: Option<ProtoScope>) -> Result<Self, Status> {
+        match scope.and_then(|scope| scope.target) {
+            Some(module_scope::Target::Global(_)) => Ok(Self::Global),
+            Some(module_scope::Target::ProfileName(name)) => {
+                let name = crate::table_definition::operations::post_table_definition::validate_user_profile(&name)?;
+                Ok(Self::Profile(name))
+            }
+            None => Err(Status::invalid_argument("Module scope is required")),
+        }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Global => GLOBAL_SCHEMA_NAME,
+            Self::Profile(name) => name,
+        }
+    }
+
+    fn to_proto(&self) -> ProtoScope {
+        ProtoScope {
+            target: Some(match self {
+                Self::Global => {
+                    module_scope::Target::Global(common::proto::komp_ac::common::Empty {})
+                }
+                Self::Profile(name) => module_scope::Target::ProfileName(name.clone()),
+            }),
+        }
+    }
+}
+
+pub(crate) async fn for_profile<'a>(
+    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+    profile_name: &str,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut connection = executor.acquire().await.map_err(|error| {
+        crate::error::internal(format!("Failed to acquire module connection: {error}"))
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module selection: {error}"))
+        })?;
+    let ids = sqlx::query_scalar::<_, Vec<String>>(
+        r#"
+        SELECT COALESCE(
+            ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
+                FILTER (WHERE selection.module_id IS NOT NULL),
+            ARRAY[]::TEXT[]
+        )
+        FROM profile_modules selection
+        WHERE selection.scope_name IN ('global', $1)
+        "#,
+    )
+    .bind(profile_name)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load profile modules: {error}")))?;
+    registry().selected(&ids)
+}
+
+pub(crate) async fn for_schema<'a>(
+    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+    schema_id: i64,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut connection = executor.acquire().await.map_err(|error| {
+        crate::error::internal(format!("Failed to acquire module connection: {error}"))
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module selection: {error}"))
+        })?;
+    let (_name, ids) = sqlx::query_as::<_, (String, Vec<String>)>(
+        r#"
+        SELECT scope.name, COALESCE(
+            ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
+                FILTER (WHERE selection.module_id IS NOT NULL),
+            ARRAY[]::TEXT[]
+        )
+        FROM schemas scope
+        LEFT JOIN profile_modules selection
+            ON selection.scope_name IN ('global', scope.name)
+        WHERE scope.id = $1
+        GROUP BY scope.name
+        "#,
+    )
+    .bind(schema_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load schema modules: {error}")))?
+    .ok_or_else(|| Status::not_found("Profile not found"))?;
+    registry().selected(&ids)
+}
+
+pub(crate) async fn for_table<'a>(
+    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+    table_definition_id: i64,
+) -> Result<CapabilityRegistry<'static>, Status> {
+    let mut connection = executor.acquire().await.map_err(|error| {
+        crate::error::internal(format!("Failed to acquire module connection: {error}"))
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module selection: {error}"))
+        })?;
+    let (_name, ids) = sqlx::query_as::<_, (String, Vec<String>)>(
+        r#"
+        SELECT scope.name, COALESCE(
+            ARRAY_AGG(DISTINCT selection.module_id ORDER BY selection.module_id)
+                FILTER (WHERE selection.module_id IS NOT NULL),
+            ARRAY[]::TEXT[]
+        )
+        FROM table_definitions definition
+        JOIN schemas scope
+            ON scope.id = definition.schema_id
+        LEFT JOIN profile_modules selection
+            ON selection.scope_name IN ('global', scope.name)
+        WHERE definition.id = $1
+        GROUP BY scope.name
+        "#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load table modules: {error}")))?
+    .ok_or_else(|| Status::not_found("Table not found"))?;
+    registry().selected(&ids)
+}
+
+pub(crate) async fn require_enabled<'a>(
+    executor: impl sqlx::Acquire<'a, Database = Postgres>,
+    profile_name: &str,
+    module: &str,
+) -> Result<(), Status> {
+    if !for_profile(executor, profile_name).await?.contains(module) {
+        return Err(Status::failed_precondition(format!(
+            "Module '{module}' is not enabled for '{profile_name}'"
+        )));
+    }
+    Ok(())
+}
+
+async fn configuration(
+    executor: impl PgExecutor<'_>,
+    scope: &ModuleScope,
+) -> Result<ModuleConfiguration, Status> {
+    let rows = sqlx::query_as::<_, (String, String)>(
+        r#"
+        SELECT scope_name, module_id
+        FROM profile_modules
+        WHERE scope_name IN ('global', $1)
+        ORDER BY scope_name, module_id
+        "#,
+    )
+    .bind(scope.name())
+    .fetch_all(executor)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to read module configuration: {error}"))
+    })?;
+    let selected_modules: Vec<_> = rows
+        .iter()
+        .filter(|(name, _)| name == scope.name())
+        .map(|(_, id)| id.clone())
+        .collect();
+    let inherited_modules: Vec<_> = rows
+        .iter()
+        .filter(|(name, _)| name == GLOBAL_SCHEMA_NAME && scope.name() != GLOBAL_SCHEMA_NAME)
+        .map(|(_, id)| id.clone())
+        .collect();
+    let effective: Vec<_> = selected_modules
+        .iter()
+        .chain(&inherited_modules)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let effective = registry().selected(&effective)?;
+    Ok(ModuleConfiguration {
+        scope: Some(scope.to_proto()),
+        available_modules: registry().ids().into_iter().map(str::to_string).collect(),
+        selected_modules,
+        inherited_modules,
+        effective_modules: effective.ids().into_iter().map(str::to_string).collect(),
+    })
+}
+
+pub(crate) async fn get_configuration(
+    db: &DatabaseContext,
+    request: GetModuleConfigurationRequest,
+) -> Result<ModuleConfiguration, Status> {
+    let scope = ModuleScope::from_proto(request.scope)?;
+    configuration(&**db, &scope).await
+}
+
+async fn validate_deactivation(
+    tx: &mut Transaction<'_, Postgres>,
+    module: &super::module::Module,
+    context: ModuleContext<'_>,
+) -> Result<(), Status> {
+    let columns = sqlx::query_as::<_, (String, Option<String>)>(
+        r#"
+        SELECT definition.table_name, column_definition.field_type
+        FROM table_definitions definition
+        LEFT JOIN table_definition_columns column_definition
+            ON column_definition.table_definition_id = definition.id
+        WHERE definition.schema_id = $1
+        "#,
+    )
+    .bind(context.schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to inspect module-owned structures: {error}"
+        ))
+    })?;
+    for (table, field_type) in columns {
+        let owns_table = module
+            .system_tables()
+            .iter()
+            .any(|policy| policy.name == table)
+            || module.reserved_tables().contains(&table.as_str())
+            || module.profile_blueprint().is_some_and(|blueprint| {
+                blueprint
+                    .provisioned_local_tables()
+                    .contains(&table.as_str())
+            });
+        let owns_column = field_type.is_some_and(|field_type| {
+            module
+                .column_types()
+                .iter()
+                .any(|column| column.describes(&field_type))
+        });
+        if owns_table || owns_column {
+            return Err(Status::failed_precondition(format!(
+                "Module '{}' cannot be disabled while profile '{}' contains its table or column structures",
+                module.id(),
+                context.profile_name,
+            )));
+        }
+    }
+    module.validate_deactivation(tx, context).await
+}
+
+pub(crate) async fn set_configuration(
+    db: &DatabaseContext,
+    request: SetModuleConfigurationRequest,
+) -> Result<ModuleConfiguration, Status> {
+    let scope = ModuleScope::from_proto(request.scope)?;
+    registry().selected(&request.enabled_modules)?;
+    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
+    let mut tx = db.begin().await.map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to start module configuration transaction: {error}"
+        ))
+    })?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module configuration: {error}"))
+        })?;
+    let scopes = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT name
+        FROM schemas
+        UNION
+        SELECT scope_name
+        FROM profile_modules
+        ORDER BY 1
+        "#,
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to list module scopes: {error}")))?;
+    let affected: Vec<_> = if matches!(scope, ModuleScope::Global) {
+        scopes
+    } else {
+        vec![scope.name().to_string()]
+    };
+    let mut previous = Vec::new();
+    for name in &affected {
+        previous.push(for_profile(&mut *tx, name).await?);
+    }
+    sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
+        .bind(scope.name())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to replace module selection: {error}"))
+        })?;
+    for module in &request.enabled_modules {
+        sqlx::query(
+            r#"
+            INSERT INTO profile_modules (scope_name, module_id)
+            VALUES ($1, $2)
+            "#,
+        )
+        .bind(scope.name())
+        .bind(module)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to store module selection: {error}"))
+        })?;
+    }
+    for (name, previous) in affected.iter().zip(previous) {
+        let current = for_profile(&mut *tx, name).await?;
+        let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+            .bind(name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to resolve module scope: {error}"))
+            })?;
+        let Some(schema_id) = schema_id else {
+            continue;
+        };
+        let context = ModuleContext {
+            schema_id,
+            profile_name: name,
+            global: name == GLOBAL_SCHEMA_NAME,
+        };
+        for module in &previous.entries {
+            if !current.contains(module.id()) {
+                validate_deactivation(&mut tx, *module, context).await?;
+            }
+        }
+        for module in &current.entries {
+            if !previous.contains(module.id()) {
+                module.activate(&mut tx, context).await?;
+            }
+        }
+        if previous.ids() != current.ids() {
+            enqueue_reindex(&mut tx, schema_id, name).await?;
+        }
+    }
+
+    let response = configuration(&mut *tx, &scope).await?;
+    schema_change.commit(tx).await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit module configuration: {error}"))
+    })?;
+    Ok(response)
+}
+
+async fn enqueue_reindex(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let tables = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT table_name
+        FROM table_definitions
+        WHERE schema_id = $1
+          AND deleted = FALSE
+        "#,
+    )
+    .bind(schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to list tables for module reindex: {error}"))
+    })?;
+    for table in tables {
+        crate::search::enqueue_table_search_reindex(tx, profile_name, &table)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to schedule module reindex: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn activate_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let selected = for_profile(&mut **tx, profile_name).await?;
+    let context = ModuleContext {
+        schema_id,
+        profile_name,
+        global: profile_name == GLOBAL_SCHEMA_NAME,
+    };
+    for module in &selected.entries {
+        module.activate(tx, context).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn lock_configuration(tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SELECTION_LOCK)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock module configuration: {error}"))
+        })?;
+    Ok(())
+}
+
+pub(crate) async fn copy_selection(
+    tx: &mut Transaction<'_, Postgres>,
+    source_profile: &str,
+    target_profile: &str,
+) -> Result<(), Status> {
+    let source = sqlx::query_scalar::<_, String>(
+        "SELECT module_id FROM profile_modules WHERE scope_name = $1 ORDER BY module_id",
+    )
+    .bind(source_profile)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load copied module selection: {error}"))
+    })?;
+    registry().selected(&source)?;
+    let target = for_profile(&mut **tx, target_profile).await?;
+    for module in source {
+        sqlx::query(
+            r#"
+            INSERT INTO profile_modules (scope_name, module_id)
+            VALUES ($1, $2)
+            ON CONFLICT (scope_name, module_id) DO NOTHING
+            "#,
+        )
+        .bind(target_profile)
+        .bind(module)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to copy profile module selection: {error}"))
+        })?;
+    }
+    let current = for_profile(&mut **tx, target_profile).await?;
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(target_profile)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to find copied module scope: {error}"))
+        })?;
+    let context = ModuleContext {
+        schema_id,
+        profile_name: target_profile,
+        global: false,
+    };
+    for module in &current.entries {
+        if !target.contains(module.id()) {
+            module.activate(tx, context).await?;
+        }
+    }
+    if current.ids() != target.ids() {
+        enqueue_reindex(tx, schema_id, target_profile).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn delete_selection(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<(), Status> {
+    sqlx::query("DELETE FROM profile_modules WHERE scope_name = $1")
+        .bind(profile_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to remove profile module selection: {error}"
+            ))
+        })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scope(name: &str) -> Option<ProtoScope> {
+        Some(if name == GLOBAL_SCHEMA_NAME {
+            ModuleScope::Global.to_proto()
+        } else {
+            ModuleScope::Profile(name.into()).to_proto()
+        })
+    }
+
+    fn request(name: &str, modules: &[&str]) -> SetModuleConfigurationRequest {
+        SetModuleConfigurationRequest {
+            scope: scope(name),
+            enabled_modules: modules.iter().map(|id| (*id).into()).collect(),
+        }
+    }
+
+    async fn setup(pool: &sqlx::PgPool) {
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE schemas (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE table_definitions (
+                id BIGINT PRIMARY KEY,
+                schema_id BIGINT NOT NULL,
+                table_name TEXT NOT NULL,
+                table_kind TEXT NOT NULL DEFAULT 'dynamic',
+                deleted BOOLEAN NOT NULL DEFAULT FALSE
+            );
+            CREATE TABLE table_definition_columns (
+                table_definition_id BIGINT NOT NULL,
+                field_type TEXT
+            );
+            CREATE TABLE profile_account_definitions (schema_id BIGINT);
+            CREATE TABLE accounting_periods (schema_id BIGINT);
+            CREATE TABLE accounting_profile_approvals (schema_id BIGINT);
+            CREATE TABLE journal_line_corrections (schema_id BIGINT);
+            CREATE TABLE profile_enabled_rate_sources (schema_id BIGINT);
+            "#,
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::raw_sql(include_str!(
+            "../../migrations/20260907120000_create_profile_modules.sql"
+        ))
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO schemas (id, name) VALUES (1, 'global'), (2, 'first'), (3, 'second')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn scope_requires_an_explicit_valid_target() {
+        assert!(ModuleScope::from_proto(None).is_err());
+        assert_eq!(
+            ModuleScope::from_proto(scope("global")).unwrap(),
+            ModuleScope::Global
+        );
+        assert_eq!(
+            ModuleScope::from_proto(scope("first")).unwrap(),
+            ModuleScope::Profile("first".into())
+        );
+        let invalid = Some(ProtoScope {
+            target: Some(module_scope::Target::ProfileName("global".into())),
+        });
+        assert!(ModuleScope::from_proto(invalid).is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn global_selection_is_inherited_and_local_replacement_cannot_disable_it(
+        pool: sqlx::PgPool,
+    ) {
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
+        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+        set_configuration(&db, request("global", &["accounting"]))
+            .await
+            .unwrap();
+        let config = set_configuration(&db, request("first", &["exchange_rates"]))
+            .await
+            .unwrap();
+        assert_eq!(config.selected_modules, ["exchange_rates"]);
+        assert_eq!(config.inherited_modules, ["accounting"]);
+        assert_eq!(config.effective_modules, ["accounting", "exchange_rates"]);
+        let config = set_configuration(&db, request("first", &[])).await.unwrap();
+        assert!(config.selected_modules.is_empty());
+        assert_eq!(config.effective_modules, ["accounting"]);
+        assert_eq!(for_schema(&pool, 3).await.unwrap().ids(), ["accounting"]);
+        assert_eq!(
+            for_profile(&pool, "future_profile").await.unwrap().ids(),
+            ["accounting"]
+        );
+        set_configuration(&db, request("second", &["accounting"]))
+            .await
+            .unwrap();
+        set_configuration(&db, request("global", &[]))
+            .await
+            .unwrap();
+        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+        assert_eq!(
+            for_profile(&pool, "second").await.unwrap().ids(),
+            ["accounting"]
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn invalid_or_in_use_selection_changes_leave_configuration_unchanged(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
+        set_configuration(&db, request("first", &["accounting"]))
+            .await
+            .unwrap();
+        assert!(
+            set_configuration(&db, request("first", &["unknown"]))
+                .await
+                .is_err()
+        );
+        assert!(
+            set_configuration(&db, request("first", &["accounting", "accounting"]))
+                .await
+                .is_err()
+        );
+        sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind) VALUES (10, 2, 'ledger_accounts', 'system')")
+            .execute(&pool).await.unwrap();
+        assert_eq!(for_table(&pool, 10).await.unwrap().ids(), ["accounting"]);
+        let error = set_configuration(&db, request("first", &[]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(
+            for_profile(&pool, "first").await.unwrap().ids(),
+            ["accounting"]
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn transaction_selection_blocks_configuration_changes_until_completion(
+        pool: sqlx::PgPool,
+    ) {
+        setup(&pool).await;
+        let mut reader = pool.begin().await.unwrap();
+        for_profile(&mut *reader, "first").await.unwrap();
+        let mut writer = pool.begin().await.unwrap();
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(SELECTION_LOCK)
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+        assert!(!locked);
+        reader.rollback().await.unwrap();
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(SELECTION_LOCK)
+            .fetch_one(&mut *writer)
+            .await
+            .unwrap();
+        assert!(locked);
+        writer.rollback().await.unwrap();
+    }
+}

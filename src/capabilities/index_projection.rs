@@ -16,29 +16,23 @@ impl IndexProjection for () {
     }
 }
 
-pub(crate) struct IndexProjections<A: IndexProjection, B: IndexProjection> {
-    first: Vec<A>,
-    second: Vec<B>,
+pub(crate) struct IndexProjections<T = super::module::ModuleIndexProjection> {
+    values: Vec<T>,
 }
 
-impl<A: IndexProjection, B: IndexProjection> Default for IndexProjections<A, B> {
-    fn default() -> Self {
-        Self::new(Vec::new(), Vec::new())
-    }
-}
-
-impl<A: IndexProjection, B: IndexProjection> IndexProjections<A, B> {
-    pub(crate) fn new(first: Vec<A>, second: Vec<B>) -> Self {
-        Self { first, second }
+impl<T: IndexProjection> IndexProjections<T> {
+    pub(crate) fn new(values: Vec<T>) -> Self {
+        Self { values }
     }
 
     pub(crate) fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status> {
-        for projection in &self.first {
-            projection.apply(row_id, row)?;
-        }
-        for projection in &self.second {
+        for projection in &self.values {
             projection.apply(row_id, row)?;
         }
         Ok(())
     }
+}
+
+impl<T> Default for IndexProjections<T> {
+    fn default() -> Self { Self { values: Vec::new() } }
 }
