@@ -899,6 +899,67 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     assert_eq!(custom_rate_kind, "dynamic");
 }
 
+#[tokio::test]
+#[parallel(db)]
+async fn fixture_module_activation_uses_the_api_for_existing_and_future_profiles() {
+    let pool = setup_isolated_db().await;
+    for existing in [true, false] {
+        let profile_name = unique_profile_name();
+        if existing {
+            post_table_definition(&pool, PostTableDefinitionRequest {
+                profile_name: profile_name.clone(),
+                table_name: "ordinary_rows".into(),
+                ..Default::default()
+            }).await.expect("ordinary profile must be created without modules");
+        }
+        crate::common::enable_profile_modules(&pool, &profile_name, &["accounting"]).await;
+        crate::common::enable_profile_modules(&pool, &profile_name, &["exchange_rates"]).await;
+        let selected = sqlx::query_scalar::<_, String>(
+            r#"SELECT module_id
+               FROM profile_modules
+               WHERE scope_name = $1
+               ORDER BY module_id"#,
+        )
+        .bind(&profile_name)
+        .fetch_all(&pool)
+        .await
+        .expect("selected modules must be readable");
+        assert_eq!(selected, vec!["accounting", "exchange_rates"]);
+        if !existing {
+            let exists = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
+            )
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(!exists, "selecting modules must not create a future profile");
+            post_table_definition(&pool, PostTableDefinitionRequest {
+                profile_name: profile_name.clone(),
+                table_name: "ordinary_rows".into(),
+                accounting_currency: "EUR".into(),
+                rate_source_id: "ecb".into(),
+                ..Default::default()
+            }).await.expect("future profile must activate its selected modules when created");
+        }
+        let tables = sqlx::query_scalar::<_, String>(
+            r#"SELECT definition.table_name
+               FROM table_definitions definition
+               JOIN schemas profile
+                   ON profile.id = definition.schema_id
+               WHERE profile.name = $1
+                   AND definition.table_kind = 'system'
+                   AND definition.table_name IN ('currency_conversions', 'currency_conversion_metadata')
+               ORDER BY definition.table_name"#,
+        )
+        .bind(&profile_name)
+        .fetch_all(&pool)
+        .await
+        .expect("activated exchange-rate storage must be registered");
+        assert_eq!(tables, vec!["currency_conversion_metadata", "currency_conversions"]);
+    }
+}
+
 include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");

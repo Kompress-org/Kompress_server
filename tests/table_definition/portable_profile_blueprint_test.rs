@@ -29,9 +29,14 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     }).await.expect("source account catalogue");
     post_table_definition(&source_pool, PostTableDefinitionRequest {
         profile_name: source_profile.clone(), table_name: LOCAL_TABLE.into(),
-        columns: vec![column("account", "link(ledger_accounts)")],
+        columns: vec![ColumnDefinition {
+            name: "accounting".into(),
+            field_type: "accounting".into(),
+            currency: "EUR".into(),
+            ..Default::default()
+        }],
         ..Default::default()
-    }).await.expect("table referencing system ledger accounts");
+    }).await.expect("accounting table requiring an account catalogue");
     let exported = export_profile_blueprint(&source_pool, ExportProfileBlueprintRequest {
         profile_name: source_profile, table_names: vec![LOCAL_TABLE.into()],
     }).await.expect("export ledger consumer");

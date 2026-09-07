@@ -420,35 +420,42 @@ pub async fn resolve_db_column_names(
 }
 
 pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, modules: &[&str]) {
-    let module_ids = modules.iter().map(|id| (*id).to_string()).collect::<Vec<_>>();
-    server::db::migrate_modules(pool.pool(), &module_ids)
+    use common::proto::komp_ac::table_definition::{
+        GetModuleConfigurationRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
+        table_definition_server::TableDefinition,
+    };
+    use server::auth::error::AuthError;
+    use server::table_definition::grpc::TableDefinitionService;
+
+    match rbac::init_rbac(pool).await {
+        Ok(()) => {},
+        Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {},
+        Err(error) => panic!("module fixture RBAC initialization failed: {error}"),
+    }
+    let service = TableDefinitionService::new(pool.clone());
+    let scope = Some(ModuleScope {
+        target: Some(module_scope::Target::ProfileName(profile_name.to_string())),
+    });
+    let configuration = service
+        .get_module_configuration(superadmin_request(GetModuleConfigurationRequest {
+            scope: scope.clone(),
+        }))
         .await
-        .expect("test profile module migrations must succeed");
-    let mut tx = pool.begin().await.expect("module fixture transaction must start");
-    sqlx::query(
-        r#"INSERT INTO profile_modules (scope_name, module_id)
-           SELECT $1, module_id
-           FROM UNNEST($2::TEXT[]) AS selected(module_id)
-           ON CONFLICT DO NOTHING"#,
-    )
-    .bind(profile_name)
-    .bind(&module_ids)
-    .execute(&mut *tx)
-    .await
-    .expect("test profile modules must be selected");
-    if modules.contains(&"exchange_rates") {
-        let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-            .bind(profile_name)
-            .fetch_optional(&mut *tx)
-            .await
-            .expect("test profile metadata must be readable");
-        if let Some(schema_id) = schema_id {
-            server::modules::exchange_rates::provision_profile(&mut tx, schema_id, profile_name)
-                .await
-                .expect("test profile exchange-rate storage must be provisioned");
+        .expect("test profile module configuration must be readable")
+        .into_inner();
+    let mut enabled_modules = configuration.selected_modules;
+    for module in modules {
+        if !enabled_modules.iter().any(|selected| selected.as_str() == *module) {
+            enabled_modules.push((*module).to_string());
         }
     }
-    tx.commit().await.expect("module fixture transaction must commit");
+    service
+        .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
+            scope,
+            enabled_modules,
+        }))
+        .await
+        .expect("test profile modules must be activated through the production API");
 }
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
