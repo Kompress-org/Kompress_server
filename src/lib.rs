@@ -10,6 +10,7 @@ pub mod analytics;
 pub mod app;
 pub mod auth;
 pub(crate) mod boolean_ledger;
+pub(crate) mod capabilities;
 pub mod catalog;
 pub mod column_types;
 pub mod db;

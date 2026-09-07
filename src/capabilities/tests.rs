@@ -1,0 +1,158 @@
+use std::sync::Mutex;
+
+use common::proto::komp_ac::table_definition::PostTableDefinitionRequest;
+use tonic::{Code, Status};
+
+use super::{Capability, CapabilityRegistry, Extensions};
+
+struct Module<'a> {
+    name: &'static str,
+    operations: &'static [&'static str],
+    calls: &'a Mutex<Vec<&'static str>>,
+    fail: bool,
+}
+
+impl Capability for Module<'_> {
+    fn id(&self) -> &'static str {
+        self.name
+    }
+
+    fn operations(&self) -> &'static [&'static str] {
+        self.operations
+    }
+
+    fn prepare_definition(
+        &self,
+        request: &mut PostTableDefinitionRequest,
+        _global: bool,
+        _state: &mut Extensions,
+    ) -> Result<(), Status> {
+        self.calls.lock().unwrap().push(self.name);
+        if self.fail {
+            return Err(Status::failed_precondition("Domain rejected definition"));
+        }
+        request.row_display_columns.push(self.name.to_string());
+        Ok(())
+    }
+}
+
+#[test]
+fn registration_is_unambiguous_before_any_module_executes() {
+    let calls = Mutex::new(Vec::new());
+    let first = Module {
+        name: "inventory",
+        operations: &["receive"],
+        calls: &calls,
+        fail: false,
+    };
+    let duplicate = Module {
+        name: "inventory",
+        operations: &[],
+        calls: &calls,
+        fail: false,
+    };
+    let entries: [&dyn Capability; 2] = [&first, &duplicate];
+    let registry = CapabilityRegistry::new(&entries);
+    let error = registry
+        .prepare_definition(&mut PostTableDefinitionRequest::default(), false)
+        .unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(calls.lock().unwrap().is_empty());
+
+    let duplicate_operation = Module {
+        name: "inventory",
+        operations: &["receive", "receive"],
+        calls: &calls,
+        fail: false,
+    };
+    assert!(
+        CapabilityRegistry::new(&[&duplicate_operation])
+            .validate()
+            .is_err()
+    );
+    let invalid = Module {
+        name: "Invalid ID",
+        operations: &[],
+        calls: &calls,
+        fail: false,
+    };
+    assert!(CapabilityRegistry::new(&[&invalid]).validate().is_err());
+}
+
+#[test]
+fn a_domain_rejection_stops_later_hooks_and_preserves_the_error() {
+    let calls = Mutex::new(Vec::new());
+    let first = Module {
+        name: "first",
+        operations: &[],
+        calls: &calls,
+        fail: false,
+    };
+    let reject = Module {
+        name: "reject",
+        operations: &[],
+        calls: &calls,
+        fail: true,
+    };
+    let last = Module {
+        name: "last",
+        operations: &[],
+        calls: &calls,
+        fail: false,
+    };
+    let entries: [&dyn Capability; 3] = [&first, &reject, &last];
+    let mut request = PostTableDefinitionRequest::default();
+    let error = CapabilityRegistry::new(&entries)
+        .prepare_definition(&mut request, false)
+        .unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.message(), "Domain rejected definition");
+    assert_eq!(*calls.lock().unwrap(), vec!["first", "reject"]);
+    assert_eq!(request.row_display_columns, vec!["first"]);
+}
+
+#[test]
+fn operation_names_are_scoped_to_their_domain() {
+    let calls = Mutex::new(Vec::new());
+    let stock = Module {
+        name: "stock",
+        operations: &["close"],
+        calls: &calls,
+        fail: false,
+    };
+    let books = Module {
+        name: "books",
+        operations: &["close"],
+        calls: &calls,
+        fail: false,
+    };
+    let entries: [&dyn Capability; 2] = [&stock, &books];
+    let registry = CapabilityRegistry::new(&entries);
+    assert_eq!(
+        registry.operation_owner("stock", "close").unwrap().id(),
+        "stock"
+    );
+    assert_eq!(
+        registry.operation_owner("books", "close").unwrap().id(),
+        "books"
+    );
+    assert!(
+        matches!(registry.operation_owner("stock", "missing"), Err(error) if error.code() == Code::NotFound)
+    );
+    assert!(
+        matches!(registry.operation_owner("missing", "close"), Err(error) if error.code() == Code::NotFound)
+    );
+}
+
+#[test]
+fn domain_state_is_typed_and_request_local() {
+    struct Stock(i64);
+    struct Books(i64);
+    let mut state = Extensions::default();
+    state.insert(Stock(4));
+    state.insert(Books(9));
+    state.get_mut::<Stock>().unwrap().0 += 1;
+    assert_eq!(state.get::<Stock>().unwrap().0, 5);
+    assert_eq!(state.get::<Books>().unwrap().0, 9);
+    assert!(Extensions::default().get::<Stock>().is_none());
+}
