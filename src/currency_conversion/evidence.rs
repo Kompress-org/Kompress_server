@@ -62,35 +62,52 @@ pub async fn list_conversion_evidence(
     .await
     .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
     .ok_or_else(|| Status::not_found("Column not found"))?;
-    let has_exchange = sqlx::query_scalar::<_, bool>(
+    if !super::storage::exists(db_pool, &request.profile_name).await? {
+        return Ok(ListConversionEvidenceResponse::default());
+    }
+    let conversions = super::storage::qualified(&request.profile_name, super::storage::CONVERSIONS);
+    let metadata = super::storage::qualified(&request.profile_name, super::storage::METADATA);
+    let predicate = r#"metadata.usage::JSONB ->> 'kind' = 'record'
+        AND (metadata.usage::JSONB ->> 'table_definition_id')::BIGINT = $1
+        AND (metadata.usage::JSONB ->> 'record_id')::BIGINT = $2
+        AND metadata.usage::JSONB ->> 'column_physical_name' = $3"#;
+    let has_exchange = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT EXISTS (
-               SELECT 1
-               FROM currency_conversion_records
-               WHERE table_definition_id = $1
-                 AND record_id = $2
-                 AND column_physical_name = $3
-           )"#,
-    )
+            SELECT 1
+            FROM {conversions} evidence
+            JOIN {metadata} metadata
+                ON metadata.id = evidence.metadata_id
+            WHERE {predicate}
+        )"#,
+    )))
     .bind(table_definition_id)
     .bind(request.record_id)
     .bind(&physical_column_name)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| {
-        crate::error::internal(format!("Conversion-evidence lookup failed: {error}"))
-    })?;
+    .map_err(|error| crate::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
 
     let fetch_limit = i64::from(limit) + 1;
-    let rows = sqlx::query(
-        r#"SELECT evidence.*, evidence.created_at AS evidence_created_at
-           FROM currency_conversion_records evidence
-           WHERE evidence.table_definition_id = $1
-             AND evidence.record_id = $2
-             AND evidence.column_physical_name = $3
-             AND ($4::BIGINT IS NULL OR evidence.id < $4)
-           ORDER BY evidence.id DESC
-           LIMIT $5"#,
-    )
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT evidence.id, evidence.original_amount, evidence.original_currency,
+            evidence.converted_amount AS accounting_amount,
+            evidence.converted_currency AS accounting_currency,
+            evidence.selected_by_user_id, evidence.rate_source AS source_id,
+            evidence.created_at AS evidence_created_at,
+            metadata.module_id, metadata.basis_date AS conversion_basis_date,
+            metadata.rate_date, metadata.target_units AS accounting_units,
+            metadata.source_units AS foreign_units, metadata.context AS conversion_context,
+            metadata.method AS determination_method, metadata.rounding AS rounding_method,
+            metadata.reason AS selection_reason, metadata.provider_evidence::JSONB,
+            (metadata.usage::JSONB ->> 'row_revision')::BIGINT AS row_revision
+        FROM {conversions} evidence
+        JOIN {metadata} metadata
+            ON metadata.id = evidence.metadata_id
+        WHERE {predicate}
+            AND ($4::BIGINT IS NULL OR evidence.id < $4)
+        ORDER BY evidence.id DESC
+        LIMIT $5"#,
+    )))
     .bind(table_definition_id)
     .bind(request.record_id)
     .bind(physical_column_name)
@@ -177,9 +194,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         custom_rate_note: super::preview::evidence_text(&provider_evidence, "custom_rate_note"),
         selection_reason: row.try_get("selection_reason").map_err(row_read_error)?,
         selected_by_user_id: row
-            .try_get::<Option<uuid::Uuid>, _>("selected_by_user_id")
-            .map_err(row_read_error)?
-            .map(|user_id| user_id.to_string()),
+            .try_get::<Option<String>, _>("selected_by_user_id")
+            .map_err(row_read_error)?,
     })
 }
 

@@ -1012,9 +1012,13 @@ async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64
     assert_eq!(line.get::<Decimal, _>("original_amount"), dec!(100));
     assert_eq!(line.get::<String, _>("original_currency"), "USD");
 
-    let determination_method = sqlx::query_scalar::<_, String>(
-        "SELECT determination_method FROM currency_conversion_records WHERE id = $1",
-    )
+    let determination_method = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT metadata.method
+        FROM "{profile_name}".currency_conversions conversion
+        JOIN "{profile_name}".currency_conversion_metadata metadata
+            ON metadata.id = conversion.metadata_id
+        WHERE conversion.id = $1"#,
+    )))
     .bind(line.get::<i64, _>("conversion_evidence_id"))
     .fetch_one(pool)
     .await

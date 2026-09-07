@@ -701,7 +701,9 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
     assert_eq!(response.rounding_method, i32::from(common::money::MoneyRounding::None));
     let evidence_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM currency_conversion_records")
+        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM \"{profile_name}\".currency_conversions",
+        )))
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -783,6 +785,31 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     sqlx::query("DELETE FROM profile_modules WHERE module_id = 'exchange_rates'")
         .execute(&pool).await.unwrap();
+
+    let stored = server::tables_data::get_table_data(
+        &pool,
+        common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "currency_conversions".to_string(),
+            id: evidence_id,
+        },
+    ).await.expect("managed conversions remain readable after provider disable");
+    assert_eq!(stored.data["original_currency"], "USD");
+    assert_eq!(stored.data["converted_currency"], "EUR");
+    let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT metadata_id FROM "{profile_name}".currency_conversions WHERE id = $1"#,
+    ))).bind(evidence_id).fetch_one(&pool).await.unwrap();
+    let metadata = server::tables_data::get_table_data(
+        &pool,
+        common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "currency_conversion_metadata".to_string(),
+            id: metadata_id,
+        },
+    ).await.expect("managed conversion metadata remains readable after provider disable");
+    assert_eq!(metadata.data["module_id"], "exchange_rates");
+    let snapshot: serde_json::Value = serde_json::from_str(&metadata.data["provider_evidence"]).unwrap();
+    assert_eq!(snapshot["observation_hash"], expected_observation_hash);
 
     let response = list_conversion_evidence(
         &pool,

@@ -357,6 +357,9 @@ pub(crate) async fn set_configuration(
                 validate_deactivation(&mut tx, *module, context).await?;
             }
         }
+        if !context.global && current.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
+            crate::currency_conversion::storage::ensure(&mut tx, schema_id, name).await?;
+        }
         for module in &current.entries {
             if !previous.contains(module.id()) {
                 module.activate(&mut tx, context).await?;
@@ -414,6 +417,9 @@ pub(crate) async fn activate_profile(
         profile_name,
         global: profile_name == GLOBAL_SCHEMA_NAME,
     };
+    if !context.global && selected.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
+        crate::currency_conversion::storage::ensure(tx, schema_id, profile_name).await?;
+    }
     for module in &selected.entries {
         module.activate(tx, context).await?;
     }
@@ -476,6 +482,9 @@ pub(crate) async fn copy_selection(
         profile_name: target_profile,
         global: false,
     };
+    if current.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
+        crate::currency_conversion::storage::ensure(tx, schema_id, target_profile).await?;
+    }
     for module in &current.entries {
         if !target.contains(module.id()) {
             module.activate(tx, context).await?;
@@ -523,38 +532,9 @@ mod tests {
     }
 
     async fn setup(pool: &sqlx::PgPool) {
-        sqlx::raw_sql(
-            r#"
-            CREATE TABLE schemas (id BIGINT PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-            CREATE TABLE table_definitions (
-                id BIGINT PRIMARY KEY,
-                schema_id BIGINT NOT NULL,
-                table_name TEXT NOT NULL,
-                table_kind TEXT NOT NULL DEFAULT 'dynamic',
-                deleted BOOLEAN NOT NULL DEFAULT FALSE
-            );
-            CREATE TABLE table_definition_columns (
-                table_definition_id BIGINT NOT NULL,
-                field_type TEXT
-            );
-            CREATE TABLE profile_account_definitions (schema_id BIGINT);
-            CREATE TABLE accounting_periods (schema_id BIGINT);
-            CREATE TABLE accounting_profile_approvals (schema_id BIGINT);
-            CREATE TABLE journal_line_corrections (schema_id BIGINT);
-            CREATE TABLE profile_enabled_rate_sources (schema_id BIGINT);
-            "#,
-        )
-        .execute(pool)
-        .await
-        .unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../migrations/20260907120000_create_profile_modules.sql"
-        ))
-        .execute(pool)
-        .await
-        .unwrap();
+        crate::db::MIGRATOR.run(pool).await.unwrap();
         sqlx::query(
-            "INSERT INTO schemas (id, name) VALUES (1, 'global'), (2, 'first'), (3, 'second')",
+            "INSERT INTO schemas (id, name) VALUES (2, 'first'), (3, 'second')",
         )
         .execute(pool)
         .await
@@ -632,7 +612,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind) VALUES (10, 2, 'ledger_accounts', 'system')")
+        sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes) VALUES (10, 2, 'ledger_accounts', 'system', '[]', '[]')")
             .execute(&pool).await.unwrap();
         assert_eq!(for_table(&pool, 10).await.unwrap().ids(), ["accounting"]);
         let error = set_configuration(&db, request("first", &[]))
@@ -674,7 +654,7 @@ mod tests {
         setup(&pool).await;
         let db = DatabaseContext::new(pool.clone());
         set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
-        sqlx::query("INSERT INTO profile_enabled_rate_sources (schema_id) VALUES (2)")
+        sqlx::query("INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES (2, 'ecb')")
             .execute(&pool).await.unwrap();
         set_configuration(&db, request("first", &[])).await.unwrap();
         let selected = for_profile(&pool, "first").await.unwrap();

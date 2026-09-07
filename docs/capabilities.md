@@ -133,7 +133,19 @@ revaluation calls it with an operation reference, while revaluation previews cal
 `preview`. Accounting still handles amounts already in its own currency without
 requiring a conversion provider.
 
-The immutable `currency_conversion_records` table is shared audit storage.
+The core conversion service provisions two managed system tables in each profile:
+`currency_conversions` contains the original and converted amounts and currencies,
+actor, source, creation time, and a link to `currency_conversion_metadata`.
+Metadata holds the provider, rate and basis dates, ratio, rounding, reason, usage
+reference, requested selection, and provider snapshot. JSON snapshots use TEXT
+columns so ordinary table reads, scripts, and search share the normal type system.
+Both tables are registered in the table catalog and read-only through user APIs,
+including when the conversion provider is disabled. Journal evidence references
+are managed links to `currency_conversions`. Each committed conversion enqueues
+both rows in the search outbox in the same transaction; previews write neither
+rows nor index jobs. Provisioning runs during module activation/bootstrap and
+when a conversion first needs storage; it uses managed table definitions rather
+than a dedicated audit-table migration.
 Provider explanations are versioned JSON snapshots; consumers do not use their
 labels or fields to dispatch business logic. The exchange-rate implementation
 includes the exact official observation hashes or custom-row revision and note.
@@ -142,9 +154,7 @@ The conversion API exposes `module_id` and `provider_evidence_json`; its existin
 optional official/custom fields are presentation fields. The shared Rust protobuf
 bindings also supply these fields to the native client.
 
-The migration copies existing conversion evidence with unchanged IDs and changes
-journal foreign keys to the shared records. Existing source history remains
-stored. Reading recorded evidence does not require its original module to be
+Reading recorded evidence does not require its original module to be
 enabled. Provider changes must explicitly account for existing settings and any
 provider-owned storage they need; the framework does not reinterpret history.
 The scheduled ECB importer skips synchronization when exchange_rates is not
@@ -154,7 +164,7 @@ The new contract tests are under `currency_conversion::tests`, including an
 independent corporate implementation, atomic audit rollback, missing-provider
 errors, and target validation. The module-selection tests cover disabling a
 provider while keeping its settings. Updated ECB evidence and accounting journal
-tests exercise the shared records and reading evidence after provider disable.
+tests exercise the managed records and reading evidence after provider disable.
 
 ## Ownership
 

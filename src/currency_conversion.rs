@@ -6,7 +6,6 @@ use common::proto::komp_ac::exchange_rates::{
 };
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use rusty_money::iso;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -17,6 +16,7 @@ use crate::column_types::money::IsoMoney;
 
 mod evidence;
 mod preview;
+pub(crate) mod storage;
 pub use evidence::list_conversion_evidence;
 pub use preview::preview_direct_conversion;
 
@@ -146,7 +146,7 @@ pub struct ConversionReceipt {
     pub evidence_id: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct RecordReference {
     pub table_definition_id: i64,
     pub record_id: i64,
@@ -154,6 +154,8 @@ pub struct RecordReference {
     pub column_physical_name: String,
 }
 
+#[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ConversionTarget {
     Record(RecordReference),
     Operation { name: String, reference: String },
@@ -247,7 +249,7 @@ async fn convert_with_provider(
         .await
         .map_err(db)?
         .ok_or_else(|| Status::not_found("Conversion profile does not exist"))?;
-    let (table_id, row_id, revision, column, operation, reference) = match &context.target {
+    match &context.target {
         ConversionTarget::Record(target) => {
             if target.record_id <= 0
                 || target.row_revision <= 0
@@ -279,14 +281,6 @@ async fn convert_with_provider(
                     "Conversion target is not a column in this profile",
                 ));
             }
-            (
-                Some(target.table_definition_id),
-                Some(target.record_id),
-                Some(target.row_revision),
-                Some(target.column_physical_name.as_str()),
-                None,
-                None,
-            )
         }
         ConversionTarget::Operation { name, reference } => {
             if name.trim().is_empty() || reference.trim().is_empty() {
@@ -294,59 +288,10 @@ async fn convert_with_provider(
                     "Conversion operation name and reference are required",
                 ));
             }
-            (None, None, None, None, Some(name.as_str()), Some(reference.as_str()))
         }
     };
     let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
-    let requested_selection = request
-        .selection
-        .as_ref()
-        .map(|selection| serde_json::to_value(selection.to_proto()))
-        .transpose()
-        .map_err(|error| crate::error::internal(error.to_string()))?;
-    let details = &result.details;
-    let id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO currency_conversion_records (
-            schema_id, module_id, table_definition_id, record_id, row_revision,
-            column_physical_name, operation_name, operation_reference,
-            original_amount, original_currency, accounting_amount, accounting_currency,
-            conversion_basis_date, rounding_method, source_id, determination_method,
-            conversion_context, rate_date, accounting_units, foreign_units,
-            selection_reason, provider_evidence, selected_by_user_id, requested_selection
-        )
-        VALUES (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-            $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
-        )
-        RETURNING id"#,
-    )
-    .bind(schema_id)
-    .bind(result.module_id)
-    .bind(table_id)
-    .bind(row_id)
-    .bind(revision)
-    .bind(column)
-    .bind(operation)
-    .bind(reference)
-    .bind(*request.original.amount())
-    .bind(request.original.currency().iso_alpha_code)
-    .bind(*result.converted.amount())
-    .bind(result.converted.currency().iso_alpha_code)
-    .bind(request.basis_date.to_sqlx())
-    .bind(request.rounding.as_storage_str())
-    .bind(&details.source_id)
-    .bind(&details.method)
-    .bind(&details.context)
-    .bind(details.rate_date.map(|date| date.to_sqlx()))
-    .bind(details.target_units)
-    .bind(details.source_units)
-    .bind(&details.reason)
-    .bind(&details.evidence)
-    .bind(context.actor)
-    .bind(requested_selection)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(db)?;
+    let id = storage::insert(tx, schema_id, request, &context, &result).await?;
     Ok(ConversionReceipt {
         conversion: result,
         evidence_id: id,

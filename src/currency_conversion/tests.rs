@@ -58,43 +58,30 @@ fn request() -> ConversionRequest {
 }
 
 async fn setup(pool: &sqlx::PgPool) -> Uuid {
+    crate::db::MIGRATOR.run(pool).await.unwrap();
     sqlx::raw_sql(
         r#"
-        CREATE TABLE schemas (id BIGINT PRIMARY KEY, name TEXT NOT NULL);
-        CREATE TABLE users (id UUID PRIMARY KEY);
-        CREATE TABLE table_definitions (id BIGINT PRIMARY KEY, schema_id BIGINT, deleted BOOLEAN);
-        CREATE TABLE table_definition_columns (table_definition_id BIGINT, physical_name TEXT);
-        CREATE TABLE profile_modules (scope_name TEXT, module_id TEXT);
-        INSERT INTO schemas VALUES (1, 'company'), (2, 'other');
-        INSERT INTO table_definitions VALUES (10, 1, FALSE), (20, 2, FALSE);
-        INSERT INTO table_definition_columns VALUES (10, 'column_0'), (20, 'column_0');
-    "#,
+        DELETE FROM profile_modules;
+        INSERT INTO schemas (id, name) VALUES (2, 'company'), (3, 'other');
+        CREATE SCHEMA company;
+        CREATE SCHEMA other;
+        INSERT INTO table_definitions (id, schema_id, table_name, columns, indexes)
+        VALUES (10, 2, 'invoices', '[]', '[]'), (20, 3, 'invoices', '[]', '[]');
+        INSERT INTO table_definition_columns (
+            table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type
+        )
+        VALUES (10, 1, 'column_0', 'amount', 'amount', 'NUMERIC'),
+            (20, 1, 'column_0', 'amount', 'amount', 'NUMERIC');
+        "#,
     )
     .execute(pool)
     .await
     .unwrap();
-    let migration =
-        include_str!("../../migrations/20260907150000_create_currency_conversion_records.sql");
-    sqlx::raw_sql(
-        migration
-            .split("INSERT INTO currency_conversion_records (")
-            .next()
-            .unwrap(),
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let (_, immutable) = migration
-        .split_once("CREATE FUNCTION reject_currency_conversion_mutation()")
-        .unwrap();
-    sqlx::raw_sql(&format!(
-        "CREATE FUNCTION reject_currency_conversion_mutation(){immutable}"
-    ))
-    .execute(pool)
-    .await
-    .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    storage::ensure(&mut tx, 2, "company").await.unwrap();
+    tx.commit().await.unwrap();
     let actor = Uuid::new_v4();
-    sqlx::query("INSERT INTO users VALUES ($1)")
+    sqlx::query("INSERT INTO users (id, username, phone_country) VALUES ($1, 'conversion-test', 'SK')")
         .bind(actor)
         .execute(pool)
         .await
@@ -121,7 +108,7 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
         .await
         .unwrap();
     assert_eq!(*quote.converted.amount(), Decimal::from(30));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currency_conversion_records")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -137,11 +124,17 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     .unwrap();
     assert!(result.evidence_id > 0);
     tx.rollback().await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currency_conversion_records")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 0);
+    let rolled_back: (i64, i64) = sqlx::query_as(
+        r#"SELECT
+            (SELECT COUNT(*) FROM company.currency_conversion_metadata),
+            (SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = 'company')"#,
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(rolled_back, (0, 0));
 
     let mut tx = pool.begin().await.unwrap();
     let result = convert_with_provider(
@@ -154,30 +147,53 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let row = sqlx::query("SELECT * FROM currency_conversion_records WHERE id = $1")
+    let row = sqlx::query(
+        r#"SELECT conversion.*, metadata.module_id, metadata.usage::JSONB,
+            metadata.provider_evidence::JSONB
+        FROM company.currency_conversions conversion
+        JOIN company.currency_conversion_metadata metadata
+            ON metadata.id = conversion.metadata_id
+        WHERE conversion.id = $1"#,
+    )
         .bind(result.evidence_id)
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(row.get::<String, _>("module_id"), "conversions2");
-    assert_eq!(row.get::<Uuid, _>("selected_by_user_id"), actor);
+    assert_eq!(row.get::<String, _>("selected_by_user_id"), actor.to_string());
     assert_eq!(row.get::<Decimal, _>("original_amount"), Decimal::from(10));
     assert_eq!(
-        row.get::<Decimal, _>("accounting_amount"),
+        row.get::<Decimal, _>("converted_amount"),
         Decimal::from(30)
     );
-    assert_eq!(row.get::<String, _>("operation_reference"), "invoice-42");
+    assert_eq!(row.get::<serde_json::Value, _>("usage")["reference"], "invoice-42");
     assert_eq!(
         row.get::<serde_json::Value, _>("provider_evidence"),
         result.conversion.details.evidence
     );
     assert!(row.try_get::<jiff_sqlx::Timestamp, _>("created_at").is_ok());
-    assert!(
-        sqlx::query("UPDATE currency_conversion_records SET accounting_amount = 1")
-            .execute(&pool)
-            .await
-            .is_err()
-    );
+    for table in [storage::CONVERSIONS, storage::METADATA] {
+        assert_eq!(
+            crate::catalog::system_table::reject_system_table_rows_by_name(&pool, 2, table)
+                .await.unwrap_err().code(),
+            tonic::Code::FailedPrecondition,
+        );
+    }
+    let indexed_tables = sqlx::query_scalar::<_, String>(
+        "SELECT table_name FROM search_index_outbox WHERE profile_name = 'company' ORDER BY table_name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(indexed_tables, vec![storage::METADATA, storage::CONVERSIONS]);
+    let links = sqlx::query_scalar::<_, String>(
+        r#"SELECT linked.table_name
+        FROM table_definition_links link
+        JOIN table_definitions source
+            ON source.id = link.source_table_id
+        JOIN table_definitions linked
+            ON linked.id = link.linked_table_id
+        WHERE source.schema_id = 2 AND source.table_name = 'currency_conversions'"#,
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(links, vec![storage::METADATA]);
+
 }
 
 #[sqlx::test(migrations = false)]
@@ -195,7 +211,7 @@ async fn missing_module_rejects_preview_and_committed_conversion(pool: sqlx::PgP
             .code(),
         tonic::Code::FailedPrecondition
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currency_conversion_records")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -263,7 +279,7 @@ async fn provider_currency_and_target_profile_are_checked_before_recording(pool:
         .await
         .is_err()
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM currency_conversion_records")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();

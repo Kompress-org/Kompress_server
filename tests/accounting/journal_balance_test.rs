@@ -747,13 +747,15 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
 
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
-                  line.original_currency, evidence.conversion_basis_date::TEXT,
-                  evidence.rate_date::TEXT, evidence.foreign_units
+                  line.original_currency, metadata.basis_date::TEXT AS conversion_basis_date,
+                  metadata.rate_date::TEXT, metadata.source_units AS foreign_units
            FROM "{profile_name}".journal_lines line
            JOIN "{profile_name}".general_ledger journal
              ON journal.id = line.journal_entry_id
-           JOIN currency_conversion_records evidence
+           JOIN "{profile_name}".currency_conversions evidence
              ON evidence.id = line.conversion_evidence_id
+           JOIN "{profile_name}".currency_conversion_metadata metadata
+             ON metadata.id = evidence.metadata_id
            WHERE journal.journal_name = 'CZKREC'"#
     )))
     .fetch_one(&pool)
@@ -924,11 +926,13 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
 
     let evidence =
         sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.amount, evidence.determination_method,
-                      evidence.selection_reason, evidence.selected_by_user_id
+            r#"SELECT line.amount, metadata.method,
+                      metadata.reason, evidence.selected_by_user_id::UUID
                FROM "{profile_name}".journal_lines line
-               JOIN currency_conversion_records evidence
+               JOIN "{profile_name}".currency_conversions evidence
                  ON evidence.id = line.conversion_evidence_id
+               JOIN "{profile_name}".currency_conversion_metadata metadata
+                 ON metadata.id = evidence.metadata_id
                WHERE line.source_record_id = $1"#
         )))
         .bind(inserted.inserted_id)
@@ -2750,11 +2754,14 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     assert_eq!(audit.lines.len(), 4);
     assert_eq!(audit.lines.iter().filter(|line| line.deleted).count(), 2);
 
-    let evidence = sqlx::query_as::<_, (String, Uuid)>(
-        r#"SELECT selection_reason, selected_by_user_id
-           FROM currency_conversion_records
-           WHERE id = $1"#,
-    )
+    let profile_name = test_profile_name(&pool).await;
+    let evidence = sqlx::query_as::<_, (String, Uuid)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT metadata.reason, evidence.selected_by_user_id::UUID
+        FROM "{profile_name}".currency_conversions evidence
+        JOIN "{profile_name}".currency_conversion_metadata metadata
+            ON metadata.id = evidence.metadata_id
+        WHERE evidence.id = $1"#,
+    )))
     .bind(corrected.lines[0].conversion_evidence_id)
     .fetch_one(&pool)
     .await

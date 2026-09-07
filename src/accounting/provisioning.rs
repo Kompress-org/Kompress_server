@@ -38,7 +38,7 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("deleted_at", "INSTANT"),
     ("original_amount", "NUMERIC"),
     ("original_currency", "TEXT"),
-    ("conversion_evidence_id", "BIGINT"),
+    ("conversion_evidence_id", "link(currency_conversions)"),
 ];
 
 fn require_accounting_currency(
@@ -147,17 +147,16 @@ pub async fn provision_journal_system_table(
         )?,
     )
     .await?;
-    create_managed_table(
-        tx,
-        &managed_accounting_table(
-            schema_id,
-            profile_name,
-            JOURNAL_LINES_TABLE_NAME,
-            &["account_id".to_string()],
-            &LINE_COLUMNS,
-        )?,
-    )
-    .await?;
+    let conversion_table_id = crate::currency_conversion::storage::ensure(tx, schema_id, profile_name).await?;
+    let mut line_definition = managed_accounting_table(
+        schema_id,
+        profile_name,
+        JOURNAL_LINES_TABLE_NAME,
+        &["account_id".to_string()],
+        &LINE_COLUMNS,
+    )?;
+    line_definition.links.push((conversion_table_id, "conversion_evidence_id".to_string()));
+    create_managed_table(tx, &line_definition).await?;
     execute_ddl(
         tx,
         format!(
@@ -216,10 +215,7 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_source_table_definition_fk
                        FOREIGN KEY (source_table_definition_id)
                        REFERENCES {control_schema}.table_definitions(id),
-                   ADD CONSTRAINT journal_lines_conversion_evidence_fk
-                       FOREIGN KEY (conversion_evidence_id)
-                       REFERENCES {control_schema}.currency_conversion_records(id)
-                       ON DELETE RESTRICT,
+                   ALTER COLUMN conversion_evidence_id_version SET DEFAULT 1,
                    ADD CONSTRAINT journal_lines_conversion_complete CHECK (
                        (original_amount IS NULL
                            AND original_currency IS NULL
