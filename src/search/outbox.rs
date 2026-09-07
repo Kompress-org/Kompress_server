@@ -61,6 +61,15 @@ impl TryFrom<String> for SearchIndexOperation {
     }
 }
 
+impl From<SearchIndexOperation> for common::proto::komp_ac::search::SearchIndexOperation {
+    fn from(operation: SearchIndexOperation) -> Self {
+        match operation {
+            SearchIndexOperation::Upsert => Self::Upsert,
+            SearchIndexOperation::Delete => Self::Delete,
+        }
+    }
+}
+
 pub async fn enqueue_search_index_job(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,

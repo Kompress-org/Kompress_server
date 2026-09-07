@@ -879,16 +879,7 @@ pub(crate) async fn load_period<'e>(
 
 fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Status> {
     let period_type: String = row.try_get("period_type").map_err(period_row_error)?;
-    let period_type = match period_type.as_str() {
-        "month" => AccountingPeriodType::Month,
-        "year" => AccountingPeriodType::Year,
-        "partial" => AccountingPeriodType::Partial,
-        _ => {
-            return Err(crate::error::internal(format!(
-                "Unknown accounting period type '{period_type}'"
-            )));
-        }
-    };
+    let period_type = parse_stored_period_type(&period_type)?;
     let status: PeriodStatus = row.try_get("status").map_err(period_row_error)?;
     let status = AccountingPeriodStatus::from(status);
     Ok(AccountingPeriod {
@@ -920,6 +911,15 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
             .unwrap_or_default(),
         period_type: period_type.into(),
     })
+}
+
+pub(crate) fn parse_stored_period_type(value: &str) -> Result<AccountingPeriodType, Status> {
+    match value {
+        "month" => Ok(AccountingPeriodType::Month),
+        "year" => Ok(AccountingPeriodType::Year),
+        "partial" => Ok(AccountingPeriodType::Partial),
+        _ => Err(crate::error::internal(format!("Unknown accounting period type '{value}'"))),
+    }
 }
 
 async fn resolve_accounting_relations_for_schema(

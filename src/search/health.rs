@@ -72,7 +72,7 @@ impl SearchHealth for SearchHealthService {
             profile_name: error.profile_name,
             table_name: error.table_name,
             row_id: error.row_id,
-            operation: error.operation.as_str().to_string(),
+            operation: common::proto::komp_ac::search::SearchIndexOperation::from(error.operation).into(),
             attempts: error.attempts,
             last_error: error.last_error.unwrap_or_default(),
         })

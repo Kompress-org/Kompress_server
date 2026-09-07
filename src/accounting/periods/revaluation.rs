@@ -36,6 +36,43 @@ pub(crate) const CONFIG_TYPES: [&str; 7] = [
     "account_revaluation_period",
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RevaluationMode {
+    Manual,
+    Automatic,
+    NotApplicable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RevaluationPolicy {
+    Official,
+    SavedCustom,
+}
+
+impl RevaluationPolicy {
+    fn parse(value: &str) -> Result<Self, Status> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .map_err(|_| Status::invalid_argument("Automatic revaluation policy must be official or saved_custom"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RevaluationPeriod {
+    #[serde(rename = "")]
+    Unspecified,
+    Year,
+    Period,
+}
+
+impl RevaluationPeriod {
+    fn parse(value: &str) -> Result<Self, Status> {
+        Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
+            .map_err(|_| Status::invalid_argument("Revaluation period must be year or period"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Rule {
     pub account: String,
@@ -43,9 +80,9 @@ pub(crate) struct Rule {
     pub adjustment_account: String,
     pub gain_account: String,
     pub loss_account: String,
-    pub policy: String,
+    pub policy: RevaluationPolicy,
     pub rate_source: String,
-    pub period: String,
+    pub period: RevaluationPeriod,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -517,8 +554,8 @@ async fn load_rules(
         };
         let mode = value("mode")?;
         let reason = value("reason")?;
-        validate_mode(&mode, &reason)?;
-        if mode != "automatic" {
+        let mode = validate_mode(&mode, &reason)?;
+        if mode != RevaluationMode::Automatic {
             if ["adjustment_account", "gain_account", "loss_account", "policy", "rate_source", "period"].iter()
                 .any(|column| settings.get(column).is_some_and(|value| !value.is_null() && value.as_str() != Some(""))) {
                 return Err(Status::invalid_argument(format!("{account}: clear automatic settings when selecting Manual or Not applicable")));
@@ -537,9 +574,9 @@ async fn load_rules(
             adjustment_account: linked_path("adjustment_account")?,
             gain_account: linked_path("gain_account")?,
             loss_account: linked_path("loss_account")?,
-            policy: value("policy")?,
+            policy: RevaluationPolicy::parse(&value("policy")?)?,
             rate_source: value("rate_source")?,
-            period: value("period")?,
+            period: RevaluationPeriod::parse(&value("period")?)?,
         };
         validate_rule(&rule, book_currency)?;
         if !adjustment_accounts.insert(rule.adjustment_account.clone()) {
@@ -597,21 +634,17 @@ async fn load_rules(
     Ok(rules)
 }
 
-fn validate_mode(mode: &str, reason: &str) -> Result<(), Status> {
+fn validate_mode(mode: &str, reason: &str) -> Result<RevaluationMode, Status> {
     match mode {
-        "manual" | "automatic" => Ok(()),
-        "not_applicable" if !reason.trim().is_empty() => Ok(()),
+        "manual" => Ok(RevaluationMode::Manual),
+        "automatic" => Ok(RevaluationMode::Automatic),
+        "not_applicable" if !reason.trim().is_empty() => Ok(RevaluationMode::NotApplicable),
         "not_applicable" => Err(Status::invalid_argument("Not applicable requires a reason")),
         _ => Err(Status::invalid_argument("Choose Manual, Automatic, or Not applicable")),
     }
 }
 
 fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
-    if !matches!(rule.period.as_str(), "" | "year" | "period") {
-        return Err(Status::invalid_argument(
-            "Revaluation period must be year or period",
-        ));
-    }
     if rule.currency == book_currency {
         return Err(Status::invalid_argument(
             "Revaluation is only available for foreign-currency accounts",
@@ -623,11 +656,6 @@ fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
     {
         return Err(Status::invalid_argument(
             "Revaluation requires adjustment, gain and loss accounts",
-        ));
-    }
-    if !matches!(rule.policy.as_str(), "official" | "saved_custom") {
-        return Err(Status::invalid_argument(
-            "Automatic revaluation policy must be official or saved_custom",
         ));
     }
     if rule.adjustment_account == rule.gain_account
@@ -655,10 +683,12 @@ pub(crate) async fn calculate(
         .fetch_one(&mut **tx)
         .await
         .map_err(db)?;
+    let period_type = super::lifecycle::parse_stored_period_type(&period_type)?;
     let rules = load_rules(tx, relations, currency, true)
         .await?
         .into_iter()
-        .filter(|rule| rule.period == "period" || period_type == "year")
+        .filter(|rule| rule.period == RevaluationPeriod::Period
+            || period_type == common::proto::komp_ac::accounting::AccountingPeriodType::Year)
         .collect::<Vec<_>>();
     if rules.is_empty() {
         return Ok(Vec::new());
@@ -717,7 +747,7 @@ pub(crate) async fn calculate(
             let selection = resolve_exchange_rate_selection(
                 Some(ExchangeRateSelection {
                     date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
-                    source: if valuation.rule.policy == "official" {
+                    source: if valuation.rule.policy == RevaluationPolicy::Official {
                         ExchangeRateSource::Official.into()
                     } else {
                         ExchangeRateSource::SavedCustom.into()
@@ -1130,9 +1160,9 @@ mod tests {
             adjustment_account: "valuation".into(),
             gain_account: "gain".into(),
             loss_account: "loss".into(),
-            policy: "official".into(),
+            policy: RevaluationPolicy::Official,
             rate_source: String::new(),
-            period: "year".into(),
+            period: RevaluationPeriod::Year,
         };
         assert!(validate_rule(&rule, "EUR").is_ok());
         rule.currency = "EUR".into();
@@ -1143,7 +1173,6 @@ mod tests {
         rule.loss_account = "gain".into();
         assert!(validate_rule(&rule, "EUR").is_err());
         rule.loss_account = "loss".into();
-        rule.policy = "guess".into();
-        assert!(validate_rule(&rule, "EUR").is_err());
+        assert!(RevaluationPolicy::parse("guess").is_err());
     }
 }
