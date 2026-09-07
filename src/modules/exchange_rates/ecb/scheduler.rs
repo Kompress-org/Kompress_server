@@ -22,9 +22,9 @@ pub fn next_import_at() -> Result<Timestamp, ExchangeRateError> {
 }
 
 pub fn spawn_ecb_importer(pool: PgPool) -> Result<JoinHandle<()>, ExchangeRateError> {
-    let importer = EcbImporter::new(pool)?;
+    let importer = EcbImporter::new(pool.clone())?;
     Ok(tokio::spawn(async move {
-        run_with_retries(&importer).await;
+        run_with_retries(&importer, &pool).await;
         loop {
             let delay = match duration_until_next_import(Timestamp::now()) {
                 Ok(delay) => delay,
@@ -34,7 +34,7 @@ pub fn spawn_ecb_importer(pool: PgPool) -> Result<JoinHandle<()>, ExchangeRateEr
                 }
             };
             tokio::time::sleep(delay).await;
-            run_with_retries(&importer).await;
+            run_with_retries(&importer, &pool).await;
         }
     }))
 }
@@ -80,7 +80,8 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, ExchangeRateEr
     Ok(next.timestamp().duration_since(now).unsigned_abs())
 }
 
-async fn run_with_retries(importer: &EcbImporter) {
+async fn run_with_retries(importer: &EcbImporter, pool: &PgPool) {
+    if !module_enabled(pool).await { return; }
     match importer.sync_catch_up().await {
         Ok(outcome) => {
             tracing::info!(?outcome, "ECB reference-rate synchronization completed");
@@ -93,6 +94,7 @@ async fn run_with_retries(importer: &EcbImporter) {
 
     for delay_seconds in RETRY_DELAYS_SECONDS {
         tokio::time::sleep(Duration::from_secs(delay_seconds)).await;
+        if !module_enabled(pool).await { return; }
         match importer.sync_catch_up().await {
             Ok(outcome) => {
                 tracing::info!(
@@ -108,6 +110,18 @@ async fn run_with_retries(importer: &EcbImporter) {
                     "ECB reference-rate synchronization retry failed"
                 );
             }
+        }
+    }
+}
+
+async fn module_enabled(pool: &PgPool) -> bool {
+    match sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'exchange_rates')",
+    ).fetch_one(pool).await {
+        Ok(enabled) => enabled,
+        Err(error) => {
+            tracing::error!(error = %error, "Failed to resolve exchange-rate module selection");
+            false
         }
     }
 }

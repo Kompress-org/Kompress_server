@@ -312,7 +312,21 @@ impl<'a> CapabilityRegistry<'a> {
         }
         let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
         selected.validate()?;
+        selected.validate_conversion_selection()?;
         Ok(selected)
+    }
+
+    fn validate_conversion_selection(&self) -> Result<(), Status> {
+        if self.entries.iter().filter(|entry| entry.currency_conversion().is_some()).count() > 1 {
+            return Err(Status::failed_precondition("Select only one currency-conversion module for this scope"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::module::ModuleConversion<'_>), Status> {
+        self.validate_conversion_selection()?;
+        self.entries.iter().find_map(|entry| entry.currency_conversion().map(|provider| (entry.id(), provider)))
+            .ok_or_else(|| Status::failed_precondition("No currency-conversion module is enabled for this profile"))
     }
 
     pub(super) fn blueprints(&self) -> impl Iterator<Item = super::module::ModuleBlueprint<'_>> + '_ {

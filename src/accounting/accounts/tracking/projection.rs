@@ -90,13 +90,15 @@ pub(crate) async fn ensure_account_path(
 ) -> Result<i64, Status> {
     let accounting_currency = accounting_currency(tx, accounting).await?;
     let denomination_currency = normalize_currency_code(denomination_currency)?;
-    crate::exchange_rates::settings::require_enabled_currency(
-        &mut **tx,
-        accounting.profile_name(),
-        crate::exchange_rates::CurrencyCode::from_stored_code(&denomination_currency)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?,
-        false,
-    ).await?;
+    if denomination_currency != accounting_currency {
+        crate::currency_conversion::validate_currency(
+            tx,
+            accounting.profile_name(),
+            crate::column_types::money::require_iso_currency_code(&denomination_currency)
+                .map_err(Status::invalid_argument)?,
+            false,
+        ).await?;
+    }
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut parent_account_id = None;
     // One upsert per level, carrying the resolved id down as the next parent.

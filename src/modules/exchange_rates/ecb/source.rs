@@ -4,7 +4,7 @@ use sqlx::{PgConnection, Row};
 use super::{
     CurrencyCode, ExchangeRateError, ecb_observation_on_connection, required_publication_date,
 };
-use crate::exchange_rates::{DirectRateRequest, DirectRateSource, OfficialRateObservation};
+use crate::modules::exchange_rates::{DirectRateRequest, DirectRateSource, OfficialRateObservation};
 
 pub const ECB_SOURCE_ID: &str = "ecb";
 

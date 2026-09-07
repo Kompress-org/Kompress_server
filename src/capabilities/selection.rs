@@ -668,4 +668,19 @@ mod tests {
         assert!(locked);
         writer.rollback().await.unwrap();
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn conversion_module_can_be_disabled_without_removing_its_settings(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
+        set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
+        sqlx::query("INSERT INTO profile_enabled_rate_sources (schema_id) VALUES (2)")
+            .execute(&pool).await.unwrap();
+        set_configuration(&db, request("first", &[])).await.unwrap();
+        let selected = for_profile(&pool, "first").await.unwrap();
+        assert_eq!(selected.currency_conversion().err().unwrap().code(), tonic::Code::FailedPrecondition);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM profile_enabled_rate_sources WHERE schema_id = 2")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+    }
 }

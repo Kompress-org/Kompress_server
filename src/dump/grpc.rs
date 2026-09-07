@@ -325,7 +325,7 @@ impl BackupService for BackupServiceImpl {
             .fetch_one(&self.db_pool)
             .await
             .is_ok();
-        let ecb = crate::exchange_rates::ecb::ecb_pipeline_status(&self.db_pool, 1).await;
+        let ecb = crate::modules::exchange_rates::ecb::ecb_pipeline_status(&self.db_pool, 1).await;
         let (ecb_healthy, ecb_status) = match ecb {
             Ok(status) => (
                 status.healthy,

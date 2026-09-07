@@ -218,7 +218,7 @@ pub async fn provision_journal_system_table(
                        REFERENCES {control_schema}.table_definitions(id),
                    ADD CONSTRAINT journal_lines_conversion_evidence_fk
                        FOREIGN KEY (conversion_evidence_id)
-                       REFERENCES {control_schema}.exchange_rate_conversion_evidence(id)
+                       REFERENCES {control_schema}.currency_conversion_records(id)
                        ON DELETE RESTRICT,
                    ADD CONSTRAINT journal_lines_conversion_complete CHECK (
                        (original_amount IS NULL

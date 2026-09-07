@@ -1,6 +1,6 @@
 use super::{CapabilityRegistry, module::Module};
 use crate::accounting::capability::AccountingCapability;
-use crate::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
 
 static MODULES: &[Module] = &[
     Module::Accounting(AccountingCapability),

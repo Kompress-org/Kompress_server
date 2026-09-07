@@ -1,12 +1,9 @@
-// src/exchange_rates/conversion_evidence.rs
-
 use common::proto::komp_ac::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
-use crate::accounting::JOURNAL_LINES_TABLE_NAME;
 use crate::column_types::stored_money::read_money;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
@@ -42,9 +39,8 @@ pub async fn list_conversion_evidence(
         }
     };
 
-    let (table_definition_id, is_journal_lines) = sqlx::query_as::<_, (i64, bool)>(
-        r#"SELECT definition.id,
-                  definition.table_kind = 'system' AND definition.table_name = $3
+    let table_definition_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT definition.id
            FROM table_definitions definition
            JOIN schemas schema ON schema.id = definition.schema_id
            WHERE schema.name = $1
@@ -53,46 +49,26 @@ pub async fn list_conversion_evidence(
     )
     .bind(&request.profile_name)
     .bind(common::alias::canonical_table_name(&request.table_name))
-    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let resolved_physical = crate::table_validation::repo::resolve_column_alias(
+    let physical_column_name = crate::table_validation::repo::resolve_column_alias(
         db_pool,
         table_definition_id,
         &request.column_name,
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Money-column mapping failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Money column not found"))?;
-    let physical_column_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT physical_name
-           FROM table_definition_columns
-           WHERE table_definition_id = $1
-             AND physical_name = $2
-             AND (
-                 LOWER(field_type) = 'money'
-                 OR ($3 AND physical_name = 'amount')
-             )"#,
-    )
-    .bind(table_definition_id)
-    .bind(resolved_physical)
-    .bind(is_journal_lines)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Money-column lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Money column not found"))?;
-
+    .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
+    .ok_or_else(|| Status::not_found("Column not found"))?;
     let has_exchange = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM exchange_rate_conversion_evidence
+               FROM currency_conversion_records
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method IN ('official', 'saved_custom', 'manual')
            )"#,
     )
     .bind(table_definition_id)
@@ -106,39 +82,8 @@ pub async fn list_conversion_evidence(
 
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(
-        r#"SELECT evidence.id,
-                  evidence.row_revision,
-                  evidence.original_amount,
-                  evidence.original_currency,
-                  evidence.accounting_amount,
-                  evidence.accounting_currency,
-                  evidence.accounting_units,
-                  evidence.foreign_currency,
-                  evidence.foreign_units,
-                  evidence.source_id,
-                  evidence.conversion_context,
-                  evidence.conversion_basis_date,
-                  evidence.determination_method,
-                  evidence.rounding_method,
-                  evidence.rate_date,
-                  evidence.official_observation_id,
-                  evidence.custom_rate_table_definition_id,
-                  evidence.custom_rate_record_id,
-                  evidence.custom_rate_row_revision,
-                  evidence.custom_rate_note,
-                  evidence.selection_reason,
-                  evidence.selected_by_user_id,
-                  evidence.created_at AS evidence_created_at,
-                  observation.observation_hash,
-                  observation.source_payload_hash,
-                  observation.fetched_at AS rate_fetched_at,
-                  observation.import_batch_id,
-                  batch.endpoint AS source_endpoint
-           FROM exchange_rate_conversion_evidence evidence
-           LEFT JOIN official_direct_rate_observations observation
-             ON observation.id = evidence.official_observation_id
-           LEFT JOIN exchange_rate_import_batches batch
-             ON batch.id = observation.import_batch_id
+        r#"SELECT evidence.*, evidence.created_at AS evidence_created_at
+           FROM currency_conversion_records evidence
            WHERE evidence.table_definition_id = $1
              AND evidence.record_id = $2
              AND evidence.column_physical_name = $3
@@ -176,10 +121,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         .try_get::<Option<jiff_sqlx::Date>, _>("rate_date")
         .map_err(row_read_error)?
         .map(|date| date.to_jiff().to_string());
-    let rate_fetched_at = row
-        .try_get::<Option<jiff_sqlx::Timestamp>, _>("rate_fetched_at")
-        .map_err(row_read_error)?
-        .map(|timestamp| timestamp.to_jiff().to_string());
+    let provider_evidence: serde_json::Value = row.try_get("provider_evidence").map_err(row_read_error)?;
+    let rate_fetched_at = super::preview::evidence_text(&provider_evidence, "rate_fetched_at");
     let evidence_created_at = row
         .try_get::<jiff_sqlx::Timestamp, _>("evidence_created_at")
         .map_err(row_read_error)?
@@ -194,19 +137,21 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
     let rounding_method = crate::column_types::money::read_rounding(&row, "rounding_method")
         .map_err(row_read_error)?;
     Ok(ConversionEvidence {
+        module_id: row.try_get("module_id").map_err(row_read_error)?,
+        provider_evidence_json: provider_evidence.to_string(),
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
         original_amount: original_money.amount().to_string(),
         original_currency,
         converted_amount: accounting_money.amount().to_string(),
         accounting_currency,
-        accounting_units: crate::column_types::stored_decimal::read(&row, "accounting_units")
+        accounting_units: crate::column_types::stored_decimal::read_optional(&row, "accounting_units")
             .map_err(row_read_error)?
-            .to_string(),
-        foreign_currency: row.try_get("foreign_currency").map_err(row_read_error)?,
-        foreign_units: crate::column_types::stored_decimal::read(&row, "foreign_units")
+            .map(|value| value.to_string()).unwrap_or_default(),
+        foreign_currency: row.try_get("original_currency").map_err(row_read_error)?,
+        foreign_units: crate::column_types::stored_decimal::read_optional(&row, "foreign_units")
             .map_err(row_read_error)?
-            .to_string(),
+            .map(|value| value.to_string()).unwrap_or_default(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         conversion_basis_date: row
             .try_get::<jiff_sqlx::Date, _>("conversion_basis_date")
@@ -219,25 +164,17 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         rounding_method: rounding_method.into(),
         rate_date,
         source_id: row.try_get("source_id").map_err(row_read_error)?,
-        official_observation_id: row
-            .try_get("official_observation_id")
-            .map_err(row_read_error)?,
-        observation_hash: row.try_get("observation_hash").map_err(row_read_error)?,
-        source_payload_hash: row.try_get("source_payload_hash").map_err(row_read_error)?,
+        official_observation_id: provider_evidence["official_observation_id"].as_i64(),
+        observation_hash: super::preview::evidence_text(&provider_evidence, "observation_hash"),
+        source_payload_hash: super::preview::evidence_text(&provider_evidence, "source_payload_hash"),
         rate_fetched_at,
-        import_batch_id: row.try_get("import_batch_id").map_err(row_read_error)?,
-        source_endpoint: row.try_get("source_endpoint").map_err(row_read_error)?,
+        import_batch_id: provider_evidence["import_batch_id"].as_i64(),
+        source_endpoint: super::preview::evidence_text(&provider_evidence, "source_endpoint"),
         evidence_created_at,
-        custom_rate_table_definition_id: row
-            .try_get("custom_rate_table_definition_id")
-            .map_err(row_read_error)?,
-        custom_rate_record_id: row
-            .try_get("custom_rate_record_id")
-            .map_err(row_read_error)?,
-        custom_rate_row_revision: row
-            .try_get("custom_rate_row_revision")
-            .map_err(row_read_error)?,
-        custom_rate_note: row.try_get("custom_rate_note").map_err(row_read_error)?,
+        custom_rate_table_definition_id: provider_evidence["custom_rate_table_definition_id"].as_i64(),
+        custom_rate_record_id: provider_evidence["custom_rate_record_id"].as_i64(),
+        custom_rate_row_revision: provider_evidence["custom_rate_row_revision"].as_i64(),
+        custom_rate_note: super::preview::evidence_text(&provider_evidence, "custom_rate_note"),
         selection_reason: row.try_get("selection_reason").map_err(row_read_error)?,
         selected_by_user_id: row
             .try_get::<Option<uuid::Uuid>, _>("selected_by_user_id")

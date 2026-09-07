@@ -84,7 +84,7 @@ impl ProfileBlueprint for RateBlueprint {
         if phase == BlueprintImportPhase::TablesCreated {
             for table in context.created_tables {
                 if !table.global
-                    && table.name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
+                    && table.name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
                 {
                     super::constrain_custom_rate_table(
                         tx,

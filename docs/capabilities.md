@@ -34,8 +34,11 @@ compiled types and protect reserved names. Table preparation uses the selected
 modules and rejects saving a preparation made under a different selection.
 Configuration writes serialize against transactional module dispatch, activate
 newly enabled modules, invalidate cached read plans, and queue affected tables
-for reindexing. Disabling a module is rejected while its structures, configuration,
-or history still require it. Module dependency rules are not enforced yet.
+for reindexing. Modules can reject deactivation while their structures,
+configuration, or history require their hooks. Conversion history does not require
+its original provider to remain enabled. Currency-conversion consumers require a
+provider only when they perform a conversion; there is no blanket accounting-to-
+exchange-rates dependency.
 
 Profile copies also copy local selections. Deleting a profile removes its local
 selection. Blueprint imports use the destination's effective modules: configure
@@ -91,6 +94,67 @@ This is an internal Rust API, not a dynamic plugin ABI or a Cargo feature.
 Modules share the process and database. They are trusted application code, not
 sandboxed extensions. Keeping storage and business decisions inside the domain
 is a code ownership boundary, not a database security boundary.
+
+## Currency conversion service
+
+`currency_conversion` defines the application contract. The implementation lives
+under `modules/exchange_rates`; accounting imports the shared contract and does
+not import that implementation. The module owns ECB importing, rate storage,
+source settings, custom rates, and rate-selection rules.
+
+A conversion provider implements `currency_conversion::CurrencyConversion`.
+`Module::currency_conversion` advertises the role, and `ModuleConversion` forwards
+to concrete implementations with native async methods and no boxed futures.
+To add `conversions2`, implement this contract alongside its `Capability`, add its
+module and service-dispatch variants, and register it with the other built-ins.
+No accounting changes are needed to select another implementation of the contract.
+
+The effective global/profile selection may contain at most one conversion
+provider. Configuration rejects ambiguous selections. No provider produces
+`FailedPrecondition` when a conversion is requested. The service never tries a
+second provider after an error. Changing the enabled module configuration is the
+explicit provider change; adding a compiled implementation does not select it.
+As with other modules, a globally selected provider cannot be overridden locally.
+Configure providers per profile when different companies need different modules.
+
+Call `currency_conversion::convert` with the existing transaction, a typed
+`ConversionRequest`, and a `ConversionContext` containing the actor and either a
+physical record/column reference or a named business-operation reference. It
+returns a `ConversionReceipt` containing the result and a mandatory audit-record
+ID. The service validates the provider's target currency, rounding, and versioned
+explanation, and records the original/result amounts, currencies, dates, provider,
+source, requested selection, explanation, actor, destination, and creation time.
+Callers must authenticate/authorize their operation and commit or roll back the
+same transaction; retry/idempotency belongs to that business operation.
+
+`currency_conversion::preview` uses the same provider and validation without
+writing an audit record. Journal posting calls `convert` directly. Period-close
+revaluation calls it with an operation reference, while revaluation previews call
+`preview`. Accounting still handles amounts already in its own currency without
+requiring a conversion provider.
+
+The immutable `currency_conversion_records` table is shared audit storage.
+Provider explanations are versioned JSON snapshots; consumers do not use their
+labels or fields to dispatch business logic. The exchange-rate implementation
+includes the exact official observation hashes or custom-row revision and note.
+A replacement provider can supply its own explanation without ECB tables.
+The conversion API exposes `module_id` and `provider_evidence_json`; its existing
+optional official/custom fields are presentation fields. The shared Rust protobuf
+bindings also supply these fields to the native client.
+
+The migration copies existing conversion evidence with unchanged IDs and changes
+journal foreign keys to the shared records. Existing source history remains
+stored. Reading recorded evidence does not require its original module to be
+enabled. Provider changes must explicitly account for existing settings and any
+provider-owned storage they need; the framework does not reinterpret history.
+The scheduled ECB importer skips synchronization when exchange_rates is not
+selected in any scope; an import already in progress may finish.
+
+The new contract tests are under `currency_conversion::tests`, including an
+independent corporate implementation, atomic audit rollback, missing-provider
+errors, and target validation. The module-selection tests cover disabling a
+provider while keeping its settings. Updated ECB evidence and accounting journal
+tests exercise the shared records and reading evidence after provider disable.
 
 ## Ownership
 
@@ -206,7 +270,7 @@ and duplicate ownership and passes each module only its declared settings.
 The existing flat JSON representation is retained; modules normalize their
 optional fields before contract comparison and plan hashing. The exchange-rate
 module owns rate-source settings, additive import behavior, default-source
-conflicts, and imported rate-table constraints in `exchange_rates/blueprint.rs`.
+conflicts, and imported rate-table constraints in `modules/exchange_rates/blueprint.rs`.
 Accounting owns currency settings, table definitions, catalogue dependencies,
 binding roles, and provisioned table identities in `accounting/blueprint.rs`.
 Import phases run before table creation, after physical tables and columns

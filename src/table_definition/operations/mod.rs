@@ -24,7 +24,7 @@ pub use copy_profile::{
     copy_profile, export_profile_blueprint, import_profile_blueprint,
     plan_profile_blueprint_import,
 };
-pub use crate::exchange_rates::create_table::create_custom_exchange_rates_table;
+pub use crate::modules::exchange_rates::create_table::create_custom_exchange_rates_table;
 pub use create_invoice_template_table::{
     apply_invoice_template_table, create_invoice_template_table,
 };

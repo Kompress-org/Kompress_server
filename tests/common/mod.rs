@@ -276,6 +276,14 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     .execute(&mut *transaction)
     .await
     .expect("Failed to create isolated test profile");
+    sqlx::query(
+        r#"INSERT INTO profile_modules (scope_name, module_id)
+           VALUES ($1, 'accounting'), ($1, 'exchange_rates')"#,
+    )
+    .bind(&profile_name)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to select isolated test modules");
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
         .fetch_one(&mut *transaction)

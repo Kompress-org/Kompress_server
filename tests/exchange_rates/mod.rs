@@ -2,7 +2,7 @@ use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource, PreviewDirectConversionRequest,
 };
 use jiff::civil::Date;
-use server::exchange_rates::{
+use server::modules::exchange_rates::{
     CurrencyCode, DirectConversionContext, DirectRateRequest, DirectRateSource, ExchangeRateError,
     OfficialRateObservation, install_sources, preview_direct_conversion,
 };
@@ -61,7 +61,7 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
     install_sources(&MONTHLY_SOURCES).unwrap();
     let profile_name = test_profile_name(&pool).await;
 
-    server::exchange_rates::settings::add_currency_source(
+    server::modules::exchange_rates::settings::add_currency_source(
         &pool,
         &profile_name,
         "USD",
@@ -70,7 +70,7 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
     )
     .await
     .unwrap();
-    server::exchange_rates::settings::add_currency_source(
+    server::modules::exchange_rates::settings::add_currency_source(
         &pool,
         &profile_name,
         "XOF",
@@ -80,7 +80,7 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
     .await
     .unwrap();
 
-    let settings = server::exchange_rates::settings::get_profile_settings(&pool, &profile_name)
+    let settings = server::modules::exchange_rates::settings::get_profile_settings(&pool, &profile_name)
         .await
         .unwrap();
     assert_eq!(settings.enabled_source_ids, ["ecb", "monthly-test"]);
@@ -104,7 +104,7 @@ async fn profile_keeps_multiple_sources_and_append_only_default_history() {
         .unwrap();
     assert_eq!(xof.default_source_id, "monthly-test");
 
-    server::exchange_rates::settings::add_currency_source(
+    server::modules::exchange_rates::settings::add_currency_source(
         &pool,
         &profile_name,
         "USD",
@@ -131,7 +131,7 @@ async fn non_default_source_override_requires_an_audited_reason() {
     let pool = setup_isolated_db().await;
     install_sources(&MONTHLY_SOURCES).unwrap();
     let profile_name = test_profile_name(&pool).await;
-    server::exchange_rates::settings::add_currency_source(
+    server::modules::exchange_rates::settings::add_currency_source(
         &pool,
         &profile_name,
         "USD",

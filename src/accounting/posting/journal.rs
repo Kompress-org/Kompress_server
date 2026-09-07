@@ -15,7 +15,7 @@ use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 use uuid::Uuid;
@@ -23,10 +23,8 @@ use uuid::Uuid;
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_strings, require_iso_currency_code,
 };
-use crate::exchange_rates::{
-    DirectConversion, ExchangeRateError, PostedValueReference,
-    convert_to_accounting_with_selection_on_connection, resolve_exchange_rate_selection,
-    save_conversion_evidence_in_transaction,
+use crate::currency_conversion::{
+    ConversionContext, ConversionRequest, ConversionTarget, RecordReference, Selection,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
@@ -1578,47 +1576,6 @@ fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
-/// Convert a posting line into the currency the profile keeps its books in, at the rate
-/// dated the day before the accounting case as an ordinary accounting case requires.
-/// `requested` decides whether that rate is the official one or the profile's own.
-/// Returns `None` when the line already arrived in that currency.
-async fn convert_posting_line_to_base(
-    connection: &mut PgConnection,
-    profile_name: &str,
-    money: &IsoMoney,
-    accounting_currency: &str,
-    transaction_date: Date,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
-) -> Result<Option<DirectConversion>, Status> {
-    if money.currency().iso_alpha_code == accounting_currency {
-        if exchange_rate_selection.is_some() {
-            return Err(Status::invalid_argument(
-                "exchange_rate_selection is allowed only when the line requires currency conversion",
-            ));
-        }
-        return Ok(None);
-    }
-    crate::exchange_rates::settings::require_enabled_currency(
-        connection,
-        profile_name,
-        crate::exchange_rates::CurrencyCode::from_stored_code(money.currency().iso_alpha_code)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?,
-        true,
-    )
-    .await?;
-    let selection = resolve_exchange_rate_selection(exchange_rate_selection, transaction_date)
-        .map_err(conversion_evidence_error)?;
-    let conversion = convert_to_accounting_with_selection_on_connection(
-        connection,
-        profile_name,
-        *money,
-        selection,
-    )
-    .await
-    .map_err(conversion_evidence_error)?;
-    Ok(Some(conversion))
-}
-
 pub(super) async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -1630,46 +1587,45 @@ pub(super) async fn prepare_journal_amount(
     exchange_rate_selection: Option<ExchangeRateSelection>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
-    let conversion = convert_posting_line_to_base(
-        &mut **tx,
-        relations.profile_name(),
-        money,
-        accounting_currency,
-        conversion_basis_date,
-        exchange_rate_selection,
-    )
-    .await?;
-    let Some(conversion) = conversion else {
+    if money.currency().iso_alpha_code == accounting_currency {
+        if exchange_rate_selection.is_some() {
+            return Err(Status::invalid_argument(
+                "exchange_rate_selection is allowed only when the line requires currency conversion",
+            ));
+        }
         return Ok(PreparedJournalAmount {
             amount: *money.amount(),
             original_amount: None,
             original_currency: None,
             conversion_evidence_id: None,
         });
+    }
+    let request = ConversionRequest {
+        profile_name: relations.profile_name(),
+        original: *money,
+        target_currency: require_iso_currency_code(accounting_currency).map_err(Status::invalid_argument)?,
+        basis_date: conversion_basis_date,
+        rounding: MoneyRounding::HalfUp,
+        selection: exchange_rate_selection.map(Selection::from_proto).transpose()?,
     };
-    let conversion = conversion.rounded(MoneyRounding::HalfUp).map_err(conversion_evidence_error)?;
-    let posted_value = PostedValueReference {
+    let posted_value = RecordReference {
         table_definition_id: journal_lines_definition_id,
         record_id: line_id,
         row_revision: 1,
         column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
     };
-    let selected_by_user_id = selected_by_user_id.ok_or_else(|| {
-        crate::error::internal("Currency conversion evidence requires an acting user")
+    let actor = selected_by_user_id.ok_or_else(|| {
+        crate::error::internal("Currency conversion requires an acting user")
     })?;
-    let conversion_evidence_id = save_conversion_evidence_in_transaction(
-        tx,
-        &posted_value,
-        &conversion,
-        selected_by_user_id,
-    )
-    .await
-    .map_err(conversion_evidence_error)?;
+    let conversion = crate::currency_conversion::convert(tx, &request, ConversionContext {
+        actor,
+        target: ConversionTarget::Record(&posted_value),
+    }).await?;
     Ok(PreparedJournalAmount {
-        amount: *conversion.accounting_money().map_err(conversion_evidence_error)?.amount(),
-        original_amount: Some(*conversion.original_money().amount()),
-        original_currency: Some(conversion.original_currency().code().to_string()),
-        conversion_evidence_id: Some(conversion_evidence_id),
+        amount: *conversion.conversion.converted.amount(),
+        original_amount: Some(*money.amount()),
+        original_currency: Some(money.currency().iso_alpha_code.to_string()),
+        conversion_evidence_id: Some(conversion.evidence_id),
     })
 }
 
@@ -1688,23 +1644,6 @@ pub(super) async fn reserve_journal_line_id(
     .map_err(|error| crate::error::internal(format!("Failed to reserve journal line: {error}")))
 }
 
-fn conversion_evidence_error(error: ExchangeRateError) -> Status {
-    match error {
-        ExchangeRateError::CoverageIncomplete { .. }
-        | ExchangeRateError::UnsupportedCurrencyForDate { .. }
-        | ExchangeRateError::InvalidCustomRate { .. }
-        | ExchangeRateError::CustomRateNotEntered { .. }
-        | ExchangeRateError::UnknownProfile { .. }
-        | ExchangeRateError::CustomRateTableMissing { .. } => {
-            Status::failed_precondition(error.to_string())
-        }
-        ExchangeRateError::InvalidCurrency(_) | ExchangeRateError::InvalidRateSelection(_) => {
-            Status::invalid_argument(error.to_string())
-        }
-        ExchangeRateError::Arithmetic(_) => Status::out_of_range(error.to_string()),
-        other => crate::error::internal(format!("Failed to convert journal line: {other}")),
-    }
-}
 
 fn journal_money_text(
     row: &sqlx::postgres::PgRow,

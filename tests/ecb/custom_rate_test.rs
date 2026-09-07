@@ -1,3 +1,4 @@
+use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference, Selection, preview_direct_conversion};
 //! Hand-entered exchange rates. Entering a rate makes it available; a posting uses it
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
@@ -19,11 +20,10 @@ use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{post_journal, post_journal_for_actor};
-use server::exchange_rates::{
+use server::modules::exchange_rates::{
     ACTIVE_RATE_INDEX, DirectConversion, DirectConversionContext, CurrencyCode,
-    ExchangeRateError, PostedValueReference, convert_official,
-    convert_with_custom_rate as convert_to_eur_with_custom_rate, preview_direct_conversion,
-    save_conversion_evidence_in_transaction,
+    ExchangeRateError, convert_official,
+    convert_with_custom_rate as convert_to_eur_with_custom_rate,
 };
 use server::search::IndexCommand;
 use server::tables_data::{
@@ -897,32 +897,33 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     .await
     .unwrap();
 
-    let conversion = convert_to_eur_with_custom_rate(
-        &pool,
-        &profile_name,
-        usd(dec!(100)),
-        ordinary(date(MONDAY)),
-    )
-    .await
-    .unwrap();
     let selected_by_user_id = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool)
         .await
         .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    let evidence_id = save_conversion_evidence_in_transaction(
-        &mut tx,
-        &PostedValueReference {
-            table_definition_id,
-            record_id: 42,
-            row_revision: 1,
-            column_physical_name: "column_0".to_string(),
-        },
-        &conversion,
-        selected_by_user_id,
-    )
-    .await
-    .unwrap();
+    let target = RecordReference {
+        table_definition_id,
+        record_id: 42,
+        row_revision: 1,
+        column_physical_name: "column_0".to_string(),
+    };
+    let conversion = currency_conversion::convert(&mut tx, &ConversionRequest {
+        profile_name: &profile_name,
+        original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
+        target_currency: rusty_money::iso::EUR,
+        basis_date: date(MONDAY),
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+        selection: Some(Selection::from_proto(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
+            date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication.into(),
+            source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::SavedCustom.into(),
+            ..Default::default()
+        }).unwrap()),
+    }, ConversionContext {
+        actor: selected_by_user_id,
+        target: ConversionTarget::Record(&target),
+    }).await.unwrap();
+    let evidence_id = conversion.evidence_id;
     tx.commit().await.unwrap();
 
     // The rate row is ordinary user data and stays editable. What was posted must not
@@ -1012,7 +1013,7 @@ async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64
     assert_eq!(line.get::<String, _>("original_currency"), "USD");
 
     let determination_method = sqlx::query_scalar::<_, String>(
-        "SELECT determination_method FROM exchange_rate_conversion_evidence WHERE id = $1",
+        "SELECT determination_method FROM currency_conversion_records WHERE id = $1",
     )
     .bind(line.get::<i64, _>("conversion_evidence_id"))
     .fetch_one(pool)

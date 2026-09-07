@@ -10,7 +10,7 @@ use super::{
     ConversionRate, CurrencyCode, DirectConversion, DirectConversionContext, DirectQuote,
     ExchangeRateError, source,
 };
-use crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::column_types::money::{IsoMoney, parse_decimal_exact};
 
 pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_quote";

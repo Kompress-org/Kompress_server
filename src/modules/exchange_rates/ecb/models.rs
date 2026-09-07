@@ -1,7 +1,7 @@
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 
-use crate::exchange_rates::CurrencyCode;
+use crate::modules::exchange_rates::CurrencyCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {

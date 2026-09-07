@@ -21,7 +21,7 @@ use super::status::{
 };
 
 pub use delete_table_data::delete_table_data;
-pub use crate::exchange_rates::conversion_evidence::list_conversion_evidence;
+pub use crate::currency_conversion::list_conversion_evidence;
 pub use get_last_table_data::{
     get_adjacent_table_data, get_adjacent_table_data_for_timezone_with_link_access,
     get_last_table_data,

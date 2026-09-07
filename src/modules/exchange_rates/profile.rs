@@ -75,7 +75,7 @@ pub(super) async fn copy(
             "#,
         )
         .bind(&ids)
-        .bind(crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+        .bind(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {

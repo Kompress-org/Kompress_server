@@ -534,8 +534,8 @@ mod tests {
     use rust_decimal_macros::dec;
 
     use super::*;
-    use crate::exchange_rates::CurrencyCode;
-    use crate::exchange_rates::ecb::ParsedEcbObservation;
+    use crate::modules::exchange_rates::CurrencyCode;
+    use crate::modules::exchange_rates::ecb::ParsedEcbObservation;
 
     fn date(day: i8) -> Date {
         jiff::civil::date(2026, 7, day)

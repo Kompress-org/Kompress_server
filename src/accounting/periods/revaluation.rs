@@ -22,9 +22,7 @@ use crate::catalog::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_decimal, subtract_money,
 };
-use crate::exchange_rates::{
-    convert_to_accounting_with_selection_on_connection, resolve_exchange_rate_selection,
-};
+use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionTarget, Selection};
 
 pub(crate) const CONFIG_TYPES: [&str; 7] = [
     "account_currency",
@@ -610,10 +608,8 @@ async fn load_rules(
                 ));
             }
         }
-        if !rule.rate_source.is_empty()
-            && crate::exchange_rates::source(&rule.rate_source).is_none()
-        {
-            return Err(Status::invalid_argument("Unknown revaluation rate source"));
+        if !rule.rate_source.is_empty() {
+            crate::currency_conversion::validate_source(tx, relations.profile_name(), &rule.rate_source).await?;
         }
         rules.push(rule);
     }
@@ -678,6 +674,7 @@ pub(crate) async fn calculate(
     end: Date,
     previous: Option<i64>,
     currency: &str,
+    actor: Option<Uuid>,
 ) -> Result<Vec<Valuation>, Status> {
     let period_type = sqlx::query_scalar::<_, String>("SELECT period_type FROM accounting_periods WHERE id = $1")
         .bind(period_id)
@@ -745,8 +742,7 @@ pub(crate) async fn calculate(
         let closing = if quantity.is_zero() {
             zero_book
         } else {
-            let selection = resolve_exchange_rate_selection(
-                Some(ExchangeRateSelection {
+            let selection = Selection::from_proto(ExchangeRateSelection {
                     date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
                     source: if valuation.rule.policy == RevaluationPolicy::Official {
                         ExchangeRateSource::Official.into()
@@ -760,49 +756,33 @@ pub(crate) async fn calculate(
                         valuation.rule.account
                     ),
                     ..Default::default()
-                }),
-                end,
-            )
-            .map_err(|error| Status::failed_precondition(error.to_string()))?;
-            let conversion = convert_to_accounting_with_selection_on_connection(
-                &mut **tx,
-                relations.profile_name(),
-                quantity,
-                selection,
-            )
-            .await
-            .map_err(|error| {
-                Status::failed_precondition(format!(
-                    "Revaluation of {}: {error}",
-                    valuation.rule.account
-                ))
-            })?
-            .rounded(MoneyRounding::HalfUp)
-            .map_err(|error| Status::out_of_range(error.to_string()))?;
-            valuation.rate_date = conversion
-                .rate_date()
-                .map(|date| date.to_string())
-                .unwrap_or_default();
-            valuation.rate_source = conversion.source_id().to_string();
-            if let Some(quote) = conversion.quote() {
-                valuation.accounting_units = quote.accounting_units().to_string();
-                valuation.foreign_units = quote.foreign_units().to_string();
-            }
+                })?;
+            let request = ConversionRequest {
+                profile_name: relations.profile_name(),
+                original: quantity,
+                target_currency: zero_book.currency(),
+                basis_date: end,
+                rounding: MoneyRounding::HalfUp,
+                selection: Some(selection),
+            };
+            let reference = format!("{period_id}:{}", valuation.rule.account);
+            let conversion = if let Some(actor) = actor {
+                crate::currency_conversion::convert(tx, &request, ConversionContext {
+                    actor,
+                    target: ConversionTarget::Operation { name: "accounting_period_close", reference: &reference },
+                }).await.map(|receipt| receipt.conversion)
+            } else {
+                crate::currency_conversion::preview(tx, &request).await
+            }.map_err(|error| Status::new(error.code(), format!("Revaluation of {}: {}", valuation.rule.account, error.message())))?;
+            valuation.rate_date = conversion.details.rate_date.map(|date| date.to_string()).unwrap_or_default();
+            valuation.rate_source = conversion.details.source_id.clone();
+            valuation.accounting_units = conversion.details.target_units.map(|value| value.to_string()).unwrap_or_default();
+            valuation.foreign_units = conversion.details.source_units.map(|value| value.to_string()).unwrap_or_default();
             valuation.rate_evidence = serde_json::json!({
-                "official_observation_id": conversion.official_observation().map(|observation| observation.id),
-                "official_observation_hash": conversion
-                    .official_observation()
-                    .map(|observation| &observation.observation_hash),
-                "custom_rate": conversion.custom_rate().map(|rate| serde_json::json!({
-                    "table_definition_id": rate.table_definition_id,
-                    "record_id": rate.record_id,
-                    "row_revision": rate.row_revision,
-                    "note": rate.note,
-                })),
+                "module_id": conversion.module_id,
+                "evidence": conversion.details.evidence,
             });
-            conversion
-                .accounting_money()
-                .map_err(|error| Status::out_of_range(error.to_string()))?
+            conversion.converted
         };
         valuation.closing_value = closing.amount().to_string();
         valuation.difference = difference(closing, previous_book)?.amount().to_string();
@@ -856,6 +836,7 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         row.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
         row.try_get("previous_period_id").map_err(db)?,
         &currency,
+        None,
     )
     .await?;
     serde_json::to_string(&values).map_err(|error| crate::error::internal(error.to_string()))

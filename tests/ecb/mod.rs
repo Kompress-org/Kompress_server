@@ -1,3 +1,4 @@
+use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference, preview_direct_conversion};
 use server::db::DatabaseContext;
 mod custom_rate_test;
 
@@ -7,12 +8,11 @@ use common::proto::komp_ac::exchange_rates::{
 use jiff::civil::{Date, date};
 use jiff_sqlx::ToSqlx;
 use rust_decimal_macros::dec;
-use server::exchange_rates::{
+use server::modules::exchange_rates::{
     DirectConversion, DirectConversionContext, CurrencyCode, ExchangeRateError,
-    OfficialRateObservation, PostedValueReference, convert_official, preview_direct_conversion,
-    save_conversion_evidence_in_transaction,
+    OfficialRateObservation, convert_official,
 };
-use server::exchange_rates::ecb::{ECB_DATA_ENDPOINT, ecb_pipeline_status,
+use server::modules::exchange_rates::ecb::{ECB_DATA_ENDPOINT, ecb_pipeline_status,
     observation_on as ecb_observation_on, parse_ecb_csv, required_publication_date, sha256_hex};
 use server::tables_data::list_conversion_evidence;
 use sqlx::Row;
@@ -701,7 +701,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
     assert_eq!(response.rounding_method, i32::from(common::money::MoneyRounding::None));
     let evidence_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM exchange_rate_conversion_evidence")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM currency_conversion_records")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -756,34 +756,33 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let expected_observation_hash = observation.get::<String, _>("observation_hash");
     let expected_source_payload_hash = observation.get::<String, _>("source_payload_hash");
 
-    let conversion = convert_to_eur(
-        &pool,
-        server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
-        DirectConversionContext::OrdinaryTransaction {
-            transaction_date: monday,
-        },
-    )
-    .await
-    .unwrap();
     let selected_by_user_id = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool)
         .await
         .unwrap();
     let mut transaction = pool.begin().await.unwrap();
-    let evidence_id = save_conversion_evidence_in_transaction(
-        &mut transaction,
-        &PostedValueReference {
-            table_definition_id,
-            record_id: 42,
-            row_revision: 7,
-            column_physical_name: "column_0".to_string(),
-        },
-        &conversion,
-        selected_by_user_id,
-    )
-    .await
-    .unwrap();
+    let target = RecordReference {
+        table_definition_id,
+        record_id: 42,
+        row_revision: 7,
+        column_physical_name: "column_0".to_string(),
+    };
+    let conversion = currency_conversion::convert(&mut transaction, &ConversionRequest {
+        profile_name: &profile_name,
+        original: server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::USD),
+        target_currency: rusty_money::iso::EUR,
+        basis_date: monday,
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+        selection: None,
+    }, ConversionContext {
+        actor: selected_by_user_id,
+        target: ConversionTarget::Record(&target),
+    }).await.unwrap();
+    let evidence_id = conversion.evidence_id;
     transaction.commit().await.unwrap();
+
+    sqlx::query("DELETE FROM profile_modules WHERE module_id = 'exchange_rates'")
+        .execute(&pool).await.unwrap();
 
     let response = list_conversion_evidence(
         &pool,
@@ -803,6 +802,9 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert!(!response.has_more);
     assert_eq!(response.evidence.len(), 1);
     let evidence = &response.evidence[0];
+    assert_eq!(evidence.module_id, "exchange_rates");
+    let provider_evidence: serde_json::Value = serde_json::from_str(&evidence.provider_evidence_json).unwrap();
+    assert_eq!(provider_evidence["observation_hash"], expected_observation_hash);
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");

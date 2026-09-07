@@ -107,6 +107,19 @@ pub async fn delete_profile(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
+    let has_conversion_evidence = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+            SELECT 1 FROM currency_conversion_records
+            WHERE schema_id = $1
+        )"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
+    if has_conversion_evidence {
+        return Err(Status::failed_precondition("The profile contains historical currency conversions"));
+    }
     if !profile_table_ids.is_empty() {
         let has_archived_rows = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1))",
@@ -115,18 +128,7 @@ pub async fn delete_profile(
         .fetch_one(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
-        let has_conversion_evidence = sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM exchange_rate_conversion_evidence
-                   WHERE table_definition_id = ANY($1)
-                      OR custom_rate_table_definition_id = ANY($1)
-               )"#,
-        )
-        .bind(&profile_table_ids)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
-        if has_archived_rows || has_conversion_evidence {
+        if has_archived_rows {
             return Err(Status::failed_precondition(
                 "The profile cannot be deleted because its tables contain historical data",
             ));

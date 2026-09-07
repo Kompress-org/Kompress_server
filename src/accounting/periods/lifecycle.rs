@@ -258,7 +258,7 @@ pub async fn close_accounting_period(
 
     let valuations = super::revaluation::calculate(
         &mut tx, &relations, request.period_id, period_start, period_end,
-        previous_period_id, &accounting_currency,
+        previous_period_id, &accounting_currency, Some(closed_by_user_id),
     ).await?;
     let preview = serde_json::to_string(&valuations).map_err(|error| crate::error::internal(error.to_string()))?;
     if (!valuations.is_empty() || !request.revaluation_preview.is_empty()) && request.revaluation_preview != preview {

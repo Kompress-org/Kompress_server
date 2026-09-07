@@ -156,14 +156,6 @@ impl DirectConversion {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PostedValueReference {
-    pub table_definition_id: i64,
-    pub record_id: i64,
-    pub row_revision: i64,
-    pub column_physical_name: String,
-}
-
 #[derive(Debug, Error)]
 pub enum ExchangeRateError {
     #[error("Invalid exchange-rate configuration: {0}")]

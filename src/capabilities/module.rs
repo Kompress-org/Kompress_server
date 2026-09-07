@@ -12,7 +12,7 @@ use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 
 use crate::accounting::capability::AccountingCapability;
-use crate::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
 
 pub(crate) enum Module {
     Accounting(AccountingCapability),
@@ -20,6 +20,13 @@ pub(crate) enum Module {
 }
 
 impl Module {
+    pub(crate) fn currency_conversion(&self) -> Option<ModuleConversion<'_>> {
+        match self {
+            Self::Accounting(_) => None,
+            Self::ExchangeRates(module) => Some(ModuleConversion::ExchangeRates(module)),
+        }
+    }
+
     pub(crate) fn id(&self) -> &'static str {
         match self {
             Self::Accounting(module) => Capability::id(module),
@@ -545,6 +552,33 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
+        }
+    }
+}
+
+pub(crate) enum ModuleConversion<'a> {
+    ExchangeRates(&'a ExchangeRatesCapability),
+}
+
+impl crate::currency_conversion::CurrencyConversion for ModuleConversion<'_> {
+    async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest<'_>) -> Result<crate::currency_conversion::ConversionQuote, Status> {
+        use crate::currency_conversion::CurrencyConversion;
+        match self {
+            Self::ExchangeRates(module) => module.quote(connection, request).await,
+        }
+    }
+
+    async fn validate_currency(&self, connection: &mut PgConnection, profile_name: &str, currency: &'static rusty_money::iso::Currency, require_coverage: bool) -> Result<(), Status> {
+        use crate::currency_conversion::CurrencyConversion;
+        match self {
+            Self::ExchangeRates(module) => module.validate_currency(connection, profile_name, currency, require_coverage).await,
+        }
+    }
+
+    async fn validate_source(&self, source_id: &str) -> Result<(), Status> {
+        use crate::currency_conversion::CurrencyConversion;
+        match self {
+            Self::ExchangeRates(module) => module.validate_source(source_id).await,
         }
     }
 }

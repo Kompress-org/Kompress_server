@@ -6,7 +6,7 @@ use super::{
     CurrencyCode, ECB_SOURCE_ID, ecb_history_start, is_target_business_day,
     latest_target_business_day_on_or_before,
 };
-use crate::exchange_rates::{
+use crate::modules::exchange_rates::{
     DirectConversionContext, DirectQuote, ExchangeRateError, OfficialRateObservation,
 };
 

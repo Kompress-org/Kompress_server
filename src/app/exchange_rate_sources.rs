@@ -1,9 +1,9 @@
 //! Application composition for compiled exchange-rate providers.
 
-use crate::exchange_rates::{self, DirectRateSource, ExchangeRateError};
+use crate::modules::exchange_rates::{self, DirectRateSource, ExchangeRateError};
 
 static COMPILED_SOURCES: &[&dyn DirectRateSource] =
-    &[&crate::exchange_rates::ecb::ECB_DIRECT_RATE_SOURCE];
+    &[&crate::modules::exchange_rates::ecb::ECB_DIRECT_RATE_SOURCE];
 
 pub fn install_exchange_rate_sources() -> Result<(), ExchangeRateError> {
     exchange_rates::install_sources(COMPILED_SOURCES)
@@ -12,7 +12,7 @@ pub fn install_exchange_rate_sources() -> Result<(), ExchangeRateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exchange_rates::{CurrencyCode, source};
+    use crate::modules::exchange_rates::{CurrencyCode, source};
 
     #[test]
     fn installs_the_compiled_provider_set() {

@@ -662,7 +662,7 @@ mod tests {
     use super::*;
     use crate::accounting::schema::*;
     use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
-    use crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+    use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
     use common::search::JOURNAL_TABLE_NAME;
     use common::system_column::ACCOUNT_API_COLUMN;
     use crate::accounting::table_definition::AccountingDefinition;

@@ -21,26 +21,6 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
-    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
-        let configured = sqlx::query_scalar::<_, bool>(
-            r#"
-            SELECT EXISTS (
-                SELECT 1
-                FROM profile_enabled_rate_sources
-                WHERE schema_id = $1
-            )
-            "#,
-        )
-        .bind(context.schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to inspect exchange-rate module usage: {error}")))?;
-        if configured {
-            return Err(Status::failed_precondition("Exchange rates cannot be disabled while the profile has configured rate sources"));
-        }
-        Ok(())
-    }
-
     fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
         Some(&super::blueprint::RateBlueprint)
     }
@@ -55,14 +35,14 @@ impl Capability for ExchangeRatesCapability {
     }
 
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
-        if common::alias::canonical_table_name(&request.table_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if common::alias::canonical_table_name(&request.table_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             return Err(Status::failed_precondition("custom_exchange_rates must be created with CreateCustomExchangeRatesTable"));
         }
         Ok(())
     }
 
     fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        if common::alias::canonical_table_name(new_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if common::alias::canonical_table_name(new_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             return Err(Status::invalid_argument("Table name 'custom_exchange_rates' is reserved"));
         }
         Ok(())
@@ -82,7 +62,7 @@ impl Capability for ExchangeRatesCapability {
                      AND definition.table_name = $2"#,
         )
         .bind(table_definition_id)
-        .bind(crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+        .bind(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
         .fetch_all(connection)
         .await
         .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
@@ -95,7 +75,7 @@ impl Capability for ExchangeRatesCapability {
     }
 
     fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
-        let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+        let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
         if custom_table {
             if global {
                 return Err(Status::invalid_argument("custom_exchange_rates must belong to one profile"));
@@ -153,7 +133,7 @@ impl Capability for ExchangeRatesCapability {
         input: &mut RowInput<'_>,
         _state: &mut Extensions,
     ) -> Result<(), Status> {
-        if input.table.table_name == crate::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if input.table.table_name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             match input.mutation {
                 RowMutation::Insert => {
                     super::validate_custom_rate_post_input(input.data, input.names)?
