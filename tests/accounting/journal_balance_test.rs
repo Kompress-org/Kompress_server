@@ -1,4 +1,4 @@
-use server::accounting::post_accounting_table_data_idempotent_for_timezone;
+use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::db::DatabaseContext;
 use crate::common::{
     SingleColumnAliasChange, ensure_account, provision_accounting, set_single_column_alias,
@@ -26,7 +26,7 @@ use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::{
+use server::modules::accounting::{
     close_journal, correct_journal, get_accounting_status,
     get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,

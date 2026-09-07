@@ -184,4 +184,60 @@ mod tests {
         .unwrap()
         .unwrap();
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn accounting_storage_is_installed_only_by_its_module(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let absent: bool = sqlx::query_scalar(
+            "SELECT to_regclass('accounting_periods') IS NULL
+                AND to_regclass('profile_account_definitions') IS NULL
+                AND to_regclass('journal_line_corrections') IS NULL
+                AND to_regclass('public._sqlx_migrations_accounting') IS NULL
+                AND to_regprocedure('enforce_journal_entry_closed_state()') IS NULL",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(absent);
+        let db = crate::db::DatabaseContext::uncached(pool.clone());
+        crate::table_definition::post_table_definition(&db,
+            common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+                profile_name: "ordinary".into(), table_name: "notes".into(),
+                columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+                    name: "text".into(), field_type: "TEXT".into(), ..Default::default()
+                }],
+                row_display_columns: vec!["text".into()], ..Default::default()
+            },
+        ).await.unwrap();
+        let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+        crate::tables_data::post_table_data(&db,
+            common::proto::komp_ac::tables_data::PostTableDataRequest {
+                profile_name: "ordinary".into(), table_name: "notes".into(),
+                data: std::collections::HashMap::from([("text".into(), prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue("No accounting required".into())),
+                })]),
+            }, &indexer,
+        ).await.unwrap();
+        let core_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool).await.unwrap();
+        let modules = ["accounting".into()];
+        migrate_modules(&pool, &modules).await.unwrap();
+        migrate_modules(&pool, &modules).await.unwrap();
+        let installed: bool = sqlx::query_scalar(
+            "SELECT to_regclass('accounting_periods') IS NOT NULL
+                AND to_regclass('accounting_revaluation_runs') IS NOT NULL
+                AND to_regclass('profile_account_definitions') IS NOT NULL
+                AND to_regclass('journal_line_corrections') IS NOT NULL
+                AND to_regprocedure('enforce_journal_entry_closed_state()') IS NOT NULL
+                AND to_regclass('exchange_rate_import_batches') IS NULL",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(installed);
+        let selected = crate::capabilities::registry().selected(&modules).unwrap();
+        let (_, migrator) = selected.migrations().next().unwrap();
+        let versions: Vec<i64> = sqlx::query_scalar(
+            "SELECT version FROM public._sqlx_migrations_accounting WHERE success ORDER BY version",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(versions, migrator.iter().map(|migration| migration.version).collect::<Vec<_>>());
+        let retained: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool).await.unwrap();
+        assert_eq!(retained, core_versions);
+    }
+
 }

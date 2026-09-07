@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_structure::{
 };
 use server::table_definition::post_table_definition;
 use server::table_structure::{get_table_import_descriptor, get_table_structure};
-use server::accounting::GENERAL_LEDGER_TABLE_NAME;
+use server::modules::accounting::GENERAL_LEDGER_TABLE_NAME;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 

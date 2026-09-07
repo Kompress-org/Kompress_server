@@ -123,7 +123,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 mod tests {
     use super::list_column_types;
     use crate::column_types::registry::column_type_catalog;
-    use crate::accounting::schema::ACCOUNTING_TRANSFER_COLUMNS;
+    use crate::modules::accounting::schema::ACCOUNTING_TRANSFER_COLUMNS;
     use common::proto::komp_ac::{
         common::Empty,
         table_definition::{ColumnTypeSpelling, list_column_types_response::ColumnType},

@@ -357,7 +357,7 @@ mod tests {
         .unwrap();
 
         let vocabulary = option_vocabulary(
-            crate::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            crate::modules::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
             "side",
             Some(config),
         )
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn statement_class_has_intrinsic_option_vocabulary() {
         let vocabulary = option_vocabulary(
-            crate::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            crate::modules::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             "class",
             None,
         )

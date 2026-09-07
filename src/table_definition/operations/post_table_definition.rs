@@ -660,12 +660,12 @@ pub(crate) async fn execute_table_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounting::schema::*;
-    use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
+    use crate::modules::accounting::schema::*;
+    use crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
     use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
     use common::search::JOURNAL_TABLE_NAME;
     use common::system_column::ACCOUNT_API_COLUMN;
-    use crate::accounting::table_definition::AccountingDefinition;
+    use crate::modules::accounting::table_definition::AccountingDefinition;
     use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
 
     fn prepare_table_definition(request: PostTableDefinitionRequest) -> Result<PreparedTableDefinition, Status> {

@@ -1491,7 +1491,7 @@ fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::accounting::index_projection::project_account_path;
+    use crate::modules::accounting::index_projection::project_account_path;
     use super::*;
     use common::search::{create_search_schema, json_path_term, register_tokenizers};
     use serde_json::json;

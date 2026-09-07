@@ -1,7 +1,7 @@
 use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
-use crate::accounting::grpc::AccountingServiceImpl;
+use crate::modules::accounting::grpc::AccountingServiceImpl;
 use crate::analytics::{
     AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl, AnalyticsServiceServer,
 };

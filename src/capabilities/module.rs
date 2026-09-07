@@ -11,7 +11,7 @@ use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 
-use crate::accounting::capability::AccountingCapability;
+use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
 
 pub(crate) enum Module {
@@ -31,6 +31,13 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::id(module),
             Self::ExchangeRates(module) => Capability::id(module),
+        }
+    }
+
+    pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Option<super::RowOptions> {
+        match self {
+            Self::Accounting(module) => Capability::row_options(module, request),
+            Self::ExchangeRates(module) => Capability::row_options(module, request),
         }
     }
 

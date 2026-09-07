@@ -576,7 +576,7 @@ pub async fn ensure_account(
         request.denomination_currency.to_ascii_uppercase()
     };
 
-    if let Ok(id) = server::accounting::resolve_external_account_id(
+    if let Ok(id) = server::modules::accounting::resolve_external_account_id(
         pool,
         &request.profile_name,
         &request.account,
@@ -591,7 +591,7 @@ pub async fn ensure_account(
     // The path already exists, but in another denomination. Preserve the old
     // fixture's conflict semantics instead of trying to insert a duplicate row.
     if denomination_currency != profile_currency
-        && let Ok(id) = server::accounting::resolve_external_account_id(
+        && let Ok(id) = server::modules::accounting::resolve_external_account_id(
             pool,
             &request.profile_name,
             &request.account,
@@ -623,7 +623,7 @@ pub async fn ensure_account(
     )
     .await?;
 
-    let id = server::accounting::resolve_external_account_id(
+    let id = server::modules::accounting::resolve_external_account_id(
         pool,
         &request.profile_name,
         &request.account,

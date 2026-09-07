@@ -7,7 +7,7 @@ use common::proto::komp_ac::accounting::{
     ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
     ReopenJournalRequest,
 };
-use server::accounting::{
+use server::modules::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
     get_trial_balance, list_period_balances, post_journal, reopen_accounting_period,
     reopen_journal,

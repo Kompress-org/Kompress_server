@@ -21,7 +21,7 @@ use common::proto::komp_ac::tables_data::{
 use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
-use server::accounting::{
+use server::modules::accounting::{
     close_accounting_period, close_journal, configure_accounting_period, list_period_balances,
     post_journal,
 };

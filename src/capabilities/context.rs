@@ -14,6 +14,10 @@ use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 #[derive(Default)]
 pub(crate) struct Extensions(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
 
+pub(crate) enum RowOptionsRequest {
+    Accounting(crate::currency_conversion::CurrencyConversionOptions),
+}
+
 #[derive(Default)]
 struct RequiredModules(Vec<&'static str>);
 

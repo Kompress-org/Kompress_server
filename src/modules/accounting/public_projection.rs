@@ -1,0 +1,122 @@
+use std::collections::HashMap;
+
+use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN};
+use sqlx::PgPool;
+use tonic::Status;
+
+use super::LEDGER_ACCOUNTS_TABLE_NAME;
+
+pub(crate) struct AccountPathProjection {
+    paths: HashMap<i64, String>,
+    account_column: Option<String>,
+    accounts_table: bool,
+}
+
+impl AccountPathProjection {
+    pub(super) async fn load(
+        pool: &PgPool,
+        profile_name: &str,
+        table_name: &str,
+        physical_to_display: &HashMap<String, String>,
+    ) -> Result<Self, Status> {
+        let account_column = physical_to_display.get(ACCOUNT_REFERENCE_COLUMN).cloned();
+        let accounts_table = table_name == LEDGER_ACCOUNTS_TABLE_NAME;
+        if account_column.is_none() && !accounts_table {
+            return Ok(Self {
+                paths: HashMap::new(),
+                account_column,
+                accounts_table,
+            });
+        }
+
+        let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            pool, profile_name,
+        ).await?;
+        let paths = crate::modules::accounting::accounts::tracking::load_account_full_paths(pool, &accounts)
+            .await?.into_iter().collect();
+
+        Ok(Self {
+            paths,
+            account_column,
+            accounts_table,
+        })
+    }
+}
+
+impl crate::capabilities::PublicProjection for AccountPathProjection {
+    fn apply(&self, row_id: i64, value: &mut serde_json::Value) -> Result<(), Status> {
+        let Some(object) = value.as_object_mut() else {
+            return Ok(());
+        };
+        if let Some(column) = &self.account_column {
+            if let Some(stored) = object.get(column).filter(|value| !value.is_null()) {
+                let account_id = match stored {
+                    serde_json::Value::Number(value) => value.as_i64(),
+                    serde_json::Value::String(value) => value.parse().ok(),
+                    _ => None,
+                }
+                .ok_or_else(|| Status::internal("Stored account reference is invalid"))?;
+                let path = self.paths.get(&account_id).ok_or_else(|| {
+                    Status::internal(format!("Account {account_id} was not found"))
+                })?;
+                object.insert(column.clone(), serde_json::Value::String(path.clone()));
+            }
+        }
+        if self.accounts_table {
+            let path = self
+                .paths
+                .get(&row_id)
+                .ok_or_else(|| Status::internal(format!("Account {row_id} was not found")))?;
+            object.insert(
+                ACCOUNT_API_COLUMN.to_string(),
+                serde_json::Value::String(path.clone()),
+            );
+        }
+        Ok(())
+    }
+
+    fn row_display_columns(&self, _columns: &[String]) -> Option<Vec<String>> {
+        if self.accounts_table {
+            Some(vec![ACCOUNT_API_COLUMN.to_string()])
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::PublicProjections;
+    use serde_json::json;
+
+    #[test]
+    fn prepared_public_projection_uses_public_aliases_only() {
+        let projections = PublicProjections::new(vec![AccountPathProjection {
+            paths: HashMap::from([(42, "Assets/Bank".to_string())]),
+            account_column: Some("Renamed Account".to_string()),
+            accounts_table: false,
+        }]);
+        let mut output = json!({"Renamed Account": 42, "account_id": 99});
+        projections.apply(1, &mut output).unwrap();
+        assert_eq!(output, json!({"Renamed Account": "Assets/Bank", "account_id": 99}));
+        assert_eq!(projections.row_display_columns(&["Renamed Account".to_string()]), ["Renamed Account"]);
+        for value in [json!(99), json!(true), json!("Assets/Bank")] {
+            assert!(projections.apply(1, &mut json!({"Renamed Account": value})).is_err());
+        }
+    }
+
+    #[test]
+    fn managed_catalog_projection_exposes_the_row_path_as_its_display_value() {
+        let projections = PublicProjections::new(vec![AccountPathProjection {
+            paths: HashMap::from([(42, "Assets/Bank".to_string())]),
+            account_column: None,
+            accounts_table: true,
+        }]);
+        let mut output = json!({"segment": "Bank"});
+        projections.apply(42, &mut output).unwrap();
+        assert_eq!(output, json!({"segment": "Bank", "account": "Assets/Bank"}));
+        assert_eq!(projections.row_display_columns(&["segment".to_string()]), ["account"]);
+        assert!(projections.apply(99, &mut json!({})).is_err());
+    }
+}

@@ -21,7 +21,7 @@ use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::post_journal_for_actor;
+use server::modules::accounting::post_journal_for_actor;
 use server::modules::exchange_rates::{
     ACTIVE_RATE_INDEX, DirectConversion, DirectConversionContext, CurrencyCode,
     ExchangeRateError, convert_official,
@@ -79,7 +79,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         AccountingPeriodType, ApproveProfileRequest, CloseAccountingPeriodRequest, CloseJournalRequest,
         ConfigureAccountingPeriodRequest, ListPeriodBalancesRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
     };
-    use server::accounting::{approve_profile, close_accounting_period, close_journal, configure_accounting_period, list_period_balances, reopen_accounting_period, reopen_journal};
+    use server::modules::accounting::{approve_profile, close_accounting_period, close_journal, configure_accounting_period, list_period_balances, reopen_accounting_period, reopen_journal};
 
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();

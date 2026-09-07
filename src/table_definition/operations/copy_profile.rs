@@ -531,6 +531,7 @@ async fn get_or_create_target_schema(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve copied module scope: {error}")))?;
+    ensure_physical_schema(tx, target_profile_name).await?;
     crate::capabilities::selection::copy_selection(tx, &source_profile_name, target_profile_name).await?;
     crate::capabilities::registry().profile_copy(
         tx, crate::capabilities::ProfileCopyPhase::ProfileCreated,
@@ -540,7 +541,6 @@ async fn get_or_create_target_schema(
         },
     ).await?;
 
-    ensure_physical_schema(tx, target_profile_name).await?;
     Ok((target_schema_id, true))
 }
 

@@ -477,17 +477,17 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use crate::accounting::schema::*;
+    use crate::modules::accounting::schema::*;
     use common::system_column::ACCOUNT_API_COLUMN;
     #[test]
     fn transfer_money_classification_matches_numeric_storage() {
-        for field_type in [crate::accounting::schema::TRANSFER_SOURCE_NUMBER_TYPE, crate::accounting::schema::TRANSFER_TARGET_NUMBER_TYPE] {
-            assert!(crate::accounting::schema::is_transfer_money_type(field_type));
+        for field_type in [crate::modules::accounting::schema::TRANSFER_SOURCE_NUMBER_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_NUMBER_TYPE] {
+            assert!(crate::modules::accounting::schema::is_transfer_money_type(field_type));
             assert_eq!(super::map_field_type(field_type).unwrap(), "NUMERIC");
         }
-        for field_type in [crate::accounting::schema::TRANSFER_SOURCE_CURRENCY_TYPE, crate::accounting::schema::TRANSFER_TARGET_CURRENCY_TYPE,
-            crate::accounting::schema::TRANSFER_SOURCE_PERIOD_TYPE, crate::accounting::schema::TRANSFER_TARGET_ACCOUNT_TYPE, "money", "unknown"] {
-            assert!(!crate::accounting::schema::is_transfer_money_type(field_type));
+        for field_type in [crate::modules::accounting::schema::TRANSFER_SOURCE_CURRENCY_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_CURRENCY_TYPE,
+            crate::modules::accounting::schema::TRANSFER_SOURCE_PERIOD_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_ACCOUNT_TYPE, "money", "unknown"] {
+            assert!(!crate::modules::accounting::schema::is_transfer_money_type(field_type));
         }
     }
 

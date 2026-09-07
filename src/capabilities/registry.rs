@@ -24,6 +24,10 @@ pub(crate) trait Capability: Sync {
 
     fn id(&self) -> &'static str;
 
+    fn row_options(&self, _request: &super::RowOptionsRequest) -> Option<super::RowOptions> {
+        None
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         None
     }
@@ -624,6 +628,21 @@ impl<'a> CapabilityRegistry<'a> {
 }
 
 impl CapabilityRegistry<'_> {
+    pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Result<super::RowOptions, Status> {
+        self.validate()?;
+        let mut options = None;
+        for entry in &self.entries {
+            if let Some(next) = entry.row_options(request) {
+                if options.is_some() {
+                    return Err(Status::failed_precondition("Multiple modules handle the requested row options"));
+                }
+                self.validate_row_options(next.values())?;
+                options = Some(next);
+            }
+        }
+        options.ok_or_else(|| Status::failed_precondition("The module required by these row options is not enabled"))
+    }
+
     pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
         let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.column_role(role)?;

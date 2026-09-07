@@ -1907,7 +1907,7 @@ mod tests {
         });
         source.links.push(LinkContract {
             physical_column: "1".into(), target_global: false,
-            target_table: crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME.into(),
+            target_table: crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME.into(),
         });
         let blueprint = blueprint(vec![source]);
         assert!(validate_contract(&blueprint).is_ok());

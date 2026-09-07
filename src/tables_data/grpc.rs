@@ -1,4 +1,3 @@
-use crate::accounting::{post_accounting_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone};
 use crate::db::DatabaseContext;
 // src/tables_data/grpc.rs
 
@@ -287,10 +286,12 @@ impl TablesData for TablesDataService {
         let selection = request
             .conversion_options
             .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
-        let response = post_accounting_table_data_idempotent_for_timezone(
+        let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name).await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
+        let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
             &self.db_pool,
             row,
-            selection,
+            Some(options),
             actor_id,
             idempotency_key,
             &self.indexer_tx,
@@ -468,16 +469,18 @@ impl TablesData for TablesDataService {
         let selection = request
             .conversion_options
             .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
-        let response = put_accounting_table_data_for_actor_timezone(
+        let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name).await?
+            .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
+        let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
             &self.db_pool,
             update,
-            selection,
-            actor_id,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
             request.confirmed,
             request.expected_affected_profiles,
+            Some(options),
+            Some(actor_id),
         )
         .await?;
         Ok(Response::new(response))

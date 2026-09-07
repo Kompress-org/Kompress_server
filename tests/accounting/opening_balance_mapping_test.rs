@@ -13,7 +13,7 @@ use common::proto::komp_ac::table_definition::{
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use server::accounting::{
+use server::modules::accounting::{
     close_accounting_period, close_journal, configure_accounting_period,
     correct_journal, generate_accounting_transfer, list_opening_balance_accounts,
     list_period_balances, map_opening_balance_account, post_journal_for_actor,

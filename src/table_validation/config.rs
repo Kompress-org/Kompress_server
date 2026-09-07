@@ -876,7 +876,7 @@ mod tests {
     fn account_balance_side_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "side".to_string(),
-            crate::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            crate::modules::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
             true,
         );
         let allowed = validation.allowed_values.unwrap();
@@ -891,7 +891,7 @@ mod tests {
     fn statement_class_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "class".to_string(),
-            crate::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            crate::modules::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             false,
         );
         let allowed = validation.allowed_values.unwrap();

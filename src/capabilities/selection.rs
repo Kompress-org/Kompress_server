@@ -754,4 +754,72 @@ mod tests {
         ).fetch_one(&pool).await.unwrap();
         assert!(installed);
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn accounting_activation_provisions_configured_profiles_and_bootstrap_is_idempotent(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        sqlx::query("CREATE SCHEMA first").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
+            .execute(&pool).await.unwrap();
+        let db = DatabaseContext::new(pool.clone());
+        set_configuration(&db, request("first", &["accounting"])).await.unwrap();
+        let tables: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions WHERE schema_id = 2 ORDER BY id",
+        ).fetch_all(&pool).await.unwrap();
+        for table in ["general_ledger", "journal_lines", "ledger_accounts", "currency_revaluation_rules"] {
+            assert!(tables.iter().any(|(_, name)| name == table));
+        }
+        crate::db::migrate(&pool).await.unwrap();
+        let retained: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions WHERE schema_id = 2 ORDER BY id",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(retained, tables);
+        let error = set_configuration(&db, request("first", &[])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["accounting"]);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn inherited_accounting_defers_storage_until_currency_is_configured(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
+        set_configuration(&db, request("global", &["accounting"])).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+        sqlx::query("INSERT INTO schemas (id, name, accounting_currency) VALUES (4, 'future', 'EUR')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE SCHEMA future").execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        activate_profile(&mut tx, 4, "future").await.unwrap();
+        tx.commit().await.unwrap();
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('future.general_ledger') IS NOT NULL AND to_regclass('global.general_ledger') IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(installed);
+        sqlx::query("CREATE SCHEMA first").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
+            .execute(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('first.ledger_accounts') IS NOT NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(installed);
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn accounting_activation_conflict_rolls_back_selection(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        sqlx::query("CREATE SCHEMA first").execute(&pool).await.unwrap();
+        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system', '[]', '[]', TRUE)")
+            .execute(&pool).await.unwrap();
+        let db = DatabaseContext::new(pool.clone());
+        let error = set_configuration(&db, request("first", &["accounting"])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+        let state: bool = sqlx::query_scalar("SELECT to_regclass('first.general_ledger') IS NULL AND to_regclass('public._sqlx_migrations_accounting') IS NOT NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(state);
+    }
+
 }

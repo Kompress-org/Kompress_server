@@ -544,8 +544,8 @@ fn managed_sql_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use crate::accounting::schema::{TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN};
-    use crate::accounting::table_definition::accounting_transfer_index_sql;
+    use crate::modules::accounting::schema::{TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN};
+    use crate::modules::accounting::table_definition::accounting_transfer_index_sql;
     use super::*;
 
     #[test]
