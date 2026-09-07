@@ -174,7 +174,9 @@ impl CapabilityRegistry<'_> {
     ) -> Result<(), Status> {
         self.validate_profile_blueprint(settings)?;
         for provider in self.blueprints() {
-            let normalized = provider.normalize(owned_settings(&provider, settings))?;
+            let owned = owned_settings(&provider, settings);
+            if owned.is_empty() { continue; }
+            let normalized = provider.normalize(owned)?;
             if normalized
                 .keys()
                 .any(|key| !provider.fields().contains(&key.as_str()))
@@ -195,8 +197,10 @@ impl CapabilityRegistry<'_> {
     ) -> Result<(), Status> {
         self.validate_table_blueprint(table)?;
         for provider in self.blueprints() {
+            let owned = owned_table_settings(&provider, &table.settings);
+            if owned.is_empty() { continue; }
             let normalized =
-                provider.normalize_table(owned_table_settings(&provider, &table.settings))?;
+                provider.normalize_table(owned)?;
             if normalized
                 .keys()
                 .any(|key| !provider.table_fields().contains(&key.as_str()))
@@ -272,7 +276,8 @@ impl CapabilityRegistry<'_> {
             }
         }
         for provider in self.blueprints() {
-            provider.validate(&owned_settings(&provider, settings))?;
+            let owned = owned_settings(&provider, settings);
+            if !owned.is_empty() { provider.validate(&owned)?; }
         }
         Ok(())
     }
@@ -365,9 +370,11 @@ impl CapabilityRegistry<'_> {
         selected.validate_profile_blueprint(settings)?;
         let mut actions = Vec::new();
         for provider in selected.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if owned.is_empty() { continue; }
             actions.extend(
                 provider
-                    .plan(tx, context, &owned_settings(&provider, settings))
+                    .plan(tx, context, &owned)
                     .await?,
             );
         }
@@ -385,8 +392,10 @@ impl CapabilityRegistry<'_> {
         selected.validate_profile_blueprint(settings)?;
         let mut provisioned = BlueprintTableIds::new();
         for provider in selected.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if owned.is_empty() { continue; }
             for ((global, name), id) in provider
-                .apply(tx, phase, context, &owned_settings(&provider, settings))
+                .apply(tx, phase, context, &owned)
                 .await?
             {
                 let name = common::alias::canonical_table_name(&name);
@@ -463,6 +472,26 @@ mod tests {
         assert!(accounting.validate_profile_blueprint(&unknown).is_err());
         assert!(crate::capabilities::registry().selected(&["exchange_rates".into()]).unwrap()
             .validate_profile_blueprint(&settings).is_err());
+    }
+
+    #[test]
+    fn blueprint_normalization_preserves_absent_modules_and_validates_present_settings() {
+        let registry = crate::capabilities::registry();
+        let mut settings = BlueprintSettings::new();
+        registry.normalize_profile_blueprint(&mut settings).unwrap();
+        assert!(settings.is_empty());
+
+        settings.insert("accounting_currency".into(), Value::String("EUR".into()));
+        registry.normalize_profile_blueprint(&mut settings).unwrap();
+        assert_eq!(settings.len(), 1);
+        assert_eq!(settings["accounting_currency"], "EUR");
+
+        settings.insert("enabled_rate_sources".into(), serde_json::json!(["ecb"]));
+        assert_eq!(registry.normalize_profile_blueprint(&mut settings).unwrap_err().code(), tonic::Code::InvalidArgument);
+        settings.insert("foreign_currency_sources".into(), serde_json::json!([]));
+        settings.insert("foreign_currency_defaults".into(), serde_json::json!([]));
+        registry.normalize_profile_blueprint(&mut settings).unwrap();
+        assert_eq!(settings.len(), 4);
     }
 
     #[test]

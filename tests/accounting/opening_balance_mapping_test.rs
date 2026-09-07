@@ -90,6 +90,39 @@ async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: b
     provision_accounting(pool, profile_name).await;
 }
 
+async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, accounts: &[&str]) {
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use prost_types::{Value, value::Kind};
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    for account in accounts {
+        let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT id
+               FROM "{}".ledger_accounts
+               WHERE full_path = $1"#,
+            profile_name.replace('"', "\"\""),
+        )))
+        .bind(account)
+        .fetch_one(pool)
+        .await
+        .expect("account requiring a revaluation decision must exist");
+        server::tables_data::post_table_data(
+            pool,
+            PostTableDataRequest {
+                profile_name: profile_name.to_string(),
+                table_name: "currency_revaluation_rules".to_string(),
+                data: [("account", account_id.to_string()), ("mode", "manual".to_string())]
+                    .into_iter()
+                    .map(|(name, value)| (name.to_string(), Value { kind: Some(Kind::StringValue(value)) }))
+                    .collect(),
+            },
+            &indexer,
+        )
+        .await
+        .expect("balance carry-forward fixture must select manual revaluation");
+    }
+}
+
 fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
     vec![
         JournalLineInput {
@@ -503,6 +536,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .await
     .expect("the balancing source account must map");
 
+    set_manual_revaluation(&pool, &target_profile, &["315/CZK"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -923,6 +957,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         accountant_id,
     )
     .await;
+    set_manual_revaluation(&pool, &source_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -988,6 +1023,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
         .await
         .expect("matching CZK accounts must map");
     }
+    set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -1070,6 +1106,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         accountant_id,
     )
     .await;
+    set_manual_revaluation(&pool, &source_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {

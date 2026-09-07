@@ -276,6 +276,13 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
     let error = convert_to_eur_with_custom_rate(&pool, &profile_name, usd(dec!(100)), ordinary(date(MONDAY)))
         .await.unwrap_err();
     assert!(matches!(error, ExchangeRateError::ModuleDisabled));
+    let error = convert_to_eur_with_custom_rate(
+        &pool,
+        &profile_name,
+        server::column_types::IsoMoney::from_decimal(dec!(100), rusty_money::iso::EUR),
+        ordinary(date(MONDAY)),
+    ).await.unwrap_err();
+    assert!(matches!(error, ExchangeRateError::ModuleDisabled));
     let error = server::modules::exchange_rates::ecb::ecb_pipeline_status(&pool, 10)
         .await.unwrap_err();
     assert!(matches!(error, ExchangeRateError::ModuleDisabled));
@@ -648,7 +655,7 @@ async fn an_unknown_profile_is_a_configuration_error_not_a_fallback() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, ExchangeRateError::UnknownProfile { .. }));
+    assert!(matches!(error, ExchangeRateError::UnknownProfile { profile } if profile == "no_such_profile"));
 }
 
 #[tokio::test]
@@ -697,7 +704,7 @@ async fn same_currency_still_requires_a_real_profile() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, ExchangeRateError::UnknownProfile { .. }));
+    assert!(matches!(error, ExchangeRateError::UnknownProfile { profile } if profile == "no_such_profile"));
 }
 
 #[tokio::test]
