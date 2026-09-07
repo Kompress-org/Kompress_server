@@ -1,0 +1,78 @@
+use sqlx::PgConnection;
+use tonic::Status;
+
+use crate::capabilities::ColumnRestrictions;
+
+pub(crate) async fn load(
+    connection: &mut PgConnection,
+    table_id: i64,
+) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
+    let columns = sqlx::query_as::<_, (i64, bool, bool, bool)>(
+        r#"SELECT column_definition.id,
+                  EXISTS (
+                      SELECT 1
+                      FROM profile_account_definitions account
+                      WHERE account.account_column_id = column_definition.id
+                  ) OR EXISTS (
+                      SELECT 1
+                      FROM table_accounting_definitions posting
+                      WHERE posting.table_definition_id = column_definition.table_definition_id
+                        AND column_definition.physical_name IN (
+                            posting.name_physical_column,
+                            posting.account_physical_column,
+                            posting.tax_point_date_physical_column,
+                            posting.debit_physical_column,
+                            posting.credit_physical_column
+                        )
+                  ) AS posting_column,
+                  EXISTS (
+                      SELECT 1
+                      FROM table_accounting_transfer_definitions transfer
+                      WHERE transfer.table_definition_id = column_definition.table_definition_id
+                        AND column_definition.physical_name IN (
+                            transfer.source_period_physical_column,
+                            transfer.source_account_physical_column,
+                            transfer.source_book_balance_physical_column,
+                            transfer.source_book_currency_physical_column,
+                            transfer.source_denomination_quantity_physical_column,
+                            transfer.source_denomination_currency_physical_column,
+                            transfer.target_period_physical_column,
+                            transfer.target_account_physical_column,
+                            transfer.target_book_balance_physical_column,
+                            transfer.target_book_currency_physical_column,
+                            transfer.target_denomination_quantity_physical_column,
+                            transfer.target_denomination_currency_physical_column
+                        )
+                  ) AS transfer_column,
+                  EXISTS (
+                      SELECT 1
+                      FROM profile_account_definitions account
+                      WHERE account.account_column_id = column_definition.id
+                  ) OR EXISTS (
+                      SELECT 1
+                      FROM table_accounting_definitions posting
+                      WHERE posting.table_definition_id = column_definition.table_definition_id
+                        AND column_definition.physical_name IN (
+                            posting.account_physical_column,
+                            posting.tax_point_date_physical_column
+                        )
+                  ) AS required
+           FROM table_definition_columns column_definition
+           WHERE column_definition.table_definition_id = $1"#,
+    )
+    .bind(table_id)
+    .fetch_all(connection)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Accounting column restrictions lookup failed: {error}"
+        ))
+    })?;
+    Ok(columns.into_iter().filter_map(|(id, posting, transfer, required)| {
+        (posting || transfer || required).then_some((id, ColumnRestrictions {
+            remove_error: (posting || transfer).then_some("Backend-managed accounting columns cannot be removed through PutTableDefinition"),
+            rename_error: transfer.then_some("Generated accounting transfer columns cannot be renamed"),
+            required,
+        }))
+    }).collect())
+}

@@ -1,17 +1,12 @@
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
-use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
-use crate::table_definition::models::{
-    ACCOUNT_FIELD_TYPE,
-    GeneratedAliases, expand_generated_columns, link_target, map_field_type,
-    validate_ledger_configuration,
-};
+use crate::table_definition::models::{GeneratedAliases, expand_generated_columns, link_target, map_field_type, validate_ledger_configuration};
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use common::proto::komp_ac::table_definition::{
@@ -121,21 +116,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             "At least one column must be provided",
         ));
     }
-    if request
-        .columns
-        .iter()
-        .any(|column| {
-            column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
-                || column.field_type.eq_ignore_ascii_case("accounting")
-                || column
-                    .field_type
-                    .eq_ignore_ascii_case("accounting_transfer")
-        })
-    {
-        return Err(Status::invalid_argument(
-            "ACCOUNT, ACCOUNTING, and ACCOUNTING_TRANSFER must be selected when the table is created",
-        ));
-    }
+    crate::capabilities::registry().validate_column_additions(&request.columns)?;
     for column in &request.columns {
         validate_ledger_configuration(column)?;
     }
@@ -362,11 +343,7 @@ pub(crate) async fn execute_add_columns(
             )));
         }
 
-        if canonical_table_name(&linked_table) == LEDGER_ACCOUNTS_TABLE_NAME {
-            return Err(Status::invalid_argument(
-                "The account relationship is built into ACCOUNTING and cannot be declared as a link",
-            ));
-        }
+
 
         let linked = sqlx::query_as::<_, (i64, String)>(
             r#"SELECT definition.id, target_schema.name
@@ -567,7 +544,20 @@ pub(crate) async fn execute_add_columns(
         "Failed to enqueue table search reindex: {error}"
     )))?;
 
-    crate::accounting::periods::revaluation::validate_catalogue(tx, &physical_schema, table_def.id).await?;
+    crate::capabilities::registry().definition(
+        tx,
+        crate::capabilities::DefinitionPhase::AfterChange,
+        crate::capabilities::DefinitionContext {
+            schema_id: resolved.schema_id,
+            profile_name: &physical_schema,
+            table_definition_id: Some(table_def.id),
+            table_name: &stored_table_name,
+            global: resolved.is_global,
+            profile_is_new: false,
+        },
+        &[],
+        &crate::capabilities::Extensions::default(),
+    ).await?;
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),

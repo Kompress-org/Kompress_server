@@ -28,7 +28,7 @@ use crate::accounting::relations::{AccountingRelations, resolve_accounting_relat
 use crate::accounting::AccountPath;
 use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
 use crate::steel::execution;
-use crate::table_definition::models::{
+use crate::accounting::schema::{
     TRANSFER_SOURCE_ACCOUNT_COLUMN, TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
     TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN, TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
     TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN, TRANSFER_SOURCE_PERIOD_COLUMN,

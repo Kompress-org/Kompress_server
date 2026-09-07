@@ -136,7 +136,6 @@ fn managed_enabled_templates_table(
         columns,
         indexes: vec!["template_name".to_string()],
         links: Vec::new(),
-        accounting_transfer: false,
         row_display_columns: vec!["template_name".to_string()],
         table_kind: ManagedTableKind::System,
     }

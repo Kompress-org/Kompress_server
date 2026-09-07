@@ -2,14 +2,17 @@ use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 
-use common::proto::komp_ac::table_definition::PostTableDefinitionRequest;
-use sqlx::{PgPool, Postgres, Transaction};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{
-    DefinitionPhase, Extensions, OperationContext, RowContext, RowInput, RowPhase, RowResponse, TableContext,
+    DefinitionPhase, Extensions, OperationContext, RowContext, RowInput, RowPhase, RowResponse,
 };
 use crate::table_definition::managed_table::ManagedColumnDefinition;
+use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
+use crate::column_types::registry::ColumnTypeSpec;
+use super::{ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContext, IndexContext, IntrinsicOptions};
 
 pub(crate) type HookFuture<'a, T = ()> =
     Pin<Box<dyn Future<Output = Result<T, Status>> + Send + 'a>>;
@@ -25,6 +28,77 @@ pub(crate) trait Capability: Sync {
         &[]
     }
 
+    fn column_types(&self) -> &'static [ColumnTypeSpec] {
+        &[]
+    }
+
+    fn storage_type(&self, _field_type: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn validation_type(&self, _field_type: &str) -> Option<&'static str> {
+        None
+    }
+
+    fn intrinsic_options(&self, _field_type: &str) -> Option<IntrinsicOptions> {
+        None
+    }
+
+    fn decimal_type(&self, _field_type: &str) -> bool {
+        false
+    }
+
+    fn column_semantics(&self, _field_type: &str) -> Option<ColumnSemantics> {
+        None
+    }
+
+    fn validate_declarations(&self, _columns: &[ColumnDefinition]) -> Result<(), Status> {
+        Ok(())
+    }
+
+    fn expand_column(
+        &self,
+        _column: &ColumnDefinition,
+        _context: &mut ExpansionContext<'_>,
+    ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
+        Ok(None)
+    }
+
+    fn definition_column_names(&self, _state: &Extensions, _names: &mut HashSet<String>) {}
+
+    fn column_policy(&self, _column: &ColumnDefinition, _state: &Extensions) -> Result<ColumnPolicy, Status> {
+        Ok(ColumnPolicy::default())
+    }
+
+    fn indexes(&self, _context: &IndexContext<'_>) -> Result<Vec<String>, Status> {
+        Ok(Vec::new())
+    }
+
+    fn reserved_tables(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn column_restrictions<'a>(
+        &'a self,
+        _connection: &'a mut PgConnection,
+        _table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<(i64, ColumnRestrictions)>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn remove_columns<'a, 'db>(
+        &'a self,
+        _tx: &'a mut Transaction<'db, Postgres>,
+        _table_definition_id: i64,
+        _physicals: &'a [&'a str],
+    ) -> HookFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn validate_table_rename(&self, _new_name: &str) -> Result<(), Status> {
+        Ok(())
+    }
+
     fn prepare_definition(
         &self,
         _request: &mut PostTableDefinitionRequest,
@@ -34,11 +108,15 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
+    fn validate_public_definition(&self, _request: &PostTableDefinitionRequest) -> Result<(), Status> {
+        Ok(())
+    }
+
     fn definition<'a, 'db>(
         &'a self,
         _tx: &'a mut Transaction<'db, Postgres>,
         _phase: DefinitionPhase,
-        _table: TableContext<'a>,
+        _table: DefinitionContext<'a>,
         _columns: &'a [ManagedColumnDefinition],
         _state: &'a Extensions,
     ) -> HookFuture<'a> {
@@ -104,6 +182,7 @@ impl<'a> CapabilityRegistry<'a> {
     /// cross-domain workflows should use named operations, not hidden hook order.
     pub(crate) fn validate(&self) -> Result<(), Status> {
         let mut ids = HashSet::new();
+        let mut types = HashSet::new();
         for entry in self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
                 return Err(Status::failed_precondition(
@@ -118,6 +197,140 @@ impl<'a> CapabilityRegistry<'a> {
                     ));
                 }
             }
+            for spec in entry.column_types() {
+                if !valid_name(spec.name) || !types.insert(spec.name)
+                    || crate::column_types::registry::CORE_COLUMN_TYPES.iter().any(|core| core.name == spec.name)
+                {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability column type"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn column_types(&self) -> impl Iterator<Item = &'static ColumnTypeSpec> + '_ {
+        self.entries.iter().flat_map(|entry| entry.column_types())
+    }
+
+    pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        self.entries.iter().find_map(|entry| entry.storage_type(field_type))
+    }
+
+    pub(crate) fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+        self.entries.iter().find_map(|entry| entry.validation_type(field_type))
+    }
+
+    pub(crate) fn intrinsic_options(&self, field_type: &str) -> Option<IntrinsicOptions> {
+        self.entries.iter().find_map(|entry| entry.intrinsic_options(field_type))
+    }
+
+    pub(crate) fn decimal_type(&self, field_type: &str) -> bool {
+        self.entries.iter().any(|entry| entry.decimal_type(field_type))
+    }
+
+    pub(crate) fn column_semantics(&self, field_type: &str) -> Option<ColumnSemantics> {
+        self.entries.iter().find_map(|entry| entry.column_semantics(field_type))
+    }
+
+    pub(crate) fn validate_declarations(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.validate_declarations(columns)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn expand_column(
+        &self,
+        column: &ColumnDefinition,
+        context: &mut ExpansionContext<'_>,
+    ) -> Result<Option<Vec<ExpandedColumn>>, Status> {
+        for entry in self.entries {
+            if let Some(columns) = entry.expand_column(column, context)? {
+                return Ok(Some(columns));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn definition_column_names(&self, state: &Extensions, names: &mut HashSet<String>) {
+        for entry in self.entries {
+            entry.definition_column_names(state, names);
+        }
+    }
+
+    pub(crate) fn column_policy(&self, column: &ColumnDefinition, state: &Extensions) -> Result<ColumnPolicy, Status> {
+        let mut policy = ColumnPolicy::default();
+        for entry in self.entries {
+            let next = entry.column_policy(column, state)?;
+            policy.required |= next.required;
+            if let Some(name) = next.physical_name {
+                if policy.physical_name.as_ref().is_some_and(|existing| existing != &name) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting physical column names"));
+                }
+                policy.physical_name = Some(name);
+            }
+        }
+        Ok(policy)
+    }
+
+    pub(crate) fn indexes(&self, context: &IndexContext<'_>) -> Result<Vec<String>, Status> {
+        let mut indexes = Vec::new();
+        for entry in self.entries {
+            indexes.extend(entry.indexes(context)?);
+        }
+        Ok(indexes)
+    }
+
+    pub(crate) fn reserved_table(&self, canonical_name: &str) -> bool {
+        self.entries.iter().any(|entry| entry.reserved_tables().contains(&canonical_name))
+    }
+
+    pub(crate) async fn column_restrictions(
+        &self,
+        connection: &mut PgConnection,
+        table_definition_id: i64,
+    ) -> Result<std::collections::HashMap<i64, ColumnRestrictions>, Status> {
+        self.validate()?;
+        let mut restrictions = std::collections::HashMap::<i64, ColumnRestrictions>::new();
+        for entry in self.entries {
+            for (id, next) in entry.column_restrictions(connection, table_definition_id).await? {
+                let current = restrictions.entry(id).or_default();
+                current.required |= next.required;
+                current.remove_error = current.remove_error.or(next.remove_error);
+                current.rename_error = current.rename_error.or(next.rename_error);
+            }
+        }
+        Ok(restrictions)
+    }
+
+    pub(crate) async fn remove_columns(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table_definition_id: i64,
+        physicals: &[&str],
+    ) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.remove_columns(tx, table_definition_id, physicals).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
+        for entry in self.entries {
+            entry.validate_table_rename(new_name)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_column_additions(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
+        self.validate_declarations(columns)?;
+        for column in columns {
+            if self.column_types().any(|spec| spec.describes(&column.field_type) && spec.creation_only) {
+                return Err(Status::invalid_argument(format!("{} must be selected when the table is created", column.field_type.to_ascii_uppercase())));
+            }
+            self.column_policy(column, &Extensions::default())?;
         }
         Ok(())
     }
@@ -135,11 +348,19 @@ impl<'a> CapabilityRegistry<'a> {
         Ok(state)
     }
 
+    pub(crate) fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
+        self.validate()?;
+        for entry in self.entries {
+            entry.validate_public_definition(request)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn definition(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: DefinitionPhase,
-        table: TableContext<'_>,
+        table: DefinitionContext<'_>,
         columns: &[ManagedColumnDefinition],
         state: &Extensions,
     ) -> Result<(), Status> {

@@ -108,7 +108,6 @@ pub(crate) async fn provision(
             .iter()
             .map(|name| (accounts, (*name).to_string()))
             .collect(),
-            accounting_transfer: false,
             row_display_columns: vec!["account".to_string(), "mode".to_string()],
             table_kind: ManagedTableKind::System,
         },

@@ -10,19 +10,20 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::{
-    column_types::registry::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling},
+    column_types::registry::{column_type_catalog, ColumnTypeSpec, TypeSpelling},
     table_definition::models::{GeneratedAliases, expand_generated_columns},
 };
 
 /// Renders the column-type catalog. The vocabulary itself lives in
-/// `column_types::COLUMN_TYPE_CATALOG`; this handler only translates it onto
+/// `column_types::column_type_catalog()`; this handler only translates it onto
 /// the wire.
 pub async fn list_column_types(
     _db_pool: &PgPool,
     _request: Request<Empty>,
 ) -> Result<Response<ListColumnTypesResponse>, Status> {
-    let mut column_types = COLUMN_TYPE_CATALOG
-        .iter()
+    crate::capabilities::registry().validate()?;
+    let mut column_types = column_type_catalog()
+        .into_iter()
         .map(column_type)
         .collect::<Result<Vec<_>, _>>()?;
 
@@ -108,7 +109,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         .map(|expanded| expanded.definition)
         .filter(|column| spec.compound || column.field_type != spec.name)
         .map(|column| GeneratedColumn {
-            inherits_currency: COLUMN_TYPE_CATALOG
+            inherits_currency: column_type_catalog()
                 .iter()
                 .find(|candidate| candidate.describes(&column.field_type))
                 .is_some_and(|candidate| candidate.requires_currency),
@@ -121,8 +122,8 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 #[cfg(test)]
 mod tests {
     use super::list_column_types;
-    use crate::column_types::registry::COLUMN_TYPE_CATALOG;
-    use crate::table_definition::models::ACCOUNTING_TRANSFER_COLUMNS;
+    use crate::column_types::registry::column_type_catalog;
+    use crate::accounting::schema::ACCOUNTING_TRANSFER_COLUMNS;
     use common::proto::komp_ac::{
         common::Empty,
         table_definition::{ColumnTypeSpelling, list_column_types_response::ColumnType},
@@ -286,7 +287,7 @@ mod tests {
         for entry in &types {
             for generated in &entry.generated_columns {
                 assert!(
-                    COLUMN_TYPE_CATALOG
+                    column_type_catalog()
                         .iter()
                         .any(|known| known.describes(&generated.field_type)),
                     "`{}` generates `{}`, whose type `{}` is not catalogued",

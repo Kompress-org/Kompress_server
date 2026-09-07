@@ -12,7 +12,7 @@ use crate::script_support::naming::ScriptNaming;
 use crate::catalog::table_data_state::table_column_has_data_in_tx;
 use crate::steel::sandbox::safety::validate_script_is_read_only;
 use crate::steel::sandbox::whitelist::validate_script_before_storage;
-use crate::table_definition::models::is_accounting_transfer_source_type;
+use crate::accounting::schema::is_accounting_transfer_source_type;
 use crate::table_script::dependencies::DependencyAnalyzer;
 use crate::table_script::validation::{
     validate_math_operations_column_types, validate_money_expression,

@@ -5,14 +5,7 @@
 
 use tonic::Status;
 
-use crate::table_definition::models::{
-    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
-    ACCOUNT_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-    TRANSFER_SOURCE_ACCOUNT_TYPE, TRANSFER_SOURCE_CURRENCY_TYPE, TRANSFER_SOURCE_NUMBER_TYPE,
-    TRANSFER_SOURCE_PERIOD_TYPE, TRANSFER_TARGET_ACCOUNT_TYPE, TRANSFER_TARGET_CURRENCY_TYPE,
-    LINK_FIELD_TYPE, LINK_SQL_TYPE, TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE,
-    map_field_type,
-};
+use crate::table_definition::models::{LINK_FIELD_TYPE, LINK_SQL_TYPE, map_field_type};
 
 /// How a column type is spelled when a client declares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +39,7 @@ pub struct ColumnTypeSpec {
 }
 
 impl ColumnTypeSpec {
-    const fn declarable(name: &'static str) -> Self {
+    pub(crate) const fn declarable(name: &'static str) -> Self {
         Self {
             name,
             declarable: true,
@@ -61,46 +54,46 @@ impl ColumnTypeSpec {
         }
     }
 
-    const fn generated(name: &'static str) -> Self {
+    pub(crate) const fn generated(name: &'static str) -> Self {
         Self {
             declarable: false,
             ..Self::declarable(name)
         }
     }
 
-    const fn in_group(self, group: &'static str) -> Self {
+    pub(crate) const fn in_group(self, group: &'static str) -> Self {
         Self { group, ..self }
     }
 
-    const fn quantity_ledger(self) -> Self {
+    pub(crate) const fn quantity_ledger(self) -> Self {
         Self {
             allows_quantity_ledger: true,
             ..self
         }
     }
 
-    const fn boolean_ledger(self) -> Self {
+    pub(crate) const fn boolean_ledger(self) -> Self {
         Self {
             allows_boolean_ledger: true,
             ..self
         }
     }
 
-    const fn projection_atomic(self) -> Self {
+    pub(crate) const fn projection_atomic(self) -> Self {
         Self {
             projection_atomic: true,
             ..self
         }
     }
 
-    const fn creation_only(self) -> Self {
+    pub(crate) const fn creation_only(self) -> Self {
         Self {
             creation_only: true,
             ..self
         }
     }
 
-    const fn compound(name: &'static str) -> Self {
+    pub(crate) const fn compound(name: &'static str) -> Self {
         Self {
             compound: true,
             creation_only: true,
@@ -108,7 +101,7 @@ impl ColumnTypeSpec {
         }
     }
 
-    const fn with_currency(self) -> Self {
+    pub(crate) const fn with_currency(self) -> Self {
         Self {
             requires_currency: true,
             ..self
@@ -142,21 +135,9 @@ impl ColumnTypeSpec {
     }
 }
 
-/// The complete vocabulary returned by `ListColumnTypes`.
-pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
+/// Platform types; `column_type_catalog` adds registered domain types.
+pub(crate) const CORE_COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
-    ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
-    ColumnTypeSpec::declarable("account_currency"),
-    ColumnTypeSpec::generated("account_revaluation_mode"),
-    ColumnTypeSpec::generated("account_revaluation_adjustment"),
-    ColumnTypeSpec::generated("account_revaluation_gain"),
-    ColumnTypeSpec::generated("account_revaluation_loss"),
-    ColumnTypeSpec::generated("account_revaluation_policy"),
-    ColumnTypeSpec::generated("account_revaluation_source"),
-    ColumnTypeSpec::generated("account_revaluation_period"),
-    ColumnTypeSpec::declarable(ACCOUNT_GROUP_FIELD_TYPE).projection_atomic(),
-    ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
-    ColumnTypeSpec::declarable(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable("boolean")
         .projection_atomic()
         .boolean_ledger(),
@@ -185,8 +166,6 @@ pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("gtin_12").projection_atomic().in_group("gtin"),
     ColumnTypeSpec::declarable("gtin_13").projection_atomic().in_group("gtin"),
     ColumnTypeSpec::declarable("gtin_14").projection_atomic().in_group("gtin"),
-    ColumnTypeSpec::compound(ACCOUNTING_FIELD_TYPE).with_currency(),
-    ColumnTypeSpec::compound(ACCOUNTING_TRANSFER_FIELD_TYPE),
     ColumnTypeSpec::generated("phone_extension"),
     ColumnTypeSpec::generated("phone_type"),
     ColumnTypeSpec::generated("phone_country"),
@@ -195,19 +174,15 @@ pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated("iban_bban"),
     ColumnTypeSpec::generated("iban_bank_identifier"),
     ColumnTypeSpec::generated("iban_branch_identifier"),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_PERIOD_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_ACCOUNT_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_NUMBER_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_CURRENCY_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_PERIOD_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_ACCOUNT_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_NUMBER_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_CURRENCY_TYPE),
 ];
+
+pub(crate) fn column_type_catalog() -> Vec<&'static ColumnTypeSpec> {
+    CORE_COLUMN_TYPES.iter().chain(crate::capabilities::registry().column_types()).collect()
+}
 
 #[cfg(test)]
 mod tests {
-    use super::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling};
+    use super::{column_type_catalog, ColumnTypeSpec, TypeSpelling};
     use crate::table_definition::models::{
         GeneratedAliases, PREDEFINED_FIELD_TYPES, expand_generated_columns,
         validate_ledger_configuration,
@@ -238,7 +213,7 @@ mod tests {
 
     #[test]
     fn every_catalogued_type_has_a_sql_mapping() {
-        for spec in COLUMN_TYPE_CATALOG {
+        for spec in column_type_catalog() {
             let sql_type = spec.sql_type();
             assert!(
                 sql_type.is_ok(),
@@ -256,7 +231,7 @@ mod tests {
 
     #[test]
     fn declarable_is_the_negation_of_what_expansion_refuses() {
-        for spec in COLUMN_TYPE_CATALOG {
+        for spec in column_type_catalog() {
             let field_type = spelled(spec);
             let expanded =
                 expand_generated_columns(vec![column(&field_type, &field_type)], &GeneratedAliases::default());
@@ -271,7 +246,7 @@ mod tests {
 
     #[test]
     fn allows_quantity_ledger_agrees_with_its_validator() {
-        for spec in COLUMN_TYPE_CATALOG {
+        for spec in column_type_catalog() {
             let mut candidate = column("balance", &spelled(spec));
             candidate.quantity_ledger = true;
             assert_eq!(
@@ -285,7 +260,7 @@ mod tests {
 
     #[test]
     fn allows_boolean_ledger_agrees_with_its_validator() {
-        for spec in COLUMN_TYPE_CATALOG {
+        for spec in column_type_catalog() {
             let mut candidate = column("enabled", &spelled(spec));
             candidate.boolean_ledger = BooleanLedgerOperator::Any.into();
             assert_eq!(
@@ -299,7 +274,7 @@ mod tests {
 
     #[test]
     fn compound_types_leave_no_column_of_their_own_name() {
-        for spec in COLUMN_TYPE_CATALOG.iter().filter(|spec| spec.compound) {
+        for spec in column_type_catalog().iter().filter(|spec| spec.compound) {
             let expanded = expand_generated_columns(vec![column(spec.name, spec.name)], &GeneratedAliases::default()).unwrap();
             assert!(!expanded.iter().any(|column| column.definition.name == spec.name));
             assert!(expanded.len() > 1);
@@ -310,7 +285,7 @@ mod tests {
     fn the_catalog_covers_the_sql_map() {
         for (name, _) in PREDEFINED_FIELD_TYPES {
             assert!(
-                COLUMN_TYPE_CATALOG.iter().any(|spec| spec.name == *name),
+                column_type_catalog().iter().any(|spec| spec.name == *name),
                 "`{name}` maps to a SQL type but is missing from the catalog"
             );
         }
@@ -318,7 +293,7 @@ mod tests {
 
     #[test]
     fn no_type_is_catalogued_twice() {
-        let mut names = COLUMN_TYPE_CATALOG
+        let mut names = column_type_catalog()
             .iter()
             .map(|spec| spec.name)
             .collect::<Vec<_>>();

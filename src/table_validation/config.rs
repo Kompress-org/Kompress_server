@@ -94,26 +94,16 @@ pub fn default_field_validation(
 ) -> FieldValidation {
     let mut validation = empty_field_validation(data_key);
     validation.required = required;
-    let intrinsic_options = if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
-    ) {
-        Some(crate::column_types::account_group::ACCOUNT_BALANCE_SIDES.as_slice())
-    } else if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-    ) {
-        Some(crate::column_types::account_group::STATEMENT_CLASSES.as_slice())
-    } else {
-        None
-    };
+    let intrinsic_options = crate::capabilities::registry().intrinsic_options(field_type);
     if let Some(options) = intrinsic_options {
         validation.allowed_values = Some(pb::AllowedValues {
-            values: options
+            values: options.values
                 .iter()
                 .copied()
                 .map(str::to_string)
                 .collect(),
             allow_empty: !required,
-            case_insensitive: true,
+            case_insensitive: options.case_insensitive,
         });
     }
     validation
@@ -886,7 +876,7 @@ mod tests {
     fn account_balance_side_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "side".to_string(),
-            crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            crate::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
             true,
         );
         let allowed = validation.allowed_values.unwrap();
@@ -901,7 +891,7 @@ mod tests {
     fn statement_class_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "class".to_string(),
-            crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            crate::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             false,
         );
         let allowed = validation.allowed_values.unwrap();

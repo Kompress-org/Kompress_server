@@ -27,7 +27,6 @@ struct PresentationTable {
 struct StoredColumn {
     id: i64,
     display_name: String,
-    transfer_generated: bool,
 }
 
 pub async fn set_column_presentation(
@@ -109,27 +108,10 @@ async fn execute_set_column_presentation(
         )));
     }
 
+    let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table.id).await?;
+
     let rows = sqlx::query(
-        r#"SELECT column_definition.id, column_definition.display_name,
-                  EXISTS (
-                    SELECT 1
-                    FROM table_accounting_transfer_definitions transfer
-                    WHERE transfer.table_definition_id = column_definition.table_definition_id
-                      AND column_definition.physical_name IN (
-                        transfer.source_period_physical_column,
-                        transfer.source_account_physical_column,
-                        transfer.source_book_balance_physical_column,
-                        transfer.source_book_currency_physical_column,
-                        transfer.source_denomination_quantity_physical_column,
-                        transfer.source_denomination_currency_physical_column,
-                        transfer.target_period_physical_column,
-                        transfer.target_account_physical_column,
-                        transfer.target_book_balance_physical_column,
-                        transfer.target_book_currency_physical_column,
-                        transfer.target_denomination_quantity_physical_column,
-                        transfer.target_denomination_currency_physical_column
-                      )
-                  ) AS transfer_generated
+        r#"SELECT column_definition.id, column_definition.display_name
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
            ORDER BY column_definition.ordinal"#,
@@ -143,7 +125,6 @@ async fn execute_set_column_presentation(
         Ok(StoredColumn {
             id: row.try_get("id")?,
             display_name: row.try_get("display_name")?,
-            transfer_generated: row.try_get("transfer_generated")?,
         })
     })
     .collect::<Result<Vec<_>, sqlx::Error>>()
@@ -182,26 +163,10 @@ async fn execute_set_column_presentation(
                 alias
             )));
         }
-        if stored.transfer_generated && stored.display_name != alias {
-            return Err(Status::failed_precondition(
-                "Generated accounting transfer columns cannot be renamed",
-            ));
-        }
-        if table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-            && matches!(
-                stored.display_name.as_str(),
-                "rate_date"
-                    | "accounting_currency"
-                    | "accounting_units"
-                    | "foreign_currency"
-                    | "foreign_units"
-                    | "note"
-            )
-            && stored.display_name != alias
-        {
-            return Err(Status::failed_precondition(
-                "Core custom_exchange_rates columns cannot be renamed",
-            ));
+        if stored.display_name != alias {
+            if let Some(message) = restrictions.get(&stored.id).and_then(|policy| policy.rename_error) {
+                return Err(Status::failed_precondition(message));
+            }
         }
         normalized.push(ColumnPresentation {
             column_id: column.column_id,

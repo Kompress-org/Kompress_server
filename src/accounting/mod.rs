@@ -1,5 +1,9 @@
 pub mod accounts;
+pub mod account_values;
 pub(crate) mod capability;
+pub mod schema;
+pub(crate) mod table_definition;
+mod column_restrictions;
 mod record_api;
 pub use record_api::{post_accounting_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone};
 mod definition;

@@ -156,3 +156,39 @@ fn domain_state_is_typed_and_request_local() {
     assert_eq!(state.get::<Books>().unwrap().0, 9);
     assert!(Extensions::default().get::<Stock>().is_none());
 }
+
+#[test]
+fn domain_type_registration_cannot_replace_platform_storage_types() {
+    use crate::column_types::registry::ColumnTypeSpec;
+
+    struct DomainType;
+    impl Capability for DomainType {
+        fn id(&self) -> &'static str { "inventory" }
+        fn column_types(&self) -> &'static [ColumnTypeSpec] {
+            &[ColumnTypeSpec::declarable("text")]
+        }
+    }
+    assert!(matches!(CapabilityRegistry::new(&[&DomainType]).validate(), Err(error) if error.code() == Code::FailedPrecondition));
+}
+
+#[test]
+fn independently_registered_types_are_discoverable_without_core_catalog_changes() {
+    use crate::column_types::registry::ColumnTypeSpec;
+
+    struct StockKeepingUnit;
+    impl Capability for StockKeepingUnit {
+        fn id(&self) -> &'static str { "inventory" }
+        fn column_types(&self) -> &'static [ColumnTypeSpec] {
+            &[ColumnTypeSpec::declarable("sku")]
+        }
+        fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+            (field_type == "sku").then_some("TEXT")
+        }
+    }
+    let entries: [&dyn Capability; 1] = [&StockKeepingUnit];
+    let registry = CapabilityRegistry::new(&entries);
+    registry.validate().unwrap();
+    assert_eq!(registry.column_types().map(|spec| spec.name).collect::<Vec<_>>(), ["sku"]);
+    assert_eq!(registry.storage_type("sku"), Some("TEXT"));
+    assert_eq!(registry.storage_type("unknown"), None);
+}

@@ -11,7 +11,7 @@ use crate::column_types::money::require_iso_currency_code;
 use crate::script_support::database_calls::roles_of;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::table_script::dependencies::{Dependency, DependencyType};
-use crate::table_definition::models::{TRANSFER_TARGET_NUMBER_TYPE, has_boolean_ledger, is_ledger_backed, is_transfer_money_type};
+use crate::table_definition::models::{has_boolean_ledger, is_ledger_backed};
 
 pub(crate) const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
@@ -939,7 +939,7 @@ pub(crate) async fn validate_money_expression(
                             ))
                         })?,
                 ))
-            } else if is_transfer_money_type(&column.field_type) {
+            } else if crate::capabilities::registry().decimal_type(&column.field_type) {
                 ScriptValueType::Money(None)
             } else {
                 ScriptValueType::Other
@@ -967,7 +967,7 @@ pub(crate) async fn validate_money_expression(
         .map_err(Status::invalid_argument)?
         .unwrap_or(ScriptValueType::Other);
 
-    if target_type == TRANSFER_TARGET_NUMBER_TYPE {
+    if crate::capabilities::registry().decimal_type(target_type) && !crate::table_definition::models::column_semantics(target_type, None).read_only {
         return if matches!(result_type, ScriptValueType::Money(_)) { Ok(()) } else {
             Err(Status::invalid_argument("Transfer money target must return currency-tagged money"))
         };

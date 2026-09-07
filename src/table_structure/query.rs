@@ -4,7 +4,8 @@ use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use common::system_column::{ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column};
 use crate::catalog::system_table::is_user_maintained_system_table;
-use crate::table_definition::models::{ACCOUNT_FIELD_TYPE, column_semantics};
+use crate::accounting::schema::{ACCOUNT_FIELD_TYPE};
+use crate::table_definition::models::{column_semantics};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,

@@ -17,6 +17,110 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
+    fn column_types(&self) -> &'static [crate::column_types::registry::ColumnTypeSpec] {
+        super::schema::COLUMN_TYPES
+    }
+
+    fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        super::schema::storage_type(field_type)
+    }
+
+    fn validation_type(&self, field_type: &str) -> Option<&'static str> {
+        field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE).then_some("TEXT")
+    }
+
+    fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::IntrinsicOptions> {
+        let values = if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
+            super::account_values::ACCOUNT_BALANCE_SIDES.as_slice()
+        } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
+            super::account_values::STATEMENT_CLASSES.as_slice()
+        } else {
+            return None;
+        };
+        Some(crate::capabilities::IntrinsicOptions { values, case_insensitive: true })
+    }
+
+    fn decimal_type(&self, field_type: &str) -> bool {
+        super::schema::is_transfer_money_type(field_type)
+    }
+
+    fn column_semantics(&self, field_type: &str) -> Option<crate::table_definition::models::ColumnSemantics> {
+        super::schema::column_semantics(field_type)
+    }
+
+    fn validate_declarations(&self, columns: &[common::proto::komp_ac::table_definition::ColumnDefinition]) -> Result<(), Status> {
+        super::schema::validate_declarations(columns)
+    }
+
+    fn expand_column(
+        &self,
+        column: &common::proto::komp_ac::table_definition::ColumnDefinition,
+        context: &mut crate::capabilities::ExpansionContext<'_>,
+    ) -> Result<Option<Vec<crate::table_definition::models::ExpandedColumn>>, Status> {
+        super::schema::expand_column(column, context)
+    }
+
+    fn prepare_definition(
+        &self,
+        request: &mut common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+        global: bool,
+        state: &mut Extensions,
+    ) -> Result<(), Status> {
+        super::table_definition::prepare_definition(request, global, state)
+    }
+
+    fn definition_column_names(&self, state: &Extensions, names: &mut std::collections::HashSet<String>) {
+        super::table_definition::definition_column_names(state, names);
+    }
+
+    fn column_policy(
+        &self,
+        column: &common::proto::komp_ac::table_definition::ColumnDefinition,
+        state: &Extensions,
+    ) -> Result<crate::capabilities::ColumnPolicy, Status> {
+        super::table_definition::column_policy(column, state)
+    }
+
+    fn reserved_tables(&self) -> &'static [&'static str] {
+        &[super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME, super::LEDGER_ACCOUNTS_TABLE_NAME]
+    }
+
+    fn indexes(&self, context: &crate::capabilities::IndexContext<'_>) -> Result<Vec<String>, Status> {
+        if !super::schema::ACCOUNTING_TRANSFER_COLUMNS.iter().all(|name| context.columns.iter().any(|column| column.display_name == *name && super::schema::is_accounting_transfer_generated_type(column.field_type))) {
+            return Ok(Vec::new());
+        }
+        let columns = context.columns.iter().map(|column| (column.display_name, column.physical_name)).collect::<Vec<_>>();
+        super::table_definition::accounting_transfer_index_sql(context.profile_name, context.table_name, &columns, context.explicit_indexes)
+    }
+
+    fn column_restrictions<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<(i64, crate::capabilities::ColumnRestrictions)>> {
+        Box::pin(super::column_restrictions::load(connection, table_definition_id))
+    }
+
+    fn remove_columns<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        table_definition_id: i64,
+        physicals: &'a [&'a str],
+    ) -> HookFuture<'a> {
+        Box::pin(super::periods::revaluation::guard_config_removal(tx, table_definition_id, physicals))
+    }
+
+    fn definition<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        phase: crate::capabilities::DefinitionPhase,
+        context: crate::capabilities::DefinitionContext<'a>,
+        columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
+        state: &'a Extensions,
+    ) -> HookFuture<'a> {
+        Box::pin(super::table_definition::definition(tx, phase, context, columns, state))
+    }
+
     fn row_input<'a>(
         &'a self,
         pool: &'a PgPool,
@@ -36,7 +140,7 @@ impl Capability for AccountingCapability {
                 }
             }
             if let Some(column) = input.columns.iter().find(|column| {
-                crate::table_definition::models::is_accounting_transfer_source_type(
+                crate::accounting::schema::is_accounting_transfer_source_type(
                     &column.field_type,
                 ) && input.data.contains_key(&column.name)
             }) {
@@ -51,12 +155,12 @@ impl Capability for AccountingCapability {
                 .map(|column| (column.name.clone(), column.field_type.clone()))
                 .collect();
             if input.mutation == RowMutation::Insert {
-                crate::column_types::apply_account_balance_side_defaults(
+                super::account_values::apply_account_balance_side_defaults(
                     input.data,
                     &logical_types,
                 );
             }
-            crate::column_types::validate_account_group_values(input.data, &logical_types)?;
+            super::account_values::validate_account_group_values(input.data, &logical_types)?;
             let binding = crate::tables_data::account_binding::load_account_binding(
                 pool,
                 input.table.table_definition_id,

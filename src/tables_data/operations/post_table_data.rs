@@ -405,14 +405,10 @@ async fn post_table_data_attempt(
     let validation_column_types = column_types
         .iter()
         .map(|(name, sql_type)| {
-            let validation_type = if logical_types
-                .get(name)
-                .is_some_and(|field_type| field_type.eq_ignore_ascii_case("account"))
-            {
-                "TEXT".to_string()
-            } else {
-                sql_type.clone()
-            };
+            let validation_type = logical_types.get(name)
+                .and_then(|field_type| crate::capabilities::registry().validation_type(field_type))
+                .map(str::to_string)
+                .unwrap_or_else(|| sql_type.clone());
             (name.clone(), validation_type)
         })
         .collect::<HashMap<_, _>>();

@@ -1,13 +1,115 @@
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use tonic::Status;
 
 use crate::capabilities::{Capability, Extensions, HookFuture, RowInput, RowMutation};
 
 pub(crate) struct ExchangeRatesCapability;
 
+struct RateDefinition {
+    settings: Option<super::settings::PreparedProfileRateSettings>,
+    custom_table: bool,
+}
+
 impl Capability for ExchangeRatesCapability {
     fn id(&self) -> &'static str {
         "exchange_rates"
+    }
+
+    fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
+        if common::alias::canonical_table_name(&request.table_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            return Err(Status::failed_precondition("custom_exchange_rates must be created with CreateCustomExchangeRatesTable"));
+        }
+        Ok(())
+    }
+
+    fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
+        if common::alias::canonical_table_name(new_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            return Err(Status::invalid_argument("Table name 'custom_exchange_rates' is reserved"));
+        }
+        Ok(())
+    }
+
+    fn column_restrictions<'a>(
+        &'a self,
+        connection: &'a mut sqlx::PgConnection,
+        table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<(i64, crate::capabilities::ColumnRestrictions)>> {
+        Box::pin(async move {
+            let columns = sqlx::query_as::<_, (i64, String)>(
+                r#"SELECT column_definition.id, column_definition.display_name
+                   FROM table_definition_columns column_definition
+                   JOIN table_definitions definition
+                     ON definition.id = column_definition.table_definition_id
+                   WHERE definition.id = $1
+                     AND definition.table_name = $2"#,
+            )
+            .bind(table_definition_id)
+            .bind(crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+            .fetch_all(connection)
+            .await
+            .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
+            Ok(columns.into_iter().map(|(id, name)| (id, crate::capabilities::ColumnRestrictions {
+                required: name != "note",
+                rename_error: matches!(name.as_str(), "rate_date" | "accounting_currency" | "accounting_units" | "foreign_currency" | "foreign_units" | "note").then_some("Core custom_exchange_rates columns cannot be renamed"),
+                remove_error: None,
+            })).collect())
+        })
+    }
+
+    fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
+        let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+        if custom_table {
+            if global {
+                return Err(Status::invalid_argument("custom_exchange_rates must belong to one profile"));
+            }
+            validate_custom_exchange_rate_columns(&request.columns)?;
+        }
+        let currency = if request.accounting_currency.is_empty() {
+            None
+        } else {
+            Some(crate::column_types::money::normalize_currency_code(&request.accounting_currency)?)
+        };
+        let settings = match (currency.as_deref(), request.rate_source_id.as_str()) {
+            (Some(currency), source_id) if !source_id.is_empty() => Some(
+                super::settings::prepare_profile_rate_settings(currency, source_id, &request.foreign_currencies)?,
+            ),
+            (None, "") if request.foreign_currencies.is_empty() => None,
+            (Some(_), "") => None,
+            _ => return Err(Status::invalid_argument("accounting_currency and rate_source_id must be supplied together")),
+        };
+        state.insert(RateDefinition { settings, custom_table });
+        Ok(())
+    }
+
+    fn column_policy(&self, column: &ColumnDefinition, state: &Extensions) -> Result<crate::capabilities::ColumnPolicy, Status> {
+        Ok(crate::capabilities::ColumnPolicy {
+            required: state.get::<RateDefinition>().is_some_and(|definition| definition.custom_table) && column.name != "note",
+            physical_name: None,
+        })
+    }
+
+    fn definition<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        phase: crate::capabilities::DefinitionPhase,
+        context: crate::capabilities::DefinitionContext<'a>,
+        _columns: &'a [crate::table_definition::managed_table::ManagedColumnDefinition],
+        state: &'a Extensions,
+    ) -> HookFuture<'a> {
+        Box::pin(async move {
+            let Some(definition) = state.get::<RateDefinition>() else { return Ok(()); };
+            if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
+                let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
+                    "Creating profile '{}' requires accounting_currency and an initial rate source", context.profile_name,
+                )))?;
+                super::settings::insert_initial_currencies(tx, context.schema_id, settings).await?;
+            }
+            if phase == crate::capabilities::DefinitionPhase::AfterCreate && definition.custom_table {
+                super::constrain_custom_rate_table(tx, context.profile_name, context.table_definition_id.ok_or_else(|| crate::error::internal("Created table has no ID"))?).await?;
+            }
+            Ok(())
+        })
     }
 
     fn row_input<'a>(
@@ -35,4 +137,27 @@ impl Capability for ExchangeRatesCapability {
     fn storage_error(&self, error: &sqlx::Error, _state: &Extensions) -> Option<Status> {
         super::duplicate_custom_rate_status(error)
     }
+}
+
+fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result<(), Status> {
+    const REQUIRED_COLUMNS: [(&str, &str); 6] = [
+        ("rate_date", "date"),
+        ("accounting_currency", "text"),
+        ("accounting_units", "numeric"),
+        ("foreign_currency", "text"),
+        ("foreign_units", "numeric"),
+        ("note", "text"),
+    ];
+    if columns.len() != REQUIRED_COLUMNS.len()
+        || REQUIRED_COLUMNS.iter().any(|(name, field_type)| {
+            !columns.iter().any(|column| {
+                column.name == *name && column.field_type.eq_ignore_ascii_case(field_type)
+            })
+        })
+    {
+        return Err(Status::invalid_argument(
+            "custom_exchange_rates must define exactly the direct quote fields and note",
+        ));
+    }
+    Ok(())
 }

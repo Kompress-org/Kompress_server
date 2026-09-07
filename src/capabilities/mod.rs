@@ -7,10 +7,12 @@
 
 mod builtins;
 mod context;
+mod definition;
 mod registry;
 
 pub(crate) use builtins::registry;
 pub(crate) use context::*;
+pub(crate) use definition::*;
 pub(crate) use registry::{Capability, CapabilityRegistry, HookFuture};
 
 #[cfg(test)]

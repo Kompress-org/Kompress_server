@@ -116,6 +116,7 @@ pub(crate) struct RowInput<'a> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DefinitionPhase {
+    ProfileCreated,
     BeforeCreate,
     AfterCreate,
     AfterChange,

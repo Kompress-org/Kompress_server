@@ -1,10 +1,7 @@
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
-use crate::table_definition::models::{
-    is_accounting_transfer_generated_type, map_field_type,
-    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-};
+use crate::table_definition::models::{map_field_type};
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
@@ -32,7 +29,6 @@ struct RequiredColumn {
     field_type: String,
     hidden_from_forms: bool,
     generated_from_physical_column: Option<String>,
-    intrinsically_required: bool,
 }
 
 #[derive(FromRow)]
@@ -99,28 +95,13 @@ pub async fn set_column_required(
     let column = sqlx::query_as::<_, RequiredColumn>(
         r#"SELECT column_definition.display_name, column_definition.physical_name,
                   column_definition.field_type, column_definition.hidden_from_forms,
-                  column_definition.generated_from_physical_column,
-                  EXISTS (
-                    SELECT 1 FROM profile_account_definitions account_definition
-                    WHERE account_definition.account_column_id = column_definition.id
-                  ) OR EXISTS (
-                    SELECT 1 FROM table_accounting_definitions accounting_definition
-                    WHERE accounting_definition.table_definition_id = column_definition.table_definition_id
-                      AND column_definition.physical_name IN (
-                        accounting_definition.account_physical_column,
-                        accounting_definition.tax_point_date_physical_column
-                      )
-                  ) OR (
-                    $3 = 'custom_exchange_rates'
-                    AND column_definition.display_name <> 'note'
-                  ) AS intrinsically_required
+                  column_definition.generated_from_physical_column
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
              AND column_definition.id = $2"#,
     )
     .bind(table.id)
     .bind(request.column_id)
-    .bind(&resolved.table_name)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
@@ -182,14 +163,15 @@ pub async fn set_column_required(
             row_version: table.row_revision,
         });
     }
-    if !request.required && column.intrinsically_required {
+    let restrictions = crate::capabilities::registry().column_restrictions(&mut *tx, table.id).await?;
+    if !request.required && restrictions.get(&request.column_id).is_some_and(|policy| policy.required) {
         return Err(Status::failed_precondition(format!(
             "Column '{}' is required by its backend-managed behavior",
             column.display_name
         )));
     }
     if column.generated_from_physical_column.is_some()
-        || is_accounting_transfer_generated_type(&column.field_type)
+        || !crate::table_definition::models::column_semantics(&column.field_type, None).renameable
     {
         return Err(Status::failed_precondition(format!(
             "Generated column '{}' cannot have its required setting changed directly",
@@ -232,12 +214,7 @@ pub async fn set_column_required(
 
     definition.required = request.required;
     validation.required = request.required;
-    if column
-        .field_type
-        .eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE)
-        || column
-            .field_type
-            .eq_ignore_ascii_case(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE)
+    if crate::capabilities::registry().intrinsic_options(&column.field_type).is_some()
     {
         if let Some(allowed_values) = &mut validation.allowed_values {
             allowed_values.allow_empty = !request.required;

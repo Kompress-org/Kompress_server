@@ -1,0 +1,53 @@
+use std::collections::HashSet;
+
+use crate::table_definition::models::GeneratedAliases;
+
+/// Names here belong to definition preparation. Once stored, runtime hooks use
+/// physical column identities from the platform's resolver.
+pub(crate) struct ExpansionContext<'a> {
+    pub aliases: &'a GeneratedAliases,
+    pub requested_names: &'a HashSet<String>,
+    pub generated_names: &'a mut HashSet<String>,
+    pub claimed_aliases: &'a mut HashSet<String>,
+}
+
+#[derive(Default)]
+pub(crate) struct ColumnPolicy {
+    pub required: bool,
+    pub physical_name: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct DefinitionContext<'a> {
+    pub schema_id: i64,
+    pub profile_name: &'a str,
+    pub table_definition_id: Option<i64>,
+    pub table_name: &'a str,
+    pub global: bool,
+    pub profile_is_new: bool,
+}
+
+pub(crate) struct IndexColumn<'a> {
+    pub display_name: &'a str,
+    pub physical_name: &'a str,
+    pub field_type: &'a str,
+}
+
+pub(crate) struct IndexContext<'a> {
+    pub profile_name: &'a str,
+    pub table_name: &'a str,
+    pub columns: &'a [IndexColumn<'a>],
+    pub explicit_indexes: &'a [String],
+}
+
+#[derive(Default)]
+pub(crate) struct ColumnRestrictions {
+    pub remove_error: Option<&'static str>,
+    pub rename_error: Option<&'static str>,
+    pub required: bool,
+}
+
+pub(crate) struct IntrinsicOptions {
+    pub values: &'static [&'static str],
+    pub case_insensitive: bool,
+}

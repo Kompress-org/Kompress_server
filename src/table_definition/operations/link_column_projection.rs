@@ -401,7 +401,7 @@ async fn resolve_stored_display_name(
 }
 
 fn is_projection_source_type(field_type: &str) -> bool {
-    crate::column_types::registry::COLUMN_TYPE_CATALOG
+    crate::column_types::registry::column_type_catalog()
         .iter()
         .find(|spec| spec.describes(field_type))
         .is_some_and(|spec| spec.projection_atomic

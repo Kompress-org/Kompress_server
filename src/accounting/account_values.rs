@@ -2,10 +2,7 @@ use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::table_definition::models::{
-    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE,
-    ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-};
+use crate::accounting::schema::{ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, ACCOUNT_STATEMENT_CLASS_FIELD_TYPE};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccountBalanceSide {

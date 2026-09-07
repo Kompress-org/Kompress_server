@@ -69,13 +69,7 @@ pub async fn put_table_definition(
     } else {
         validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?
     };
-    if common::alias::canonical_table_name(&new_table_name)
-        == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-    {
-        return Err(Status::invalid_argument(
-            "Table name 'custom_exchange_rates' is reserved",
-        ));
-    }
+    crate::capabilities::registry().validate_table_rename(&new_table_name)?;
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(
             "Expected table-definition row version must be positive",
@@ -490,10 +484,10 @@ async fn remove_columns(
         }
     }
 
-    reject_managed_or_scripted_columns(tx, table.id, &remove_ids, &by_id).await?;
+    reject_managed_or_scripted_columns(tx, table.id, &remove_ids).await?;
 
     let removed = remove_ids.iter().map(|id| by_id[id]).collect::<Vec<_>>();
-    crate::accounting::periods::revaluation::guard_config_removal(
+    crate::capabilities::registry().remove_columns(
         tx, table.id, &removed.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(),
     ).await?;
     let removed_names = removed
@@ -589,46 +583,12 @@ async fn reject_managed_or_scripted_columns(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     remove_ids: &HashSet<i64>,
-    by_id: &HashMap<i64, &StoredColumn>,
 ) -> Result<(), Status> {
-    let physicals = remove_ids
-        .iter()
-        .map(|id| by_id[id].physical_name.clone())
-        .collect::<Vec<_>>();
-    let managed = sqlx::query_scalar::<_, bool>(
-        r#"SELECT
-            EXISTS (
-                SELECT 1 FROM profile_account_definitions
-                WHERE account_column_id = ANY($1)
-            ) OR EXISTS (
-                SELECT 1 FROM table_accounting_definitions
-                WHERE table_definition_id = $2
-                  AND ARRAY[name_physical_column, account_physical_column,
-                            tax_point_date_physical_column, debit_physical_column,
-                            credit_physical_column] && $3::text[]
-            ) OR EXISTS (
-                SELECT 1 FROM table_accounting_transfer_definitions
-                WHERE table_definition_id = $2
-                  AND ARRAY[source_period_physical_column, source_account_physical_column,
-                            source_book_balance_physical_column, source_book_currency_physical_column,
-                            source_denomination_quantity_physical_column,
-                            source_denomination_currency_physical_column,
-                            target_period_physical_column, target_account_physical_column,
-                            target_book_balance_physical_column, target_book_currency_physical_column,
-                            target_denomination_quantity_physical_column,
-                            target_denomination_currency_physical_column] && $3::text[]
-            )"#,
-    )
-    .bind(remove_ids.iter().copied().collect::<Vec<_>>())
-    .bind(table_definition_id)
-    .bind(&physicals)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Managed-column lookup failed: {error}")))?;
-    if managed {
-        return Err(Status::failed_precondition(
-            "Backend-managed accounting columns cannot be removed through PutTableDefinition",
-        ));
+    let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table_definition_id).await?;
+    for id in remove_ids {
+        if let Some(message) = restrictions.get(id).and_then(|policy| policy.remove_error) {
+            return Err(Status::failed_precondition(message));
+        }
     }
 
     let scripted = sqlx::query_scalar::<_, bool>(

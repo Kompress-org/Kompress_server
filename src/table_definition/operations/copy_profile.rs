@@ -1,3 +1,4 @@
+use crate::accounting::table_definition::accounting_transfer_index_sql;
 use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
@@ -13,9 +14,10 @@ use crate::table_definition::operations::post_table_definition::{
 };
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::managed_table::{
-    accounting_transfer_index_sql, link_version_column_name, managed_system_ddl,
+    link_version_column_name, managed_system_ddl,
 };
-use crate::table_definition::models::{ACCOUNT_FIELD_TYPE, map_field_type};
+use crate::accounting::schema::{ACCOUNT_FIELD_TYPE};
+use crate::table_definition::models::{map_field_type};
 use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CopyProfileRequest, CopyProfileResponse,

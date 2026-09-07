@@ -5,9 +5,7 @@ use std::collections::HashMap;
 use tonic::Status;
 
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
-use crate::table_definition::models::{
-    LINK_SQL_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
-};
+use crate::table_definition::models::{LINK_SQL_TYPE, map_field_type};
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,7 +95,6 @@ pub(crate) struct ManagedTableDefinition {
     /// Linked table id and the column naming the link. The name matches the
     /// LINK column in `columns` that carries it.
     pub(crate) links: Vec<(i64, String)>,
-    pub(crate) accounting_transfer: bool,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) table_kind: ManagedTableKind,
 }
@@ -481,19 +478,17 @@ async fn generate_table_sql(
             quote_identifier(&column.physical_name)
         ));
     }
-    if definition.accounting_transfer {
-        let columns = definition
-            .columns
-            .iter()
-            .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
-            .collect::<Vec<_>>();
-        all_indexes.extend(accounting_transfer_index_sql(
-            &definition.profile_name,
-            &definition.table_name,
-            &columns,
-            &definition.indexes,
-        )?);
-    }
+    let capability_columns = definition.columns.iter().map(|column| crate::capabilities::IndexColumn {
+        display_name: &column.display_name,
+        physical_name: &column.physical_name,
+        field_type: &column.field_type,
+    }).collect::<Vec<_>>();
+    all_indexes.extend(crate::capabilities::registry().indexes(&crate::capabilities::IndexContext {
+        profile_name: &definition.profile_name,
+        table_name: &definition.table_name,
+        columns: &capability_columns,
+        explicit_indexes: &definition.indexes,
+    })?);
     for physical_name in index_columns {
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
@@ -504,41 +499,6 @@ async fn generate_table_sql(
     }
 
     Ok((create_sql, all_indexes, system_ddl.post_create_statements))
-}
-
-pub(crate) fn accounting_transfer_index_sql(
-    profile_name: &str,
-    table_name: &str,
-    columns: &[(&str, &str)],
-    indexes: &[String],
-) -> Result<Vec<String>, Status> {
-    let qualified_table = format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(table_name)
-    );
-    [TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN]
-        .into_iter()
-        .filter(|display_name| !indexes.iter().any(|index| index == display_name))
-        .map(|display_name| {
-            let physical_name = columns
-                .iter()
-                .find(|(column_name, _)| *column_name == display_name)
-                .map(|(_, physical_name)| *physical_name)
-                .ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "Generated accounting transfer column '{}' is missing",
-                        display_name
-                    ))
-                })?;
-            Ok(format!(
-                "CREATE INDEX {} ON {} ({}) WHERE deleted = FALSE",
-                quote_identifier(&column_index_name(table_name, physical_name)),
-                qualified_table,
-                quote_identifier(physical_name)
-            ))
-        })
-        .collect()
 }
 
 struct LinkedTable {
@@ -582,6 +542,8 @@ fn managed_sql_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
+    use crate::accounting::schema::{TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN};
+    use crate::accounting::table_definition::accounting_transfer_index_sql;
     use super::*;
 
     #[test]

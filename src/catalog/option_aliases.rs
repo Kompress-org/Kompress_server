@@ -147,26 +147,10 @@ pub(crate) fn option_vocabulary(
     data_key: &str,
     config: Option<serde_json::Value>,
 ) -> Result<Option<OptionVocabulary>, Status> {
-    if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
-    ) {
+    if let Some(options) = crate::capabilities::registry().intrinsic_options(field_type) {
         return Ok(Some(OptionVocabulary {
-            values: crate::column_types::account_group::ACCOUNT_BALANCE_SIDES
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            case_insensitive: true,
-        }));
-    }
-    if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
-    ) {
-        return Ok(Some(OptionVocabulary {
-            values: crate::column_types::account_group::STATEMENT_CLASSES
-                .into_iter()
-                .map(str::to_string)
-                .collect(),
-            case_insensitive: true,
+            values: options.values.iter().copied().map(str::to_string).collect(),
+            case_insensitive: options.case_insensitive,
         }));
     }
 
@@ -373,7 +357,7 @@ mod tests {
         .unwrap();
 
         let vocabulary = option_vocabulary(
-            crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            crate::accounting::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
             "side",
             Some(config),
         )
@@ -386,7 +370,7 @@ mod tests {
     #[test]
     fn statement_class_has_intrinsic_option_vocabulary() {
         let vocabulary = option_vocabulary(
-            crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
+            crate::accounting::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             "class",
             None,
         )
