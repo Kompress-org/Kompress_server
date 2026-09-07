@@ -2,6 +2,7 @@ use common::proto::komp_ac::tables_data::TableDataImportRow;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use tonic::Status;
 use uuid::Uuid;
+use super::ImportStatus;
 
 const MAX_STAGE_ROWS: usize = 10_000;
 
@@ -90,7 +91,7 @@ pub(crate) async fn stage(
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start staging transaction: {error}"))
     })?;
-    let session = sqlx::query_as::<_, (String, String)>(
+    let session = sqlx::query_as::<_, (ImportStatus, String)>(
         r#"SELECT status, profile_name FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
     )
@@ -102,7 +103,7 @@ pub(crate) async fn stage(
     let Some((status, profile_name)) = session else {
         return Err(Status::not_found("Import session not found"));
     };
-    if status != "staging" {
+    if status != ImportStatus::Staging {
         return Err(Status::not_found("Import session not found"));
     }
 
@@ -216,7 +217,7 @@ pub(crate) async fn staged_tables_for_actor(
     import_id: Uuid,
     actor_id: Uuid,
 ) -> Result<(String, Vec<String>, Option<i64>), Status> {
-    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, String, Option<i64>)>(
+    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, ImportStatus, Option<i64>)>(
         r#"SELECT profile_name, status, inserted_rows
            FROM table_data_imports WHERE id = $1 AND actor_id = $2"#,
     )
@@ -226,7 +227,7 @@ pub(crate) async fn staged_tables_for_actor(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
     .ok_or_else(|| Status::not_found("Import session not found"))?;
-    if status == "committed" {
+    if status == ImportStatus::Committed {
         return Ok((profile_name, Vec::new(), inserted_rows));
     }
     let tables = sqlx::query_scalar::<_, String>(

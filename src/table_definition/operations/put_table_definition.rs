@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use std::collections::{HashMap, HashSet};
@@ -61,12 +62,12 @@ pub async fn put_table_definition(
             "Profile name is reserved and cannot be used",
         ));
     }
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     let rename_requested = !request.new_table_name.is_empty();
     let new_table_name = if !rename_requested {
         table_name.clone()
     } else {
-        validate_table_identifier(&request.new_table_name, "Table name")?
+        validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?
     };
     if common::alias::canonical_table_name(&new_table_name)
         == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME

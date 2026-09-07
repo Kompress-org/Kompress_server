@@ -69,7 +69,7 @@ impl EcbService for EcbServiceImpl {
 fn batch_message(batch: EcbImportBatchRow) -> EcbImportBatch {
     EcbImportBatch {
         batch_id: batch.batch_id,
-        status: batch.status,
+        status: batch.status.as_str().to_string(),
         requested_from: batch.requested_from.to_string(),
         requested_through: batch.requested_through.to_string(),
         endpoint: batch.endpoint,

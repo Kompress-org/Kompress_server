@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::models::{
@@ -50,7 +51,7 @@ pub async fn set_column_required(
             "Profile name is reserved and cannot be used",
         ));
     }
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.column_id < 1 {
         return Err(Status::invalid_argument("Column id must be positive"));
     }

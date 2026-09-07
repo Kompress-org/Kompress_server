@@ -16,3 +16,28 @@ pub use lifecycle::{
 
 pub(crate) use crate::accounting::accounts::AccountPath;
 pub(crate) use balances::{CalculatedAccountBalance, calculate_period_balances};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+pub(crate) enum PeriodStatus {
+    Open,
+    Closed,
+}
+
+impl std::fmt::Display for PeriodStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Open => "open",
+            Self::Closed => "closed",
+        })
+    }
+}
+
+impl From<PeriodStatus> for common::proto::komp_ac::accounting::AccountingPeriodStatus {
+    fn from(status: PeriodStatus) -> Self {
+        match status {
+            PeriodStatus::Open => Self::Open,
+            PeriodStatus::Closed => Self::Closed,
+        }
+    }
+}

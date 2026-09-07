@@ -113,7 +113,8 @@ impl DirectRateSource for EcbDirectRateSource {
             || row.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
             || row.try_get::<String, _>("batch_source_id")? != observation.source_id
             || row.try_get::<String, _>("endpoint")? != observation.source_endpoint
-            || row.try_get::<String, _>("status")? != "succeeded"
+            || row.try_get::<super::status::ImportBatchStatus, _>("status")?
+                != super::status::ImportBatchStatus::Succeeded
         {
             return Err(ExchangeRateError::InvalidEvidence(
                 "ECB observation does not match immutable storage".to_string(),

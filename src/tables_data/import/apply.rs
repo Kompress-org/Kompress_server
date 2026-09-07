@@ -70,7 +70,7 @@ async fn commit_attempt(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to isolate import: {error}")))?;
 
-    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, String, Option<i64>)>(
+    let (profile_name, status, inserted_rows) = sqlx::query_as::<_, (String, super::ImportStatus, Option<i64>)>(
         r#"SELECT profile_name, status, inserted_rows FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
     )
@@ -80,7 +80,7 @@ async fn commit_attempt(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
     .ok_or_else(|| Status::not_found("Import session not found"))?;
-    if status == "committed" {
+    if status == super::ImportStatus::Committed {
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
         })?;

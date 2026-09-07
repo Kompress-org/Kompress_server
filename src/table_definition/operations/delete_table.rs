@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
@@ -21,7 +22,7 @@ pub async fn delete_table(
             "Profile name is reserved and cannot be used",
         ));
     }
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
 
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool

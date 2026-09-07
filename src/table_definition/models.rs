@@ -1,4 +1,5 @@
 // src/table_definition/models.rs
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -708,7 +709,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     }
 
     if let Some(target) = link_target(&lower_field_type) {
-        validate_table_identifier(&target, "Linked table name")?;
+        validate_table_identifier(&target, TableIdentifierKind::Reference { label: "Linked table name" })?;
         return Ok(LINK_SQL_TYPE.to_string());
     }
 

@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
@@ -114,7 +115,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         ));
     }
 
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.columns.is_empty() {
         return Err(Status::invalid_argument(
             "At least one column must be provided",

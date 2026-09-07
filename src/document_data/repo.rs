@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use anyhow::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
@@ -241,7 +242,7 @@ async fn register_typst_template_version_in_tx(
     let input_table_name =
         crate::table_definition::operations::post_table_definition::validate_table_identifier(
             &input.input_table_name,
-            "Input table name",
+            TableIdentifierKind::Reference { label: "Input table name" },
         )
         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
     crate::table_definition::operations::create_invoice_template_table::parse_contract(

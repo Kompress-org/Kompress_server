@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
@@ -23,7 +24,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let profile_name = super::post_table_definition::validate_profile_scope(&request.profile_name)?;
     let table_name = super::post_table_definition::validate_table_identifier(
         &request.table_name,
-        "Table name",
+        TableIdentifierKind::UserTable,
     )?;
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(

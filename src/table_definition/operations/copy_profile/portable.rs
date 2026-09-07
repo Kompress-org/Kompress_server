@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
@@ -300,7 +301,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
-        validate_table_identifier(&table.name, "Blueprint table name")?;
+        validate_table_identifier(&table.name, TableIdentifierKind::Reference { label: "Blueprint table name" })?;
         if !identities.insert((table.global, common::alias::canonical_table_name(&table.name))) {
             return Err(Status::invalid_argument(format!("Blueprint contains duplicate table '{}'", table.name)));
         }
@@ -366,7 +367,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         let mut link_columns = HashSet::new();
         for link in &table.links {
             validate_physical_identifier(&link.physical_column, "Blueprint link column")?;
-            validate_table_identifier(&link.target_table, "Blueprint linked table")?;
+            validate_table_identifier(&link.target_table, TableIdentifierKind::Reference { label: "Blueprint linked table" })?;
             if !column_names.contains(link.physical_column.as_str()) || !link_columns.insert(link.physical_column.as_str()) {
                 return Err(Status::invalid_argument(format!("Blueprint link on '{}' references missing column '{}'", table.name, link.physical_column)));
             }
@@ -410,7 +411,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             }
         }
         if let Some(root) = &table.root_table {
-            validate_table_identifier(root, "Blueprint family root")?;
+            validate_table_identifier(root, TableIdentifierKind::Reference { label: "Blueprint family root" })?;
         }
     }
     for table in &blueprint.tables {
@@ -442,7 +443,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         if template.name.trim().is_empty() || template.name != template.name.trim() {
             return Err(Status::invalid_argument("Blueprint template name is empty or has surrounding whitespace"));
         }
-        validate_table_identifier(&template.input_table_name, "Blueprint template input table")?;
+        validate_table_identifier(&template.input_table_name, TableIdentifierKind::Reference { label: "Blueprint template input table" })?;
         if digest(template.source_code.as_bytes()) != template.source_sha256 {
             return Err(Status::invalid_argument(format!("Typst template '{}' has an invalid source checksum", template.name)));
         }
@@ -455,7 +456,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     let mut binding_paths = HashSet::new();
     let mut binding_ordinals = HashSet::new();
     for binding in &blueprint.invoice_bindings {
-        validate_table_identifier(&binding.table, "Blueprint binding table")?;
+        validate_table_identifier(&binding.table, TableIdentifierKind::Reference { label: "Blueprint binding table" })?;
         validate_physical_identifier(&binding.column, "Blueprint binding column")?;
         if binding.source_table.is_some() != binding.source_column.is_some() {
             return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an incomplete linked source", binding.field_path)));
@@ -474,7 +475,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             return Err(Status::invalid_argument(format!("Blueprint binding '{}' has missing column '{}.{}'", binding.field_path, binding.table, binding.column)));
         }
         if let (Some(source_table), Some(source_column)) = (&binding.source_table, &binding.source_column) {
-            validate_table_identifier(source_table, "Blueprint binding source table")?;
+            validate_table_identifier(source_table, TableIdentifierKind::Reference { label: "Blueprint binding source table" })?;
             validate_physical_identifier(source_column, "Blueprint binding source column")?;
             let source = blueprint.tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(source_table))
                 .ok_or_else(|| Status::invalid_argument(format!("Blueprint binding '{}' has missing source table '{}'", binding.field_path, source_table)))?;
@@ -503,8 +504,8 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     }
     let mut enabled_names = HashSet::new();
     for enabled in &blueprint.enabled_templates {
-        validate_table_identifier(&enabled.root_table, "Blueprint enabled-template root")?;
-        validate_table_identifier(&enabled.input_table_name, "Blueprint enabled-template input")?;
+        validate_table_identifier(&enabled.root_table, TableIdentifierKind::Reference { label: "Blueprint enabled-template root" })?;
+        validate_table_identifier(&enabled.input_table_name, TableIdentifierKind::Reference { label: "Blueprint enabled-template input" })?;
         let key = (common::alias::canonical_table_name(&enabled.template_name), enabled.template_source_sha256.clone());
         let template = blueprint.templates.iter().find(|template| {
             common::alias::canonical_table_name(&template.name) == key.0

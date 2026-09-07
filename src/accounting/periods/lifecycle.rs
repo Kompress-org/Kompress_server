@@ -1,5 +1,6 @@
 //! Accounting-period lifecycle and snapshots.
 
+use super::PeriodStatus;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
@@ -164,8 +165,8 @@ pub async fn close_accounting_period(
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
 
-    let status: String = period.try_get("status").map_err(period_row_error)?;
-    if status == "closed" {
+    let status: PeriodStatus = period.try_get("status").map_err(period_row_error)?;
+    if status == PeriodStatus::Closed {
         tx.commit()
             .await
             .map_err(|error| crate::error::internal(format!("Failed to commit period close: {error}")))?;
@@ -185,7 +186,7 @@ pub async fn close_accounting_period(
         .try_get("previous_period_id")
         .map_err(period_row_error)?;
     if let Some(previous_period_id) = previous_period_id {
-        let previous = sqlx::query_as::<_, (jiff_sqlx::Date, String)>(
+        let previous = sqlx::query_as::<_, (jiff_sqlx::Date, PeriodStatus)>(
             r#"SELECT period_end, status
                FROM accounting_periods
                WHERE id = $1
@@ -200,7 +201,7 @@ pub async fn close_accounting_period(
                 "Previous period {previous_period_id} was not found"
             ))
         })?;
-        if previous.1 == "open" {
+        if previous.1 == PeriodStatus::Open {
             return Err(Status::failed_precondition(format!(
                 "Previous period {previous_period_id} must be closed first"
             )));
@@ -314,7 +315,7 @@ pub async fn reopen_accounting_period(
     })?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
-    let period = sqlx::query_as::<_, (String,)>(
+    let period = sqlx::query_as::<_, (PeriodStatus,)>(
         r#"SELECT status
            FROM accounting_periods
            WHERE id = $1
@@ -326,7 +327,7 @@ pub async fn reopen_accounting_period(
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
 
-    if period.0 == "open" {
+    if period.0 == PeriodStatus::Open {
         tx.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to commit period reopen: {error}"))
         })?;
@@ -334,7 +335,7 @@ pub async fn reopen_accounting_period(
     }
     ensure_profile_unapproved(&mut tx, schema_id, "reopened").await?;
 
-    let later_non_open = sqlx::query_as::<_, (i64, String)>(
+    let later_non_open = sqlx::query_as::<_, (i64, PeriodStatus)>(
         r#"WITH RECURSIVE successors AS (
                SELECT id, status
                FROM accounting_periods
@@ -427,7 +428,7 @@ pub async fn approve_profile(
         return profile_approval(db_pool, &request.profile_name).await;
     }
 
-    let periods = sqlx::query_as::<_, (i64, String)>(
+    let periods = sqlx::query_as::<_, (i64, PeriodStatus)>(
         r#"SELECT id, status
            FROM accounting_periods
            WHERE schema_id = $1
@@ -444,7 +445,7 @@ pub async fn approve_profile(
             request.profile_name
         )));
     }
-    if let Some((open_period_id, _)) = periods.iter().find(|(_, status)| status != "closed") {
+    if let Some((open_period_id, _)) = periods.iter().find(|(_, status)| *status != PeriodStatus::Closed) {
         return Err(Status::failed_precondition(format!(
             "Period {open_period_id} is still open and must be closed before the profile is approved"
         )));
@@ -575,7 +576,7 @@ pub async fn list_period_balances(
     request: ListPeriodBalancesRequest,
 ) -> Result<ListPeriodBalancesResponse, Status> {
     validate_period_id(request.period_id)?;
-    let period_snapshot_state = sqlx::query_as::<_, (String, bool)>(
+    let period_snapshot_state = sqlx::query_as::<_, (PeriodStatus, bool)>(
         r#"SELECT status, denomination_balances_frozen
            FROM accounting_periods
            WHERE id = $1"#,
@@ -590,7 +591,7 @@ pub async fn list_period_balances(
             request.period_id
         )));
     };
-    if status == "closed" && !denomination_balances_frozen {
+    if status == PeriodStatus::Closed && !denomination_balances_frozen {
         return Err(Status::failed_precondition(format!(
             "Accounting period {} was closed before denomination snapshots were enabled; reopen and close it again before listing its complete balances",
             request.period_id
@@ -662,7 +663,7 @@ pub async fn list_period_balances(
     Ok(ListPeriodBalancesResponse {
         balances,
         denomination_balances,
-        revaluation_preview: if request.preview_revaluation || status == "closed" {
+        revaluation_preview: if request.preview_revaluation || status == PeriodStatus::Closed {
             super::revaluation::preview(db_pool, request.period_id).await?
         } else { String::new() },
     })
@@ -888,16 +889,8 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
             )));
         }
     };
-    let status: String = row.try_get("status").map_err(period_row_error)?;
-    let status = match status.as_str() {
-        "open" => AccountingPeriodStatus::Open,
-        "closed" => AccountingPeriodStatus::Closed,
-        _ => {
-            return Err(crate::error::internal(format!(
-                "Unknown accounting period status '{status}'"
-            )));
-        }
-    };
+    let status: PeriodStatus = row.try_get("status").map_err(period_row_error)?;
+    let status = AccountingPeriodStatus::from(status);
     Ok(AccountingPeriod {
         id: row.try_get("id").map_err(period_row_error)?,
         profile_name: row.try_get("profile_name").map_err(period_row_error)?,

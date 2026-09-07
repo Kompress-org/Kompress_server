@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope,
@@ -47,7 +48,7 @@ pub(crate) async fn set_column_presentation_for_actor(
             "Profile name is reserved and cannot be used",
         ));
     }
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(
             "Expected table-definition row version must be positive",

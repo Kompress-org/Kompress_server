@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use std::collections::HashSet;
 
@@ -35,7 +36,7 @@ pub async fn set_row_display_columns(
             "Profile name is reserved and cannot be used",
         ));
     }
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(
             "Expected table-definition row version must be positive",

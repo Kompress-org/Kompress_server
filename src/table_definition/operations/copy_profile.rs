@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 use crate::accounting::{
     clone_accounting_definitions, clone_accounting_transfer_definitions,
@@ -479,7 +480,7 @@ fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>
     let mut validated = Vec::with_capacity(table_names.len());
 
     for table_name in table_names {
-        let table_name = validate_table_identifier(&table_name, "Table name")?;
+        let table_name = validate_table_identifier(&table_name, TableIdentifierKind::UserTable)?;
         if !seen.insert(common::alias::canonical_table_name(&table_name)) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate table name '{}'",

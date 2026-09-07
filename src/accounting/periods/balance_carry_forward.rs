@@ -5,6 +5,7 @@
 //! explicit mappings. Preview and period closing share the same calculations
 //! so a balance reported as uncovered cannot be silently omitted at close.
 
+use super::PeriodStatus;
 use common::proto::komp_ac::accounting::{
     GenerateAccountingTransferRequest, GenerateAccountingTransferResponse,
     ListOpeningBalanceAccountsRequest, ListOpeningBalanceAccountsResponse,
@@ -42,7 +43,7 @@ struct PeriodContext {
     schema_id: i64,
     start: Date,
     end: Date,
-    status: String,
+    status: PeriodStatus,
     previous_period_id: Option<i64>,
     profile_name: String,
     currency: String,
@@ -410,7 +411,7 @@ pub async fn generate_accounting_transfer(
     .await?;
     let source = load_period_context(&mut tx, request.source_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
-    if source.status != "closed" {
+    if source.status != PeriodStatus::Closed {
         return Err(Status::failed_precondition(format!(
             "Source period {} must be closed before its balances can be materialized",
             source.id
@@ -959,7 +960,7 @@ async fn load_unmapped_source_balances(
             source_account: external_account(segments)?,
             currency,
             unmapped_balance: money_text(balance),
-            status: if source.status == "closed" {
+            status: if source.status == PeriodStatus::Closed {
                 OpeningBalanceStatus::Final.into()
             } else {
                 OpeningBalanceStatus::Provisional.into()
@@ -977,7 +978,7 @@ async fn load_unmapped_source_balances(
             source_account: external_account(segments)?,
             denomination_currency,
             unmapped_quantity: money_text(balance),
-            status: if source.status == "closed" {
+            status: if source.status == PeriodStatus::Closed {
                 OpeningBalanceStatus::Final.into()
             } else {
                 OpeningBalanceStatus::Provisional.into()
@@ -1015,7 +1016,7 @@ async fn account_aggregate_balances_with_completeness(
                 cursor.id
             )));
         }
-        if cursor.status == "closed" {
+        if cursor.status == PeriodStatus::Closed {
             aggregate_balances = load_closed_aggregate_balances(tx, &cursor).await?;
             break;
         }
@@ -1092,7 +1093,7 @@ async fn account_denomination_balances_with_completeness(
                 cursor.id
             )));
         }
-        if cursor.status == "closed" {
+        if cursor.status == PeriodStatus::Closed {
             balances = load_closed_denomination_balance_rows(tx, &cursor)
                 .await?
                 .into_iter()
@@ -1418,9 +1419,9 @@ async fn load_effective_balance_rows(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
-    match period.status.as_str() {
-        "closed" => load_closed_balance_rows(tx, period).await,
-        "open" => Ok(account_aggregate_balances_with_completeness(
+    match period.status {
+        PeriodStatus::Closed => load_closed_balance_rows(tx, period).await,
+        PeriodStatus::Open => Ok(account_aggregate_balances_with_completeness(
             tx,
             period.clone(),
             true,
@@ -1430,10 +1431,6 @@ async fn load_effective_balance_rows(
         .filter(|(_, balance)| !balance.is_zero())
         .map(|(account_segments, balance)| ClosedBalanceRow { account_segments, balance })
         .collect()),
-        status => Err(crate::error::internal(format!(
-            "Accounting period {} has invalid status '{status}'",
-            period.id
-        ))),
     }
 }
 
@@ -1482,9 +1479,9 @@ async fn load_effective_denomination_balance_rows(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<Vec<ClosedDenominationBalanceRow>, Status> {
-    match period.status.as_str() {
-        "closed" => load_closed_denomination_balance_rows(tx, period).await,
-        "open" => Ok(account_denomination_balances_with_completeness(
+    match period.status {
+        PeriodStatus::Closed => load_closed_denomination_balance_rows(tx, period).await,
+        PeriodStatus::Open => Ok(account_denomination_balances_with_completeness(
             tx,
             period.clone(),
             true,
@@ -1494,10 +1491,6 @@ async fn load_effective_denomination_balance_rows(
         .filter(|(_, balance)| !balance.is_zero())
         .map(|((account_segments, _), balance)| ClosedDenominationBalanceRow { account_segments, balance })
         .collect()),
-        status => Err(crate::error::internal(format!(
-            "Accounting period {} has invalid status '{status}'",
-            period.id
-        ))),
     }
 }
 
@@ -1876,7 +1869,7 @@ async fn ending_balance(
     period: PeriodContext,
     account_segments: Vec<String>,
 ) -> Result<(IsoMoney, bool), Status> {
-    let source_is_final = period.status == "closed";
+    let source_is_final = period.status == PeriodStatus::Closed;
     let mut balance = zero_money(&period.currency)?;
     let mut cursor = period;
     let mut segments = account_segments;
@@ -1890,7 +1883,7 @@ async fn ending_balance(
                 cursor.id
             )));
         }
-        if cursor.status == "closed" {
+        if cursor.status == PeriodStatus::Closed {
             balance = load_closed_balance_rows(tx, &cursor)
                 .await?
                 .into_iter()
@@ -2803,7 +2796,7 @@ async fn load_period_context(
 }
 
 fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
-    if target.status == "open" {
+    if target.status == PeriodStatus::Open {
         Ok(())
     } else {
         Err(Status::failed_precondition(format!(

@@ -1,3 +1,4 @@
+use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
 
 use rust_decimal::Decimal;
@@ -688,7 +689,7 @@ fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
 fn ensure_table_identifier(identifier: &str) -> Result<(), Status> {
     crate::table_definition::operations::post_table_definition::validate_table_identifier(
         identifier,
-        "Stored table name",
+        TableIdentifierKind::Reference { label: "Stored table name" },
     )
     .map(|_| ())
     .map_err(|_| {

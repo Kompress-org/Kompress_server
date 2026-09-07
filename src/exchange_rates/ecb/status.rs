@@ -23,11 +23,29 @@ use super::{
 const DEFAULT_BATCH_LIMIT: i32 = 20;
 const MAX_BATCH_LIMIT: i32 = 100;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+pub enum ImportBatchStatus {
+    Running,
+    Succeeded,
+    Failed,
+}
+
+impl ImportBatchStatus {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// One import attempt, as the audit log recorded it.
 #[derive(Clone, Debug)]
 pub struct EcbImportBatchRow {
     pub batch_id: i64,
-    pub status: String,
+    pub status: ImportBatchStatus,
     pub requested_from: Date,
     pub requested_through: Date,
     pub endpoint: String,
@@ -103,7 +121,7 @@ pub async fn ecb_pipeline_status(
     };
 
     let batches = load_batches(pool, limit).await?;
-    let import_running = batches.iter().any(|batch| batch.status == "running");
+    let import_running = batches.iter().any(|batch| batch.status == ImportBatchStatus::Running);
 
     let covered_currencies = match verified_through_date {
         Some(date) => load_covered_currencies(pool, date).await?,

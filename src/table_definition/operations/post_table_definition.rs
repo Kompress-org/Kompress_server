@@ -217,10 +217,20 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
     Ok(alias)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TableIdentifierKind {
+    UserTable,
+    Reference { label: &'static str },
+}
+
 pub(crate) fn validate_table_identifier(
     table_name: &str,
-    identifier_type: &str,
+    kind: TableIdentifierKind,
 ) -> Result<String, Status> {
+    let identifier_type = match kind {
+        TableIdentifierKind::UserTable => "Table name",
+        TableIdentifierKind::Reference { label } => label,
+    };
     if table_name.is_empty() {
         return Err(Status::invalid_argument(format!("{} cannot be empty", identifier_type)));
     }
@@ -264,7 +274,7 @@ pub(crate) fn validate_table_identifier(
     }
 
     let canonical = common::alias::canonical_table_name(table_name);
-    if identifier_type == "Table name"
+    if kind == TableIdentifierKind::UserTable
         && matches!(
             canonical.as_str(),
             JOURNAL_TABLE_NAME
@@ -320,7 +330,7 @@ fn prepare_table_definition_with_scope(
         ));
     }
 
-    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if canonical_table_name(&table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         if global {
             return Err(Status::invalid_argument(

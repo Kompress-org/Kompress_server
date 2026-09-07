@@ -8,6 +8,13 @@ pub(crate) use staging::{abort, begin, profile_for_actor, stage, staged_tables_f
 
 const PHYSICAL_ROW_FORMAT: &[u8] = b"physical-columns-v1\0";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+enum ImportStatus {
+    Staging,
+    Committed,
+}
+
 fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> Vec<u8> {
     use prost::Message;
     let mut payload = PHYSICAL_ROW_FORMAT.to_vec();

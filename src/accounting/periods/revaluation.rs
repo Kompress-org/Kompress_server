@@ -1,3 +1,4 @@
+use super::PeriodStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::komp_ac::exchange_rates::{
@@ -795,8 +796,8 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .await
         .map_err(db)?
         .ok_or_else(|| Status::not_found("Accounting period was not found"))?;
-    let status: String = row.try_get("status").map_err(db)?;
-    if status == "closed" {
+    let status: PeriodStatus = row.try_get("status").map_err(db)?;
+    if status == PeriodStatus::Closed {
         let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
             .bind(period_id)
             .fetch_optional(&mut *tx)
