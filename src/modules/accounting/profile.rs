@@ -196,9 +196,10 @@ pub(super) async fn activate(
     if context.global {
         return Ok(());
     }
-    let Some(currency) = currency else {
-        return Ok(());
-    };
+    let currency = currency.ok_or_else(|| Status::failed_precondition(format!(
+        "Profile '{}' must have an accounting currency before accounting can be enabled",
+        context.profile_name,
+    )))?;
     super::provision_journal_system_table(tx, context.schema_id, context.profile_name, Some(&currency)).await?;
     super::provision_accounts_system_table(tx, context.schema_id, context.profile_name).await?;
     super::periods::revaluation_setup::provision_currency(tx, context.schema_id, context.profile_name).await

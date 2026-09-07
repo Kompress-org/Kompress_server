@@ -1156,9 +1156,6 @@ async fn apply_blueprint(
     blueprint: &Blueprint,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
-    if target_is_new {
-        crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
-    }
     if target_is_new || !blueprint.enabled_templates.is_empty() {
         provision_enabled_invoice_templates_system_table(tx, target_schema_id, target).await?;
     }
@@ -1169,6 +1166,9 @@ async fn apply_blueprint(
             tables: &blueprint.tables, created_tables: &[], table_ids: &HashMap::new(),
         }, &blueprint.profile.settings,
     ).await?;
+    if target_is_new {
+        crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
+    }
 
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));

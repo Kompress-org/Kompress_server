@@ -512,8 +512,8 @@ async fn get_or_create_target_schema(
 
     let target_schema_id = sqlx::query(
         r#"
-        INSERT INTO schemas (name, description, is_active)
-        SELECT $1, description, is_active
+        INSERT INTO schemas (name, description, is_active, accounting_currency)
+        SELECT $1, description, is_active, accounting_currency
         FROM schemas
         WHERE id = $2
         RETURNING id

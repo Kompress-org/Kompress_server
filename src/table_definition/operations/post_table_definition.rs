@@ -581,11 +581,11 @@ pub(crate) async fn execute_table_definition(
         profile_is_new,
     };
     if profile_is_new {
-        crate::capabilities::selection::activate_profile(tx, schema_id, &profile_name).await?;
         crate::capabilities::registry().definition(
             tx, crate::capabilities::DefinitionPhase::ProfileCreated,
             definition_context, &sql_columns, &capability_state,
         ).await?;
+        crate::capabilities::selection::activate_profile(tx, schema_id, &profile_name).await?;
     }
     if !global && profile_is_new {
         provision_enabled_invoice_templates_system_table(tx, schema_id, &profile_name).await?;
