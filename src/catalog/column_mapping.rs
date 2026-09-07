@@ -32,8 +32,8 @@ pub struct TableColumnMapping {
 /// country", never for `format!("{parent}_country")`.
 #[derive(Debug, Default, Clone)]
 pub struct CompanionColumns {
-    /// (parent physical name, role) -> companion physical name.
-    by_parent_and_role: HashMap<(String, String), String>,
+    /// Parent physical name -> role -> companion physical name.
+    by_parent_and_role: HashMap<String, HashMap<String, String>>,
     /// Companion physical name -> parent physical name.
     parent_by_companion: HashMap<String, String>,
 }
@@ -63,12 +63,11 @@ impl CompanionColumns {
             })
             .collect::<Vec<_>>();
 
-        let by_parent_and_role = relationships
-            .iter()
-            .map(|(parent, role, companion)| {
-                ((parent.clone(), role.clone()), companion.clone())
-            })
-            .collect();
+        let mut by_parent_and_role: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for (parent, role, companion) in &relationships {
+            by_parent_and_role.entry(parent.clone()).or_default()
+                .insert(role.clone(), companion.clone());
+        }
         let parent_by_companion = relationships
             .into_iter()
             .map(|(parent, _, companion)| (companion, parent))
@@ -83,7 +82,8 @@ impl CompanionColumns {
     /// The column playing `role` for `parent`, if the table has one.
     pub fn of(&self, parent: &str, role: &str) -> Option<&str> {
         self.by_parent_and_role
-            .get(&(parent.to_string(), role.to_string()))
+            .get(parent)?
+            .get(role)
             .map(String::as_str)
     }
 
@@ -97,9 +97,10 @@ impl CompanionColumns {
     /// Every companion of `parent`, whatever its role.
     pub fn all_of<'a>(&'a self, parent: &'a str) -> impl Iterator<Item = &'a str> + 'a {
         self.by_parent_and_role
-            .iter()
-            .filter(move |((companion_parent, _), _)| companion_parent == parent)
-            .map(|(_, companion)| companion.as_str())
+            .get(parent)
+            .into_iter()
+            .flat_map(|roles| roles.values())
+            .map(String::as_str)
     }
 }
 
@@ -219,11 +220,11 @@ pub fn physical_to_display_map(mappings: &[TableColumnMapping]) -> HashMap<Strin
 }
 
 pub fn ordered_display_names(mappings: &[TableColumnMapping]) -> Vec<String> {
-    let mut ordered = mappings.to_vec();
+    let mut ordered: Vec<_> = mappings.iter().collect();
     ordered.sort_by_key(|mapping| mapping.ordinal);
     ordered
         .into_iter()
-        .map(|mapping| mapping.display_name)
+        .map(|mapping| mapping.display_name.clone())
         .collect()
 }
 
