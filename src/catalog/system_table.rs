@@ -2,15 +2,9 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
-
-/// A system table whose rows represent user-defined identities while its structure
-/// remains backend-owned.
-const USER_MAINTAINED_SYSTEM_TABLES: [&str; 2] = [LEDGER_ACCOUNTS_TABLE_NAME, crate::accounting::periods::revaluation_setup::TABLE];
-
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
-    let canonical = common::alias::canonical_table_name(table_name);
-    USER_MAINTAINED_SYSTEM_TABLES.contains(&canonical.as_str())
+    crate::capabilities::registry().system_table_policy(table_name)
+        .is_some_and(|policy| policy.user_maintained)
 }
 
 pub fn validate_user_maintained_system_table_write<'a>(
@@ -18,12 +12,12 @@ pub fn validate_user_maintained_system_table_write<'a>(
     _columns: impl Iterator<Item = &'a str>,
     _inserting: bool,
 ) -> Result<(), Status> {
-    if common::alias::canonical_table_name(table_name) != LEDGER_ACCOUNTS_TABLE_NAME {
-        return Ok(());
+    if let Some(message) = crate::capabilities::registry().system_table_policy(table_name)
+        .and_then(|policy| policy.write_error)
+    {
+        return Err(Status::failed_precondition(message));
     }
-    Err(Status::failed_precondition(
-        "Accounts can only be created from parsed segments through the accounting API",
-    ))
+    Ok(())
 }
 
 fn system_table_write_error() -> Status {
@@ -97,10 +91,10 @@ pub async fn reject_system_table_rows_by_id(
     .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
-    if table.1 == LEDGER_ACCOUNTS_TABLE_NAME {
-        return Err(Status::failed_precondition(
-            "Account rows cannot be deleted",
-        ));
+    if let Some(message) = crate::capabilities::registry().system_table_policy(&table.1)
+        .and_then(|policy| policy.delete_error)
+    {
+        return Err(Status::failed_precondition(message));
     }
     if table.0 == ManagedTableKind::System && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());

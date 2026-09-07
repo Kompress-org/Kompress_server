@@ -51,3 +51,23 @@ pub(crate) struct IntrinsicOptions {
     pub values: &'static [&'static str],
     pub case_insensitive: bool,
 }
+
+#[derive(Default)]
+pub(crate) struct ColumnPresentation {
+    pub data_type: Option<&'static str>,
+    pub read_only: bool,
+}
+
+pub(crate) struct ColumnPresentationContext<'a> {
+    pub table_name: &'a str,
+    pub physical_name: &'a str,
+    pub public_name: &'a str,
+    pub logical_type: Option<&'a str>,
+}
+
+pub(crate) struct SystemTablePolicy {
+    pub name: &'static str,
+    pub user_maintained: bool,
+    pub write_error: Option<&'static str>,
+    pub delete_error: Option<&'static str>,
+}

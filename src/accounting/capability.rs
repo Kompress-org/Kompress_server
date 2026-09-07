@@ -143,6 +143,22 @@ impl Capability for AccountingCapability {
         super::table_definition::accounting_transfer_index_sql(context.profile_name, context.table_name, &columns, context.explicit_indexes)
     }
 
+    fn system_tables(&self) -> &'static [crate::capabilities::SystemTablePolicy] {
+        super::metadata::SYSTEM_TABLES
+    }
+
+    fn column_presentation(&self, context: &crate::capabilities::ColumnPresentationContext<'_>) -> crate::capabilities::ColumnPresentation {
+        super::metadata::column_presentation(context)
+    }
+
+    fn column_metadata<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<(String, crate::table_definition::models::ColumnSemantics)>> {
+        Box::pin(super::metadata::column_metadata(pool, table_definition_id))
+    }
+
     fn column_restrictions<'a>(
         &'a self,
         connection: &'a mut sqlx::PgConnection,

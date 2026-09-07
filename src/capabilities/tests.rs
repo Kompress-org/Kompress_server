@@ -223,3 +223,21 @@ fn prepared_index_projections_stop_at_the_first_error() {
     assert_eq!(error.message(), "Invalid domain reference");
     assert_eq!(*calls.lock().unwrap(), [19, 19]);
 }
+
+#[test]
+fn system_table_registration_has_one_owner() {
+    struct Domain(&'static str);
+    impl Capability for Domain {
+        fn id(&self) -> &'static str { self.0 }
+        fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
+            &[super::SystemTablePolicy {
+                name: "stock_movements",
+                user_maintained: false,
+                write_error: None,
+                delete_error: None,
+            }]
+        }
+    }
+    let entries: [&dyn Capability; 2] = [&Domain("inventory"), &Domain("warehouse")];
+    assert!(CapabilityRegistry::new(&entries).validate().is_err());
+}

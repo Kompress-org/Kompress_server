@@ -48,6 +48,14 @@ table permission, and returning an error denies the request. Accounting uses
 this for account discovery by roles that may read an accounting-enabled table.
 The exception does not grant direct access to the underlying account rows.
 
+Column metadata supplied by a module is keyed by physical identity. The platform
+maps it to public names alongside its ordinary column mappings. Pure column
+presentation hooks expose domain input types and read-only flags without
+changing storage types. Registered system-table policies name user-maintained
+tables and carry their write/delete restrictions; duplicate owners are rejected.
+Accounting owns the generated posting-column metadata and account-hierarchy
+restrictions through these interfaces.
+
 ## Execution
 
 Definition preparation runs before DDL. Definition hooks surround creation and
@@ -89,10 +97,14 @@ aliases. Run them with the same cached configuration as the foundation tests.
 The artifact-free boundary checks can be run from the repository root with
 `python3 -B server/tests/architecture/test_capability_boundaries.py`. These checks
 cover migrated record boundaries only; they do not prove Rust compilation or
-database behavior, or completion of the remaining search and profile migration.
+database behavior, or completion of the remaining profile migration.
 
 Search projection tests are under `accounting::index_projection::tests`,
 `accounting::public_projection::tests`, and the fulltext indexer's test module.
 The latter includes the existing account-path search-engine integration test
 and the new physical-row projection boundary test. Rust execution still needs
 the repository's cached package and feature configuration.
+
+`accounting::metadata::tests` covers public account types and registered system
+table restrictions. `capabilities::tests` also checks duplicate system-table
+ownership. These Rust tests have not been executed in the constrained workspace.

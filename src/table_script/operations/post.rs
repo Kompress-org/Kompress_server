@@ -12,7 +12,6 @@ use crate::script_support::naming::ScriptNaming;
 use crate::catalog::table_data_state::table_column_has_data_in_tx;
 use crate::steel::sandbox::safety::validate_script_is_read_only;
 use crate::steel::sandbox::whitelist::validate_script_before_storage;
-use crate::accounting::schema::is_accounting_transfer_source_type;
 use crate::table_script::dependencies::DependencyAnalyzer;
 use crate::table_script::validation::{
     validate_math_operations_column_types, validate_money_expression,
@@ -90,9 +89,9 @@ pub async fn post_table_script(
         .into_iter()
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
-    if is_accounting_transfer_source_type(&target_column.field_type) {
+    if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only {
         return Err(Status::invalid_argument(format!(
-            "Accounting transfer source column '{}' is read-only",
+            "Column '{}' is read-only",
             request.target_column
         )));
     }

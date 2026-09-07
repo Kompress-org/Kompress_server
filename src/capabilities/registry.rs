@@ -78,6 +78,24 @@ pub(crate) trait Capability: Sync {
         &[]
     }
 
+    fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
+        &[]
+    }
+
+    fn column_presentation(&self, _context: &super::ColumnPresentationContext<'_>) -> super::ColumnPresentation {
+        super::ColumnPresentation::default()
+    }
+
+    /// Metadata is keyed by physical column identity; the platform maps it to
+    /// public names only while constructing the response.
+    fn column_metadata<'a>(
+        &'a self,
+        _pool: &'a PgPool,
+        _table_definition_id: i64,
+    ) -> HookFuture<'a, Vec<(String, ColumnSemantics)>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn column_restrictions<'a>(
         &'a self,
         _connection: &'a mut PgConnection,
@@ -224,11 +242,17 @@ impl<'a> CapabilityRegistry<'a> {
     pub(crate) fn validate(&self) -> Result<(), Status> {
         let mut ids = HashSet::new();
         let mut types = HashSet::new();
+        let mut system_tables = HashSet::new();
         for entry in self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
                 return Err(Status::failed_precondition(
                     "Invalid or duplicate capability ID",
                 ));
+            }
+            for table in entry.system_tables() {
+                if !valid_name(table.name) || !system_tables.insert(table.name) {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability system table"));
+                }
             }
             let mut operations = HashSet::new();
             for operation in entry.operations() {
@@ -325,6 +349,44 @@ impl<'a> CapabilityRegistry<'a> {
 
     pub(crate) fn reserved_table(&self, canonical_name: &str) -> bool {
         self.entries.iter().any(|entry| entry.reserved_tables().contains(&canonical_name))
+    }
+
+    pub(crate) fn system_table_policy(&self, table_name: &str) -> Option<&'static super::SystemTablePolicy> {
+        let canonical = common::alias::canonical_table_name(table_name);
+        self.entries.iter().flat_map(|entry| entry.system_tables()).find(|policy| policy.name == canonical)
+    }
+
+    pub(crate) fn column_presentation(&self, context: &super::ColumnPresentationContext<'_>) -> Result<super::ColumnPresentation, Status> {
+        self.validate()?;
+        let mut presentation = super::ColumnPresentation::default();
+        for entry in self.entries {
+            let next = entry.column_presentation(context);
+            presentation.read_only |= next.read_only;
+            if let Some(data_type) = next.data_type {
+                if presentation.data_type.is_some_and(|current| current != data_type) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting public column types"));
+                }
+                presentation.data_type = Some(data_type);
+            }
+        }
+        Ok(presentation)
+    }
+
+    pub(crate) async fn column_metadata(
+        &self,
+        pool: &PgPool,
+        table_definition_id: i64,
+    ) -> Result<std::collections::HashMap<String, ColumnSemantics>, Status> {
+        self.validate()?;
+        let mut metadata = std::collections::HashMap::new();
+        for entry in self.entries {
+            for (physical, semantics) in entry.column_metadata(pool, table_definition_id).await? {
+                if metadata.insert(physical, semantics).is_some() {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting column metadata"));
+                }
+            }
+        }
+        Ok(metadata)
     }
 
     pub(crate) async fn column_restrictions(

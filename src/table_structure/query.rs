@@ -1,10 +1,8 @@
 use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
-use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
-use common::system_column::{ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column};
+use common::system_column::{is_internal_column, is_system_column};
 use crate::catalog::system_table::is_user_maintained_system_table;
-use crate::accounting::schema::{ACCOUNT_FIELD_TYPE};
 use crate::table_definition::models::{column_semantics};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
@@ -22,16 +20,6 @@ struct DbColumnInfo {
     formatted_data_type: String,
     is_nullable: bool,
     is_primary_key: bool,
-}
-
-fn client_data_type(storage_type: &str, physical_name: &str, logical_type: Option<&str>) -> String {
-    if physical_name == ACCOUNT_REFERENCE_COLUMN
-        || logical_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
-    {
-        "TEXT".to_string()
-    } else {
-        storage_type.to_string()
-    }
 }
 
 fn is_valid_identifier(value: &str) -> bool {
@@ -250,36 +238,18 @@ pub async fn get_table_structure(
                 behavior.renameable = true;
             }
         }
-        let accounting_columns = sqlx::query_scalar::<_, String>(
-            r#"SELECT column_definition.display_name
-               FROM table_accounting_definitions accounting
-               JOIN table_definition_columns column_definition
-                 ON column_definition.table_definition_id = accounting.table_definition_id
-                AND column_definition.physical_name IN (
-                    accounting.name_physical_column,
-                    accounting.account_physical_column,
-                    accounting.tax_point_date_physical_column,
-                    accounting.debit_physical_column,
-                    accounting.credit_physical_column
-                )
-               WHERE accounting.table_definition_id = $1"#,
-        )
-        .bind(table_definition_id)
-        .fetch_all(db_pool)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to load accounting column behavior: {error}")))?;
-        for column_name in accounting_columns {
-            if let Some(behavior) = behaviors.get_mut(&column_name) {
-                behavior.generated = true;
-                behavior.read_only = false;
-                behavior.generated_from = "accounting".to_string();
-                behavior.renameable = true;
-            }
-        }
-        behavior_by_table.insert(table_name.clone(), behaviors);
+        let mut metadata = crate::capabilities::registry().column_metadata(db_pool, table_definition_id).await?;
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
+        for mapping in &mappings {
+            if let Some(semantics) = metadata.remove(&mapping.physical_name) {
+                if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
+                    *behavior = semantics;
+                }
+            }
+        }
+        behavior_by_table.insert(table_name.clone(), behaviors);
         column_ids_by_table.insert(
             table_name.clone(),
             mappings.iter().map(|mapping| (mapping.display_name.clone(), mapping.id)).collect(),
@@ -395,18 +365,22 @@ pub async fn get_table_structure(
             .and_then(|columns| columns.get(&display_name))
             .copied()
             .unwrap_or(false);
+        let presentation = crate::capabilities::registry().column_presentation(
+            &crate::capabilities::ColumnPresentationContext {
+                table_name: &table_name,
+                physical_name: &db_col.column_name,
+                public_name: &display_name,
+                logical_type: logical_types_by_table
+                    .get(&table_name)
+                    .and_then(|columns| columns.get(&display_name))
+                    .map(String::as_str),
+            },
+        )?;
         let read_only = system_tables.contains(&table_name)
-            || (table_name == LEDGER_ACCOUNTS_TABLE_NAME && display_name != "account")
+            || presentation.read_only
             || ledger_backed
             || behavior.is_some_and(|behavior| behavior.read_only);
-        let data_type = client_data_type(
-            &db_col.formatted_data_type,
-            &db_col.column_name,
-            logical_types_by_table
-                .get(&table_name)
-                .and_then(|columns| columns.get(&display_name))
-                .map(String::as_str),
-        );
+        let data_type = presentation.data_type.unwrap_or(&db_col.formatted_data_type).to_string();
         columns_by_table
             .entry(table_name.clone())
             .or_default()
@@ -471,15 +445,4 @@ pub async fn get_table_structure(
         .collect();
 
     Ok(GetTableStructureResponse { table_structures })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::client_data_type;
-
-    #[test]
-    fn account_columns_expose_their_string_input_instead_of_bigint_storage() {
-        assert_eq!(client_data_type("BIGINT", "1", Some("account")), "TEXT");
-        assert_eq!(client_data_type("BIGINT", "2", Some("bigint")), "BIGINT");
-    }
 }

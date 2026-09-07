@@ -44,6 +44,14 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertIsNone(DOMAIN_STORAGE.search(source))
                 self.assertNotIn('"ledger_accounts"', source)
 
+    def test_metadata_and_system_table_guards_do_not_own_accounting_rules(self):
+        for relative in ["table_structure/query.rs", "catalog/system_table.rs", "table_script/operations/post.rs"]:
+            with self.subTest(source=relative):
+                source = (SOURCE / relative).read_text().split("\n#[cfg(test)]\nmod tests {", 1)[0]
+                self.assertIsNone(DOMAIN_IMPORT.search(source))
+                self.assertIsNone(DOMAIN_STORAGE.search(source))
+                self.assertNotIn('"ledger_accounts"', source)
+
 
 if __name__ == "__main__":
     unittest.main()
