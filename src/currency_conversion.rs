@@ -1,9 +1,6 @@
 //! The application conversion contract. Providers own rate rules and storage;
 //! this service selects a module and records committed uses in the caller's transaction.
 
-use common::proto::komp_ac::exchange_rates::{
-    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
-};
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
@@ -14,75 +11,6 @@ use uuid::Uuid;
 
 use crate::column_types::money::IsoMoney;
 
-mod evidence;
-mod preview;
-pub(crate) mod storage;
-pub use evidence::list_conversion_evidence;
-pub use preview::preview_direct_conversion;
-
-#[derive(Clone, Debug)]
-pub struct Selection {
-    pub date_rule: ExchangeRateDateRule,
-    pub source: ExchangeRateSource,
-    pub specific_rate_date: Option<Date>,
-    pub manual_foreign_units: Option<Decimal>,
-    pub source_id: Option<String>,
-    pub reason: String,
-}
-
-impl Selection {
-    pub fn from_proto(value: ExchangeRateSelection) -> Result<Self, Status> {
-        let date_rule = ExchangeRateDateRule::try_from(value.date_rule)
-            .map_err(|_| Status::invalid_argument("Invalid conversion date rule"))?;
-        let source = ExchangeRateSource::try_from(value.source)
-            .map_err(|_| Status::invalid_argument("Invalid conversion source"))?;
-        if date_rule == ExchangeRateDateRule::Unspecified
-            || source == ExchangeRateSource::Unspecified
-        {
-            return Err(Status::invalid_argument(
-                "Conversion date rule and source are required",
-            ));
-        }
-        let specific_rate_date = value
-            .specific_rate_date
-            .map(|value| {
-                Date::strptime("%Y-%m-%d", &value)
-                    .ok()
-                    .filter(|date| date.to_string() == value)
-                    .ok_or_else(|| {
-                        Status::invalid_argument("specific_rate_date must use YYYY-MM-DD")
-                    })
-            })
-            .transpose()?;
-        let manual_foreign_units = value
-            .manual_foreign_units
-            .map(|value| {
-                crate::column_types::money::parse_decimal_exact(&value)
-                    .map_err(Status::invalid_argument)
-            })
-            .transpose()?;
-        Ok(Self {
-            date_rule,
-            source,
-            specific_rate_date,
-            manual_foreign_units,
-            source_id: value.rate_source_id,
-            reason: value.reason,
-        })
-    }
-
-    pub(crate) fn to_proto(&self) -> ExchangeRateSelection {
-        ExchangeRateSelection {
-            date_rule: self.date_rule.into(),
-            source: self.source.into(),
-            specific_rate_date: self.specific_rate_date.map(|date| date.to_string()),
-            manual_foreign_units: self.manual_foreign_units.map(|value| value.to_string()),
-            rate_source_id: self.source_id.clone(),
-            reason: self.reason.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ConversionRequest {
     pub profile_name: String,
@@ -90,15 +18,13 @@ pub struct ConversionRequest {
     pub target_currency: &'static iso::Currency,
     pub basis_date: Date,
     pub rounding: MoneyRounding,
-    pub selection: Option<Selection>,
+    pub selection: Option<serde_json::Value>,
 }
 
 /// Provider-owned explanation. Labels are for display and auditing, never dispatch.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct ConversionDetails {
     pub source_id: String,
-    pub date_rule: Option<ExchangeRateDateRule>,
-    pub source: Option<ExchangeRateSource>,
     pub method: String,
     pub context: String,
     pub rate_date: Option<Date>,
@@ -115,6 +41,13 @@ pub struct ConversionQuote {
 }
 
 pub(crate) trait CurrencyConversion: Sync {
+    fn record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        request: &ConversionRequest,
+        context: &ConversionContext,
+        result: &ConversionResult,
+    ) -> impl std::future::Future<Output = Result<ConversionRecord, Status>> + Send;
     fn quote(
         &self,
         connection: &mut PgConnection,
@@ -135,6 +68,7 @@ pub(crate) trait CurrencyConversion: Sync {
 
 #[derive(Clone, Debug)]
 pub struct ConversionResult {
+    pub original: IsoMoney,
     pub converted: IsoMoney,
     pub module_id: &'static str,
     pub details: ConversionDetails,
@@ -144,6 +78,13 @@ pub struct ConversionResult {
 pub struct ConversionReceipt {
     pub conversion: ConversionResult,
     pub evidence_id: i64,
+    pub table_definition_id: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct ConversionRecord {
+    pub table_definition_id: i64,
+    pub record_id: i64,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -193,16 +134,6 @@ async fn quote_with_provider(
             "Conversion module did not apply the requested rounding",
         ));
     }
-    if quote.details.method.trim().is_empty()
-        || quote.details.context.trim().is_empty()
-        || !quote.details.evidence["version"]
-            .as_u64()
-            .is_some_and(|version| version > 0)
-    {
-        return Err(Status::failed_precondition(
-            "Conversion module returned an invalid explanation",
-        ));
-    }
     if quote.details.target_units.is_some() != quote.details.source_units.is_some()
         || quote
             .details
@@ -218,6 +149,7 @@ async fn quote_with_provider(
         ));
     }
     Ok(ConversionResult {
+        original: request.original,
         converted: quote.converted,
         module_id,
         details: quote.details,
@@ -291,10 +223,14 @@ async fn convert_with_provider(
         }
     };
     let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
-    let id = storage::insert(tx, schema_id, request, &context, &result).await?;
+    let record = provider.record(tx, request, &context, &result).await?;
+    if record.record_id <= 0 || record.table_definition_id <= 0 {
+        return Err(Status::failed_precondition("Conversion module returned an invalid history reference"));
+    }
     Ok(ConversionReceipt {
         conversion: result,
-        evidence_id: id,
+        evidence_id: record.record_id,
+        table_definition_id: record.table_definition_id,
     })
 }
 

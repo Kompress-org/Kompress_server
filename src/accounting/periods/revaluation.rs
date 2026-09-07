@@ -22,7 +22,7 @@ use crate::catalog::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_decimal, subtract_money,
 };
-use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionTarget, Selection};
+use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionTarget};
 
 pub(crate) const CONFIG_TYPES: [&str; 7] = [
     "account_currency",
@@ -742,7 +742,7 @@ pub(crate) async fn calculate(
         let closing = if quantity.is_zero() {
             zero_book
         } else {
-            let selection = Selection::from_proto(ExchangeRateSelection {
+            let selection = serde_json::to_value(ExchangeRateSelection {
                     date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
                     source: if valuation.rule.policy == RevaluationPolicy::Official {
                         ExchangeRateSource::Official.into()
@@ -756,7 +756,7 @@ pub(crate) async fn calculate(
                         valuation.rule.account
                     ),
                     ..Default::default()
-                })?;
+                }).map_err(|error| crate::error::internal(error.to_string()))?;
             let request = ConversionRequest {
                 profile_name: relations.profile_name().to_string(),
                 original: quantity,

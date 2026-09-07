@@ -1,4 +1,6 @@
-use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference, Selection, preview_direct_conversion};
+use server::modules::exchange_rates::list_conversion_evidence;
+use server::modules::exchange_rates::preview_direct_conversion;
+use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
 //! Hand-entered exchange rates. Entering a rate makes it available; a posting uses it
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
@@ -27,7 +29,7 @@ use server::modules::exchange_rates::{
 };
 use server::search::IndexCommand;
 use server::tables_data::{
-    delete_table_data, list_conversion_evidence, post_table_data, put_table_data,
+    delete_table_data, post_table_data, put_table_data,
 };
 use sqlx::Row;
 use std::collections::HashMap;
@@ -239,6 +241,44 @@ fn string_value(value: impl Into<String>) -> Value {
     Value {
         kind: Some(Kind::StringValue(value.into())),
     }
+}
+
+#[tokio::test]
+async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    let rate = post_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "saved")
+        .await.unwrap();
+    sqlx::query("DELETE FROM profile_modules WHERE module_id = 'exchange_rates'")
+        .execute(&pool).await.unwrap();
+    let stored = server::tables_data::get_table_data(&pool,
+        common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile_name.clone(), table_name: "custom_exchange_rates".into(), id: rate.inserted_id,
+        },
+    ).await.unwrap();
+    assert_eq!(stored.data["note"], "saved");
+    let error = post_custom_rate(&pool, &profile_name, date(MONDAY), "USD", dec!(5), "new")
+        .await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("exchange_rates"));
+    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let error = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "custom_exchange_rates".into(), id: rate.inserted_id,
+        data: HashMap::from([("note".into(), string_value("changed"))]), expected_revision: rate.row_revision,
+    }, &indexer).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("exchange_rates"));
+    let error = delete_table_data(&pool, DeleteTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "custom_exchange_rates".into(), record_id: rate.inserted_id,
+        expected_revision: rate.row_revision,
+    }, &indexer).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("exchange_rates"));
+    let error = convert_to_eur_with_custom_rate(&pool, &profile_name, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await.unwrap_err();
+    assert!(matches!(error, ExchangeRateError::ModuleDisabled));
+    let error = server::modules::exchange_rates::ecb::ecb_pipeline_status(&pool, 10)
+        .await.unwrap_err();
+    assert!(matches!(error, ExchangeRateError::ModuleDisabled));
 }
 
 async fn post_custom_rate(
@@ -914,7 +954,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         target_currency: rusty_money::iso::EUR,
         basis_date: date(MONDAY),
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
-        selection: Some(Selection::from_proto(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
+        selection: Some(serde_json::to_value(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
             date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication.into(),
             source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::SavedCustom.into(),
             ..Default::default()

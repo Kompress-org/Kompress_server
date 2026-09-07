@@ -206,6 +206,13 @@ impl Module {
         }
     }
 
+    pub(crate) fn row_write_tables(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => Capability::row_write_tables(module),
+            Self::ExchangeRates(module) => Capability::row_write_tables(module),
+        }
+    }
+
     pub(crate) fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
         match self {
             Self::Accounting(module) => Capability::system_tables(module),
@@ -561,6 +568,12 @@ pub(crate) enum ModuleConversion {
 }
 
 impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
+    async fn record(&self, tx: &mut Transaction<'_, Postgres>, request: &crate::currency_conversion::ConversionRequest, context: &crate::currency_conversion::ConversionContext, result: &crate::currency_conversion::ConversionResult) -> Result<crate::currency_conversion::ConversionRecord, Status> {
+        match self {
+            Self::ExchangeRates(module) => module.record(tx, request, context, result).await,
+        }
+    }
+
     async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest) -> Result<crate::currency_conversion::ConversionQuote, Status> {
         match self {
             Self::ExchangeRates(module) => module.quote(connection, request).await,

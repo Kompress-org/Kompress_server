@@ -107,12 +107,6 @@ pub async fn delete_profile(
     .fetch_all(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Table history lookup failed: {error}")))?;
-    let has_conversion_evidence = crate::currency_conversion::storage::has_history(
-        &mut transaction, schema_id, &profile_name,
-    ).await?;
-    if has_conversion_evidence {
-        return Err(Status::failed_precondition("The profile contains historical currency conversions"));
-    }
     if !profile_table_ids.is_empty() {
         let has_archived_rows = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = ANY($1))",

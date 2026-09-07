@@ -7,6 +7,30 @@ struct CorporateConversion {
 }
 
 impl CurrencyConversion for CorporateConversion {
+    async fn record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        request: &ConversionRequest,
+        context: &ConversionContext,
+        result: &ConversionResult,
+    ) -> Result<ConversionRecord, Status> {
+        let table_definition_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE table_name = 'treasury_conversions'",
+        ).fetch_one(&mut **tx).await.map_err(db)?;
+        let record_id = sqlx::query_scalar::<_, i64>(
+            r#"INSERT INTO company.treasury_conversions (
+                original_amount, converted_amount, selected_by_user_id, provider_evidence, usage
+            )
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING id"#,
+        ).bind(*request.original.amount()).bind(*result.converted.amount())
+            .bind(context.actor.to_string()).bind(result.details.evidence.to_string())
+            .bind(serde_json::to_string(&context.target).unwrap())
+            .fetch_one(&mut **tx).await.map_err(db)?;
+        crate::search::enqueue_search_index_job(tx, "company", "treasury_conversions", record_id, crate::search::SearchIndexOperation::Upsert)
+            .await.map_err(db)?;
+        Ok(ConversionRecord { table_definition_id, record_id })
+    }
     async fn quote(
         &self,
         _connection: &mut PgConnection,
@@ -19,15 +43,13 @@ impl CurrencyConversion for CorporateConversion {
             ),
             details: ConversionDetails {
                 source_id: "treasury".into(),
-                date_rule: None,
-                source: None,
                 method: "corporate monthly rate".into(),
                 context: "monthly treasury policy".into(),
                 rate_date: Some(request.basis_date),
                 target_units: Some(Decimal::from(3)),
                 source_units: Some(Decimal::ONE),
                 reason: "approved treasury schedule".into(),
-                evidence: serde_json::json!({"version": 1, "schedule": "corporate-2026-09"}),
+                evidence: serde_json::json!({"schedule": "corporate-2026-09", "approved": true}),
             },
         })
     }
@@ -78,7 +100,25 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
     .await
     .unwrap();
     let mut tx = pool.begin().await.unwrap();
-    storage::ensure(&mut tx, 2, "company").await.unwrap();
+    use crate::table_definition::managed_table::{create_managed_table, ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind};
+    let columns = [
+        ("original_amount", "NUMERIC"), ("converted_amount", "NUMERIC"),
+        ("selected_by_user_id", "TEXT"), ("provider_evidence", "TEXT"), ("usage", "TEXT"),
+    ];
+    create_managed_table(&mut tx, &ManagedTableDefinition {
+        schema_id: 2, global: false, profile_name: "company".into(), table_name: "treasury_conversions".into(),
+        stored_columns: columns.iter().map(|(name, field_type)| common::proto::komp_ac::table_definition::ColumnDefinition {
+            name: (*name).into(), field_type: (*field_type).into(), ..Default::default()
+        }).collect(),
+        columns: columns.iter().enumerate().map(|(index, (name, field_type))| ManagedColumnDefinition {
+            ordinal: (index + 1) as i32, display_name: (*name).into(), physical_name: (*name).into(),
+            field_type: (*field_type).into(), rounding: MoneyRounding::None, currency: None,
+            required: false, quantity_ledger: false, boolean_ledger: 0,
+            generated_from_display_name: None, generated_role: None,
+        }).collect(),
+        indexes: Vec::new(), links: Vec::new(), row_display_columns: vec!["converted_amount".into()],
+        table_kind: ManagedTableKind::System,
+    }).await.unwrap();
     tx.commit().await.unwrap();
     let actor = Uuid::new_v4();
     sqlx::query("INSERT INTO users (id, username, phone_country) VALUES ($1, 'conversion-test', 'SK')")
@@ -108,7 +148,7 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
         .await
         .unwrap();
     assert_eq!(*quote.converted.amount(), Decimal::from(30));
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -124,14 +164,14 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     .unwrap();
     assert!(result.evidence_id > 0);
     tx.rollback().await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(count, 0);
     let rolled_back: (i64, i64) = sqlx::query_as(
         r#"SELECT
-            (SELECT COUNT(*) FROM company.currency_conversion_metadata),
+            (SELECT COUNT(*) FROM company.treasury_conversions),
             (SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = 'company')"#,
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(rolled_back, (0, 0));
@@ -148,18 +188,16 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     .unwrap();
     tx.commit().await.unwrap();
     let row = sqlx::query(
-        r#"SELECT conversion.*, metadata.module_id, metadata.usage::JSONB,
-            metadata.provider_evidence::JSONB
-        FROM company.currency_conversions conversion
-        JOIN company.currency_conversion_metadata metadata
-            ON metadata.id = conversion.metadata_id
-        WHERE conversion.id = $1"#,
+        r#"SELECT original_amount, converted_amount, selected_by_user_id,
+            provider_evidence::JSONB, usage::JSONB, created_at
+        FROM company.treasury_conversions
+        WHERE id = $1"#,
     )
         .bind(result.evidence_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(row.get::<String, _>("module_id"), "conversions2");
+    assert!(result.table_definition_id > 0);
     assert_eq!(row.get::<String, _>("selected_by_user_id"), actor.to_string());
     assert_eq!(row.get::<Decimal, _>("original_amount"), Decimal::from(10));
     assert_eq!(
@@ -172,27 +210,20 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
         result.conversion.details.evidence
     );
     assert!(row.try_get::<jiff_sqlx::Timestamp, _>("created_at").is_ok());
-    for table in [storage::CONVERSIONS, storage::METADATA] {
-        assert_eq!(
-            crate::catalog::system_table::reject_system_table_rows_by_name(&pool, 2, table)
-                .await.unwrap_err().code(),
-            tonic::Code::FailedPrecondition,
-        );
-    }
+    assert_eq!(
+        crate::catalog::system_table::reject_system_table_rows_by_name(&pool, 2, "treasury_conversions")
+            .await.unwrap_err().code(),
+        tonic::Code::FailedPrecondition,
+    );
     let indexed_tables = sqlx::query_scalar::<_, String>(
         "SELECT table_name FROM search_index_outbox WHERE profile_name = 'company' ORDER BY table_name",
     ).fetch_all(&pool).await.unwrap();
-    assert_eq!(indexed_tables, vec![storage::METADATA, storage::CONVERSIONS]);
-    let links = sqlx::query_scalar::<_, String>(
-        r#"SELECT linked.table_name
-        FROM table_definition_links link
-        JOIN table_definitions source
-            ON source.id = link.source_table_id
-        JOIN table_definitions linked
-            ON linked.id = link.linked_table_id
-        WHERE source.schema_id = 2 AND source.table_name = 'currency_conversions'"#,
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(links, vec![storage::METADATA]);
+    assert_eq!(indexed_tables, vec!["treasury_conversions"]);
+    let exchange_storage: bool = sqlx::query_scalar(
+        r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+            OR to_regclass('company.currency_conversions') IS NOT NULL"#,
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!exchange_storage);
 
 }
 
@@ -211,7 +242,7 @@ async fn missing_module_rejects_preview_and_committed_conversion(pool: sqlx::PgP
             .code(),
         tonic::Code::FailedPrecondition
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
@@ -279,28 +310,11 @@ async fn provider_currency_and_target_profile_are_checked_before_recording(pool:
         .await
         .is_err()
     );
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.currency_conversions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
         .fetch_one(&mut *tx)
         .await
         .unwrap();
     assert_eq!(count, 0);
-}
-
-#[test]
-fn selection_rejects_unknown_or_unspecified_protocol_values() {
-    for value in [
-        ExchangeRateSelection::default(),
-        ExchangeRateSelection {
-            date_rule: 999,
-            source: ExchangeRateSource::Official.into(),
-            ..Default::default()
-        },
-    ] {
-        assert_eq!(
-            Selection::from_proto(value).unwrap_err().code(),
-            tonic::Code::InvalidArgument
-        );
-    }
 }
 
 #[test]

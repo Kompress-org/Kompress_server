@@ -106,6 +106,8 @@ pub(crate) trait Capability: Sync {
         &[]
     }
 
+    fn row_write_tables(&self) -> &'static [&'static str] { &[] }
+
     fn system_tables(&self) -> &'static [super::SystemTablePolicy] {
         &[]
     }
@@ -499,23 +501,20 @@ impl<'a> CapabilityRegistry<'a> {
     }
 
     pub(crate) fn reserved_table(&self, canonical_name: &str) -> bool {
-        crate::currency_conversion::storage::is_table(canonical_name)
-            || self.entries.iter().any(|entry| entry.reserved_tables().contains(&canonical_name))
+        self.entries.iter().any(|entry| entry.reserved_tables().contains(&canonical_name)
+            || entry.system_tables().iter().any(|policy| policy.name == canonical_name))
     }
 
     pub(crate) fn system_table_policy(&self, table_name: &str) -> Option<&'static super::SystemTablePolicy> {
         let canonical = common::alias::canonical_table_name(table_name);
-        crate::currency_conversion::storage::SYSTEM_TABLES.iter()
-            .chain(self.entries.iter().flat_map(|entry| entry.system_tables()))
-            .find(|policy| policy.name == canonical)
+        self.entries.iter().flat_map(|entry| entry.system_tables()).find(|policy| policy.name == canonical)
     }
 
     pub(crate) fn column_presentation(&self, context: &super::ColumnPresentationContext<'_>) -> Result<super::ColumnPresentation, Status> {
         self.validate()?;
         let mut presentation = super::ColumnPresentation::default();
-        presentation.read_only = crate::currency_conversion::storage::is_table(
-            &common::alias::canonical_table_name(context.table_name),
-        );
+        presentation.read_only = super::registry().system_table_policy(context.table_name)
+            .is_some_and(|policy| !policy.user_maintained);
         for entry in &self.entries {
             let next = entry.column_presentation(context);
             presentation.read_only |= next.read_only;
@@ -530,8 +529,8 @@ impl<'a> CapabilityRegistry<'a> {
     }
 
     pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
-        if crate::currency_conversion::storage::is_table(&common::alias::canonical_table_name(new_name)) {
-            return Err(Status::invalid_argument("Table name is reserved for the conversion service"));
+        if super::registry().reserved_table(&common::alias::canonical_table_name(new_name)) {
+            return Err(Status::invalid_argument("Table name is reserved for a module"));
         }
         for entry in &self.entries {
             entry.validate_table_rename(new_name)?;
@@ -810,9 +809,6 @@ impl CapabilityRegistry<'_> {
                 profile_name: &profile_name,
                 global: profile_name == crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME,
             };
-            if !context.global && selected.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
-                crate::currency_conversion::storage::ensure(tx, schema_id, &profile_name).await?;
-            }
             for entry in &selected.entries {
                 entry.bootstrap(tx, context).await?;
             }
@@ -829,6 +825,18 @@ impl CapabilityRegistry<'_> {
         Ok(())
     }
 
+    fn validate_table_module_write(&self, table_name: &str, selected: &Self) -> Result<(), Status> {
+        let canonical = common::alias::canonical_table_name(table_name);
+        for entry in &self.entries {
+            if entry.row_write_tables().contains(&canonical.as_str()) && !selected.contains(entry.id()) {
+                return Err(Status::failed_precondition(format!(
+                    "Module '{}' must be enabled to write '{}'", entry.id(), table_name,
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn row_input(
         &self,
         pool: &PgPool,
@@ -837,6 +845,7 @@ impl CapabilityRegistry<'_> {
         let selected = super::selection::for_profile(pool, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
+        self.validate_table_module_write(input.table.table_name, &selected)?;
         let mut state = Extensions::default();
         for entry in &selected.entries {
             entry.row_input(pool, input, &mut state).await?;
@@ -853,6 +862,7 @@ impl CapabilityRegistry<'_> {
         let selected = super::selection::for_profile_on(&mut **tx, context.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(context.options)?;
+        self.validate_table_module_write(context.table.table_name, &selected)?;
         let mut output = Extensions::default();
         for entry in &selected.entries {
             entry.row(tx, phase, context, &mut output).await?;
@@ -868,6 +878,7 @@ impl CapabilityRegistry<'_> {
         let selected = super::selection::for_profile_on(&mut **tx, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
+        self.validate_table_module_write(input.table.table_name, &selected)?;
         let mut state = Extensions::default();
         for entry in &selected.entries {
             entry.prepare_write(tx, input, &mut state).await?;

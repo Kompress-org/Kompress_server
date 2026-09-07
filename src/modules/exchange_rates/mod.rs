@@ -18,6 +18,13 @@ pub mod grpc;
 mod models;
 mod selection;
 mod service;
+mod options;
+mod evidence;
+mod preview;
+pub(crate) mod storage;
+mod provisioning;
+pub use evidence::list_conversion_evidence;
+pub use preview::preview_direct_conversion;
 pub mod settings;
 
 use jiff::civil::Date;
@@ -223,4 +230,41 @@ mod tests {
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
         assert_eq!(*accounting.amount(), dec!(100));
     }
+}
+
+pub async fn provision_profile(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<(), tonic::Status> {
+    crate::capabilities::selection::require_enabled_on(&mut **tx, profile_name, "exchange_rates").await?;
+    let matches_profile = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM schemas WHERE id = $1 AND name = $2)",
+    ).bind(schema_id).bind(profile_name).fetch_one(&mut **tx).await
+        .map_err(|error| crate::error::internal(error.to_string()))?;
+    if !matches_profile {
+        return Err(tonic::Status::invalid_argument("Exchange-rate profile does not match its schema"));
+    }
+    provisioning::ensure(tx).await?;
+    if profile_name != crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME {
+        storage::ensure(tx, schema_id, profile_name).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn require_enabled_anywhere(pool: &sqlx::PgPool) -> Result<(), tonic::Status> {
+    require_operation_enabled(pool).await.map_err(|error| match error {
+        ExchangeRateError::ModuleDisabled => tonic::Status::failed_precondition(error.to_string()),
+        _ => crate::error::internal(error.to_string()),
+    })
+}
+
+pub(super) async fn require_operation_enabled(pool: &sqlx::PgPool) -> Result<(), ExchangeRateError> {
+    let enabled = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'exchange_rates')",
+    ).fetch_one(pool).await?;
+    if !enabled {
+        return Err(ExchangeRateError::ModuleDisabled);
+    }
+    Ok(())
 }

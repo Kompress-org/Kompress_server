@@ -18,6 +18,22 @@ impl Capability for ExchangeRatesCapability {
     type PublicProjection = ();
     type ProfileBlueprint = super::blueprint::RateBlueprint;
 
+    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        super::provision_profile(tx, context.schema_id, context.profile_name).await
+    }
+
+    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+        self.activate(tx, context).await
+    }
+
+    fn row_write_tables(&self) -> &'static [&'static str] {
+        &[super::CUSTOM_EXCHANGE_RATES_TABLE_NAME]
+    }
+
+    fn system_tables(&self) -> &'static [crate::capabilities::SystemTablePolicy] {
+        super::storage::SYSTEM_TABLES
+    }
+
     fn id(&self) -> &'static str {
         "exchange_rates"
     }

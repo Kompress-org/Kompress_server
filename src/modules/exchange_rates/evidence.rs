@@ -13,6 +13,7 @@ pub async fn list_conversion_evidence(
     db_pool: &PgPool,
     request: ListConversionEvidenceRequest,
 ) -> Result<ListConversionEvidenceResponse, Status> {
+    crate::capabilities::selection::require_enabled(db_pool, &request.profile_name, "exchange_rates").await?;
     if request.record_id <= 0 {
         return Err(Status::invalid_argument(
             "record_id must be greater than zero",

@@ -294,7 +294,7 @@ async fn validate_deactivation(
         let owns_table = module
             .system_tables()
             .iter()
-            .any(|policy| policy.name == table)
+            .any(|policy| policy.name == table && policy.blocks_deactivation)
             || module.reserved_tables().contains(&table.as_str())
             || module.profile_blueprint().is_some_and(|blueprint| {
                 blueprint
@@ -403,9 +403,6 @@ pub(crate) async fn set_configuration(
                 validate_deactivation(&mut tx, *module, context).await?;
             }
         }
-        if !context.global && current.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
-            crate::currency_conversion::storage::ensure(&mut tx, schema_id, name).await?;
-        }
         for module in &current.entries {
             if !previous.contains(module.id()) {
                 module.activate(&mut tx, context).await?;
@@ -463,9 +460,6 @@ pub(crate) async fn activate_profile(
         profile_name,
         global: profile_name == GLOBAL_SCHEMA_NAME,
     };
-    if !context.global && selected.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
-        crate::currency_conversion::storage::ensure(tx, schema_id, profile_name).await?;
-    }
     for module in &selected.entries {
         module.activate(tx, context).await?;
     }
@@ -528,9 +522,6 @@ pub(crate) async fn copy_selection(
         profile_name: target_profile,
         global: false,
     };
-    if current.entries.iter().any(|entry| entry.currency_conversion().is_some()) {
-        crate::currency_conversion::storage::ensure(tx, schema_id, target_profile).await?;
-    }
     for module in &current.entries {
         if !target.contains(module.id()) {
             module.activate(tx, context).await?;
@@ -699,7 +690,16 @@ mod tests {
     async fn conversion_module_can_be_disabled_without_removing_its_settings(pool: sqlx::PgPool) {
         setup(&pool).await;
         let db = DatabaseContext::new(pool.clone());
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(!installed);
         set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
+        let installed: bool = sqlx::query_scalar(
+            r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+                AND to_regclass('first.currency_conversions') IS NOT NULL
+                AND to_regclass('first.currency_conversion_metadata') IS NOT NULL"#,
+        ).fetch_one(&pool).await.unwrap();
+        assert!(installed);
         sqlx::query("INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES (2, 'ecb')")
             .execute(&pool).await.unwrap();
         set_configuration(&db, request("first", &[])).await.unwrap();

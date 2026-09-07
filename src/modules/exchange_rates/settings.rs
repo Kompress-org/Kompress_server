@@ -385,6 +385,7 @@ pub async fn get_profile_settings(
     pool: &sqlx::PgPool,
     profile_name: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings, Status> {
+    crate::capabilities::selection::require_enabled(pool, profile_name, "exchange_rates").await?;
     let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT accounting_currency FROM schemas WHERE name = $1",
     )

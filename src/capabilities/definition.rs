@@ -85,6 +85,7 @@ pub(crate) struct ColumnPresentationContext<'a> {
 }
 
 pub(crate) struct SystemTablePolicy {
+    pub blocks_deactivation: bool,
     pub name: &'static str,
     pub user_maintained: bool,
     pub write_error: Option<&'static str>,

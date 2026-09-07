@@ -289,6 +289,15 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
         .fetch_one(&mut *transaction)
         .await
         .expect("Failed to load isolated test profile");
+    transaction
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{}\"",
+            profile_name
+        )))
+        .await
+        .expect("Failed to create isolated test profile schema");
+    server::modules::exchange_rates::provision_profile(&mut transaction, schema_id, &profile_name)
+        .await.expect("Failed to provision isolated exchange-rate module");
     sqlx::query(
         r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')"#,
     )
@@ -334,13 +343,6 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
     .execute(&mut *transaction)
     .await
     .expect("Failed to cover isolated test currencies");
-    transaction
-        .execute(sqlx::AssertSqlSafe(format!(
-            "CREATE SCHEMA \"{}\"",
-            profile_name
-        )))
-        .await
-        .expect("Failed to create isolated test profile schema");
     server::document_data::provision_enabled_invoice_templates_system_table(
         &mut transaction,
         schema_id,

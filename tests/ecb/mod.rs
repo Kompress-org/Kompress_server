@@ -1,4 +1,5 @@
-use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference, preview_direct_conversion};
+use server::modules::exchange_rates::preview_direct_conversion;
+use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
 use server::db::DatabaseContext;
 mod custom_rate_test;
 
@@ -14,7 +15,7 @@ use server::modules::exchange_rates::{
 };
 use server::modules::exchange_rates::ecb::{ECB_DATA_ENDPOINT, ecb_pipeline_status,
     observation_on as ecb_observation_on, parse_ecb_csv, required_publication_date, sha256_hex};
-use server::tables_data::list_conversion_evidence;
+use server::modules::exchange_rates::list_conversion_evidence;
 use sqlx::Row;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
@@ -783,6 +784,17 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let evidence_id = conversion.evidence_id;
     transaction.commit().await.unwrap();
 
+    let history_table: String = sqlx::query_scalar("SELECT table_name FROM table_definitions WHERE id = $1")
+        .bind(conversion.table_definition_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(history_table, "currency_conversions");
+    let indexed: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+        FROM search_index_outbox
+        WHERE profile_name = $1
+            AND table_name IN ('currency_conversions', 'currency_conversion_metadata')"#,
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert_eq!(indexed, 2);
+
     sqlx::query("DELETE FROM profile_modules WHERE module_id = 'exchange_rates'")
         .execute(&pool).await.unwrap();
 
@@ -810,6 +822,17 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(metadata.data["module_id"], "exchange_rates");
     let snapshot: serde_json::Value = serde_json::from_str(&metadata.data["provider_evidence"]).unwrap();
     assert_eq!(snapshot["observation_hash"], expected_observation_hash);
+
+    let unavailable = list_conversion_evidence(
+        &pool,
+        ListConversionEvidenceRequest {
+            profile_name: profile_name.clone(), table_name: "invoice".into(), record_id: 42,
+            column_name: "total_eur".into(), ..Default::default()
+        },
+    ).await.unwrap_err();
+    assert_eq!(unavailable.code(), tonic::Code::FailedPrecondition);
+    sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'exchange_rates')")
+        .bind(&profile_name).execute(&pool).await.unwrap();
 
     let response = list_conversion_evidence(
         &pool,

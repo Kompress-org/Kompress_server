@@ -5,7 +5,7 @@ use jiff::civil::Date;
 use sqlx::PgPool;
 use tonic::Status;
 
-use super::{ConversionRequest, Selection};
+use crate::currency_conversion::ConversionRequest;
 use common::proto::komp_ac::exchange_rates::{ExchangeRateDateRule, ExchangeRateSource};
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact};
@@ -14,6 +14,7 @@ pub async fn preview_direct_conversion(
     pool: &PgPool,
     request: PreviewDirectConversionRequest,
 ) -> Result<PreviewDirectConversionResponse, Status> {
+    crate::capabilities::selection::require_enabled(pool, &request.profile_name, "exchange_rates").await?;
     if request.original_amount != request.original_amount.trim() {
         return Err(Status::invalid_argument(
             "original_amount cannot have leading or trailing whitespace",
@@ -42,8 +43,8 @@ pub async fn preview_direct_conversion(
         .map_err(|error| crate::error::internal(error.to_string()))?
         .ok_or_else(|| Status::not_found("Profile not found"))?
         .ok_or_else(|| Status::failed_precondition("Profile accounting currency is not configured"))?;
-    let selection = request.exchange_rate_selection.map(Selection::from_proto).transpose()?;
-    let conversion = super::preview(&mut tx, &ConversionRequest {
+    let selection = request.exchange_rate_selection.map(serde_json::to_value).transpose().map_err(|error| crate::error::internal(error.to_string()))?;
+    let conversion = crate::currency_conversion::preview(&mut tx, &ConversionRequest {
         profile_name: request.profile_name,
         original: original_money,
         target_currency: crate::column_types::money::require_iso_currency_code(&accounting_currency).map_err(Status::invalid_argument)?,
@@ -76,8 +77,8 @@ pub async fn preview_direct_conversion(
         custom_rate_record_id: evidence["custom_rate_record_id"].as_i64(),
         custom_rate_row_revision: evidence["custom_rate_row_revision"].as_i64(),
         custom_rate_note: evidence_text(evidence, "custom_rate_note"),
-        applied_date_rule: details.date_rule.unwrap_or(ExchangeRateDateRule::Unspecified).into(),
-        applied_source: details.source.unwrap_or(ExchangeRateSource::Unspecified).into(),
+        applied_date_rule: evidence["applied_date_rule"].as_i64().unwrap_or(i64::from(ExchangeRateDateRule::Unspecified as i32)) as i32,
+        applied_source: evidence["applied_source"].as_i64().unwrap_or(i64::from(ExchangeRateSource::Unspecified as i32)) as i32,
         selection_reason: details.reason.clone(),
         module_id: conversion.module_id.to_string(),
         provider_evidence_json: evidence.to_string(),

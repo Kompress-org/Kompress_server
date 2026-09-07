@@ -6,6 +6,7 @@ use crate::table_definition::models::ColumnSemantics;
 
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
+        blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
         user_maintained: true,
         write_error: Some(
@@ -14,6 +15,7 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         delete_error: Some("Account rows cannot be deleted"),
     },
     SystemTablePolicy {
+        blocks_deactivation: true,
         name: super::periods::revaluation_setup::TABLE,
         user_maintained: true,
         write_error: None,

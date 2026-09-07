@@ -1,12 +1,25 @@
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 
 use super::capability::ExchangeRatesCapability;
 use crate::currency_conversion::{
-    ConversionDetails, ConversionQuote, ConversionRequest, CurrencyConversion,
+    ConversionDetails, ConversionQuote, ConversionRequest, CurrencyConversion, ConversionContext, ConversionResult, ConversionRecord,
 };
 
 impl CurrencyConversion for ExchangeRatesCapability {
+    async fn record(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        request: &ConversionRequest,
+        context: &ConversionContext,
+        result: &ConversionResult,
+    ) -> Result<ConversionRecord, Status> {
+        let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+            .bind(&request.profile_name).fetch_one(&mut **tx).await
+            .map_err(|error| crate::error::internal(error.to_string()))?;
+        super::storage::insert(tx, schema_id, request, context, result).await
+    }
+
     async fn quote(
         &self,
         connection: &mut PgConnection,
@@ -28,7 +41,11 @@ impl CurrencyConversion for ExchangeRatesCapability {
             request
                 .selection
                 .as_ref()
-                .map(|selection| selection.to_proto()),
+                .map(|selection| serde_json::from_value(selection.clone())
+                    .map_err(|error| Status::invalid_argument(format!("Invalid exchange-rate selection: {error}")))
+                    .and_then(super::options::Selection::from_proto)
+                    .map(|selection| selection.to_proto()))
+                .transpose()?,
             request.basis_date,
         )
         .map_err(error)?;
@@ -56,8 +73,6 @@ impl CurrencyConversion for ExchangeRatesCapability {
             converted,
             details: ConversionDetails {
                 source_id: conversion.source_id().to_string(),
-                date_rule: Some(date_rule),
-                source: Some(source),
                 method: conversion.determination_method().to_string(),
                 context: conversion.context().database_name().to_string(),
                 rate_date: conversion.rate_date(),
@@ -114,7 +129,8 @@ fn error(error: super::ExchangeRateError) -> Status {
         | ExchangeRateError::InvalidDateRange { .. }
         | ExchangeRateError::InvalidRateSelection(_) => Status::invalid_argument(error.to_string()),
         ExchangeRateError::UnknownProfile { .. } => Status::not_found(error.to_string()),
-        ExchangeRateError::CoverageIncomplete { .. }
+        ExchangeRateError::ModuleDisabled
+        | ExchangeRateError::CoverageIncomplete { .. }
         | ExchangeRateError::UnsupportedCurrencyForDate { .. }
         | ExchangeRateError::InvalidCustomRate { .. }
         | ExchangeRateError::CustomRateNotEntered { .. }

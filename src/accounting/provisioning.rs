@@ -25,7 +25,7 @@ const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("closed_at", "INSTANT"),
 ];
 
-const LINE_COLUMNS: [(&str, &str); 13] = [
+const LINE_COLUMNS: [(&str, &str); 14] = [
     ("journal_entry_id", "BIGINT"),
     ("line_number", "INT"),
     ("source_table_definition_id", "BIGINT"),
@@ -38,7 +38,8 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("deleted_at", "INSTANT"),
     ("original_amount", "NUMERIC"),
     ("original_currency", "TEXT"),
-    ("conversion_evidence_id", "link(currency_conversions)"),
+    ("conversion_evidence_id", "BIGINT"),
+    ("conversion_table_definition_id", "BIGINT"),
 ];
 
 fn require_accounting_currency(
@@ -147,15 +148,13 @@ pub async fn provision_journal_system_table(
         )?,
     )
     .await?;
-    let conversion_table_id = crate::currency_conversion::storage::ensure(tx, schema_id, profile_name).await?;
-    let mut line_definition = managed_accounting_table(
+    let line_definition = managed_accounting_table(
         schema_id,
         profile_name,
         JOURNAL_LINES_TABLE_NAME,
         &["account_id".to_string()],
         &LINE_COLUMNS,
     )?;
-    line_definition.links.push((conversion_table_id, "conversion_evidence_id".to_string()));
     create_managed_table(tx, &line_definition).await?;
     execute_ddl(
         tx,
@@ -215,15 +214,19 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_source_table_definition_fk
                        FOREIGN KEY (source_table_definition_id)
                        REFERENCES {control_schema}.table_definitions(id),
-                   ALTER COLUMN conversion_evidence_id_version SET DEFAULT 1,
+                   ADD CONSTRAINT journal_lines_conversion_table_definition_fk
+                       FOREIGN KEY (conversion_table_definition_id)
+                       REFERENCES {control_schema}.table_definitions(id),
                    ADD CONSTRAINT journal_lines_conversion_complete CHECK (
                        (original_amount IS NULL
                            AND original_currency IS NULL
-                           AND conversion_evidence_id IS NULL)
+                           AND conversion_evidence_id IS NULL
+                           AND conversion_table_definition_id IS NULL)
                        OR
                        (original_amount IS NOT NULL
                            AND original_currency IS NOT NULL
-                           AND conversion_evidence_id IS NOT NULL)
+                           AND conversion_evidence_id IS NOT NULL
+                           AND conversion_table_definition_id IS NOT NULL)
                    ),
                    ADD CONSTRAINT journal_lines_original_currency_format CHECK (
                        original_currency IS NULL OR original_currency ~ '^[A-Z]{{3}}$'

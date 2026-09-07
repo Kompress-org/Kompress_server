@@ -158,6 +158,8 @@ impl DirectConversion {
 
 #[derive(Debug, Error)]
 pub enum ExchangeRateError {
+    #[error("The exchange_rates module is not enabled")]
+    ModuleDisabled,
     #[error("Invalid exchange-rate configuration: {0}")]
     InvalidConfiguration(String),
     #[error("Invalid provider date range: {from} through {through}")]

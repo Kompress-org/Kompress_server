@@ -748,7 +748,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
                   line.original_currency, metadata.basis_date::TEXT AS conversion_basis_date,
-                  metadata.rate_date::TEXT, metadata.source_units AS foreign_units
+                  metadata.rate_date::TEXT, metadata.source_units AS foreign_units,
+                  history_table.table_name AS conversion_table
            FROM "{profile_name}".journal_lines line
            JOIN "{profile_name}".general_ledger journal
              ON journal.id = line.journal_entry_id
@@ -756,12 +757,15 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
              ON evidence.id = line.conversion_evidence_id
            JOIN "{profile_name}".currency_conversion_metadata metadata
              ON metadata.id = evidence.metadata_id
+           JOIN table_definitions history_table
+             ON history_table.id = line.conversion_table_definition_id
            WHERE journal.journal_name = 'CZKREC'"#
     )))
     .fetch_one(&pool)
     .await
     .expect("converted journal line and evidence must exist");
     assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
+    assert_eq!(journal_line.get::<String, _>("conversion_table"), "currency_conversions");
     assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
     assert_eq!(
         journal_line.get::<Decimal, _>("original_amount"),

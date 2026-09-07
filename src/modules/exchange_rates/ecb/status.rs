@@ -92,6 +92,7 @@ pub async fn ecb_pipeline_status(
     pool: &PgPool,
     batch_limit: i32,
 ) -> Result<EcbPipelineStatus, ExchangeRateError> {
+    super::super::require_operation_enabled(pool).await?;
     let limit = match batch_limit {
         limit if limit <= 0 => DEFAULT_BATCH_LIMIT,
         limit => limit.min(MAX_BATCH_LIMIT),

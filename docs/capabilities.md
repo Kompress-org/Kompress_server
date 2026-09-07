@@ -117,54 +117,60 @@ explicit provider change; adding a compiled implementation does not select it.
 As with other modules, a globally selected provider cannot be overridden locally.
 Configure providers per profile when different companies need different modules.
 
-Call `currency_conversion::convert` with the existing transaction, a typed
-`ConversionRequest`, and a `ConversionContext` containing the actor and either a
-physical record/column reference or a named business-operation reference. It
-returns a `ConversionReceipt` containing the result and a mandatory audit-record
-ID. The service validates the provider's target currency, rounding, and versioned
-explanation, and records the original/result amounts, currencies, dates, provider,
-source, requested selection, explanation, actor, destination, and creation time.
-Callers must authenticate/authorize their operation and commit or roll back the
-same transaction; retry/idempotency belongs to that business operation.
+Call `currency_conversion::convert` with the caller's transaction, a
+`ConversionRequest`, and a `ConversionContext` identifying the actor and business
+operation or record. Input contains original money, target currency, effective
+date, rounding, and optional opaque provider selection data. Only the selected
+module interprets that selection; ECB date/source enums are not shared contract
+types. The result contains original and converted money, the module ID, optional
+quote details, and a history reference (table-definition ID plus row ID).
 
-`currency_conversion::preview` uses the same provider and validation without
-writing an audit record. Journal posting calls `convert` directly. Period-close
-revaluation calls it with an operation reference, while revaluation previews call
-`preview`. Accounting still handles amounts already in its own currency without
-requiring a conversion provider.
+The service checks the returned currency, rounding, and any supplied ratio, then
+calls the provider's `record` method in the same transaction. Providers own the
+history schema, insertion, and indexing. Their explanation JSON is opaque to the
+platform. Callers authenticate/authorize the operation and commit or roll back
+that transaction; retry/idempotency belongs to the business operation.
+`currency_conversion::preview` requests the same quote without calling `record`.
 
-The core conversion service provisions two managed system tables in each profile:
-`currency_conversions` contains the original and converted amounts and currencies,
-actor, source, creation time, and a link to `currency_conversion_metadata`.
-Metadata holds the provider, rate and basis dates, ratio, rounding, reason, usage
-reference, requested selection, and provider snapshot. JSON snapshots use TEXT
-columns so ordinary table reads, scripts, and search share the normal type system.
-Both tables are registered in the table catalog and read-only through user APIs,
-including when the conversion provider is disabled. Journal evidence references
-are managed links to `currency_conversions`. Each committed conversion enqueues
-both rows in the search outbox in the same transaction; previews write neither
-rows nor index jobs. Provisioning runs during module activation/bootstrap and
-when a conversion first needs storage; it uses managed table definitions rather
-than a dedicated audit-table migration.
-Provider explanations are versioned JSON snapshots; consumers do not use their
-labels or fields to dispatch business logic. The exchange-rate implementation
-includes the exact official observation hashes or custom-row revision and note.
-A replacement provider can supply its own explanation without ECB tables.
-The conversion API exposes `module_id` and `provider_evidence_json`; its existing
-optional official/custom fields are presentation fields. The shared Rust protobuf
-bindings also supply these fields to the native client.
+Accounting provisions no conversion tables. A journal line always has its amount
+in the journal's currency. Its original amount, original currency, conversion row
+ID, and conversion table-definition ID are populated only after a conversion.
+The reference targets a managed row owned by the provider; it is not a foreign
+key to an exchange-rate implementation table. Same-currency posting works with
+no conversion module and no rate-storage tables. A foreign-currency posting with
+no provider fails and rolls back, including a newly created journal header.
 
-Reading recorded evidence does not require its original module to be
-enabled. Provider changes must explicitly account for existing settings and any
-provider-owned storage they need; the framework does not reinterpret history.
-The scheduled ECB importer skips synchronization when exchange_rates is not
-selected in any scope; an import already in progress may finish.
+The `exchange_rates` module owns its SQL provisioning under
+`migrations/modules/exchange_rates`, its rate settings/import tables, and its
+managed `currency_conversions` and `currency_conversion_metadata` definitions.
+Activation/bootstrap applies its storage transactionally. The platform's global
+migrations no longer create rate tables. The core profile accounting currency
+remains part of accounting infrastructure.
 
-The new contract tests are under `currency_conversion::tests`, including an
-independent corporate implementation, atomic audit rollback, missing-provider
-errors, and target validation. The module-selection tests cover disabling a
-provider while keeping its settings. Updated ECB evidence and accounting journal
-tests exercise the managed records and reading evidence after provider disable.
+Within this module, a conversion row contains both amounts/currencies, actor,
+source, creation time, and a managed link to metadata. Metadata records rate and
+basis dates, ratio, rounding, reason, usage, requested selection, and the exact
+provider snapshot. The module enqueues both managed rows in the search outbox
+inside the caller's transaction. Another provider can use entirely different
+storage without creating either of these tables.
+
+Disabling a module preserves its tables and history. A system-table policy can
+set `blocks_deactivation` to false when retained data does not require active
+module hooks. Ordinary managed-table reads, scripts, and search can still read
+exchange-rate history; user APIs cannot alter its system rows. Module-specific
+preview/history/settings APIs require the module to be enabled. The module also
+declares that custom-rate row writes require it, and the generic mutation pipeline
+enforces that requirement inside the write transaction. The scheduled ECB
+importer skips synchronization when the module is not selected anywhere; an
+import already in progress may finish.
+
+Contract tests under `currency_conversion::tests` use a corporate provider with
+its own unrelated managed history table and verify atomic rollback without any
+exchange-rate storage. Module-selection tests cover conditional provisioning and
+preserving settings on disable. The journal test
+`accounting_posts_same_currency_without_exchange_rate_storage` covers ordinary
+posting and foreign-conversion rollback without the module. Updated ECB tests
+cover module API gating and ordinary history reads after disable.
 
 ## Ownership
 

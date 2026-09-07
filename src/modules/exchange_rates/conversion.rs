@@ -13,6 +13,7 @@ pub async fn convert_official(
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
+    super::require_operation_enabled(pool).await?;
     let mut connection = pool.acquire().await?;
     convert_official_on_connection(
         &mut connection,

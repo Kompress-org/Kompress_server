@@ -425,8 +425,8 @@ async fn persist_posting(
         r#"INSERT INTO {}
            (id, journal_entry_id, line_number, source_table_definition_id,
             source_record_id, source_row_revision, account_id, side, amount, description,
-            original_amount, original_currency, conversion_evidence_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+            original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
         relations.journal_lines()
     )))
     .bind(line_id)
@@ -442,6 +442,7 @@ async fn persist_posting(
     .bind(prepared_amount.original_amount)
     .bind(prepared_amount.original_currency)
     .bind(prepared_amount.conversion_evidence_id)
+    .bind(prepared_amount.conversion_table_definition_id)
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;

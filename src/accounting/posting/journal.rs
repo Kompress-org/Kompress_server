@@ -24,7 +24,7 @@ use crate::column_types::money::{
     IsoMoney, add_money, money_from_strings, require_iso_currency_code,
 };
 use crate::currency_conversion::{
-    ConversionContext, ConversionRequest, ConversionTarget, RecordReference, Selection,
+    ConversionContext, ConversionRequest, ConversionTarget, RecordReference,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
@@ -56,6 +56,7 @@ pub(super) struct PreparedJournalAmount {
     pub(super) original_amount: Option<Decimal>,
     pub(super) original_currency: Option<String>,
     pub(super) conversion_evidence_id: Option<i64>,
+    pub(super) conversion_table_definition_id: Option<i64>,
 }
 
 pub async fn post_journal(
@@ -208,8 +209,8 @@ async fn post_journal_with_actor(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
                (id, journal_entry_id, line_number, account_id, side, amount, description,
-                original_amount, original_currency, conversion_evidence_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
             relations.journal_lines()
         )))
         .bind(line_id)
@@ -222,6 +223,7 @@ async fn post_journal_with_actor(
         .bind(prepared_amount.original_amount)
         .bind(prepared_amount.original_currency)
         .bind(prepared_amount.conversion_evidence_id)
+        .bind(prepared_amount.conversion_table_definition_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
@@ -878,8 +880,8 @@ pub async fn correct_journal(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
                (id, journal_entry_id, line_number, account_id, side, amount, description,
-                original_amount, original_currency, conversion_evidence_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+                original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
             relations.journal_lines()
         )))
         .bind(replacement_line_id)
@@ -892,6 +894,7 @@ pub async fn correct_journal(
         .bind(prepared.original_amount)
         .bind(prepared.original_currency)
         .bind(prepared.conversion_evidence_id)
+        .bind(prepared.conversion_table_definition_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
@@ -1315,7 +1318,7 @@ async fn load_journal(
                   COALESCE(source_table.table_name, '') AS source_table_name,
                   line.source_record_id, line.source_row_revision,
                   line.original_amount, line.original_currency,
-                  line.conversion_evidence_id,
+                  line.conversion_evidence_id, line.conversion_table_definition_id,
                   correction.original_line_id AS supersedes_line_id,
                   correction.reason AS correction_reason,
                   correction.corrected_by_user_id::TEXT AS corrected_by_user_id
@@ -1401,6 +1404,10 @@ async fn load_journal(
                 .unwrap_or_default(),
             original_amount: original_money.map(|money| money.amount().to_string()).unwrap_or_default(),
             original_currency: original_money.map(|money| money.currency().iso_alpha_code.to_string()).unwrap_or_default(),
+            conversion_table_definition_id: row
+                .try_get::<Option<i64>, _>("conversion_table_definition_id")
+                .map_err(row_error)?
+                .unwrap_or_default(),
             conversion_evidence_id: row
                 .try_get::<Option<i64>, _>("conversion_evidence_id")
                 .map_err(row_error)?
@@ -1598,6 +1605,7 @@ pub(super) async fn prepare_journal_amount(
             original_amount: None,
             original_currency: None,
             conversion_evidence_id: None,
+            conversion_table_definition_id: None,
         });
     }
     let request = ConversionRequest {
@@ -1606,7 +1614,7 @@ pub(super) async fn prepare_journal_amount(
         target_currency: require_iso_currency_code(accounting_currency).map_err(Status::invalid_argument)?,
         basis_date: conversion_basis_date,
         rounding: MoneyRounding::HalfUp,
-        selection: exchange_rate_selection.map(Selection::from_proto).transpose()?,
+        selection: exchange_rate_selection.map(serde_json::to_value).transpose().map_err(|error| crate::error::internal(error.to_string()))?,
     };
     let posted_value = RecordReference {
         table_definition_id: journal_lines_definition_id,
@@ -1626,6 +1634,7 @@ pub(super) async fn prepare_journal_amount(
         original_amount: Some(*money.amount()),
         original_currency: Some(money.currency().iso_alpha_code.to_string()),
         conversion_evidence_id: Some(conversion.evidence_id),
+        conversion_table_definition_id: Some(conversion.table_definition_id),
     })
 }
 
@@ -1699,6 +1708,66 @@ fn journal_search_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test(migrations = false)]
+    async fn accounting_posts_same_currency_without_exchange_rate_storage(pool: sqlx::PgPool) {
+        use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+        use common::proto::komp_ac::tables_data::PostTableDataRequest;
+        crate::db::MIGRATOR.run(&pool).await.unwrap();
+        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('company', 'accounting')")
+            .execute(&pool).await.unwrap();
+        let db = crate::db::DatabaseContext::uncached(pool.clone());
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "company".into(), table_name: "accounts".into(), accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "code".into(), field_type: "account".into(), ..Default::default()
+            }],
+            row_display_columns: vec!["code".into()], ..Default::default()
+        }).await.unwrap();
+        let (indexer, _receiver) = tokio::sync::mpsc::channel::<crate::search::IndexCommand>(8);
+        for code in ["311", "604"] {
+            crate::tables_data::post_table_data(&db, PostTableDataRequest {
+                profile_name: "company".into(), table_name: "accounts".into(),
+                data: std::collections::HashMap::from([("code".into(), prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(code.into())),
+                })]),
+            }, &indexer).await.unwrap();
+        }
+        let lines = vec![
+            JournalLineInput { account: "311".into(), side: JournalSide::Debit.into(), amount: "100".into(), ..Default::default() },
+            JournalLineInput { account: "604".into(), side: JournalSide::Credit.into(), amount: "100".into(), ..Default::default() },
+        ];
+        let posted = post_journal(&pool, PostJournalRequest {
+            profile_name: "company".into(), journal_name: "LOCAL".into(), currency: "EUR".into(),
+            lines: lines.clone(), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(posted.currency, "EUR");
+        assert_eq!(posted.lines.len(), 2);
+        for line in posted.lines {
+            assert_eq!(line.amount, "100");
+            assert!(line.original_amount.is_empty());
+            assert!(line.original_currency.is_empty());
+            assert_eq!(line.conversion_evidence_id, 0);
+            assert_eq!(line.conversion_table_definition_id, 0);
+        }
+        let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool).await.unwrap();
+        let error = post_journal_for_actor(&pool, PostJournalRequest {
+            profile_name: "company".into(), journal_name: "FOREIGN".into(), currency: "CZK".into(),
+            lines, ..Default::default()
+        }, actor).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("No currency-conversion module"));
+        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.general_ledger")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(journals, 1);
+        let rate_storage: bool = sqlx::query_scalar(
+            r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+                OR to_regclass('profile_enabled_rate_sources') IS NOT NULL
+                OR to_regclass('company.currency_conversions') IS NOT NULL"#,
+        ).fetch_one(&pool).await.unwrap();
+        assert!(!rate_storage);
+    }
 
     #[test]
     fn journal_side_requires_a_real_side() {

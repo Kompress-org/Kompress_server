@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-use super::{ConversionContext, ConversionRequest, ConversionResult};
+use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionResult, ConversionRecord};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -13,12 +13,14 @@ pub(crate) const METADATA: &str = "currency_conversion_metadata";
 
 pub(crate) const SYSTEM_TABLES: &[crate::capabilities::SystemTablePolicy] = &[
     crate::capabilities::SystemTablePolicy {
+        blocks_deactivation: false,
         name: CONVERSIONS,
         user_maintained: false,
         write_error: Some("Conversions are recorded by the conversion service"),
         delete_error: Some("Recorded conversions cannot be deleted"),
     },
     crate::capabilities::SystemTablePolicy {
+        blocks_deactivation: false,
         name: METADATA,
         user_maintained: false,
         write_error: Some("Conversion metadata is recorded by the conversion service"),
@@ -50,10 +52,6 @@ const METADATA_COLUMNS: &[(&str, &str)] = &[
     ("requested_selection", "TEXT"),
     ("provider_evidence", "TEXT"),
 ];
-
-pub(crate) fn is_table(name: &str) -> bool {
-    matches!(name, CONVERSIONS | METADATA)
-}
 
 pub(crate) fn qualified(profile: &str, table: &str) -> String {
     format!(
@@ -189,14 +187,14 @@ pub(super) async fn insert(
     request: &ConversionRequest,
     context: &ConversionContext,
     result: &ConversionResult,
-) -> Result<i64, Status> {
-    ensure(tx, schema_id, &request.profile_name).await?;
+) -> Result<ConversionRecord, Status> {
+    let table_definition_id = ensure(tx, schema_id, &request.profile_name).await?;
     let details = &result.details;
     let usage = serde_json::to_string(&context.target).map_err(json_error)?;
     let selection = request
         .selection
         .as_ref()
-        .map(|value| serde_json::to_string(&value.to_proto()))
+        .map(|value| serde_json::to_string(value))
         .transpose()
         .map_err(json_error)?;
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -253,7 +251,7 @@ pub(super) async fn insert(
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
     }
-    Ok(id)
+    Ok(ConversionRecord { table_definition_id, record_id: id })
 }
 
 pub(crate) async fn exists(pool: &PgPool, profile: &str) -> Result<bool, Status> {
@@ -270,23 +268,6 @@ pub(crate) async fn exists(pool: &PgPool, profile: &str) -> Result<bool, Status>
     .bind(profile)
     .bind(CONVERSIONS)
     .fetch_one(pool)
-    .await
-    .map_err(db)
-}
-
-pub(crate) async fn has_history(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    profile: &str,
-) -> Result<bool, Status> {
-    if existing(tx, schema_id, CONVERSIONS).await?.is_none() {
-        return Ok(false);
-    }
-    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {})",
-        qualified(profile, CONVERSIONS),
-    )))
-    .fetch_one(&mut **tx)
     .await
     .map_err(db)
 }

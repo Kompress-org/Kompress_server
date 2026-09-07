@@ -23,6 +23,7 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         request: Request<Empty>,
     ) -> Result<Response<ListRateSourcesResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        super::require_enabled_anywhere(&self.db_pool).await?;
         Ok(Response::new(ListRateSourcesResponse {
             sources: super::source_ids()
                 .into_iter()
@@ -37,7 +38,7 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
     ) -> Result<Response<PreviewDirectConversionResponse>, Status> {
         rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
             .await?;
-        let result = crate::currency_conversion::preview_direct_conversion(&self.db_pool, request.into_inner()).await?;
+        let result = crate::modules::exchange_rates::preview_direct_conversion(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(result))
     }
 
@@ -48,7 +49,7 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
             .await?;
         let result =
-            crate::currency_conversion::list_conversion_evidence(&self.db_pool, request.into_inner())
+            crate::modules::exchange_rates::list_conversion_evidence(&self.db_pool, request.into_inner())
                 .await?;
         Ok(Response::new(result))
     }

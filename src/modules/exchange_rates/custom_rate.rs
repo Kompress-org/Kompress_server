@@ -146,6 +146,11 @@ pub async fn convert_with_custom_rate(
     original_money: IsoMoney,
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
+    let selected = crate::capabilities::for_profile(pool, profile_name).await
+        .map_err(|error| ExchangeRateError::Database(error.to_string()))?;
+    if !selected.contains("exchange_rates") {
+        return Err(ExchangeRateError::ModuleDisabled);
+    }
     let mut connection = pool.acquire().await?;
     let profile =
         sqlx::query_scalar::<_, String>("SELECT accounting_currency FROM schemas WHERE name = $1")
