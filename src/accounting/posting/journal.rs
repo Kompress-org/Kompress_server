@@ -9,7 +9,7 @@ use common::proto::komp_ac::accounting::{
     ReopenJournalRequest, SearchJournalsRequest, SearchJournalsResponse,
     SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
-use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
+use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
@@ -163,18 +163,18 @@ async fn post_journal_with_actor(
             (journal_id, posting_currency, accounting_date)
         }
     };
-    let exchange_rate_selections = lines
+    let line_conversion_options = lines
         .iter()
-        .map(|line| line.exchange_rate_selection.clone())
+        .map(|line| line.conversion_options.clone())
         .collect::<Vec<_>>();
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
-    for (index, (line, exchange_rate_selection)) in posting
+    for (index, (line, conversion_options)) in posting
         .lines()
         .iter()
-        .zip(exchange_rate_selections)
+        .zip(line_conversion_options)
         .enumerate()
     {
         let line_offset =
@@ -194,7 +194,7 @@ async fn post_journal_with_actor(
             &line.money(),
             &accounting_currency,
             transaction_date,
-            exchange_rate_selection,
+            conversion_options,
             actor,
         )
         .await?;
@@ -751,13 +751,13 @@ pub async fn correct_journal(
                 index + 1
             ))
         })?;
-        let exchange_rate_selection = replacement_input.exchange_rate_selection.clone();
+        let conversion_options = replacement_input.conversion_options.clone();
         let replacement =
             validate_journal_line_input(&correction.currency, replacement_input, index + 1)?;
         validated.push((
             correction.journal_line_id,
             correction_reason,
-            exchange_rate_selection,
+            conversion_options,
             replacement,
         ));
     }
@@ -838,7 +838,7 @@ pub async fn correct_journal(
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     let mut replacement_line_ids = Vec::with_capacity(validated.len());
     let mut removed_line_ids = Vec::with_capacity(validated.len());
-    for (index, (original_line_id, correction_reason, exchange_rate_selection, replacement)) in
+    for (index, (original_line_id, correction_reason, conversion_options, replacement)) in
         validated.into_iter().enumerate()
     {
         let line_offset = i32::try_from(index)
@@ -862,7 +862,7 @@ pub async fn correct_journal(
             &replacement.money(),
             &accounting_currency,
             accounting_date,
-            exchange_rate_selection,
+            conversion_options,
             Some(corrected_by_user_id),
         )
         .await?;
@@ -1591,13 +1591,13 @@ pub(super) async fn prepare_journal_amount(
     money: &IsoMoney,
     accounting_currency: &str,
     conversion_basis_date: Date,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
     if money.currency().iso_alpha_code == accounting_currency {
-        if exchange_rate_selection.is_some() {
+        if conversion_options.is_some() {
             return Err(Status::invalid_argument(
-                "exchange_rate_selection is allowed only when the line requires currency conversion",
+                "conversion_options is allowed only when the line requires currency conversion",
             ));
         }
         return Ok(PreparedJournalAmount {
@@ -1614,7 +1614,8 @@ pub(super) async fn prepare_journal_amount(
         target_currency: require_iso_currency_code(accounting_currency).map_err(Status::invalid_argument)?,
         basis_date: conversion_basis_date,
         rounding: MoneyRounding::HalfUp,
-        selection: exchange_rate_selection.map(serde_json::to_value).transpose().map_err(|error| crate::error::internal(error.to_string()))?,
+        purpose: crate::currency_conversion::ConversionPurpose::Posting,
+        options: conversion_options,
     };
     let posted_value = RecordReference {
         table_definition_id: journal_lines_definition_id,
@@ -1832,14 +1833,14 @@ mod tests {
                     account: "311".to_string(),
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: "604".to_string(),
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 },
             ],
         )
@@ -1866,7 +1867,7 @@ mod tests {
                     account: account.to_string(),
                     amount: "1".to_string(),
                     description: String::new(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 }],
             )
             .expect_err("malformed account must be rejected");
@@ -1892,7 +1893,7 @@ mod tests {
                     account: "311".to_string(),
                     amount: amount.to_string(),
                     description: String::new(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 }],
             )
             .expect_err("invalid monetary input must be rejected");

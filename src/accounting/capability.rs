@@ -7,7 +7,7 @@ use crate::capabilities::{
 
 pub(crate) struct AccountingCapability;
 
-pub(crate) struct PostingOptions(pub common::proto::komp_ac::exchange_rates::ExchangeRateSelection);
+pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConversionOptions);
 
 struct PostingOutput(Option<i64>);
 struct AccountDefinitionPath(String);

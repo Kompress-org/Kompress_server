@@ -191,12 +191,10 @@ pub(super) async fn insert(
     let table_definition_id = ensure(tx, schema_id, &request.profile_name).await?;
     let details = &result.details;
     let usage = serde_json::to_string(&context.target).map_err(json_error)?;
-    let selection = request
-        .selection
-        .as_ref()
-        .map(|value| serde_json::to_string(value))
-        .transpose()
-        .map_err(json_error)?;
+    let selection = serde_json::to_string(&serde_json::json!({
+        "purpose": request.purpose,
+        "options": request.options,
+    })).map_err(json_error)?;
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (
             module_id, basis_date, rate_date, target_units, source_units,

@@ -341,7 +341,7 @@ fn line(side: JournalSide, account: &str, amount: &str) -> JournalLineInput {
         account: account.to_string(),
         amount: amount.to_string(),
         description: String::new(),
-        exchange_rate_selection: None,
+        conversion_options: None,
     }
 }
 

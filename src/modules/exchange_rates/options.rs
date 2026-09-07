@@ -4,6 +4,40 @@ use common::proto::komp_ac::exchange_rates::{
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
+use crate::currency_conversion::{ClosingRatePolicy, ConversionPurpose, ConversionRequest, CurrencyConversionOptions};
+
+pub fn conversion_options(selection: ExchangeRateSelection) -> Result<CurrencyConversionOptions, Status> {
+    Ok(CurrencyConversionOptions {
+        module_id: "exchange_rates".into(),
+        options_json: serde_json::to_string(&selection)
+            .map_err(|error| crate::error::internal(error.to_string()))?,
+    })
+}
+
+pub(super) fn selection_for_request(request: &ConversionRequest) -> Result<Option<ExchangeRateSelection>, Status> {
+    match &request.purpose {
+        ConversionPurpose::Posting => request.options.as_ref().map(|options| {
+            let selection = serde_json::from_str(&options.options_json)
+                .map_err(|error| Status::invalid_argument(format!("Invalid exchange-rate options: {error}")))?;
+            Selection::from_proto(selection).map(|selection| selection.to_proto())
+        }).transpose(),
+        ConversionPurpose::ClosingValuation { policy, source_id, reason } => {
+            if request.options.is_some() {
+                return Err(Status::invalid_argument("Closing valuation uses its configured policy, not posting options"));
+            }
+            Ok(Some(ExchangeRateSelection {
+                date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
+                source: match policy {
+                    ClosingRatePolicy::Published => ExchangeRateSource::Official.into(),
+                    ClosingRatePolicy::Saved => ExchangeRateSource::SavedCustom.into(),
+                },
+                rate_source_id: source_id.clone(),
+                reason: reason.clone(),
+                ..Default::default()
+            }))
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Selection {
@@ -71,6 +105,40 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_policies_are_translated_inside_the_provider() {
+        let mut request = ConversionRequest {
+            profile_name: "books".into(),
+            original: crate::column_types::money::IsoMoney::from_decimal(Decimal::ONE, rusty_money::iso::USD),
+            target_currency: rusty_money::iso::EUR,
+            basis_date: jiff::civil::date(2026, 12, 31),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+            purpose: ConversionPurpose::Posting,
+            options: None,
+        };
+        assert!(selection_for_request(&request).unwrap().is_none());
+        for (policy, source) in [(ClosingRatePolicy::Published, ExchangeRateSource::Official), (ClosingRatePolicy::Saved, ExchangeRateSource::SavedCustom)] {
+            request.purpose = ConversionPurpose::ClosingValuation {
+                policy, source_id: Some("ecb".into()), reason: "Year-end valuation".into(),
+            };
+            let selection = selection_for_request(&request).unwrap().unwrap();
+            assert_eq!(selection.date_rule, i32::from(ExchangeRateDateRule::OnOrBeforeDate));
+            assert_eq!(selection.source, i32::from(source));
+            assert_eq!(selection.rate_source_id.as_deref(), Some("ecb"));
+            assert_eq!(selection.reason, "Year-end valuation");
+            let resolved = crate::modules::exchange_rates::resolve_exchange_rate_selection(Some(selection), request.basis_date).unwrap();
+            assert_eq!(resolved.date_rule(), ExchangeRateDateRule::OnOrBeforeDate);
+        }
+        request.options = Some(conversion_options(ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::PreviousPublication.into(),
+            source: ExchangeRateSource::Official.into(),
+            ..Default::default()
+        }).unwrap());
+        assert!(selection_for_request(&request).is_err());
+        request.purpose = ConversionPurpose::Posting;
+        assert_eq!(selection_for_request(&request).unwrap().unwrap().date_rule, i32::from(ExchangeRateDateRule::PreviousPublication));
+    }
 
     #[test]
     fn selection_rejects_unknown_or_unspecified_protocol_values() {

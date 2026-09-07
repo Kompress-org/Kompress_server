@@ -25,9 +25,9 @@ impl CurrencyConversion for ExchangeRatesCapability {
         connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
-        if request.original.currency() == request.target_currency && request.selection.is_some() {
+        if request.original.currency() == request.target_currency && request.options.is_some() {
             return Err(Status::invalid_argument(
-                "exchange_rate_selection is allowed only when the amount requires currency conversion",
+                "conversion_options is allowed only when the amount requires currency conversion",
             ));
         }
         self.validate_currency(
@@ -38,14 +38,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         )
         .await?;
         let selection = super::resolve_exchange_rate_selection(
-            request
-                .selection
-                .as_ref()
-                .map(|selection| serde_json::from_value(selection.clone())
-                    .map_err(|error| Status::invalid_argument(format!("Invalid exchange-rate selection: {error}")))
-                    .and_then(super::options::Selection::from_proto)
-                    .map(|selection| selection.to_proto()))
-                .transpose()?,
+            super::options::selection_for_request(request)?,
             request.basis_date,
         )
         .map_err(error)?;

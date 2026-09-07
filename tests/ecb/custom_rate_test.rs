@@ -132,9 +132,9 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         journal_name: name.into(), accounting_date: "2026-12-30".into(),
         lines: [(debit, JournalSide::Debit), (credit, JournalSide::Credit)].into_iter().map(|(account, side)| JournalLineInput {
             side: side.into(), account: account.into(), amount: amount.into(), description: String::new(),
-            exchange_rate_selection: Some(ExchangeRateSelection {
+            conversion_options: Some(server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
                 date_rule: ExchangeRateDateRule::PreviousPublication.into(), source: ExchangeRateSource::SavedCustom.into(), ..Default::default()
-            }),
+            }).unwrap()),
         }).collect(),
     };
     let receipt = post_journal_for_actor(&pool, posting("RECEIPT", "bank-czk", "funding-czk", "5000"), actor).await.unwrap();
@@ -954,7 +954,8 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
         target_currency: rusty_money::iso::EUR,
         basis_date: date(MONDAY),
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
-        selection: Some(serde_json::to_value(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
+        purpose: server::currency_conversion::ConversionPurpose::Posting,
+        options: Some(server::modules::exchange_rates::conversion_options(common::proto::komp_ac::exchange_rates::ExchangeRateSelection {
             date_rule: common::proto::komp_ac::exchange_rates::ExchangeRateDateRule::PreviousPublication.into(),
             source: common::proto::komp_ac::exchange_rates::ExchangeRateSource::SavedCustom.into(),
             ..Default::default()
@@ -1023,7 +1024,7 @@ fn foreign_posting(
             account: ["501".to_string()].join("/"),
             amount: "100".to_string(),
             description: String::new(),
-            exchange_rate_selection: select_saved_custom.then(saved_custom_selection),
+            conversion_options: select_saved_custom.then(|| server::modules::exchange_rates::conversion_options(saved_custom_selection()).unwrap()),
         }],
     }
 }

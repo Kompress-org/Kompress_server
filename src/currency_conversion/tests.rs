@@ -36,9 +36,22 @@ impl CurrencyConversion for CorporateConversion {
         _connection: &mut PgConnection,
         request: &ConversionRequest,
     ) -> Result<ConversionQuote, Status> {
+        let multiplier = match &request.options {
+            Some(options) => {
+                let value: serde_json::Value = serde_json::from_str(&options.options_json)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                value["treasury_multiplier"].as_str()
+                    .ok_or_else(|| Status::invalid_argument("treasury_multiplier is required"))?
+                    .parse::<Decimal>().map_err(|error| Status::invalid_argument(error.to_string()))?
+            }
+            None => match &request.purpose {
+                ConversionPurpose::ClosingValuation { policy: ClosingRatePolicy::Saved, .. } => Decimal::from(4),
+                _ => Decimal::from(3),
+            },
+        };
         Ok(ConversionQuote {
             converted: IsoMoney::from_decimal(
-                *request.original.amount() * Decimal::from(3),
+                *request.original.amount() * multiplier,
                 self.currency,
             ),
             details: ConversionDetails {
@@ -46,10 +59,10 @@ impl CurrencyConversion for CorporateConversion {
                 method: "corporate monthly rate".into(),
                 context: "monthly treasury policy".into(),
                 rate_date: Some(request.basis_date),
-                target_units: Some(Decimal::from(3)),
+                target_units: Some(multiplier),
                 source_units: Some(Decimal::ONE),
                 reason: "approved treasury schedule".into(),
-                evidence: serde_json::json!({"schedule": "corporate-2026-09", "approved": true}),
+                evidence: serde_json::json!({"schedule": "corporate-2026-09", "approved": true, "purpose": request.purpose, "options": request.options}),
             },
         })
     }
@@ -75,7 +88,8 @@ fn request() -> ConversionRequest {
         target_currency: iso::EUR,
         basis_date: date(2026, 9, 7),
         rounding: MoneyRounding::HalfUp,
-        selection: None,
+        purpose: ConversionPurpose::Posting,
+        options: None,
     }
 }
 
@@ -332,4 +346,54 @@ fn conversion_dispatch_rejects_ambiguity_instead_of_choosing_by_order() {
         selected.currency_conversion().unwrap()
     };
     assert_eq!(selected.0, "exchange_rates");
+}
+
+#[sqlx::test(migrations = false)]
+async fn alternative_provider_accepts_its_own_posting_options_and_closing_policies(pool: sqlx::PgPool) {
+    let actor = setup(&pool).await;
+    let provider = CorporateConversion { currency: iso::EUR };
+    let mut tx = pool.begin().await.unwrap();
+    let mut request = request();
+    request.options = Some(CurrencyConversionOptions {
+        module_id: "conversions2".into(),
+        options_json: r#"{"treasury_multiplier":"7"}"#.into(),
+    });
+    let receipt = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap();
+    assert_eq!(*receipt.conversion.converted.amount(), Decimal::from(70));
+    assert_eq!(receipt.conversion.details.evidence["options"]["module_id"], "conversions2");
+    request.options = None;
+    for (policy, expected) in [(ClosingRatePolicy::Published, 30), (ClosingRatePolicy::Saved, 40)] {
+        request.purpose = ConversionPurpose::ClosingValuation {
+            policy,
+            source_id: Some("treasury".into()),
+            reason: "Configured closing revaluation for bank/usd".into(),
+        };
+        let preview = quote_with_provider(&mut tx, &request, "conversions2", &provider).await.unwrap();
+        let receipt = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap();
+        assert_eq!(*receipt.conversion.converted.amount(), Decimal::from(expected));
+        assert_eq!(preview.converted, receipt.conversion.converted);
+        assert_eq!(receipt.conversion.details.evidence["purpose"]["kind"], "closing_valuation");
+        assert_eq!(receipt.conversion.details.evidence["purpose"]["source_id"], "treasury");
+    }
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn changing_provider_rejects_options_owned_by_the_previous_provider(pool: sqlx::PgPool) {
+    let actor = setup(&pool).await;
+    let provider = CorporateConversion { currency: iso::EUR };
+    let mut tx = pool.begin().await.unwrap();
+    let mut request = request();
+    request.options = Some(CurrencyConversionOptions {
+        module_id: "previous_provider".into(),
+        options_json: "must not reach the new provider".into(),
+    });
+    let error = quote_with_provider(&mut tx, &request, "conversions2", &provider).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let error = convert_with_provider(&mut tx, &request, context(actor), "conversions2", &provider).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.treasury_conversions")
+        .fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(count, 0);
+    tx.rollback().await.unwrap();
 }

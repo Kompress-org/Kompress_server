@@ -776,7 +776,8 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         target_currency: rusty_money::iso::EUR,
         basis_date: monday,
         rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
-        selection: None,
+        purpose: server::currency_conversion::ConversionPurpose::Posting,
+        options: None,
     }, ConversionContext {
         actor: selected_by_user_id,
         target: ConversionTarget::Record(target),

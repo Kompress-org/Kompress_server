@@ -43,14 +43,15 @@ pub async fn preview_direct_conversion(
         .map_err(|error| crate::error::internal(error.to_string()))?
         .ok_or_else(|| Status::not_found("Profile not found"))?
         .ok_or_else(|| Status::failed_precondition("Profile accounting currency is not configured"))?;
-    let selection = request.exchange_rate_selection.map(serde_json::to_value).transpose().map_err(|error| crate::error::internal(error.to_string()))?;
+    let options = request.exchange_rate_selection.map(super::conversion_options).transpose()?;
     let conversion = crate::currency_conversion::preview(&mut tx, &ConversionRequest {
         profile_name: request.profile_name,
         original: original_money,
         target_currency: crate::column_types::money::require_iso_currency_code(&accounting_currency).map_err(Status::invalid_argument)?,
         basis_date: conversion_basis_date,
         rounding: MoneyRounding::None,
-        selection,
+        purpose: crate::currency_conversion::ConversionPurpose::Posting,
+        options,
     }).await?;
     let details = &conversion.details;
     let evidence = &details.evidence;

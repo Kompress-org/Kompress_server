@@ -19,6 +19,7 @@ mod models;
 mod selection;
 mod service;
 mod options;
+pub use options::conversion_options;
 mod evidence;
 mod preview;
 pub(crate) mod storage;

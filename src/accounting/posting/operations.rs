@@ -7,7 +7,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
+use crate::currency_conversion::CurrencyConversionOptions;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::stored_money::read_optional_money;
@@ -43,7 +43,7 @@ pub async fn post_after_insert(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
@@ -69,9 +69,9 @@ pub async fn post_after_insert(
     })?;
 
     let Some(definition) = definition else {
-        if exchange_rate_selection.is_some() {
+        if conversion_options.is_some() {
             return Err(Status::invalid_argument(
-                "exchange_rate_selection is allowed only for an ACCOUNTING-enabled table",
+                "conversion_options is allowed only for an ACCOUNTING-enabled table",
             ));
         }
         return Ok(None);
@@ -121,7 +121,7 @@ pub async fn post_after_insert(
         &accounting_currency,
         tax_point_date,
         &posting,
-        exchange_rate_selection,
+        conversion_options,
         selected_by_user_id,
     )
     .await?;
@@ -136,7 +136,7 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar::<_, bool>(
@@ -154,9 +154,9 @@ pub async fn repost_after_update(
         ))
     })?;
     if !accounting_enabled {
-        if exchange_rate_selection.is_some() {
+        if conversion_options.is_some() {
             return Err(Status::invalid_argument(
-                "exchange_rate_selection is allowed only for an ACCOUNTING-enabled table",
+                "conversion_options is allowed only for an ACCOUNTING-enabled table",
             ));
         }
         return Ok(None);
@@ -171,7 +171,7 @@ pub async fn repost_after_update(
         qualified_table,
         source_record_id,
         source_row_revision,
-        exchange_rate_selection,
+        conversion_options,
         selected_by_user_id,
     )
     .await?;
@@ -389,7 +389,7 @@ async fn persist_posting(
     accounting_currency: &str,
     conversion_basis_date: Date,
     posting: &ValidatedPosting,
-    exchange_rate_selection: Option<ExchangeRateSelection>,
+    conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<(), Status> {
     let line = posting
@@ -417,7 +417,7 @@ async fn persist_posting(
         &line.money(),
         accounting_currency,
         conversion_basis_date,
-        exchange_rate_selection,
+        conversion_options,
         selected_by_user_id,
     )
     .await?;

@@ -10,6 +10,28 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::column_types::money::IsoMoney;
+pub use common::proto::komp_ac::common::CurrencyConversionOptions;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClosingRatePolicy {
+    /// A rate published by the configured source.
+    Published,
+    /// A rate saved in the provider's configuration or records.
+    Saved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConversionPurpose {
+    Posting,
+    /// Value the original money at the request's basis date using this policy.
+    ClosingValuation {
+        policy: ClosingRatePolicy,
+        source_id: Option<String>,
+        reason: String,
+    },
+}
 
 #[derive(Clone, Debug)]
 pub struct ConversionRequest {
@@ -18,7 +40,8 @@ pub struct ConversionRequest {
     pub target_currency: &'static iso::Currency,
     pub basis_date: Date,
     pub rounding: MoneyRounding,
-    pub selection: Option<serde_json::Value>,
+    pub purpose: ConversionPurpose,
+    pub options: Option<CurrencyConversionOptions>,
 }
 
 /// Provider-owned explanation. Labels are for display and auditing, never dispatch.
@@ -122,6 +145,11 @@ async fn quote_with_provider(
     module_id: &'static str,
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionResult, Status> {
+    if request.options.as_ref().is_some_and(|options| options.module_id != module_id) {
+        return Err(Status::failed_precondition(format!(
+            "Conversion options must belong to the selected module '{module_id}'",
+        )));
+    }
     let quote = provider.quote(connection, request).await?;
     if quote.converted.currency() != request.target_currency {
         return Err(Status::failed_precondition(

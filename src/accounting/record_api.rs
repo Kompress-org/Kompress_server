@@ -1,4 +1,4 @@
-use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
+use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::tables_data::{
     PostTableDataRequest, PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
 };
@@ -11,7 +11,7 @@ use uuid::Uuid;
 use crate::capabilities::{Extensions, RowOptions};
 use crate::search::IndexCommand;
 
-fn posting_options(selection: ExchangeRateSelection) -> RowOptions {
+fn posting_options(selection: CurrencyConversionOptions) -> RowOptions {
     let fingerprint = selection.encode_to_vec();
     let mut values = Extensions::default();
     values.insert(super::capability::PostingOptions(selection));
@@ -22,7 +22,7 @@ fn posting_options(selection: ExchangeRateSelection) -> RowOptions {
 pub async fn post_accounting_table_data_idempotent_for_timezone(
     db_pool: &PgPool,
     request: PostTableDataRequest,
-    exchange_rate_selection: ExchangeRateSelection,
+    conversion_options: CurrencyConversionOptions,
     actor_id: Uuid,
     idempotency_key: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -33,7 +33,7 @@ pub async fn post_accounting_table_data_idempotent_for_timezone(
     crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
         db_pool,
         request,
-        Some(posting_options(exchange_rate_selection)),
+        Some(posting_options(conversion_options)),
         actor_id,
         idempotency_key,
         indexer_tx,
@@ -46,7 +46,7 @@ pub async fn post_accounting_table_data_idempotent_for_timezone(
 pub async fn put_accounting_table_data_for_actor_timezone(
     db_pool: &PgPool,
     request: PutTableDataRequest,
-    exchange_rate_selection: ExchangeRateSelection,
+    conversion_options: CurrencyConversionOptions,
     actor_id: Uuid,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
@@ -63,7 +63,7 @@ pub async fn put_accounting_table_data_for_actor_timezone(
         phone_country,
         confirmed,
         expected_affected_profiles,
-        Some(posting_options(exchange_rate_selection)),
+        Some(posting_options(conversion_options)),
         Some(actor_id),
     )
     .await
@@ -77,7 +77,10 @@ mod tests {
 
     #[test]
     fn posting_options_require_accounting_after_cloning() {
-        let selection = ExchangeRateSelection::default();
+        let selection = CurrencyConversionOptions {
+            module_id: "treasury".into(),
+            options_json: r#"{"schedule":"monthly"}"#.into(),
+        };
         let original = posting_options(selection.clone());
         let options = original.clone();
         drop(original);
@@ -102,14 +105,14 @@ mod tests {
         let error = post_accounting_table_data_idempotent_for_timezone(
             &pool,
             PostTableDataRequest { profile_name: "books".into(), table_name: "entries".into(), ..Default::default() },
-            ExchangeRateSelection::default(), Uuid::new_v4(), Uuid::new_v4(), &indexer, "UTC", None,
+            CurrencyConversionOptions::default(), Uuid::new_v4(), Uuid::new_v4(), &indexer, "UTC", None,
         ).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert!(error.message().contains("accounting"));
         let error = put_accounting_table_data_for_actor_timezone(
             &pool,
             PutTableDataRequest { profile_name: "books".into(), table_name: "entries".into(), ..Default::default() },
-            ExchangeRateSelection::default(), Uuid::new_v4(), &indexer, "UTC", None, false, Vec::new(),
+            CurrencyConversionOptions::default(), Uuid::new_v4(), &indexer, "UTC", None, false, Vec::new(),
         ).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert!(error.message().contains("accounting"));
@@ -120,7 +123,7 @@ mod tests {
         selection_table(&pool).await;
         sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('global', 'accounting')")
             .execute(&pool).await.unwrap();
-        let options = posting_options(ExchangeRateSelection::default());
+        let options = posting_options(CurrencyConversionOptions::default());
         crate::capabilities::for_profile(&pool, "books").await.unwrap()
             .validate_row_options(options.values()).unwrap();
         sqlx::query("DELETE FROM profile_modules WHERE scope_name = 'global'")

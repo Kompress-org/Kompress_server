@@ -43,14 +43,14 @@ fn balanced_lines() -> Vec<JournalLineInput> {
             account: ["221".to_string()].join("/"),
             amount: "1000".to_string(),
             description: "cash".to_string(),
-            exchange_rate_selection: None,
+            conversion_options: None,
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
             account: ["311".to_string()].join("/"),
             amount: "1000".to_string(),
             description: "receivable".to_string(),
-            exchange_rate_selection: None,
+            conversion_options: None,
         },
     ]
 }
@@ -415,14 +415,14 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
                     account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
-                    exchange_rate_selection: None,
+                    conversion_options: None,
                 },
             ],
         },

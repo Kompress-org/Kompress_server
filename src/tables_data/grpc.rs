@@ -285,8 +285,8 @@ impl TablesData for TablesDataService {
             .row
             .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
         let selection = request
-            .exchange_rate_selection
-            .ok_or_else(|| Status::invalid_argument("exchange_rate_selection is required"))?;
+            .conversion_options
+            .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
         let response = post_accounting_table_data_idempotent_for_timezone(
             &self.db_pool,
             row,
@@ -466,8 +466,8 @@ impl TablesData for TablesDataService {
             .update
             .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
         let selection = request
-            .exchange_rate_selection
-            .ok_or_else(|| Status::invalid_argument("exchange_rate_selection is required"))?;
+            .conversion_options
+            .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
         let response = put_accounting_table_data_for_actor_timezone(
             &self.db_pool,
             update,

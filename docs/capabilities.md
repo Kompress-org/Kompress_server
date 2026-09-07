@@ -120,9 +120,18 @@ Configure providers per profile when different companies need different modules.
 Call `currency_conversion::convert` with the caller's transaction, a
 `ConversionRequest`, and a `ConversionContext` identifying the actor and business
 operation or record. Input contains original money, target currency, effective
-date, rounding, and optional opaque provider selection data. Only the selected
-module interprets that selection; ECB date/source enums are not shared contract
-types. The result contains original and converted money, the module ID, optional
+date, rounding, a posting or closing-valuation purpose, and optional
+`CurrencyConversionOptions` containing `module_id` and `options_json`. The service
+rejects options whose owner differs from the selected provider. Only that provider
+interprets the JSON. Accounting journal and source-row APIs expose these generic
+options instead of exchange-rate selection messages.
+
+Closing revaluation supplies a shared published/saved policy, optional source ID,
+and reason. The exchange-rate module translates that purpose into its own
+on-or-before date rule and official/custom source selection; accounting does not
+construct or serialize those instructions. Other providers interpret the same
+closing purpose using their own storage and rules. The result contains original
+and converted money, the module ID, optional
 quote details, and a history reference (table-definition ID plus row ID).
 
 The service checks the returned currency, rounding, and any supplied ratio, then
@@ -156,7 +165,7 @@ accounting infrastructure.
 
 Within this module, a conversion row contains both amounts/currencies, actor,
 source, creation time, and a managed link to metadata. Metadata records rate and
-basis dates, ratio, rounding, reason, usage, requested selection, and the exact
+basis dates, ratio, rounding, reason, usage, requested purpose/options, and the exact
 provider snapshot. The module enqueues both managed rows in the search outbox
 inside the caller's transaction. Another provider can use entirely different
 storage without creating either of these tables.

@@ -1,9 +1,6 @@
 use super::PeriodStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
-use common::proto::komp_ac::exchange_rates::{
-    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
-};
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -22,7 +19,7 @@ use crate::catalog::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_decimal, subtract_money,
 };
-use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionTarget};
+use crate::currency_conversion::{ClosingRatePolicy, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget};
 
 pub(crate) const CONFIG_TYPES: [&str; 7] = [
     "account_currency",
@@ -742,28 +739,14 @@ pub(crate) async fn calculate(
         let closing = if quantity.is_zero() {
             zero_book
         } else {
-            let selection = serde_json::to_value(ExchangeRateSelection {
-                    date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
-                    source: if valuation.rule.policy == RevaluationPolicy::Official {
-                        ExchangeRateSource::Official.into()
-                    } else {
-                        ExchangeRateSource::SavedCustom.into()
-                    },
-                    rate_source_id: (!valuation.rule.rate_source.is_empty())
-                        .then(|| valuation.rule.rate_source.clone()),
-                    reason: format!(
-                        "Configured closing revaluation for {}",
-                        valuation.rule.account
-                    ),
-                    ..Default::default()
-                }).map_err(|error| crate::error::internal(error.to_string()))?;
             let request = ConversionRequest {
                 profile_name: relations.profile_name().to_string(),
                 original: quantity,
                 target_currency: zero_book.currency(),
                 basis_date: end,
                 rounding: MoneyRounding::HalfUp,
-                selection: Some(selection),
+                purpose: closing_conversion_purpose(&valuation.rule),
+                options: None,
             };
             let reference = format!("{period_id}:{}", valuation.rule.account);
             let conversion = if let Some(actor) = actor {
@@ -789,6 +772,17 @@ pub(crate) async fn calculate(
         valuations.push(valuation);
     }
     Ok(valuations)
+}
+
+fn closing_conversion_purpose(rule: &Rule) -> ConversionPurpose {
+    ConversionPurpose::ClosingValuation {
+        policy: match rule.policy {
+            RevaluationPolicy::Official => ClosingRatePolicy::Published,
+            RevaluationPolicy::SavedCustom => ClosingRatePolicy::Saved,
+        },
+        source_id: (!rule.rate_source.is_empty()).then(|| rule.rate_source.clone()),
+        reason: format!("Configured closing revaluation for {}", rule.account),
+    }
 }
 
 fn difference(closing: IsoMoney, previous: IsoMoney) -> Result<IsoMoney, Status> {
@@ -1147,6 +1141,18 @@ mod tests {
             period: RevaluationPeriod::Year,
         };
         assert!(validate_rule(&rule, "EUR").is_ok());
+        assert_eq!(closing_conversion_purpose(&rule), ConversionPurpose::ClosingValuation {
+            policy: ClosingRatePolicy::Published,
+            source_id: None,
+            reason: "Configured closing revaluation for bank/czk".into(),
+        });
+        rule.policy = RevaluationPolicy::SavedCustom;
+        rule.rate_source = "treasury".into();
+        assert_eq!(closing_conversion_purpose(&rule), ConversionPurpose::ClosingValuation {
+            policy: ClosingRatePolicy::Saved,
+            source_id: Some("treasury".into()),
+            reason: "Configured closing revaluation for bank/czk".into(),
+        });
         rule.currency = "EUR".into();
         assert!(validate_rule(&rule, "EUR").is_err());
         rule.currency = "CZK".into();
