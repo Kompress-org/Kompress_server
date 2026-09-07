@@ -653,6 +653,8 @@ mod tests {
                 .await
                 .is_err()
         );
+        sqlx::query("INSERT INTO table_definitions (schema_id, table_name, table_kind, columns, indexes) VALUES (2, 'ledger_accounts', 'system', '[]', '[]')")
+            .execute(&pool).await.unwrap();
         let table_id: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = 2 AND table_name = 'ledger_accounts'")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(for_table(&pool, table_id).await.unwrap().ids(), ["accounting"]);
@@ -758,49 +760,32 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn accounting_activation_provisions_configured_profiles_and_bootstrap_is_idempotent(pool: sqlx::PgPool) {
+    async fn accounting_activation_leaves_unused_profiles_unprovisioned(pool: sqlx::PgPool) {
         setup(&pool).await;
-        sqlx::query("CREATE SCHEMA first").execute(&pool).await.unwrap();
         sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
             .execute(&pool).await.unwrap();
         let db = DatabaseContext::new(pool.clone());
-        set_configuration(&db, request("first", &["accounting"])).await.unwrap();
-        let tables: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, table_name FROM table_definitions WHERE schema_id = 2 ORDER BY id",
-        ).fetch_all(&pool).await.unwrap();
-        for table in ["general_ledger", "journal_lines", "ledger_accounts", "currency_revaluation_rules"] {
-            assert!(tables.iter().any(|(_, name)| name == table));
+        for profile in ["first", "second"] {
+            set_configuration(&db, request(profile, &["accounting"])).await.unwrap();
         }
         crate::db::migrate(&pool).await.unwrap();
-        let retained: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT id, table_name FROM table_definitions WHERE schema_id = 2 ORDER BY id",
-        ).fetch_all(&pool).await.unwrap();
-        assert_eq!(retained, tables);
-        let error = set_configuration(&db, request("first", &[])).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["accounting"]);
-    }
-
-    #[sqlx::test(migrations = false)]
-    async fn accounting_requires_each_profiles_currency_including_global_inheritance(pool: sqlx::PgPool) {
-        setup(&pool).await;
-        let db = DatabaseContext::new(pool.clone());
-        let error = set_configuration(&db, request("first", &["accounting"])).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("currency"));
-        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
-            .execute(&pool).await.unwrap();
-        let error = set_configuration(&db, request("global", &["accounting"])).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(error.message().contains("second"));
-        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(count, 0);
-        sqlx::query("UPDATE schemas SET accounting_currency = 'USD' WHERE name = 'second'")
-            .execute(&pool).await.unwrap();
+        for profile in ["first", "second"] {
+            set_configuration(&db, request(profile, &[])).await.unwrap();
+            assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn inherited_accounting_requires_currency_only_when_a_definition_provisions_storage(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        let db = DatabaseContext::new(pool.clone());
         set_configuration(&db, request("global", &["accounting"])).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
         let mut table = common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
             profile_name: "future".into(), table_name: "notes".into(),
             columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
@@ -808,32 +793,72 @@ mod tests {
             }],
             row_display_columns: vec!["text".into()], ..Default::default()
         };
+        crate::table_definition::post_table_definition(&db, table.clone()).await.unwrap();
+        let unprovisioned: bool = sqlx::query_scalar(
+            "SELECT accounting_currency IS NULL AND to_regclass('future.general_ledger') IS NULL
+             FROM schemas WHERE name = 'future'",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(unprovisioned);
+        table.table_name = "accounts".into();
+        table.columns[0].field_type = "ACCOUNT".into();
         let error = crate::table_definition::post_table_definition(&db, table.clone()).await.unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = 'future')")
-            .fetch_one(&pool).await.unwrap();
-        assert!(!exists);
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("currency"));
+        let rolled_back: bool = sqlx::query_scalar(
+            "SELECT accounting_currency IS NULL
+                AND to_regclass('future.general_ledger') IS NULL
+                AND to_regclass('future.accounts') IS NULL
+             FROM schemas WHERE name = 'future'",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(rolled_back);
         table.accounting_currency = "EUR".into();
         crate::table_definition::post_table_definition(&db, table).await.unwrap();
-        let installed: bool = sqlx::query_scalar("SELECT to_regclass('future.general_ledger') IS NOT NULL AND to_regclass('global.general_ledger') IS NULL")
-            .fetch_one(&pool).await.unwrap();
+        let installed: bool = sqlx::query_scalar(
+            "SELECT accounting_currency = 'EUR'
+                AND to_regclass('future.general_ledger') IS NOT NULL
+                AND to_regclass('future.ledger_accounts') IS NOT NULL
+                AND to_regclass('first.general_ledger') IS NULL
+                AND to_regclass('second.general_ledger') IS NULL
+                AND to_regclass('global.general_ledger') IS NULL
+             FROM schemas WHERE name = 'future'",
+        ).fetch_one(&pool).await.unwrap();
         assert!(installed);
+        let tables: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions ORDER BY id",
+        ).fetch_all(&pool).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let retained: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id, table_name FROM table_definitions ORDER BY id",
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(retained, tables);
     }
 
     #[sqlx::test(migrations = false)]
-    async fn accounting_activation_conflict_rolls_back_selection(pool: sqlx::PgPool) {
+    async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPool) {
         setup(&pool).await;
         sqlx::query("CREATE SCHEMA first").execute(&pool).await.unwrap();
-        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
-            .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system', '[]', '[]', TRUE)")
             .execute(&pool).await.unwrap();
         let db = DatabaseContext::new(pool.clone());
-        let error = set_configuration(&db, request("first", &["accounting"])).await.unwrap_err();
+        set_configuration(&db, request("first", &["accounting"])).await.unwrap();
+        let error = crate::table_definition::post_table_definition(&db,
+            common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+                profile_name: "first".into(), table_name: "accounts".into(), accounting_currency: "EUR".into(),
+                columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+                    name: "code".into(), field_type: "ACCOUNT".into(), ..Default::default()
+                }],
+                row_display_columns: vec!["code".into()], ..Default::default()
+            },
+        ).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-        let state: bool = sqlx::query_scalar("SELECT to_regclass('first.general_ledger') IS NULL AND to_regclass('public._sqlx_migrations_accounting') IS NOT NULL")
-            .fetch_one(&pool).await.unwrap();
+        assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["accounting"]);
+        let state: bool = sqlx::query_scalar(
+            "SELECT accounting_currency IS NULL
+                AND to_regclass('first.general_ledger') IS NULL
+                AND to_regclass('first.accounts') IS NULL
+                AND to_regclass('public._sqlx_migrations_accounting') IS NOT NULL
+             FROM schemas WHERE name = 'first'",
+        ).fetch_one(&pool).await.unwrap();
         assert!(state);
     }
 

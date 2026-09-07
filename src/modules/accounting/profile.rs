@@ -184,8 +184,12 @@ pub(super) async fn activate(
     context: crate::capabilities::ModuleContext<'_>,
 ) -> Result<(), Status> {
     crate::capabilities::selection::require_enabled_on(&mut **tx, context.profile_name, "accounting").await?;
-    let currency = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT accounting_currency FROM schemas WHERE id = $1 AND name = $2 FOR UPDATE",
+    let profile = sqlx::query_as::<_, (Option<String>, bool)>(
+        r#"SELECT profile.accounting_currency,
+                  EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = profile.id AND table_name = 'ledger_accounts' AND table_kind = 'system' AND deleted = FALSE)
+           FROM schemas profile
+           WHERE profile.id = $1 AND profile.name = $2
+           FOR UPDATE OF profile"#,
     )
     .bind(context.schema_id)
     .bind(context.profile_name)
@@ -193,11 +197,11 @@ pub(super) async fn activate(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| Status::invalid_argument("Accounting profile does not match its schema"))?;
-    if context.global {
+    if context.global || !profile.1 {
         return Ok(());
     }
-    let currency = currency.ok_or_else(|| Status::failed_precondition(format!(
-        "Profile '{}' must have an accounting currency before accounting can be enabled",
+    let currency = profile.0.ok_or_else(|| Status::failed_precondition(format!(
+        "Profile '{}' has accounting storage but no accounting currency",
         context.profile_name,
     )))?;
     super::provision_journal_system_table(tx, context.schema_id, context.profile_name, Some(&currency)).await?;
