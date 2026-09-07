@@ -793,11 +793,11 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
         accounting_currency: "EUR".into(),
         rate_source_id: String::new(),
         columns: vec![ColumnDefinition {
-            name: "account_id".into(),
+            name: "account".into(),
             field_type: "account".into(),
             ..Default::default()
         }],
-        row_display_columns: vec!["account_id".into()],
+        row_display_columns: vec!["account".into()],
         ..Default::default()
     }).await.unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
@@ -806,7 +806,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
         let response = server::tables_data::post_table_data(&pool, PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "accounts".into(),
-            data: HashMap::from([("account_id".into(), Value {
+            data: HashMap::from([("account".into(), Value {
                 kind: Some(Kind::StringValue(path.into())),
             })]),
         }, &sender).await.unwrap();
@@ -815,7 +815,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     synchronize_search_index(&pool).await.unwrap();
 
     let service = AuthorizedSearchService::new(pool.pool().clone());
-    for alias in ["account_id", "renamed_account"] {
+    for alias in ["account", "renamed_account"] {
         if alias == "renamed_account" {
             sqlx::query(
                 r#"UPDATE table_definition_columns column_meta
@@ -825,7 +825,7 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
                    WHERE column_meta.table_definition_id = definition.id
                      AND profile.name = $1
                      AND definition.table_name = 'accounts'
-                     AND column_meta.display_name = 'account_id'"#,
+                     AND column_meta.display_name = 'account'"#,
             )
             .bind(&profile_name)
             .bind(alias)

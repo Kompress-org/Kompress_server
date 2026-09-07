@@ -231,6 +231,21 @@ async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_to
     .await
     .expect("empty user table creation should succeed");
 
+    let link_columns = sqlx::query_scalar::<_, i64>(
+        r#"SELECT link.column_id
+           FROM table_definition_links link
+           JOIN table_definitions source
+               ON source.id = link.source_table_id
+           JOIN schemas profile
+               ON profile.id = source.schema_id
+           WHERE profile.name = $1"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("profile-owned links must be readable");
+    assert!(!link_columns.is_empty(), "fixture must cover linked system tables");
+
     let response = delete_profile(
         &pool,
         DeleteProfileRequest {
@@ -242,6 +257,18 @@ async fn deleting_a_profile_with_only_empty_user_tables_removes_system_tables_to
 
     assert!(response.success);
     assert_eq!(response.tables_deleted, 2);
+    let links_remain = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definition_links
+               WHERE column_id = ANY($1)
+           )"#,
+    )
+    .bind(&link_columns)
+    .fetch_one(&pool)
+    .await
+    .expect("deleted profile links must be inspectable");
+    assert!(!links_remain);
     let profile_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
     )

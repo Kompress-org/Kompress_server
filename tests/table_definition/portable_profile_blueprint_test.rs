@@ -167,7 +167,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     ).bind(&source_profile).bind(LOCAL_TABLE).fetch_one(&source_pool).await.expect("source table");
     server::table_script::post_table_script(&source_pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
         table_definition_id: source_table_id, target_column: "note".into(),
-        script: "\"imported\"".into(), description: String::new(),
+        script: "(begin \"imported\")".into(), description: String::new(),
     }).await.expect("source script");
     post_table_definition(&source_pool, PostTableDefinitionRequest {
         profile_name: source_profile.clone(), table_name: "remaining".into(),
@@ -197,7 +197,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
     let table = restored["tables"].as_array().unwrap().iter()
         .find(|table| table["name"] == LOCAL_TABLE).unwrap();
     assert_eq!(table["scripts"].as_array().unwrap().len(), 1);
-    assert_eq!(table["scripts"][0]["script"], "\"imported\"");
+    assert_eq!(table["scripts"][0]["script"], "(begin \"imported\")");
 }
 
 #[tokio::test]

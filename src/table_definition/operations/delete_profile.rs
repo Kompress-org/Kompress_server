@@ -196,6 +196,16 @@ pub async fn delete_profile(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile grant cleanup failed: {error}")))?;
+    sqlx::query(
+        r#"DELETE FROM table_definition_links link
+           USING table_definitions source
+           WHERE link.source_table_id = source.id
+               AND source.schema_id = $1"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Profile link cleanup failed: {error}")))?;
     sqlx::query("DELETE FROM table_definitions WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)
