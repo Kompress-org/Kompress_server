@@ -1,10 +1,10 @@
-use server::modules::exchange_rates::list_conversion_evidence;
-use server::modules::exchange_rates::preview_direct_conversion;
-use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
 //! Hand-entered exchange rates. Entering a rate makes it available; a posting uses it
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
+use server::modules::exchange_rates::list_conversion_evidence;
+use server::modules::exchange_rates::preview_direct_conversion;
+use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
 use server::db::DatabaseContext;
 use common::proto::komp_ac::accounting::{
     EnsureAccountRequest, JournalLineInput, JournalSide, PostJournalRequest,
