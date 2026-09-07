@@ -20,14 +20,14 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    approve_profile, close_accounting_period, close_journal, configure_accounting_period,
+    approve_profile, close_accounting_period, configure_accounting_period,
     correct_journal,
     ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
     get_journal,
     get_profile_approval, get_trial_balance, list_accounting_periods,
     list_opening_balance_accounts, list_period_balances, list_unbalanced_journals,
     map_opening_balance_account,
-    post_journal_for_actor, reopen_accounting_period, reopen_journal, search_journals,
+    post_journal_for_actor, reopen_accounting_period, search_journals,
     soft_delete_journal_line,
     unmap_opening_balance_account,
 };
@@ -162,13 +162,16 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<CloseJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
-        let closed_by_user_id = authorize_journal(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let request = request.into_inner();
+        let journal = super::operations::journal_lifecycle(
             &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            rbac::action::UPDATE,
+            &crate::capabilities::OperationContext {
+                actor_id, role: &role, profile_name: &request.profile_name,
+            },
+            "close_journal", request.journal_id,
         ).await?;
-        let journal = close_journal(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -177,13 +180,16 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ReopenJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
-        authorize_journal(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let request = request.into_inner();
+        let journal = super::operations::journal_lifecycle(
             &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            rbac::action::UPDATE,
+            &crate::capabilities::OperationContext {
+                actor_id, role: &role, profile_name: &request.profile_name,
+            },
+            "reopen_journal", request.journal_id,
         ).await?;
-        let journal = reopen_journal(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }

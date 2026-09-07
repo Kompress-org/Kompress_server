@@ -260,15 +260,23 @@ pub async fn close_journal(
     request: CloseJournalRequest,
     closed_by_user_id: Uuid,
 ) -> Result<Journal, Status> {
-    validate_journal_id(request.journal_id)?;
-    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
-
     let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start journal close transaction: {}",
-            error
-        ))
+        crate::error::internal(format!("Failed to start journal transaction: {error}"))
     })?;
+    close_journal_in_transaction(&mut tx, &request, closed_by_user_id).await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit journal transaction: {error}"))
+    })?;
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+}
+
+pub(crate) async fn close_journal_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &CloseJournalRequest,
+    closed_by_user_id: Uuid,
+) -> Result<(), Status> {
+    validate_journal_id(request.journal_id)?;
+    let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
     let state = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL AS closed
            FROM {}
@@ -277,7 +285,7 @@ pub async fn close_journal(
         relations.general_ledger()
     )))
     .bind(request.journal_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load journal close state: {}", error))
@@ -285,14 +293,14 @@ pub async fn close_journal(
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
     let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
-        ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
-        refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
+        ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
+        refresh_journal_totals(tx, &relations, request.journal_id).await?;
         let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT balance = 0 FROM {} WHERE id = $1",
             relations.general_ledger()
         )))
         .bind(request.journal_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to verify journal balance: {error}"))
@@ -313,11 +321,11 @@ pub async fn close_journal(
         )))
         .bind(request.journal_id)
         .bind(closed_by_user_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
         crate::accounting::accounts::tracking::record_journal_closed(
-            &mut tx,
+            tx,
             &relations,
             request.journal_id,
         )
@@ -325,7 +333,7 @@ pub async fn close_journal(
     }
 
     enqueue_search_index_job(
-        &mut tx,
+        tx,
         &request.profile_name,
         JOURNAL_TABLE_NAME,
         request.journal_id,
@@ -336,23 +344,29 @@ pub async fn close_journal(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal close: {}", error))
-    })?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+    Ok(())
 }
 
 pub async fn reopen_journal(
     db_pool: &PgPool,
     request: ReopenJournalRequest,
 ) -> Result<Journal, Status> {
-    validate_journal_id(request.journal_id)?;
-    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to start journal reopen transaction: {error}"
-        ))
+        crate::error::internal(format!("Failed to start journal transaction: {error}"))
     })?;
+    reopen_journal_in_transaction(&mut tx, &request).await?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit journal transaction: {error}"))
+    })?;
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+}
+
+pub(crate) async fn reopen_journal_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &ReopenJournalRequest,
+) -> Result<(), Status> {
+    validate_journal_id(request.journal_id)?;
+    let relations = resolve_accounting_relations_in_transaction(tx, &request.profile_name).await?;
     let closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL
            FROM {}
@@ -361,13 +375,13 @@ pub async fn reopen_journal(
         relations.general_ledger()
     )))
     .bind(request.journal_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal state: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
 
     if closed {
-        ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
+        ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
                SET closed_at = NULL,
@@ -376,11 +390,11 @@ pub async fn reopen_journal(
             relations.general_ledger()
         )))
         .bind(request.journal_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
         crate::accounting::accounts::tracking::record_journal_reopened(
-            &mut tx,
+            tx,
             &relations,
             request.journal_id,
         )
@@ -388,7 +402,7 @@ pub async fn reopen_journal(
     }
 
     enqueue_search_index_job(
-        &mut tx,
+        tx,
         &request.profile_name,
         JOURNAL_TABLE_NAME,
         request.journal_id,
@@ -398,10 +412,7 @@ pub async fn reopen_journal(
     .map_err(|error| {
         crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal reopen: {error}"))
-    })?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
+    Ok(())
 }
 
 pub async fn get_journal(db_pool: &PgPool, request: GetJournalRequest) -> Result<Journal, Status> {

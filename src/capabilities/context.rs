@@ -128,5 +128,6 @@ pub(crate) enum DefinitionPhase {
 /// own resources before mutation and uses the caller's transaction.
 pub(crate) struct OperationContext<'a> {
     pub actor_id: Uuid,
+    pub role: &'a str,
     pub profile_name: &'a str,
 }

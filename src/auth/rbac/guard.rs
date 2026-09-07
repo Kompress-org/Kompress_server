@@ -303,6 +303,10 @@ pub async fn authorize_journal<T>(
     action: &str,
 ) -> Result<(), Status> {
     let role = role_of(pool, request).await?;
+    authorize_journal_for_role(&role, profile, action)
+}
+
+pub fn authorize_journal_for_role(role: &str, profile: &str, action: &str) -> Result<(), Status> {
     reject_structural_write(&role, action)?;
     let object = journal_object(profile);
 

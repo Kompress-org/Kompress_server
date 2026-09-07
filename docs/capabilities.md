@@ -81,6 +81,28 @@ operations in one transaction without writing either module's private tables.
 Each operation must authorize its resources before mutation; possession of an
 actor UUID alone is not authorization.
 
+Accounting registers `close_journal` and `reopen_journal`, both accepting
+`{"journal_id": 123}`. Its gRPC endpoints dispatch through these operations.
+The platform supplies the authenticated actor, current role, and profile in
+`OperationContext`; the module checks journal UPDATE permission, including the
+structural-role restriction. Operation input cannot override that context.
+Closing/reopening, account tracking, and the search outbox all use the caller's
+transaction. The gRPC adapter commits and then loads the public journal response.
+
+An internal workflow can compose a close with other transactional work:
+
+```rust,ignore
+let context = OperationContext { actor_id, role: &role, profile_name: &profile };
+registry().execute(
+    &mut tx,
+    &context,
+    "accounting",
+    "close_journal",
+    &serde_json::json!({ "journal_id": journal_id }),
+).await?;
+// Other registered operations may participate before the caller commits tx.
+```
+
 Hooks and operations must not commit, perform independent database writes, send
 messages, or call external services with irreversible effects. Persist deferred
 work in a transactional outbox (as the existing search indexing path does), and

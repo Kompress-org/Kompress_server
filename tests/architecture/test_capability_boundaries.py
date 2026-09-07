@@ -60,6 +60,15 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertIsNone(DOMAIN_STORAGE.search(source))
                 self.assertNotRegex(source, r"\b(?:accounting_periods|accounting_profile_approvals|journal_line_corrections)\b")
 
+    def test_transactional_journal_operations_cannot_commit_the_callers_transaction(self):
+        source = (SOURCE / "accounting/posting/journal.rs").read_text()
+        for operation in ["close_journal", "reopen_journal"]:
+            with self.subTest(operation=operation):
+                body = source.split("pub(crate) async fn " + operation + "_in_transaction(", 1)[1].split("\npub ", 1)[0]
+                self.assertIn("tx: &mut Transaction", body)
+                self.assertNotIn(".commit(", body)
+                self.assertNotIn(".begin(", body)
+
 
 if __name__ == "__main__":
     unittest.main()

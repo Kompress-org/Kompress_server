@@ -17,6 +17,20 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
+    fn operations(&self) -> &'static [&'static str] {
+        &["close_journal", "reopen_journal"]
+    }
+
+    fn execute<'a, 'db>(
+        &'a self,
+        tx: &'a mut Transaction<'db, Postgres>,
+        context: &'a crate::capabilities::OperationContext<'_>,
+        operation: &'a str,
+        input: &'a serde_json::Value,
+    ) -> HookFuture<'a, serde_json::Value> {
+        Box::pin(super::operations::execute(tx, context, operation, input))
+    }
+
     fn authorize_structured_search<'a>(
         &'a self,
         pool: &'a PgPool,

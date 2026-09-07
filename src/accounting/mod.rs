@@ -7,6 +7,7 @@ mod public_projection;
 mod search;
 mod metadata;
 mod profile;
+mod operations;
 pub mod schema;
 pub(crate) mod table_definition;
 mod column_restrictions;
