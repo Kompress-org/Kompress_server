@@ -1,9 +1,8 @@
+use crate::table_definition::managed_table::ManagedTableKind;
 use sqlx::PgPool;
 use tonic::Status;
 
 use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
-
-const SYSTEM_TABLE_KIND: &str = "system";
 
 /// A system table whose rows represent user-defined identities while its structure
 /// remains backend-owned.
@@ -38,7 +37,7 @@ pub async fn reject_system_table_by_name(
     schema_id: i64,
     table_name: &str,
 ) -> Result<(), Status> {
-    let table_kind = sqlx::query_scalar::<_, String>(
+    let table_kind = sqlx::query_scalar::<_, ManagedTableKind>(
         "SELECT table_kind FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
     )
     .bind(schema_id)
@@ -48,7 +47,7 @@ pub async fn reject_system_table_by_name(
     .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table_kind == SYSTEM_TABLE_KIND {
+    if table_kind == ManagedTableKind::System {
         return Err(system_table_write_error());
     }
     Ok(())
@@ -59,14 +58,14 @@ pub async fn reject_system_table_by_id(
     table_definition_id: i64,
 ) -> Result<(), Status> {
     let table_kind =
-        sqlx::query_scalar::<_, String>("SELECT table_kind FROM table_definitions WHERE id = $1")
+        sqlx::query_scalar::<_, ManagedTableKind>("SELECT table_kind FROM table_definitions WHERE id = $1")
             .bind(table_definition_id)
             .fetch_optional(db_pool)
             .await
             .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?
             .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
-    if table_kind == SYSTEM_TABLE_KIND {
+    if table_kind == ManagedTableKind::System {
         return Err(system_table_write_error());
     }
     Ok(())
@@ -89,7 +88,7 @@ pub async fn reject_system_table_rows_by_id(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<(), Status> {
-    let table = sqlx::query_as::<_, (String, String)>(
+    let table = sqlx::query_as::<_, (ManagedTableKind, String)>(
         "SELECT table_kind, table_name FROM table_definitions WHERE id = $1",
     )
     .bind(table_definition_id)
@@ -103,7 +102,7 @@ pub async fn reject_system_table_rows_by_id(
             "Account rows cannot be deleted",
         ));
     }
-    if table.0 == SYSTEM_TABLE_KIND && !is_user_maintained_system_table(&table.1) {
+    if table.0 == ManagedTableKind::System && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());
     }
     Ok(())

@@ -35,7 +35,7 @@ pub async fn provision_quantity_ledger_system_table(
         )));
     }
 
-    let existing_kind = sqlx::query_scalar::<_, String>(
+    let existing_kind = sqlx::query_scalar::<_, ManagedTableKind>(
         r#"SELECT table_kind
            FROM table_definitions
            WHERE schema_id = $1 AND table_name = $2"#,
@@ -50,7 +50,7 @@ pub async fn provision_quantity_ledger_system_table(
         ))
     })?;
     if let Some(existing_kind) = existing_kind {
-        if existing_kind == "system" {
+        if existing_kind == ManagedTableKind::System {
             return Ok(());
         }
         return Err(Status::failed_precondition(format!(

@@ -1,3 +1,4 @@
+use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
@@ -630,7 +631,7 @@ async fn build_blueprint(
             dependencies.push((catalog_id, "ACCOUNT catalogue".to_string()));
         }
         for (target_id, dependency_kind) in dependencies {
-            let target_metadata = sqlx::query_as::<_, (String, String, String)>(
+            let target_metadata = sqlx::query_as::<_, (String, ManagedTableKind, String)>(
                 r#"SELECT definition.table_name, definition.table_kind, schema.name
                    FROM table_definitions definition
                    JOIN schemas schema ON schema.id = definition.schema_id
@@ -645,16 +646,17 @@ async fn build_blueprint(
                     "Cannot export table '{source_name}': its {dependency_kind} references missing table definition {target_id}. Repair or remove the stale dependency before exporting"
                 )));
             };
-            if target_kind == "system"
+            if target_kind == ManagedTableKind::System
                 && dependency_kind == "table link"
                 && target_schema == profile_name
                 && is_provisioned_profile_system_table(false, &target_name)
             {
                 continue;
             }
-            if target_kind != "dynamic" {
+            if target_kind != ManagedTableKind::Dynamic {
                 return Err(Status::failed_precondition(format!(
-                    "Cannot export table '{source_name}': its {dependency_kind} references {target_kind} table '{target_schema}.{target_name}'. Portable profile exports currently support dependencies on dynamic tables only"
+                    "Cannot export table '{source_name}': its {dependency_kind} references {} table '{target_schema}.{target_name}'. Portable profile exports currently support dependencies on dynamic tables only",
+                    target_kind.as_str()
                 )));
             }
             let target = load_source_table_by_id(tx, target_id).await?;

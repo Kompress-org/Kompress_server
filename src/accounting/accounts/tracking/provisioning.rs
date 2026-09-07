@@ -41,7 +41,7 @@ pub async fn provision_accounts_system_table(
         )));
     }
 
-    let existing_kind = sqlx::query_scalar::<_, String>(
+    let existing_kind = sqlx::query_scalar::<_, ManagedTableKind>(
         r#"SELECT table_kind
            FROM table_definitions
            WHERE schema_id = $1 AND table_name = $2"#,
@@ -52,7 +52,7 @@ pub async fn provision_accounts_system_table(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect account metadata: {error}")))?;
     if let Some(existing_kind) = existing_kind {
-        if existing_kind == "system" {
+        if existing_kind == ManagedTableKind::System {
             return crate::accounting::periods::revaluation_setup::provision(tx, schema_id, profile_name).await;
         }
         return Err(Status::failed_precondition(format!(

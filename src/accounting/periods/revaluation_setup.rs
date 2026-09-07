@@ -23,7 +23,7 @@ pub(crate) async fn provision(
     .execute(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    let existing = sqlx::query_scalar::<_, String>(
+    let existing = sqlx::query_scalar::<_, ManagedTableKind>(
         r#"SELECT table_kind
            FROM table_definitions
            WHERE schema_id = $1
@@ -35,7 +35,7 @@ pub(crate) async fn provision(
     .await
     .map_err(crate::error::internal)?;
     if let Some(kind) = existing {
-        return if kind == "system" {
+        return if kind == ManagedTableKind::System {
             Ok(())
         } else {
             Err(Status::failed_precondition(

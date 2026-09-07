@@ -51,11 +51,9 @@ pub async fn delete_table(
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
-            let table_kind = ManagedTableKind::try_from(
-                t.try_get::<String, _>("table_kind")
-                    .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?,
-            )
-            .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
+            let table_kind: ManagedTableKind = t
+                .try_get("table_kind")
+                .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
             if table_kind == ManagedTableKind::System {
                 return Err(Status::failed_precondition(
                     "System tables can only be modified through their dedicated backend APIs",

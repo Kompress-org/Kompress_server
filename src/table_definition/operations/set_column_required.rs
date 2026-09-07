@@ -21,7 +21,6 @@ struct RequiredTable {
     id: i64,
     row_revision: i64,
     columns: serde_json::Value,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 

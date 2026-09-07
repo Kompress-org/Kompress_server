@@ -15,7 +15,6 @@ struct VisibilityTable {
     row_revision: i64,
     columns: serde_json::Value,
     row_display_columns: Vec<String>,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 

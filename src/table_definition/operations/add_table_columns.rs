@@ -26,7 +26,6 @@ struct ExistingTableDefinition {
     id: i64,
     columns: serde_json::Value,
     indexes: serde_json::Value,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 

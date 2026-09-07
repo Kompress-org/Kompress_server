@@ -1,3 +1,4 @@
+use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
 use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
@@ -165,12 +166,12 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
-        let table_kind: String = row
+        let table_kind: ManagedTableKind = row
             .try_get("table_kind")
             .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
-        if table_kind == "system" && !is_user_maintained_system_table(&table_name) {
+        if table_kind == ManagedTableKind::System && !is_user_maintained_system_table(&table_name) {
             system_tables.insert(table_name.clone());
         }
         let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(

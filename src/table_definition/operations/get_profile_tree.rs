@@ -3,12 +3,12 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         ProfileTreeResponse,
-        profile_tree_response::{Dependency, Profile, Table},
+        profile_tree_response::{Dependency, Profile},
     },
 };
 use crate::auth::rbac;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::table_definition::operations::get_table_catalog::order_tables;
+use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -89,7 +89,7 @@ pub async fn get_profile_tree(
 
         let mut proto_tables = visible_tables
             .into_iter()
-            .map(|record| -> Result<Table, Status> {
+            .map(|record| -> Result<CatalogTable, Status> {
                 let table_name: String = record
                     .try_get("table_name")
                     .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
@@ -105,7 +105,7 @@ pub async fn get_profile_tree(
                         ))
                     })?
                     .unwrap_or_default();
-                Ok(Table {
+                Ok(CatalogTable {
                     id: record
                         .try_get("table_id")
                         .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?,
@@ -138,7 +138,7 @@ pub async fn get_profile_tree(
 
         profiles.push(Profile {
             name: schema.1,
-            tables: proto_tables,
+            tables: proto_tables.into_iter().map(Into::into).collect(),
         });
     }
 

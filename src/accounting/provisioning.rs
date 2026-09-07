@@ -81,7 +81,7 @@ pub async fn provision_journal_system_table(
         )));
     }
 
-    let existing = sqlx::query_as::<_, (String, String)>(
+    let existing = sqlx::query_as::<_, (String, ManagedTableKind)>(
         r#"SELECT table_name, table_kind
            FROM table_definitions
            WHERE schema_id = $1 AND table_name IN ($2, $3)
@@ -99,7 +99,7 @@ pub async fn provision_journal_system_table(
         let complete = existing.len() == 2
             && existing
                 .iter()
-                .all(|(_, table_kind)| table_kind == "system");
+                .all(|(_, table_kind)| *table_kind == ManagedTableKind::System);
         if complete {
             return Ok(());
         }

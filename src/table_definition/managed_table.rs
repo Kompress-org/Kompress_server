@@ -37,6 +37,23 @@ impl TryFrom<String> for ManagedTableKind {
     }
 }
 
+impl sqlx::Type<Postgres> for ManagedTableKind {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <String as sqlx::Type<Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
+        <String as sqlx::Type<Postgres>>::compatible(ty)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, Postgres> for ManagedTableKind {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        let value = <String as sqlx::Decode<'r, Postgres>>::decode(value)?;
+        Self::try_from(value).map_err(Into::into)
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ManagedColumnDefinition {
     pub(crate) ordinal: i32,

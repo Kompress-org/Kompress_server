@@ -18,7 +18,6 @@ struct IndexedTable {
     id: i64,
     row_revision: i64,
     indexes: serde_json::Value,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 

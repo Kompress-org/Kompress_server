@@ -23,7 +23,6 @@ struct StoredTable {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     row_display_columns: Vec<String>,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 

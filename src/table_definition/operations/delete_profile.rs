@@ -1,11 +1,17 @@
 use crate::db::DatabaseContext;
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::catalog::table_data_state::table_has_rows_in_tx;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
 use common::proto::komp_ac::table_definition::{DeleteProfileRequest, DeleteProfileResponse};
-use sqlx::Row;
 use tonic::Status;
+
+#[derive(sqlx::FromRow)]
+struct ProfileTable {
+    table_name: String,
+    table_kind: ManagedTableKind,
+}
 
 fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
@@ -47,7 +53,7 @@ pub async fn delete_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock profile data stores: {error}")))?;
 
-    let profile_tables = sqlx::query(
+    let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT id, table_name, table_kind
            FROM table_definitions
            WHERE schema_id = $1 AND deleted = FALSE
@@ -66,7 +72,7 @@ pub async fn delete_profile(
                 format!(
                     "{}.{}",
                     quote_identifier(&profile_name),
-                    quote_identifier(table.get::<String, _>("table_name").as_str()),
+                    quote_identifier(&table.table_name),
                 )
             })
             .collect::<Vec<_>>()
@@ -80,7 +86,7 @@ pub async fn delete_profile(
 
     let mut tables_with_data = Vec::new();
     for table in &profile_tables {
-        let table_name: String = table.get("table_name");
+        let table_name = table.table_name.clone();
         if table_has_rows_in_tx(&mut transaction, &profile_name, &table_name).await? {
             tables_with_data.push(table_name);
         }
@@ -258,7 +264,7 @@ pub async fn delete_profile(
         message: format!("Profile '{profile_name}' was successfully removed"),
         tables_deleted: profile_tables
             .iter()
-            .filter(|table| table.get::<String, _>("table_kind") == "dynamic")
+            .filter(|table| table.table_kind == ManagedTableKind::Dynamic)
             .count() as i32,
     })
 }

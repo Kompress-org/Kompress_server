@@ -1,5 +1,6 @@
 use crate::auth::rbac;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use common::proto::komp_ac::table_definition::{
     GetTableCatalogRequest, GetTableCatalogResponse,
@@ -7,6 +8,30 @@ use common::proto::komp_ac::table_definition::{
 };
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
+
+pub(super) struct CatalogTable {
+    pub id: i64,
+    pub name: String,
+    pub depends_on: Vec<Dependency>,
+    pub row_display_columns: Vec<String>,
+    pub table_kind: ManagedTableKind,
+    pub global: bool,
+    pub profile_name: String,
+}
+
+impl From<CatalogTable> for Table {
+    fn from(table: CatalogTable) -> Self {
+        Self {
+            id: table.id,
+            name: table.name,
+            depends_on: table.depends_on,
+            row_display_columns: table.row_display_columns,
+            table_kind: table.table_kind.as_str().to_string(),
+            global: table.global,
+            profile_name: table.profile_name,
+        }
+    }
+}
 
 pub async fn get_table_catalog(
     db_pool: &PgPool,
@@ -107,7 +132,7 @@ pub async fn get_table_catalog(
                 ))
             })?
             .unwrap_or_default();
-        tables.push(Table {
+        tables.push(CatalogTable {
             id: table_id,
             name: table_name,
             depends_on: dependencies
@@ -136,10 +161,12 @@ pub async fn get_table_catalog(
 
     order_tables(&mut tables);
 
-    Ok(Response::new(GetTableCatalogResponse { tables }))
+    Ok(Response::new(GetTableCatalogResponse {
+        tables: tables.into_iter().map(Into::into).collect(),
+    }))
 }
 
-pub(super) fn order_tables(tables: &mut [Table]) {
+pub(super) fn order_tables(tables: &mut [CatalogTable]) {
     tables.sort_by(|left, right| {
         table_order(left)
             .cmp(&table_order(right))
@@ -147,15 +174,14 @@ pub(super) fn order_tables(tables: &mut [Table]) {
     });
 }
 
-fn table_order(table: &Table) -> u8 {
+fn table_order(table: &CatalogTable) -> u8 {
     if table.global {
         return 0;
     }
 
-    match table.table_kind.as_str() {
-        "dynamic" => 1,
-        "system" => 2,
-        _ => 3,
+    match table.table_kind {
+        ManagedTableKind::Dynamic => 1,
+        ManagedTableKind::System => 2,
     }
 }
 
@@ -163,24 +189,27 @@ fn table_order(table: &Table) -> u8 {
 mod tests {
     use super::*;
 
-    fn table(name: &str, table_kind: &str, global: bool) -> Table {
-        Table {
+    fn table(name: &str, table_kind: ManagedTableKind, global: bool) -> CatalogTable {
+        CatalogTable {
+            id: 0,
             name: name.to_string(),
-            table_kind: table_kind.to_string(),
+            table_kind,
             global,
-            ..Table::default()
+            depends_on: Vec::new(),
+            row_display_columns: Vec::new(),
+            profile_name: String::new(),
         }
     }
 
     #[test]
     fn orders_global_then_user_then_system_tables() {
         let mut tables = vec![
-            table("system_b", "system", false),
-            table("user_b", "dynamic", false),
-            table("global_b", "dynamic", true),
-            table("global_a", "system", true),
-            table("system_a", "system", false),
-            table("user_a", "dynamic", false),
+            table("system_b", ManagedTableKind::System, false),
+            table("user_b", ManagedTableKind::Dynamic, false),
+            table("global_b", ManagedTableKind::Dynamic, true),
+            table("global_a", ManagedTableKind::System, true),
+            table("system_a", ManagedTableKind::System, false),
+            table("user_a", ManagedTableKind::Dynamic, false),
         ];
 
         order_tables(&mut tables);

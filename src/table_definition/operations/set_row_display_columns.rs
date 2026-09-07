@@ -16,7 +16,6 @@ struct DisplayTable {
     id: i64,
     row_revision: i64,
     row_display_columns: Vec<String>,
-    #[sqlx(try_from = "String")]
     table_kind: ManagedTableKind,
 }
 
