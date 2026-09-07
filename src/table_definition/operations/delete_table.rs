@@ -1,6 +1,7 @@
 use crate::db::DatabaseContext;
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
+use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     PROFILE_ACCOUNTING_LOCK_NAMESPACE, is_reserved_schema, validate_profile_scope,
     validate_table_identifier,
@@ -50,10 +51,12 @@ pub async fn delete_table(
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
-            let table_kind: String = t
-                .try_get("table_kind")
-                .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
-            if table_kind == "system" {
+            let table_kind = ManagedTableKind::try_from(
+                t.try_get::<String, _>("table_kind")
+                    .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?,
+            )
+            .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
+            if table_kind == ManagedTableKind::System {
                 return Err(Status::failed_precondition(
                     "System tables can only be modified through their dedicated backend APIs",
                 ));

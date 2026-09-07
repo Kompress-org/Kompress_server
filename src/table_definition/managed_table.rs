@@ -17,7 +17,7 @@ pub(crate) enum ManagedTableKind {
 }
 
 impl ManagedTableKind {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Dynamic => "dynamic",
             Self::System => "system",

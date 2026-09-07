@@ -12,7 +12,7 @@ use crate::table_definition::models::{
     validate_ledger_configuration,
 };
 use crate::table_validation::config::{default_field_validation, serialize_field_validation};
-use crate::table_definition::managed_table::link_version_column_name;
+use crate::table_definition::managed_table::{ManagedTableKind, link_version_column_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
@@ -26,7 +26,8 @@ struct ExistingTableDefinition {
     id: i64,
     columns: serde_json::Value,
     indexes: serde_json::Value,
-    table_kind: String,
+    #[sqlx(try_from = "String")]
+    table_kind: ManagedTableKind,
 }
 
 struct PreparedColumn {
@@ -276,7 +277,7 @@ pub(crate) async fn execute_add_columns(
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table_def.table_kind == "system" {
+    if table_def.table_kind == ManagedTableKind::System {
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));

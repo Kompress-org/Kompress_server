@@ -1,4 +1,5 @@
 use crate::db::DatabaseContext;
+use crate::table_definition::managed_table::ManagedTableKind;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::{
@@ -22,7 +23,8 @@ struct StoredTable {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     row_display_columns: Vec<String>,
-    table_kind: String,
+    #[sqlx(try_from = "String")]
+    table_kind: ManagedTableKind,
 }
 
 #[derive(FromRow)]
@@ -182,7 +184,7 @@ async fn execute_put(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table.table_kind != "dynamic" {
+    if table.table_kind != ManagedTableKind::Dynamic {
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));

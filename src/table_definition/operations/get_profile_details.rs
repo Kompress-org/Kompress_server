@@ -1,5 +1,6 @@
 // src/table_definition/operations/get_profile_details.rs
 use crate::script_support::naming::ScriptNaming;
+use crate::table_definition::managed_table::ManagedTableKind;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
     LinkedValueDefinition, ScriptInfo, TableDetail,
@@ -22,7 +23,8 @@ struct TableRecord {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     row_display_columns: Vec<String>,
-    table_kind: String,
+    #[sqlx(try_from = "String")]
+    table_kind: ManagedTableKind,
     schema_id: i64,
     is_global: bool,
     owner_profile: String,
@@ -363,7 +365,7 @@ pub async fn get_profile_details(
             }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
-            if rec.table_kind == "system" && !is_user_maintained_system_table(&table_name) {
+            if rec.table_kind == ManagedTableKind::System && !is_user_maintained_system_table(&table_name) {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }
@@ -424,7 +426,7 @@ pub async fn get_profile_details(
                 scripts,
                 row_display_columns: rec.row_display_columns,
                 column_behaviors,
-                table_kind: rec.table_kind,
+                table_kind: rec.table_kind.as_str().to_string(),
                 global: rec.is_global,
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
