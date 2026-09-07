@@ -309,14 +309,14 @@ pub(crate) async fn definition(
     let accounting_transfer = definition.accounting_transfer;
     let accounting_columns = &definition.accounting_columns;
     if let Some(account_column) = &account_column {
-        crate::accounting::register_account_catalog(
+        Box::pin(crate::accounting::register_account_catalog(
             tx,
             schema_id,
             profile_name,
             table_definition_id,
             context.table_name,
             account_column,
-        )
+        ))
         .await?;
     }
 

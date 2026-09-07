@@ -562,21 +562,18 @@ pub(crate) enum ModuleConversion {
 
 impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
     async fn quote(&self, connection: &mut PgConnection, request: &crate::currency_conversion::ConversionRequest) -> Result<crate::currency_conversion::ConversionQuote, Status> {
-        use crate::currency_conversion::CurrencyConversion;
         match self {
             Self::ExchangeRates(module) => module.quote(connection, request).await,
         }
     }
 
     async fn validate_currency(&self, connection: &mut PgConnection, profile_name: &str, currency: &'static rusty_money::iso::Currency, require_coverage: bool) -> Result<(), Status> {
-        use crate::currency_conversion::CurrencyConversion;
         match self {
             Self::ExchangeRates(module) => module.validate_currency(connection, profile_name, currency, require_coverage).await,
         }
     }
 
     async fn validate_source(&self, source_id: &str) -> Result<(), Status> {
-        use crate::currency_conversion::CurrencyConversion;
         match self {
             Self::ExchangeRates(module) => module.validate_source(source_id).await,
         }
@@ -838,7 +835,7 @@ impl IndexProjection for ModuleIndexProjection {
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => module.apply(row_id, row),
-            Self::ExchangeRates(module) => module.apply(row_id, row),
+            Self::ExchangeRates(module) => IndexProjection::apply(module, row_id, row),
         }
     }
 }
@@ -852,7 +849,7 @@ impl PublicProjection for ModulePublicProjection {
     fn apply(&self, row_id: i64, output: &mut serde_json::Value) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => module.apply(row_id, output),
-            Self::ExchangeRates(module) => module.apply(row_id, output),
+            Self::ExchangeRates(module) => PublicProjection::apply(module, row_id, output),
         }
     }
     fn row_display_columns(&self, columns: &[String]) -> Option<Vec<String>> {
