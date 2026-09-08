@@ -72,13 +72,13 @@ pub enum ConversionRate {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DirectConversion {
-    pub(super) original_money: IsoMoney,
-    pub(super) accounting_money: crate::column_types::money::MoneyCalculation,
-    pub(super) rounding: common::proto::komp_ac::table_definition::MoneyRounding,
-    pub(super) context: DirectConversionContext,
-    pub(super) rate: ConversionRate,
-    pub(super) selection_reason: String,
-    pub(super) source_id: String,
+    pub(in crate::modules::exchange_rates) original_money: IsoMoney,
+    pub(in crate::modules::exchange_rates) accounting_money: crate::column_types::money::MoneyCalculation,
+    pub(in crate::modules::exchange_rates) rounding: common::proto::komp_ac::table_definition::MoneyRounding,
+    pub(in crate::modules::exchange_rates) context: DirectConversionContext,
+    pub(in crate::modules::exchange_rates) rate: ConversionRate,
+    pub(in crate::modules::exchange_rates) selection_reason: String,
+    pub(in crate::modules::exchange_rates) source_id: String,
 }
 
 impl DirectConversion {

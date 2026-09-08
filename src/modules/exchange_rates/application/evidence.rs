@@ -1,7 +1,8 @@
+use sqlx::Row;
 use common::proto::komp_ac::exchange_rates::{
     ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 
 use crate::column_types::stored_money::read_money;

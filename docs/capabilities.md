@@ -336,7 +336,7 @@ and duplicate ownership and passes each module only its declared settings.
 The existing flat JSON representation is retained; modules normalize their
 optional fields before contract comparison and plan hashing. The exchange-rate
 module owns rate-source settings, additive import behavior, default-source
-conflicts, and imported rate-table constraints in `modules/exchange_rates/blueprint.rs`.
+conflicts, and imported rate-table constraints in `modules/exchange_rates/application/blueprint.rs`.
 Accounting owns currency settings, table definitions, catalogue dependencies,
 binding roles, and provisioned table identities in `accounting/blueprint.rs`.
 Import phases run before table creation, after physical tables and columns
@@ -346,7 +346,7 @@ validated definitions. Provisioned system-table IDs may only be returned in
 the first phase and must match the module's declared table names.
 
 Tests for this contract are under `capabilities::blueprint_tests`,
-`accounting::blueprint::tests`, `exchange_rates::blueprint::tests`, and the portable blueprint unit tests.
+`accounting::blueprint::tests`, `exchange_rates::application::blueprint::tests`, and the portable blueprint unit tests.
 They require the same cached Rust configuration as the other module tests.
 
 `column_roles` declares symbolic roles on a module's own column types. Invoice
@@ -395,7 +395,7 @@ test configuration has not been established. Keep the existing package,
 features, profile, and target directory when running the following checks:
 
 - Library filters: `capabilities::`, `accounting::`,
-  `exchange_rates::blueprint::tests`, and
+  `exchange_rates::application::blueprint::tests`, and
   `table_definition::operations::copy_profile::portable::tests`.
 - Invoice-template and generated-alias library tests in
   `table_definition::operations::create_invoice_template_table::tests` and

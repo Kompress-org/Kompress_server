@@ -39,7 +39,7 @@ impl EcbImporter {
     }
 
     pub async fn sync_catch_up(&self) -> Result<EcbImportOutcome, ExchangeRateError> {
-        super::super::require_operation_enabled(&self.pool).await?;
+        super::super::application::availability::require_operation_enabled(&self.pool).await?;
         let through = latest_verifiable_date()?;
         let mut connection = self.pool.acquire().await?;
         connection.close_on_drop();
@@ -57,7 +57,7 @@ impl EcbImporter {
         from: Date,
         through: Date,
     ) -> Result<EcbImportOutcome, ExchangeRateError> {
-        super::super::require_operation_enabled(&self.pool).await?;
+        super::super::application::availability::require_operation_enabled(&self.pool).await?;
         if from > through || from < ecb_history_start() {
             return Err(ExchangeRateError::InvalidDateRange { from, through });
         }

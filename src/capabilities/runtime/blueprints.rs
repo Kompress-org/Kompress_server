@@ -6,7 +6,7 @@ use tonic::Status;
 use super::*;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 

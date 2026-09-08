@@ -16,7 +16,7 @@ class CapabilityBoundaries(unittest.TestCase):
         paths += [
             "modules/accounting/capability.rs", "modules/accounting/blueprint.rs",
             "modules/accounting/value_binding.rs", "modules/accounting/index_projection.rs", "modules/accounting/public_projection.rs",
-            "modules/exchange_rates/capability.rs", "modules/exchange_rates/blueprint.rs",
+            "modules/exchange_rates/application/capability.rs", "modules/exchange_rates/application/blueprint.rs",
         ]
         for relative in paths:
             with self.subTest(source=relative):
@@ -56,6 +56,13 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertNotRegex(source, r"\b(?:crate::)?capabilities::(?!contracts\b)")
                 self.assertNotRegex(source, r"\b(?:crate::modules|runtime|super::super)::")
                 self.assertNotRegex(source, r"\b(?:CapabilityRegistry|ModuleRowOptions|ModuleIndexProjection|ModulePublicProjection)\b")
+
+    def test_exchange_rate_rules_do_not_depend_on_application_or_ecb(self):
+        for path in (SOURCE / "modules/exchange_rates/rates").glob("*.rs"):
+            with self.subTest(source=path.name):
+                source = re.sub(r"(?m)^\s*//.*$", "", path.read_text())
+                self.assertNotRegex(source, r"\b(?:application|ecb)::")
+                self.assertNotIn("crate::capabilities::", source)
 
 
     def test_domain_imports_are_limited_to_modules_and_explicit_api_composition(self):
@@ -150,7 +157,7 @@ class CapabilityBoundaries(unittest.TestCase):
         self.assertNotRegex(source, r"\bprofile_(?:enabled_rate_sources|foreign_currency_sources|foreign_currency_source_defaults)\b")
         for operation in ["validate", "export", "plan", "apply"]:
             self.assertIn("registry()." + operation + "_profile_blueprint(", source)
-        module = (SOURCE / "exchange_rates/blueprint.rs").read_text()
+        module = (SOURCE / "modules/exchange_rates/application/blueprint.rs").read_text()
         self.assertIn("impl ProfileBlueprint for RateBlueprint", module)
         self.assertNotIn(".begin(", module)
         self.assertNotIn(".commit(", module)

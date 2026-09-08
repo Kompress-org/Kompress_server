@@ -58,7 +58,7 @@ pub fn required_publication_date(
 }
 
 pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<Date>, ExchangeRateError> {
-    super::super::require_operation_enabled(pool).await?;
+    super::super::application::availability::require_operation_enabled(pool).await?;
     let mut connection = pool.acquire().await?;
     latest_verified_coverage_on_connection(&mut connection).await
 }
@@ -115,7 +115,7 @@ pub async fn observation_on(
     currency: CurrencyCode,
     basis_date: Date,
 ) -> Result<OfficialRateObservation, ExchangeRateError> {
-    super::super::require_operation_enabled(pool).await?;
+    super::super::application::availability::require_operation_enabled(pool).await?;
     let mut connection = pool.acquire().await?;
     ecb_observation_on_connection(&mut connection, rate_date, currency, basis_date).await
 }

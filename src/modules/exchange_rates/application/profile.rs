@@ -89,3 +89,22 @@ pub(super) async fn copy(
     }
     Ok(())
 }
+
+pub async fn provision_profile(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<(), tonic::Status> {
+    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, profile_name, "exchange_rates").await?;
+    let matches_profile = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM schemas WHERE id = $1 AND name = $2)",
+    ).bind(schema_id).bind(profile_name).fetch_one(&mut **tx).await
+        .map_err(|error| crate::error::internal(error.to_string()))?;
+    if !matches_profile {
+        return Err(tonic::Status::invalid_argument("Exchange-rate profile does not match its schema"));
+    }
+    if profile_name != crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
+        super::storage::ensure(tx, schema_id, profile_name).await?;
+    }
+    Ok(())
+}

@@ -1,5 +1,5 @@
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use jiff_sqlx::ToSqlx;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 

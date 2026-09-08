@@ -98,7 +98,7 @@ impl CurrencyConversion for ExchangeRatesCapability {
         currency: &'static rusty_money::iso::Currency,
         require_coverage: bool,
     ) -> Result<(), Status> {
-        super::settings::require_enabled_currency(
+        super::settings_read::require_enabled_currency(
             connection,
             profile_name,
             super::CurrencyCode::from_iso(currency),

@@ -1,29 +1,10 @@
-use sqlx::{PgConnection, PgPool};
+use sqlx::PgConnection;
 
 use super::{
     ConversionRate, CurrencyCode, DirectConversion, DirectConversionContext, DirectRateRequest,
     ExchangeRateError, source,
 };
 use crate::column_types::money::IsoMoney;
-
-pub async fn convert_official(
-    pool: &PgPool,
-    source_id: &str,
-    accounting_currency: CurrencyCode,
-    original_money: IsoMoney,
-    context: DirectConversionContext,
-) -> Result<DirectConversion, ExchangeRateError> {
-    super::require_operation_enabled(pool).await?;
-    let mut connection = pool.acquire().await?;
-    convert_official_on_connection(
-        &mut connection,
-        source_id,
-        accounting_currency,
-        original_money,
-        context,
-    )
-    .await
-}
 
 pub(crate) async fn convert_official_on_connection(
     connection: &mut PgConnection,

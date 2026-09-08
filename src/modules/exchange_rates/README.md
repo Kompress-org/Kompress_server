@@ -1,0 +1,68 @@
+# Exchange rates
+
+```text
+exchange_rates/
+├── rates/          Quotes, conversion rules, source registry, and observation lookup
+├── application/    APIs, profile configuration, persistence, and capability integration
+├── ecb/            ECB publication calendar, ingestion, observations, and provider
+├── mod.rs
+└── README.md
+```
+
+## Rates
+
+The rate layer does not import application services, capability selection, or
+ECB implementation code. It defines `DirectRateSource`; startup installs the
+compiled providers through `install_sources`.
+
+| File | Responsibility |
+| --- | --- |
+| `currency.rs` | Validated ISO currency codes |
+| `quote.rs` | Bilateral quote validation and exact arithmetic |
+| `models.rs` | Conversion contexts, observations, results, and errors |
+| `source.rs` | Direct source interface and request type |
+| `registry.rs` | Installed providers and deterministic discovery |
+| `selection.rs` | Resolve API selection rules using the basis date |
+| `conversion.rs` | Obtain and validate an official observation, then convert |
+| `custom.rs` | Resolve physical custom-rate columns, load saved observations, and convert |
+
+Observation lookup uses the caller's database connection. There are no chained
+rates, pivot currencies, or triangulation rules.
+
+## Application
+
+`capability.rs` connects module lifecycle hooks to profile and custom-table
+handling. `service.rs` implements the platform's `CurrencyConversion` interface.
+`conversion.rs` coordinates profile currency/source lookup and delegates to the
+rate engines. It also owns the public conversion wrappers and their module
+availability checks.
+
+`options.rs` translates posting options or closing policy into the existing
+protocol selection. `rates/selection.rs` applies the conversion's basis date and
+selection rules. Their parsing, validation order, accepted inputs, and diagnostic
+messages are preserved from before the directory reorganization.
+
+`settings.rs` prepares and writes profile source configuration.
+`settings_read.rs` resolves effective sources, checks currency coverage, and reads
+settings. `profile.rs` handles copy and provisioning; `blueprint.rs` handles
+portable settings. `availability.rs` contains module availability checks.
+
+`create_table.rs` creates the managed custom-rate table. `custom_table.rs` owns
+its constraints and input validation. Public aliases still resolve to physical
+row keys through `ColumnNames` before validation. `storage.rs` persists conversion
+history, and `evidence.rs` reads that history. `grpc.rs` and `preview.rs` expose the
+request endpoints.
+
+## ECB
+
+The existing flat ECB layout keeps fetching, parsing, observation storage,
+publication calendars, scheduling, status, and provider behavior in separate
+files. Provider registration remains the application's startup responsibility.
+
+## Verification
+
+Run `make test_unit` and `make test` from the server directory with the configured
+test environment. Relevant coverage includes the exchange-rate library tests,
+`tests/exchange_rates`, `tests/ecb`, capability configuration and blueprint tests,
+and accounting posting/valuation tests. The existing option tests cover protocol validation and closing-policy translation.
+The architecture checks also enforce the dependency boundary around `rates/`.

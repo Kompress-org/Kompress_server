@@ -8,7 +8,7 @@ use super::*;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 

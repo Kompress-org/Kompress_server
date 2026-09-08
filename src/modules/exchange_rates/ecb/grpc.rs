@@ -21,7 +21,7 @@ impl EcbService for EcbServiceImpl {
         request: Request<GetEcbPipelineStatusRequest>,
     ) -> Result<Response<GetEcbPipelineStatusResponse>, Status> {
         rbac::authorize(&self.db_pool, &request, ALL_EXCHANGE_RATES, action::READ).await?;
-        super::super::require_enabled_anywhere(&self.db_pool).await?;
+        super::super::application::availability::require_enabled_anywhere(&self.db_pool).await?;
         let status = ecb_pipeline_status(&self.db_pool, request.into_inner().batch_limit)
             .await
             .map_err(|error| crate::error::internal(error.to_string()))?;

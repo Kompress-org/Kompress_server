@@ -1,0 +1,182 @@
+use sqlx::Row;
+use sqlx::{PgConnection, PgPool};
+use rust_decimal::Decimal;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSource;
+use crate::column_types::money::IsoMoney;
+
+use super::*;
+use super::super::rates::conversion::convert_official_on_connection;
+use super::super::rates::custom::convert_with_custom_rate_on_connection;
+
+pub async fn convert_official(
+    pool: &PgPool,
+    source_id: &str,
+    accounting_currency: CurrencyCode,
+    original_money: IsoMoney,
+    context: DirectConversionContext,
+) -> Result<DirectConversion, ExchangeRateError> {
+    super::require_operation_enabled(pool).await?;
+    let mut connection = pool.acquire().await?;
+    convert_official_on_connection(
+        &mut connection,
+        source_id,
+        accounting_currency,
+        original_money,
+        context,
+    )
+    .await
+}
+
+pub async fn convert_with_custom_rate(
+    pool: &sqlx::PgPool,
+    profile_name: &str,
+    original_money: IsoMoney,
+    context: DirectConversionContext,
+) -> Result<DirectConversion, ExchangeRateError> {
+    let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| ExchangeRateError::UnknownProfile {
+            profile: profile_name.to_string(),
+        })?;
+    let selected = crate::capabilities::for_profile(pool, profile_name).await
+        .map_err(|error| ExchangeRateError::Database(error.to_string()))?;
+    if !selected.contains("exchange_rates") {
+        return Err(ExchangeRateError::ModuleDisabled);
+    }
+    let profile: String = profile.try_get("accounting_currency")?;
+    let accounting = CurrencyCode::from_stored_code(&profile)?;
+    let foreign = CurrencyCode::from_iso(original_money.currency());
+    if accounting == foreign {
+        return Ok(DirectConversion {
+            original_money,
+            accounting_money: original_money.into(),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            context,
+            rate: ConversionRate::SameCurrency,
+            selection_reason: String::new(),
+            source_id: String::new(),
+        });
+    }
+    let mut connection = pool.acquire().await?;
+    let (source_id, _) = super::settings_read::resolve_profile_source(
+        &mut connection,
+        profile_name,
+        accounting,
+        foreign,
+        None,
+    )
+    .await?;
+    convert_with_custom_rate_on_connection(
+        &mut connection,
+        profile_name,
+        &source_id,
+        accounting,
+        original_money,
+        context,
+    )
+    .await
+}
+
+pub(crate) async fn convert_to_accounting_with_selection_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    original_money: IsoMoney,
+    selection: ResolvedExchangeRateSelection,
+) -> Result<DirectConversion, ExchangeRateError> {
+    let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or_else(|| ExchangeRateError::UnknownProfile {
+            profile: profile_name.to_string(),
+        })?;
+    let accounting_currency = CurrencyCode::from_stored_code(
+        profile
+            .try_get::<String, _>("accounting_currency")?
+            .as_str(),
+    )?;
+    let original_currency = CurrencyCode::from_iso(original_money.currency());
+    if original_currency == accounting_currency {
+        if selection.source == ExchangeRateSource::Manual {
+            return Err(invalid(
+                "a manual rate cannot be applied to same-currency input",
+            ));
+        }
+        return Ok(DirectConversion {
+            original_money,
+            accounting_money: original_money.into(),
+            rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+            context: selection.context,
+            rate: ConversionRate::SameCurrency,
+            selection_reason: selection.reason,
+            source_id: String::new(),
+        });
+    }
+    let (source_id, source_override) = super::settings_read::resolve_profile_source(
+        &mut *connection,
+        profile_name,
+        accounting_currency,
+        original_currency,
+        selection.requested_source_id.as_deref(),
+    )
+    .await?;
+    if source_override && selection.reason.is_empty() {
+        return Err(invalid(
+            "selecting a non-default rate source requires a reason",
+        ));
+    }
+    let mut conversion = match selection.source {
+        ExchangeRateSource::Official => {
+            convert_official_on_connection(
+                connection,
+                &source_id,
+                accounting_currency,
+                original_money,
+                selection.context,
+            )
+            .await?
+        }
+        ExchangeRateSource::SavedCustom => {
+            convert_with_custom_rate_on_connection(
+                connection,
+                profile_name,
+                &source_id,
+                accounting_currency,
+                original_money,
+                selection.context,
+            )
+            .await?
+        }
+        ExchangeRateSource::Manual => {
+            let provider = source(&source_id)
+                .ok_or_else(|| invalid("profile rate source is not registered"))?;
+            let rate_date = provider.required_rate_date(selection.context)?;
+            let quote = DirectQuote::new(
+                accounting_currency,
+                Decimal::ONE,
+                original_currency,
+                selection
+                    .manual_foreign_units
+                    .ok_or_else(|| invalid("manual rate is missing"))?,
+            )?;
+            DirectConversion {
+                original_money,
+                accounting_money: quote.convert(original_money)?,
+                rounding: common::proto::komp_ac::table_definition::MoneyRounding::None,
+                context: selection.context,
+                rate: ConversionRate::Manual(ManualRateObservation { rate_date, quote }),
+                selection_reason: String::new(),
+                source_id: source_id.clone(),
+            }
+        }
+        ExchangeRateSource::Unspecified => return Err(invalid("source is required")),
+    };
+    conversion.selection_reason = selection.reason;
+    Ok(conversion)
+}
+
+fn invalid(message: &str) -> ExchangeRateError {
+    ExchangeRateError::InvalidRateSelection(message.to_string())
+}

@@ -3,7 +3,7 @@ use tonic::Status;
 
 use super::*;
 
-use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 
 pub(crate) enum ModuleConversion {
     ExchangeRates(ExchangeRatesCapability),

@@ -12,7 +12,7 @@ use crate::documents::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::modules::exchange_rates::ecb::grpc::EcbServiceImpl;
 use crate::modules::exchange_rates::ecb::spawn_ecb_importer;
-use crate::modules::exchange_rates::grpc::ExchangeRateServiceImpl;
+use crate::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
 use crate::search::structured::Search2Service;
 use crate::search::{
     AuthorizedSearchService, IndexCommand, SearchAdminService, SearchAdminServiceServer,

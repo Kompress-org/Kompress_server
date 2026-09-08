@@ -8,7 +8,7 @@ use super::*;
 use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::modules::accounting::capability::AccountingCapability;
-use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 
