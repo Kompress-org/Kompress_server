@@ -93,11 +93,32 @@ impl Module {
         }
     }
 
+    pub(crate) fn profile_migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        match self {
+            Self::Accounting(module) => Capability::profile_migrations(module),
+            Self::ExchangeRates(module) => Capability::profile_migrations(module),
+            Self::DocumentsTypst(module) => Capability::profile_migrations(module),
+            Self::DocumentsText(module) => Capability::profile_migrations(module),
+        }
+    }
+
+    pub(in crate::capabilities) async fn migrate_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        if !context.global && let Some(migrator) = self.profile_migrations() {
+            crate::db::migrate_profile_module(tx, self.migration_id(), context, migrator).await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn activate(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         context: super::ModuleContext<'_>,
     ) -> Result<(), Status> {
+        self.migrate_profile(tx, context).await?;
         match self {
             Self::Accounting(module) => Capability::activate(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::activate(module, tx, context).await,
@@ -668,6 +689,13 @@ impl Module {
         phase: super::ProfileCopyPhase,
         context: &super::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
+        if matches!(phase, super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables) {
+            self.migrate_profile(tx, super::ModuleContext {
+                schema_id: context.target_schema_id,
+                profile_name: context.target_profile_name,
+                global: false,
+            }).await?;
+        }
         match self {
             Self::Accounting(module) => Capability::profile_copy(module, tx, phase, context).await,
             Self::ExchangeRates(module) => {
@@ -695,6 +723,7 @@ impl Module {
         tx: &mut Transaction<'_, Postgres>,
         context: super::ModuleContext<'_>,
     ) -> Result<(), Status> {
+        self.migrate_profile(tx, context).await?;
         match self {
             Self::Accounting(module) => Capability::bootstrap(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::bootstrap(module, tx, context).await,

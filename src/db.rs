@@ -1,8 +1,10 @@
 pub use sqlx::postgres::PgPool;
 mod context;
 mod migrations;
+mod profile_migrations;
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;
+pub(crate) use profile_migrations::migrate_profile_module;
 use sqlx::postgres::PgPoolOptions;
 use std::path::PathBuf;
 use std::time::Duration;

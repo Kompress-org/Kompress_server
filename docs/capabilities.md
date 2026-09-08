@@ -222,6 +222,11 @@ preserving settings on disable. The journal test
 posting and foreign-conversion rollback without the module. Updated ECB tests
 cover module API gating and ordinary history reads after disable.
 
+Modules can also declare a separate `profile_migrations()` set for fixed storage
+in each profile's schema. These migrations run inside lifecycle transactions and
+keep per-profile histories. See [profile storage migrations](profile_migrations.md)
+for execution order, SQL context, and rollback behavior.
+
 ## Ownership
 
 The platform resolves public column aliases, authenticates requests, applies

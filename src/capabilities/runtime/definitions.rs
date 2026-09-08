@@ -336,11 +336,20 @@ impl CapabilityRegistry {
     ) -> Result<(), Status> {
         let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
+        if state.is_some_and(|state| selected.ids() != state.iter().map(|entry| entry.module_id()).collect::<Vec<_>>()) {
+            return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
+        }
+        if phase == DefinitionPhase::ProfileCreated {
+            for entry in &selected.entries {
+                entry.migrate_profile(tx, ModuleContext {
+                    schema_id: table.schema_id,
+                    profile_name: table.profile_name,
+                    global: table.global,
+                }).await?;
+            }
+        }
         match state {
             Some(state) => {
-                if selected.ids() != state.iter().map(|entry| entry.module_id()).collect::<Vec<_>>() {
-                    return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
-                }
                 for entry in state {
                     entry.definition(tx, phase, table, columns).await?;
                 }

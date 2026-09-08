@@ -33,6 +33,13 @@ pub(crate) trait Capability {
         None
     }
 
+    /// Profile storage migrations run in the lifecycle transaction before module
+    /// hooks. Unqualified SQL targets the profile schema; shared migrations must
+    /// already be installed. Each profile tracks its own applied versions.
+    fn profile_migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        None
+    }
+
     async fn activate(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
