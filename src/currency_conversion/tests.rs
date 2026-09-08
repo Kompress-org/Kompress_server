@@ -6,7 +6,6 @@ struct CorporateConversion {
     currency: &'static iso::Currency,
 }
 
-#[tonic::async_trait]
 impl CurrencyConversion for CorporateConversion {
     async fn record(
         &self,

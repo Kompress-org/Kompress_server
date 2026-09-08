@@ -63,7 +63,7 @@ pub struct ConversionQuote {
     pub details: ConversionDetails,
 }
 
-#[tonic::async_trait]
+#[trait_variant::make(Send)]
 pub(crate) trait CurrencyConversion: Sync {
     async fn record(
         &self,
