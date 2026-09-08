@@ -480,7 +480,10 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "links".into(),
-            data: HashMap::from([("reference".into(), text("Allowed A"))]),
+            data: HashMap::from([
+                ("reference".into(), text("Allowed A")),
+                ("Copied label".into(), text("Allowed A")),
+            ]),
         },
         &indexer,
     )
@@ -492,7 +495,10 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             data::PostTableDataRequest {
                 profile_name: "first".into(),
                 table_name: "links".into(),
-                data: HashMap::from([("reference".into(), text("2"))]),
+                data: HashMap::from([
+                    ("reference".into(), text("2")),
+                    ("Copied label".into(), text("Private B")),
+                ]),
             },
             &indexer
         )
