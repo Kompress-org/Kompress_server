@@ -49,7 +49,7 @@ pub(crate) trait Capability: Sync {
         Ok(())
     }
 
-    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
         None
     }
 
@@ -294,12 +294,12 @@ pub(crate) trait Capability: Sync {
 }
 
 #[derive(Clone)]
-pub(crate) struct CapabilityRegistry<'a> {
-    pub(super) entries: Vec<&'a super::module::Module>,
+pub(crate) struct CapabilityRegistry {
+    pub(super) entries: Vec<super::module::Module>,
 }
 
-impl<'a> CapabilityRegistry<'a> {
-    pub(crate) fn new(entries: Vec<&'a super::module::Module>) -> Self {
+impl CapabilityRegistry {
+    pub(crate) fn new(entries: Vec<super::module::Module>) -> Self {
         Self { entries }
     }
 
@@ -356,7 +356,7 @@ impl<'a> CapabilityRegistry<'a> {
             .ok_or_else(|| Status::failed_precondition("No currency-conversion module is enabled for this profile"))
     }
 
-    pub(super) fn blueprints(&self) -> impl Iterator<Item = super::module::ModuleBlueprint<'_>> + '_ {
+    pub(super) fn blueprints(&self) -> impl Iterator<Item = super::module::ModuleBlueprint> + '_ {
         self.entries.iter().filter_map(|entry| entry.profile_blueprint())
     }
 
@@ -686,7 +686,7 @@ impl<'a> CapabilityRegistry<'a> {
     }
 }
 
-impl CapabilityRegistry<'_> {
+impl CapabilityRegistry {
     pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Result<super::RowOptions, Status> {
         self.validate()?;
         let mut options = None;

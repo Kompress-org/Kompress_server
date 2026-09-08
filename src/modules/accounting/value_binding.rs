@@ -53,8 +53,8 @@ impl AccountBinding {
     }
 }
 
-pub(crate) async fn load_account_binding<'e, E: PgExecutor<'e>>(
-    executor: E,
+pub(crate) async fn load_account_binding(
+    executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
     sqlx::query_as::<_, (String, String, String, bool)>(

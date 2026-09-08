@@ -9,6 +9,6 @@ static MODULES: &[Module] = &[
     Module::DocumentsText(crate::modules::documents_text::TextCapability),
 ];
 
-pub(crate) fn registry() -> CapabilityRegistry<'static> {
-    CapabilityRegistry::new(MODULES.iter().collect())
+pub(crate) fn registry() -> CapabilityRegistry {
+    CapabilityRegistry::new(MODULES.to_vec())
 }

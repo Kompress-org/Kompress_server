@@ -53,7 +53,7 @@ impl ModuleScope {
 pub(crate) async fn for_profile_on(
     connection: &mut PgConnection,
     profile_name: &str,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -82,7 +82,7 @@ pub(crate) async fn for_profile_on(
 pub(crate) async fn for_profile(
     pool: &PgPool,
     profile_name: &str,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
@@ -96,7 +96,7 @@ pub(crate) async fn for_profile(
 pub(crate) async fn for_schema_on(
     connection: &mut PgConnection,
     schema_id: i64,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -129,7 +129,7 @@ pub(crate) async fn for_schema_on(
 pub(crate) async fn for_schema(
     pool: &PgPool,
     schema_id: i64,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
@@ -143,7 +143,7 @@ pub(crate) async fn for_schema(
 pub(crate) async fn for_table_on(
     connection: &mut PgConnection,
     table_definition_id: i64,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     sqlx::query("SELECT pg_advisory_xact_lock_shared($1)")
         .bind(SELECTION_LOCK)
         .execute(&mut *connection)
@@ -178,7 +178,7 @@ pub(crate) async fn for_table_on(
 pub(crate) async fn for_table(
     pool: &PgPool,
     table_definition_id: i64,
-) -> Result<CapabilityRegistry<'static>, Status> {
+) -> Result<CapabilityRegistry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start module selection transaction: {error}"))
     })?;
@@ -406,7 +406,7 @@ pub(crate) async fn set_configuration(
         };
         for module in &previous.entries {
             if !current.contains(module.id()) {
-                validate_deactivation(&mut tx, *module, context).await?;
+                validate_deactivation(&mut tx, module, context).await?;
                 crate::catalog::registration::deactivate(&mut tx, schema_id, module.id()).await?;
             }
         }

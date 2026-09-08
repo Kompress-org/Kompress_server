@@ -359,7 +359,7 @@ pub fn expand_generated_columns(
 pub(crate) fn expand_generated_columns_with_modules(
     columns: Vec<ColumnDefinition>,
     aliases: &GeneratedAliases,
-    modules: &crate::capabilities::CapabilityRegistry<'_>,
+    modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<Vec<ExpandedColumn>, Status> {
     modules.validate_declarations(&columns)?;
     let requested_names = columns

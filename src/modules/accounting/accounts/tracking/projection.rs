@@ -519,13 +519,10 @@ async fn post_account_changes(
 }
 
 /// Stored full paths for every account in the profile, keyed by id.
-pub(crate) async fn load_account_full_paths<'e, E>(
-    executor: E,
+pub(crate) async fn load_account_full_paths(
+    executor: impl sqlx::PgExecutor<'_>,
     accounts: &super::relations::AccountTrackingRelation,
-) -> Result<BTreeMap<i64, String>, Status>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
+) -> Result<BTreeMap<i64, String>, Status> {
     sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT id, full_path
            FROM {}
@@ -538,13 +535,10 @@ where
     .map_err(|error| crate::error::internal(format!("Failed to load account paths: {error}")))
 }
 
-pub(crate) async fn load_account_paths<'e, E>(
-    executor: E,
+pub(crate) async fn load_account_paths(
+    executor: impl sqlx::PgExecutor<'_>,
     accounts: &super::relations::AccountTrackingRelation,
-) -> Result<BTreeMap<i64, Vec<String>>, Status>
-where
-    E: sqlx::Executor<'e, Database = Postgres>,
-{
+) -> Result<BTreeMap<i64, Vec<String>>, Status> {
     load_account_full_paths(executor, accounts).await?
         .into_iter()
         .map(|(id, path)| {

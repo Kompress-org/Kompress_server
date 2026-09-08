@@ -16,6 +16,7 @@ use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 
+#[derive(Clone, Copy)]
 pub(crate) enum Module {
     Accounting(AccountingCapability),
     ExchangeRates(ExchangeRatesCapability),
@@ -139,7 +140,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn profile_blueprint(&self) -> Option<ModuleBlueprint<'_>> {
+    pub(crate) fn profile_blueprint(&self) -> Option<ModuleBlueprint> {
         match self {
             Self::Accounting(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::Accounting)
@@ -885,56 +886,56 @@ impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
     }
 }
 
-pub(crate) enum ModuleBlueprint<'m> {
-    Accounting(&'m <AccountingCapability as Capability>::ProfileBlueprint),
-    ExchangeRates(&'m <ExchangeRatesCapability as Capability>::ProfileBlueprint),
-    DocumentsTypst(&'m <TypstCapability as Capability>::ProfileBlueprint),
-    DocumentsText(&'m <TextCapability as Capability>::ProfileBlueprint),
+pub(crate) enum ModuleBlueprint {
+    Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
+    ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
+    DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
+    DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
 }
 
-impl ModuleBlueprint<'_> {
+impl ModuleBlueprint {
     pub(crate) fn template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::template_count(*module, settings),
-            Self::ExchangeRates(module) => ProfileBlueprint::template_count(*module, settings),
-            Self::DocumentsTypst(module) => ProfileBlueprint::template_count(*module, settings),
-            Self::DocumentsText(module) => ProfileBlueprint::template_count(*module, settings),
+            Self::Accounting(module) => ProfileBlueprint::template_count(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::template_count(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::template_count(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::template_count(module, settings),
         }
     }
 
     pub(crate) fn validate_tables(&self, settings: &BlueprintSettings, tables: &[TableContract]) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
-            Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
-            Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
-            Self::DocumentsText(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
+            Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::DocumentsText(module) => ProfileBlueprint::validate_tables(module, settings, tables),
         }
     }
 
     pub(crate) fn fields(&self) -> &'static [&'static str] {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::fields(*module),
-            Self::ExchangeRates(module) => ProfileBlueprint::fields(*module),
-            Self::DocumentsTypst(module) => ProfileBlueprint::fields(*module),
-            Self::DocumentsText(module) => ProfileBlueprint::fields(*module),
+            Self::Accounting(module) => ProfileBlueprint::fields(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::fields(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::fields(module),
+            Self::DocumentsText(module) => ProfileBlueprint::fields(module),
         }
     }
 
     pub(crate) fn table_fields(&self) -> &'static [&'static str] {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::table_fields(*module),
-            Self::ExchangeRates(module) => ProfileBlueprint::table_fields(*module),
-            Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(*module),
-            Self::DocumentsText(module) => ProfileBlueprint::table_fields(*module),
+            Self::Accounting(module) => ProfileBlueprint::table_fields(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::table_fields(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(module),
+            Self::DocumentsText(module) => ProfileBlueprint::table_fields(module),
         }
     }
 
     pub(crate) fn provisioned_local_tables(&self) -> &'static [&'static str] {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(*module),
-            Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(*module),
-            Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(*module),
-            Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(*module),
+            Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(module),
         }
     }
 
@@ -944,15 +945,15 @@ impl ModuleBlueprint<'_> {
         settings: &BlueprintSettings,
     ) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::validate_table(*module, table, settings),
+            Self::Accounting(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::validate_table(*module, table, settings)
+                ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::validate_table(*module, table, settings)
+                ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::validate_table(*module, table, settings)
+                ProfileBlueprint::validate_table(module, table, settings)
             }
         }
     }
@@ -963,25 +964,25 @@ impl ModuleBlueprint<'_> {
         role: &str,
     ) -> Result<Option<String>, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::binding_column(*module, settings, role),
+            Self::Accounting(module) => ProfileBlueprint::binding_column(module, settings, role),
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::binding_column(*module, settings, role)
+                ProfileBlueprint::binding_column(module, settings, role)
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::binding_column(*module, settings, role)
+                ProfileBlueprint::binding_column(module, settings, role)
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::binding_column(*module, settings, role)
+                ProfileBlueprint::binding_column(module, settings, role)
             }
         }
     }
 
     pub(crate) fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::validate(*module, settings),
-            Self::ExchangeRates(module) => ProfileBlueprint::validate(*module, settings),
-            Self::DocumentsTypst(module) => ProfileBlueprint::validate(*module, settings),
-            Self::DocumentsText(module) => ProfileBlueprint::validate(*module, settings),
+            Self::Accounting(module) => ProfileBlueprint::validate(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::validate(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::validate(module, settings),
         }
     }
 
@@ -990,10 +991,10 @@ impl ModuleBlueprint<'_> {
         settings: BlueprintSettings,
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::normalize(*module, settings),
-            Self::ExchangeRates(module) => ProfileBlueprint::normalize(*module, settings),
-            Self::DocumentsTypst(module) => ProfileBlueprint::normalize(*module, settings),
-            Self::DocumentsText(module) => ProfileBlueprint::normalize(*module, settings),
+            Self::Accounting(module) => ProfileBlueprint::normalize(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::normalize(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
         }
     }
 
@@ -1002,10 +1003,10 @@ impl ModuleBlueprint<'_> {
         settings: BlueprintSettings,
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::normalize_table(*module, settings),
-            Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(*module, settings),
-            Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(*module, settings),
-            Self::DocumentsText(module) => ProfileBlueprint::normalize_table(*module, settings),
+            Self::Accounting(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
         }
     }
 
@@ -1016,10 +1017,10 @@ impl ModuleBlueprint<'_> {
         table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
-            Self::ExchangeRates(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
-            Self::DocumentsTypst(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
-            Self::DocumentsText(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
+            Self::Accounting(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::ExchangeRates(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::DocumentsTypst(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::DocumentsText(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
         }
     }
 
@@ -1029,15 +1030,15 @@ impl ModuleBlueprint<'_> {
         table_id: i64,
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::export_table(*module, tx, table_id).await,
+            Self::Accounting(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::export_table(*module, tx, table_id).await
+                ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::export_table(*module, tx, table_id).await
+                ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::export_table(*module, tx, table_id).await
+                ProfileBlueprint::export_table(module, tx, table_id).await
             }
         }
     }
@@ -1050,16 +1051,16 @@ impl ModuleBlueprint<'_> {
     ) -> Result<Vec<(i64, String)>, Status> {
         match self {
             Self::Accounting(module) => {
-                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
         }
     }
@@ -1072,16 +1073,16 @@ impl ModuleBlueprint<'_> {
     ) -> Result<Vec<BlueprintAction>, Status> {
         match self {
             Self::Accounting(module) => {
-                ProfileBlueprint::plan(*module, tx, context, settings).await
+                ProfileBlueprint::plan(module, tx, context, settings).await
             }
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::plan(*module, tx, context, settings).await
+                ProfileBlueprint::plan(module, tx, context, settings).await
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::plan(*module, tx, context, settings).await
+                ProfileBlueprint::plan(module, tx, context, settings).await
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::plan(*module, tx, context, settings).await
+                ProfileBlueprint::plan(module, tx, context, settings).await
             }
         }
     }
@@ -1095,16 +1096,16 @@ impl ModuleBlueprint<'_> {
     ) -> Result<BlueprintApplyResult, Status> {
         match self {
             Self::Accounting(module) => {
-                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
             }
             Self::ExchangeRates(module) => {
-                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
             }
             Self::DocumentsTypst(module) => {
-                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
             }
             Self::DocumentsText(module) => {
-                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
             }
         }
     }

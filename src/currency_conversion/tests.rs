@@ -337,12 +337,12 @@ fn conversion_dispatch_rejects_ambiguity_instead_of_choosing_by_order() {
         let module = crate::capabilities::module::Module::ExchangeRates(
             crate::modules::exchange_rates::capability::ExchangeRatesCapability,
         );
-        let selected = crate::capabilities::CapabilityRegistry::new(vec![&module, &module]);
+        let selected = crate::capabilities::CapabilityRegistry::new(vec![module, module]);
         assert_eq!(
             selected.currency_conversion().err().unwrap().code(),
             tonic::Code::FailedPrecondition
         );
-        let selected = crate::capabilities::CapabilityRegistry::new(vec![&module]);
+        let selected = crate::capabilities::CapabilityRegistry::new(vec![module]);
         selected.currency_conversion().unwrap()
     };
     assert_eq!(selected.0, "exchange_rates");

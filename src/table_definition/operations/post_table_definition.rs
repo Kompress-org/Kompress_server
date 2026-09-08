@@ -247,7 +247,7 @@ pub(crate) fn validate_table_identifier(
 
 pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
-    modules: &crate::capabilities::CapabilityRegistry<'_>,
+    modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
     let global = request.global;
     prepare_table_definition_with_scope(request, global, modules)
@@ -256,7 +256,7 @@ pub(crate) fn prepare_table_definition(
 fn prepare_table_definition_with_scope(
     mut request: PostTableDefinitionRequest,
     global: bool,
-    modules: &crate::capabilities::CapabilityRegistry<'_>,
+    modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
     // What the generated columns will be called. Resolved once, up front, so
     // every check below reads the name the table will really carry.

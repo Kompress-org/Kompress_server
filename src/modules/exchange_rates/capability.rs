@@ -42,8 +42,8 @@ impl Capability for ExchangeRatesCapability {
         "exchange_rates"
     }
 
-    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
-        Some(&super::blueprint::RateBlueprint)
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::blueprint::RateBlueprint)
     }
 
     async fn profile_copy(

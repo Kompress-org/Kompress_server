@@ -16,6 +16,37 @@ fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids()
 }
 
 #[test]
+fn selected_registry_outlives_source_and_keeps_registration_order() {
+    let selected = {
+        let installed = registry();
+        installed.selected(&["exchange_rates".into(), "accounting".into()]).unwrap()
+    };
+    assert_eq!(selected.ids(), ["accounting", "exchange_rates"]);
+    selected.validate().unwrap();
+    assert_eq!(selected.currency_conversion().unwrap().0, "exchange_rates");
+    assert_eq!(selected.operation_owner("accounting", "close_journal").unwrap(), "accounting");
+    assert_eq!(
+        selected.selected(&["documents_text".into()]).err().unwrap().code(),
+        Code::FailedPrecondition,
+    );
+}
+
+#[test]
+fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
+    let blueprints: Vec<_> = {
+        let installed = registry();
+        installed.blueprints().collect()
+    };
+    let fields: Vec<_> = blueprints.iter().map(|blueprint| blueprint.fields()).collect();
+    assert_eq!(fields, vec![
+        &["accounting_currency"][..],
+        &["enabled_rate_sources", "foreign_currency_sources", "foreign_currency_defaults"][..],
+        &["documents_typst"][..],
+        &["documents_text"][..],
+    ]);
+}
+
+#[test]
 fn duplicate_registration_is_rejected_before_hooks_execute() {
     let installed = registry();
     let duplicate = CapabilityRegistry::new(vec![installed.entries[0], installed.entries[0]]);

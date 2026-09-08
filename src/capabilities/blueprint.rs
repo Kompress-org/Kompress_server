@@ -158,7 +158,7 @@ impl ProfileBlueprint for () {
 }
 
 fn owned_settings(
-    provider: &ModuleBlueprint<'_>,
+    provider: &ModuleBlueprint,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -169,7 +169,7 @@ fn owned_settings(
 }
 
 fn owned_table_settings(
-    provider: &ModuleBlueprint<'_>,
+    provider: &ModuleBlueprint,
     settings: &BlueprintSettings,
 ) -> BlueprintSettings {
     settings
@@ -179,7 +179,7 @@ fn owned_table_settings(
         .collect()
 }
 
-impl CapabilityRegistry<'_> {
+impl CapabilityRegistry {
     pub(crate) fn normalize_profile_blueprint(
         &self,
         settings: &mut BlueprintSettings,
@@ -367,7 +367,7 @@ impl CapabilityRegistry<'_> {
     }
 }
 
-impl CapabilityRegistry<'_> {
+impl CapabilityRegistry {
     pub(crate) async fn export_profile_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,

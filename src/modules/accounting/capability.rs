@@ -5,6 +5,7 @@ use crate::capabilities::{
     Capability, Extensions, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
 };
 
+#[derive(Clone, Copy)]
 pub(crate) struct AccountingCapability;
 
 pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConversionOptions);
@@ -34,8 +35,8 @@ impl Capability for AccountingCapability {
         }
     }
 
-    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
-        Some(&super::blueprint::AccountingBlueprint)
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(super::blueprint::AccountingBlueprint)
     }
 
     fn column_roles(&self) -> &'static [crate::capabilities::ColumnRole] { super::column_roles::ROLES }

@@ -22,8 +22,8 @@ impl Capability for TextCapability {
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }
-    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
-        Some(&crate::documents::blueprint::DocumentBlueprint(
+    fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
+        Some(crate::documents::blueprint::DocumentBlueprint(
             DocumentFormat::PlainText,
         ))
     }
