@@ -535,7 +535,7 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn registration_reconciles_metadata_without_ddl_and_rejects_invalid_storage(pool: PgPool) {
+async fn registration_reconciles_metadata_without_changing_columns_and_rejects_invalid_storage(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE migrated_records (id BIGINT PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, private_data BYTEA)")
         .execute(&pool).await.unwrap();
@@ -725,4 +725,99 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert!(snapshots.storage.unwrap().columns.iter().all(|column| {
         !["data", "source_records", "private_note"].contains(&column.physical_name.as_str())
     }));
+}
+
+async fn tracked_jobs(pool: &PgPool) -> Vec<(String, i64, String, i64)> {
+    sqlx::query_as("SELECT profile_name, row_id, operation, generation FROM search_index_outbox WHERE table_name = 'tracked_reports' ORDER BY profile_name, row_id")
+        .fetch_all(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn exposed_writes_automatically_track_search_and_profile_moves(pool: PgPool) {
+    let (db, _) = setup(&pool).await;
+    sqlx::query("CREATE TABLE public.search_tracked_rows (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, deleted BOOLEAN NOT NULL DEFAULT FALSE)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("search_tracked_rows").named("tracked_reports")
+        .scope_by_profile("owner_id").alias("title", "Report label");
+    let first_id = attach_exposed(&db, "first", &exposure).await;
+    attach_exposed(&db, "second", &exposure).await;
+    assert_eq!(attach_exposed(&db, "first", &exposure).await, first_id);
+    sqlx::query("INSERT INTO public.search_tracked_rows (id, owner_id, title) SELECT 1, id, 'initial' FROM schemas WHERE name = 'first'")
+        .execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE public.search_tracked_rows SET title = 'rolled back'").execute(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[0].3, 0);
+    sqlx::query("UPDATE public.search_tracked_rows SET title = 'updated'").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[0].3, 1);
+
+    sqlx::query("UPDATE public.search_tracked_rows SET owner_id = (SELECT id FROM schemas WHERE name = 'second')")
+        .execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![
+        ("first".into(), 1, "delete".into(), 2),
+        ("second".into(), 1, "upsert".into(), 0),
+    ]);
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE public.search_tracked_rows SET id = 2").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![
+        ("second".into(), 1, "delete".into(), 0),
+        ("second".into(), 2, "upsert".into(), 0),
+    ]);
+    sqlx::query("UPDATE public.search_tracked_rows SET deleted = TRUE").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[1], ("second".into(), 2, "upsert".into(), 1));
+    sqlx::query("UPDATE public.search_tracked_rows SET deleted = FALSE").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[1].3, 2);
+    sqlx::query("DELETE FROM public.search_tracked_rows").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[1], ("second".into(), 2, "delete".into(), 3));
+
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.search_tracked_rows (id, owner_id, title) SELECT id, id, name FROM schemas WHERE name IN ('first', 'second')")
+        .execute(&pool).await.unwrap();
+    let before = tracked_jobs(&pool).await;
+    assert_eq!(before.len(), 2);
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("TRUNCATE public.search_tracked_rows").execute(&mut *tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, before);
+    sqlx::query("TRUNCATE public.search_tracked_rows").execute(&pool).await.unwrap();
+    assert!(tracked_jobs(&pool).await.iter().all(|(_, _, operation, generation)| operation == "delete" && *generation == 1));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycle(pool: PgPool) {
+    let (db, _) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.search_tracked_rows (id BIGINT PRIMARY KEY, title TEXT)").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO first.search_tracked_rows VALUES (1, 'before registration')").execute(&pool).await.unwrap();
+    assert!(tracked_jobs(&pool).await.is_empty());
+    let exposure = ExposedTable::profile("search_tracked_rows").named("tracked_reports");
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    assert_eq!(tracked_jobs(&pool).await.len(), 1);
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'after registration'").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+
+    sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1").bind(table_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'inactive'").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await[0].3, 0);
+    attach_exposed(&db, "first", &exposure).await;
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'active again'").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+
+    sqlx::query("DROP TRIGGER track_exposed_search_rows ON first.search_tracked_rows").execute(&pool).await.unwrap();
+    attach_exposed(&db, "first", &exposure).await;
+    sqlx::query("DELETE FROM search_index_outbox WHERE table_name = 'tracked_reports'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'tracking repaired'").execute(&pool).await.unwrap();
+    assert_eq!(tracked_jobs(&pool).await, vec![("first".into(), 1, "upsert".into(), 0)]);
+
+    sqlx::query("UPDATE table_definitions SET is_global = TRUE WHERE id = $1").bind(table_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE first.search_tracked_rows SET title = 'globally visible'").execute(&pool).await.unwrap();
+    let jobs = tracked_jobs(&pool).await;
+    assert!(jobs.iter().any(|(profile, _, _, _)| profile == "first"));
+    assert!(jobs.iter().any(|(profile, _, _, _)| profile == "second"));
+    assert!(jobs.iter().all(|(profile, _, _, _)| profile != "global"));
 }

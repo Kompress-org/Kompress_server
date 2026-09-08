@@ -169,7 +169,7 @@ pub async fn register_exposed(
 }
 
 /// Attaches module-owned storage after its migrations have run. This function
-/// reconciles catalog metadata only; it never creates or alters a relation.
+/// reconciles catalog metadata and installs automatic search tracking triggers.
 pub async fn register(
     tx: &mut Transaction<'_, Postgres>,
     owner_module: &str,
@@ -194,6 +194,7 @@ pub async fn register(
             "The table's module is not enabled",
         ));
     }
+    let installed_search_tracking = install_search_tracking(tx, schema_id, spec).await?;
     let columns = spec
         .storage
         .columns
@@ -239,6 +240,10 @@ pub async fn register(
         {
             let id = row.try_get("id").map_err(crate::error::internal)?;
             super::storage_contract::validate_navigation(&mut **tx, spec, id).await?;
+            if installed_search_tracking {
+                crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
+                    .await.map_err(crate::error::internal)?;
+            }
             return Ok(id);
         }
     }
@@ -336,6 +341,42 @@ pub async fn register(
         .await
         .map_err(crate::error::internal)?;
     Ok(table_id)
+}
+
+async fn install_search_tracking(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    spec: &TableSpec,
+) -> Result<bool, Status> {
+    let control: String = sqlx::query_scalar(
+        "SELECT namespace.nspname FROM schemas profile
+         JOIN pg_class relation ON relation.oid = profile.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         WHERE profile.id = $1",
+    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let relation = super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    let mut changed = false;
+    for (name, events, kind, trigger_type) in [
+        ("track_exposed_search_rows", "AFTER INSERT OR UPDATE OR DELETE", "ROW", 29_i16),
+        ("track_exposed_search_truncate", "BEFORE TRUNCATE", "STATEMENT", 34_i16),
+    ] {
+        let installed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
+             AND tgname = $2 AND tgenabled = 'O' AND tgtype = $4
+             AND tgfoid = 'public.track_exposed_table_search'::regproc AND tgargs = $3)",
+        ).bind(&relation).bind(name).bind(format!("{control}\0").into_bytes()).bind(trigger_type)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if !installed {
+            changed = true;
+            let sql = format!(
+                "CREATE OR REPLACE TRIGGER {name} {events} ON {relation} FOR EACH {kind}
+                 EXECUTE FUNCTION public.track_exposed_table_search('{}')",
+                control.replace('\'', "''"),
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+    }
+    Ok(changed)
 }
 
 async fn validate_column_changes(

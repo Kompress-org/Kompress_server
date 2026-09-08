@@ -4,8 +4,8 @@ The catalog supports two creation paths. `CreateTable` creates managed storage
 and its catalog metadata. A module can instead create storage through its SQL
 migrations and expose it through `Capability::tables`. Both paths use
 the same catalog entries, column mappings, table grants, links, and read APIs.
-Registration writes metadata only; it never creates or alters physical tables,
-indexes, or triggers.
+Registration writes metadata and installs search-outbox triggers on exposed storage.
+It does not create or alter storage columns or indexes.
 
 ## Declare and register
 
@@ -115,19 +115,22 @@ registration does not install scripts, validations, projections, or ledgers.
 
 ## Dedicated writes and lifecycle
 
-Record each dedicated row change in the same transaction as the data write:
+Registration automatically installs search tracking for exposed tables. Ordinary
+SQL inserts, updates, deletes, and truncation enqueue the existing search outbox
+in the same transaction. Rollbacks discard the queued changes. The background
+indexer processes committed jobs asynchronously; module writes do not need to
+call `tables_data::changes::record` for these tables.
 
-```rust
-crate::tables_data::changes::record(
-    tx, profile_name, "reports", row_id,
-    crate::tables_data::changes::RowChange::Upsert,
-).await?;
-```
+Tracking respects the catalog name and profile ownership, including removal from
+the previous profile when a row changes ownership. Soft-delete updates enqueue an
+upsert so the indexer applies the existing deletion and history policies. Inactive
+registrations do not enqueue work. Declaration changes enqueue a scoped reindex.
+Registration at startup also installs tracking for previously exposed tables.
 
-`Upsert` checks that the row belongs to the resolved scope and queues the existing
-search outbox. Use `Delete` when a dedicated API removes a row. Tracked navigation
-is maintained by its validated storage trigger; direct navigation needs no
-counters. Declaration changes enqueue a reindex of the table's scoped rows.
+The framework owns the `track_exposed_search_rows` and
+`track_exposed_search_truncate` triggers. Migrations that replace physical tables
+must run registration again to attach their triggers. Tracked navigation is
+maintained by its separate storage trigger; direct navigation needs no counters.
 
 Disabling a module rejects registrations with remaining rows, history, or incoming links.
 For empty storage it hides the catalog entries, retaining their IDs and physical
@@ -151,3 +154,5 @@ types, system policies, and physical/public alias boundaries.
 
 The core migration `20260908071000_create_table_storage_bindings.sql` must be
 applied by normal server startup before registration.
+
+Automatic search tracking also requires core migration `20260908170000_track_exposed_table_search.sql`.
