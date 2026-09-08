@@ -39,9 +39,16 @@ pub(crate) fn from_metadata(
     relation: String,
     storage: Option<serde_json::Value>,
 ) -> Result<TableSource, Status> {
-    let storage = storage.map(serde_json::from_value::<StorageSpec>).transpose()
+    let storage = storage
+        .map(serde_json::from_value::<StorageSpec>)
+        .transpose()
         .map_err(crate::error::internal)?;
-    Ok(TableSource { schema_id, schema, relation, storage })
+    Ok(TableSource {
+        schema_id,
+        schema,
+        relation,
+        storage,
+    })
 }
 
 impl TableSource {
@@ -53,26 +60,44 @@ impl TableSource {
     }
 
     pub fn history(&self) -> HistoryPolicy {
-        self.storage.as_ref().map_or(HistoryPolicy::ManagedVersions, |storage| storage.history)
+        self.storage
+            .as_ref()
+            .map_or(HistoryPolicy::ManagedVersions, |storage| storage.history)
     }
 
     pub fn navigation(&self) -> NavigationPolicy {
-        self.storage.as_ref().map_or(NavigationPolicy::Tracked, |storage| storage.navigation)
+        self.storage
+            .as_ref()
+            .map_or(NavigationPolicy::Tracked, |storage| storage.navigation)
     }
 
     /// A SELECT source, never a mutation target. The projection and ownership
     /// predicate stay inside the relation when a caller adds joins or OR terms.
     pub fn read_sql(&self) -> String {
-        let Some(storage) = &self.storage else { return self.physical_relation(); };
+        let Some(storage) = &self.storage else {
+            return self.physical_relation();
+        };
         let mut columns = vec!["id".to_string()];
-        columns.extend(storage.columns.iter().map(|column| quote(&column.physical_name)));
+        columns.extend(storage.columns.iter().map(|column| {
+            let name = quote(&column.physical_name);
+            if column.column_type.text_representation() {
+                format!("{name}::TEXT AS {name}")
+            } else {
+                name
+            }
+        }));
         columns.push(match storage.deletion {
             DeletionPolicy::None => "FALSE AS deleted".into(),
             DeletionPolicy::SoftDelete => "deleted".into(),
         });
         match storage.history {
-            HistoryPolicy::CurrentOnly => columns.extend(["1::BIGINT AS version".into(), "1::BIGINT AS row_revision".into()]),
-            HistoryPolicy::ManagedVersions => columns.extend(["version".into(), "row_revision".into()]),
+            HistoryPolicy::CurrentOnly => columns.extend([
+                "1::BIGINT AS version".into(),
+                "1::BIGINT AS row_revision".into(),
+            ]),
+            HistoryPolicy::ManagedVersions => {
+                columns.extend(["version".into(), "row_revision".into()])
+            }
         }
         columns.push(match &storage.created_at {
             Some(column) => format!("{} AS created_at", quote(column)),
@@ -80,9 +105,15 @@ impl TableSource {
         });
         let predicate = match &storage.row_scope {
             RowScope::All => String::new(),
-            RowScope::Profile { column } => format!(" WHERE {} = {}", quote(column), self.schema_id),
+            RowScope::Profile { column } => {
+                format!(" WHERE {} = {}", quote(column), self.schema_id)
+            }
         };
-        format!("(SELECT {} FROM {}{predicate})", columns.join(", "), self.physical_relation())
+        format!(
+            "(SELECT {} FROM {}{predicate})",
+            columns.join(", "),
+            self.physical_relation()
+        )
     }
 }
 

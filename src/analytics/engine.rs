@@ -140,7 +140,8 @@ impl AnalyticsEngine {
             ("db".to_string(), config.database_name.clone()),
             ("sslmode".to_string(), "disable".to_string()),
         ]));
-        let connection_pool = Arc::new(PostgresConnectionPool::new(params).await?);
+        let connection_pool = Arc::new(PostgresConnectionPool::new(params).await?
+            .with_unsupported_type_action(datafusion_table_providers::UnsupportedTypeAction::String));
         let runtime = RuntimeEnvBuilder::new()
             .with_memory_pool(Arc::new(FairSpillPool::new(MEMORY_LIMIT_BYTES)))
             .with_temp_file_path(std::env::temp_dir().join("komp_ac-datafusion"))
@@ -286,7 +287,12 @@ fn alias_view(
             )));
         }
         ensure_unique_public_name(&mut public_names, &table.table_name, &column.display_name)?;
-        let stored = col(&column.physical_name);
+        let mut stored = col(&column.physical_name);
+        if table.source.as_ref().and_then(|source| source.storage.as_ref()).is_some_and(|storage| storage.columns.iter().any(|spec| {
+            spec.physical_name == column.physical_name && spec.column_type.text_representation()
+        })) {
+            stored = datafusion::logical_expr::cast(stored, datafusion::arrow::datatypes::DataType::Utf8);
+        }
         let public = if let Some((value, alias)) = column.option_aliases.iter().next() {
             let mut cases = when(stored.clone().eq(lit(value.clone())), lit(alias.clone()));
             for (value, alias) in column.option_aliases.iter().skip(1) {
@@ -306,6 +312,9 @@ fn alias_view(
     if let Some(column) = created_at {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
         expressions.push(col(column).alias("created_at"));
+    } else if storage.is_some() {
+        ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
+        expressions.push(lit(datafusion::scalar::ScalarValue::TimestampMicrosecond(None, Some("UTC".into()))).alias("created_at"));
     }
 
     let mut dataframe = context.read_table(provider).map_err(map_catalog_error)?;
@@ -481,6 +490,51 @@ mod tests {
         assert_eq!(normalize_max_rows(0).unwrap(), DEFAULT_MAX_ROWS);
         assert_eq!(normalize_max_rows(MAX_ROWS as u32).unwrap(), MAX_ROWS);
         assert!(normalize_max_rows(MAX_ROWS as u32 + 1).is_err());
+    }
+
+    #[tokio::test]
+    async fn registered_analytics_view_enforces_profile_scope_and_column_allowlist() {
+        use crate::catalog::table_source::TableSource;
+        use crate::catalog::table_spec::*;
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("schema_id", DataType::Int64, false),
+            Field::new("title", DataType::Utf8, false),
+            Field::new("output", DataType::Utf8, false),
+        ]));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+            Arc::new(Int64Array::from(vec![10, 20])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["Mine", "Other profile"])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["private output", "other output"])) as ArrayRef,
+        ]).unwrap();
+        let provider = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+        let table = AnalyticsTableMetadata {
+            id: 7, table_name: "archive".into(), physical_schema: "first".into(),
+            source: Some(TableSource {
+                schema_id: 10, schema: "first".into(), relation: "archive".into(),
+                storage: Some(StorageSpec {
+                    schema: "public".into(), relation: "document_archive".into(),
+                    columns: vec![ColumnSpec::new("title", ColumnType::Text)],
+                    row_scope: RowScope::Profile { column: "schema_id".into() },
+                    deletion: DeletionPolicy::None, history: HistoryPolicy::CurrentOnly,
+                    navigation: NavigationPolicy::Direct, created_at: None,
+                }),
+            }),
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "title".into(), display_name: "Document label".into(), field_type: "TEXT".into(),
+                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new(),
+            }],
+            links: Vec::new(),
+        };
+        let context = SessionContext::new();
+        context.register_table("archive", alias_view(&context, provider, &table).unwrap()).unwrap();
+        let batches = context.sql("SELECT \"Document label\", created_at FROM archive").await.unwrap().collect().await.unwrap();
+        assert_eq!(batches.iter().map(RecordBatch::num_rows).sum::<usize>(), 1);
+        assert_eq!(batches[0].column(0).as_any().downcast_ref::<StringArray>().unwrap().value(0), "Mine");
+        assert_eq!(batches[0].column(1).null_count(), 1);
+        assert!(context.sql("SELECT schema_id FROM archive").await.is_err());
+        assert!(context.sql("SELECT output FROM archive").await.is_err());
     }
 
     #[tokio::test]

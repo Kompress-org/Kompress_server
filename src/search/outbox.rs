@@ -176,7 +176,7 @@ pub async fn enqueue_table_search_reindex(
         &mut **tx, profile_name, table_name,
     ).await.map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {qualified}"
+        "SELECT id FROM {qualified} indexed_rows"
     )))
     .fetch_all(&mut **tx)
     .await?;

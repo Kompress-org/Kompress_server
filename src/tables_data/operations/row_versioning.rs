@@ -294,7 +294,7 @@ async fn current_version(
 ) -> Result<i64, Status> {
     let source = crate::catalog::table_source::load(&mut **tx, target.table_definition_id).await?;
     let sql = format!(
-        "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
+        "SELECT version FROM {} current_source WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
         source.read_sql(),
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))

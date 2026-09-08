@@ -164,9 +164,12 @@ pub(crate) async fn resolve_writes_with_versions(
                     return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
                 }
                 let source_value = |column: &str| {
+                    let cast = if source.storage.as_ref().is_some_and(|storage| storage.columns.iter().any(|spec| {
+                        spec.physical_name == column && spec.column_type.text_representation()
+                    })) { "::TEXT" } else { "" };
                     let column = quote(column);
                     if inherited.is_some() && history {
-                        format!("CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column} END")
+                        format!("CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column}{cast} END")
                     } else {
                         format!("source_row.{column}")
                     }

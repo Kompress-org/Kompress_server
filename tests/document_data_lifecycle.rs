@@ -115,6 +115,28 @@ async fn profile_local_drafts_finalize_into_an_immutable_global_archive() {
     }).await.unwrap();
     assert!(get_latest_snapshot_for_run(&pool, &other_profile, draft.document_run_id).await.unwrap().is_none());
     assert!(get_archived_document(&pool, &other_profile, archive_id).await.unwrap().is_none());
+    use common::proto::komp_ac::tables_data::{GetTableDataCountRequest, GetTableDataRequest};
+    let metadata = server::tables_data::get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "document_archive".into(), id: archive_id,
+    }).await.unwrap();
+    assert_eq!(metadata.data["format"], "plain_text");
+    for hidden in ["data", "source_records", "template_source", "output", "schema_id"] {
+        assert!(!metadata.data.contains_key(hidden));
+    }
+    assert!(server::tables_data::get_table_data(&pool, GetTableDataRequest {
+        profile_name: other_profile.clone(), table_name: "document_archive".into(), id: archive_id,
+    }).await.is_err());
+    for (profile, table, expected) in [
+        (&profile_name, "document_runs", 1), (&profile_name, "document_snapshots", 2),
+        (&profile_name, "document_archive", 1), (&other_profile, "document_archive", 0),
+    ] {
+        assert_eq!(server::tables_data::get_table_data_count(&pool, GetTableDataCountRequest {
+            profile_name: profile.clone(), table_name: table.into(),
+        }).await.unwrap().count, expected);
+    }
+    let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name IN ('document_runs', 'document_snapshots', 'document_archive')")
+        .bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert_eq!(indexed, 4);
     let typst = register_document_template_version(&pool, template_input("#let invoice = 1", "typst 0.13.1")).await.unwrap();
     assert_eq!(typst.format, DocumentFormat::Typst);
     assert!(apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
@@ -191,6 +213,17 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             assert!(finalize_document(&pool, FinalizeDocumentInput { renderer_version: "wrong compiler".into(), ..finalize.clone() }).await.is_err());
         }
         let (archive_id, _) = finalize_document(&pool, finalize).await.unwrap();
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile.clone(), table_name: "archive_references".into(),
+            columns: vec![ColumnDefinition {
+                name: "Final document".into(), field_type: "link(document_archive)".into(), ..Default::default()
+            }], row_display_columns: vec!["Final document".into()], ..Default::default()
+        }).await.unwrap();
+        let reference = insert_source_row(&pool, &profile, "archive_references", &[("Final document", &archive_id.to_string())]).await;
+        let reference = server::tables_data::get_table_data(&pool, common::proto::komp_ac::tables_data::GetTableDataRequest {
+            profile_name: profile.clone(), table_name: "archive_references".into(), id: reference.record_id,
+        }).await.unwrap();
+        assert_eq!(reference.resolved_links["Final document"].saved.as_ref().unwrap().version, 1);
         let copied = unique_profile_name();
         copy_profile(&pool, CopyProfileRequest {
             source_profile_name: profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
@@ -221,6 +254,22 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             assert_eq!(bindings[1].source_profile_name, "global");
             assert!(server::documents::list_documents(&pool, &target, None, None, None, 10).await.unwrap().is_empty());
             assert!(get_archived_document(&pool, &target, archive_id).await.unwrap().is_none());
+            let linked_profile: String = sqlx::query_scalar(
+                "SELECT target_profile.name FROM table_definition_links link
+                 JOIN table_definitions source ON source.id = link.source_table_id
+                 JOIN schemas source_profile ON source_profile.id = source.schema_id
+                 JOIN table_definitions target ON target.id = link.linked_table_id
+                 JOIN schemas target_profile ON target_profile.id = target.schema_id
+                 WHERE source_profile.name = $1 AND source.table_name = 'archive_references'",
+            ).bind(&target).fetch_one(&pool).await.unwrap();
+            assert_eq!(linked_profile, target);
+            let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+            assert!(server::tables_data::post_table_data(&pool, common::proto::komp_ac::tables_data::PostTableDataRequest {
+                profile_name: target.clone(), table_name: "archive_references".into(),
+                data: std::collections::HashMap::from([("Final document".into(), prost_types::Value {
+                    kind: Some(prost_types::value::Kind::StringValue(archive_id.to_string())),
+                })]),
+            }, &indexer).await.is_err());
             let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
             let error = service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
                 scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(target)) }), enabled_modules: vec![],

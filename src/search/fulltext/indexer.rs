@@ -109,7 +109,7 @@ async fn initialize_search_indexes_with_writer(pool: &PgPool, writers: &mut Writ
             )
             .await?;
             let mut row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {qualified} ORDER BY id"
+                "SELECT id FROM {qualified} indexed_rows ORDER BY id"
             )))
             .fetch_all(&mut *connection)
             .await?;
@@ -629,7 +629,7 @@ async fn next_rebuild_row_ids(
     Ok(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT source.row_id
            FROM (
-               SELECT id AS row_id FROM {qualified_table} WHERE id > $1
+               SELECT id AS row_id FROM {qualified_table} indexed_rows WHERE id > $1
                UNION
                SELECT source_row_id
                FROM table_row_archives
@@ -1185,17 +1185,17 @@ async fn prepare_index_batch(
     data: BulkIndexCommandData,
 ) -> anyhow::Result<PreparedIndexBatch> {
     let started = Instant::now();
-    let qualified_table =
-        qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
-    let temporal_columns =
-        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
-            .await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         &mut *connection,
         &data.profile_name,
         &data.table_name,
     )
     .await?;
+    let source = crate::catalog::table_source::load(&mut *connection, resolved.table_definition_id).await?;
+    let qualified_table = source.read_sql();
+    let temporal_columns =
+        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
+            .await?;
     let internal_columns =
         load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
     let public_columns =
@@ -1222,12 +1222,15 @@ async fn prepare_index_batch(
         let raw_json = project_indexed_storage_row(raw_json, row_id, &projections)?;
         prepared_rows.push((row_id, raw_json));
     }
-    let archives = load_archived_rows(
+    let archive_row_ids = if source.storage.is_some() {
+        prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    } else { data.row_ids.clone() };
+    let archives = if source.history() == crate::catalog::table_spec::HistoryPolicy::ManagedVersions { load_archived_rows(
         &mut *connection,
         resolved.table_definition_id,
-        &data.row_ids,
+        &archive_row_ids,
         &projections,
-    ).await?;
+    ).await? } else { Vec::new() };
     Ok(PreparedIndexBatch {
         profile_name: data.profile_name,
         table_name: data.table_name,

@@ -50,6 +50,29 @@ versions, table definitions, and field bindings. Shared source tables remain
 shared. Business rows, document drafts, revisions, and archives are not copied.
 Blueprint import rejects an incompatible document provider in the destination.
 
+## Catalog access
+
+Activation registers `document_runs`, `document_snapshots`,
+`document_template_bindings`, and `document_archive` as ordinary readable system
+tables. They use the shared [module storage registration API](../catalog/README.md).
+Their catalog entries belong to the enabled profile. The archive's physical
+storage remains shared, with a mandatory `schema_id` filter for each profile's
+catalog entry; it is not a globally visible catalog table.
+
+A role can read archive metadata through the usual grant
+`data:<profile>/document_archive` with action `read`. The same table grants apply
+to data reads, navigation, search, analytics, and link access. Reads expose IDs,
+revision metadata, timestamps, actors, format, and hashes as declared for each
+table. Snapshot data, source references, template source, and rendered output
+are excluded. Use the document RPCs for those payloads; their source-table
+authorization checks still apply. The shared template library keeps its dedicated
+template APIs, and `enabled_document_templates` retains its managed-table path.
+
+Generic writes remain blocked. The document APIs queue search updates in their
+data transactions. Generic row/link version is 1 for these registrations;
+`version_number` continues to identify the document's own snapshot revision.
+Copy and blueprint import map links to the destination's scoped registrations.
+
 ## Plain text
 
 Register `DOCUMENT_FORMAT_PLAIN_TEXT` with renderer version `plain-text-v1`.
@@ -83,7 +106,10 @@ submitted PDF exactly. No new UI controls are included in this server change.
 
 ## Verification
 
-The relevant Rust coverage is `tests/document_data_lifecycle.rs`,
+The relevant Rust coverage is `tests/module_table_registration.rs`,
+`tests/document_data_lifecycle.rs`,
+`analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`,
+the modified SQL-generation tests in `steel::snapshot::tests`,
 `modules::documents_text::template::tests`, `documents::table_definition::tests`,
 `capabilities::selection::tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations`,
 and the document-provider test in `capabilities::tests`. Run these using the

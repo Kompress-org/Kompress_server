@@ -256,6 +256,7 @@ pub(crate) struct TableReadPlan {
     qualified_table: String,
     physical_table: String,
     history: HistoryPolicy,
+    text_storage_columns: HashSet<String>,
     column_mappings: Vec<TableColumnMapping>,
     temporal_types: HashMap<String, TemporalType>,
     all_column_names: Vec<String>,
@@ -365,6 +366,8 @@ async fn load_table_read_plan(
         qualified_table,
         physical_table: source.physical_relation(),
         history: source.history(),
+        text_storage_columns: source.storage.as_ref().into_iter().flat_map(|storage| &storage.columns)
+            .filter(|column| column.column_type.text_representation()).map(|column| column.physical_name.clone()).collect(),
         column_mappings,
         temporal_types,
         all_column_names,
@@ -426,12 +429,13 @@ async fn load_link_rows_batch(
         let physical_name = mapping
             .map(|mapping| mapping.physical_name.as_str())
             .unwrap_or(column_name);
+        let archived_cast = if plan.text_storage_columns.contains(physical_name) { "::TEXT" } else { "" };
         let physical_name = physical_name.replace('"', "\"\"");
         let saved_value = if plan.history == HistoryPolicy::CurrentOnly {
             format!("current_row.\"{physical_name}\"")
         } else { format!(
             "CASE WHEN requested.saved_version = current_row.version \
-             THEN current_row.\"{physical_name}\" ELSE archived_row.\"{physical_name}\" END"
+             THEN current_row.\"{physical_name}\" ELSE archived_row.\"{physical_name}\"{archived_cast} END"
         ) };
         let current_value = format!("current_row.\"{physical_name}\"");
         let native_value = mapping.is_some_and(|mapping| {
@@ -687,7 +691,7 @@ async fn load_table_data_payload_with_plan(
         return Err(Status::not_found("Record not found"));
     }
     let version_sql = format!(
-        "SELECT version, deleted FROM {} WHERE id = $1",
+        "SELECT version, deleted FROM {} current_source WHERE id = $1",
         plan.qualified_table,
     );
     let current_row = sqlx::query(sqlx::AssertSqlSafe(version_sql))
@@ -757,7 +761,7 @@ async fn load_table_data_payload_with_plan(
         )
     } else {
         format!(
-            "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
+            "SELECT {} FROM {} current_source WHERE id = $1 AND deleted = false",
             columns_clause, plan.qualified_table,
         )
     };

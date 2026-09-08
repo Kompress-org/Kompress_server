@@ -14,6 +14,10 @@ pub enum ColumnType {
 }
 
 impl ColumnType {
+    pub(crate) fn text_representation(self) -> bool {
+        matches!(self, Self::Uuid | Self::Json)
+    }
+
     pub fn field_type(self) -> &'static str {
         match self {
             Self::BigInt => "BIGINT",
@@ -127,28 +131,56 @@ impl TableSpec {
         for column in &self.storage.columns {
             identifier(&column.physical_name)?;
             let canonical = common::alias::canonical_alias(&column.display_name);
-            if canonical.is_empty() || canonical.starts_with("__registration_")
+            if canonical.is_empty()
+                || canonical.starts_with("__registration_")
                 || common::system_column::is_system_column(&canonical)
                 || common::system_column::is_system_column(&column.physical_name)
                 || !physical.insert(&column.physical_name)
                 || !aliases.insert(canonical)
             {
-                return Err(Status::invalid_argument("Duplicate or reserved declared column"));
+                return Err(Status::invalid_argument(
+                    "Duplicate or reserved declared column",
+                ));
             }
         }
         for name in &self.row_display_columns {
-            if name != "id" && !self.storage.columns.iter().any(|column| column.display_name == *name) {
-                return Err(Status::invalid_argument("Row display column is not declared"));
+            if name != "id"
+                && !self
+                    .storage
+                    .columns
+                    .iter()
+                    .any(|column| column.display_name == *name)
+            {
+                return Err(Status::invalid_argument(
+                    "Row display column is not declared",
+                ));
             }
         }
         if let RowScope::Profile { column } = &self.storage.row_scope {
             identifier(column)?;
             if self.storage.navigation == NavigationPolicy::Tracked {
-                return Err(Status::invalid_argument("Scoped relations require direct navigation"));
+                return Err(Status::invalid_argument(
+                    "Scoped relations require direct navigation",
+                ));
             }
         }
         if let Some(column) = &self.storage.created_at {
             identifier(column)?;
+        }
+        if self.storage.navigation == NavigationPolicy::Tracked
+            && self.storage.deletion != DeletionPolicy::SoftDelete
+        {
+            return Err(Status::invalid_argument(
+                "Tracked navigation requires soft-delete storage",
+            ));
+        }
+        if self.storage.history == HistoryPolicy::ManagedVersions
+            && (self.storage.deletion != DeletionPolicy::SoftDelete
+                || self.storage.created_at.as_deref() != Some("created_at"))
+        {
+            return Err(Status::invalid_argument(
+                "Managed history requires the standard deleted and created_at columns",
+            ));
         }
         Ok(())
     }
