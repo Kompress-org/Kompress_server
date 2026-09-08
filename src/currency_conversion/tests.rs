@@ -334,7 +334,7 @@ async fn provider_currency_and_target_profile_are_checked_before_recording(pool:
 #[test]
 fn conversion_dispatch_rejects_ambiguity_instead_of_choosing_by_order() {
     let selected = {
-        let module = crate::capabilities::module::Module::ExchangeRates(
+        let module = crate::capabilities::runtime::Module::ExchangeRates(
             crate::modules::exchange_rates::capability::ExchangeRatesCapability,
         );
         let selected = crate::capabilities::CapabilityRegistry::new(vec![module, module]);

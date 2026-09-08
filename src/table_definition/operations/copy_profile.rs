@@ -139,7 +139,7 @@ async fn execute_copy_profile(
     target_profile_name: &str,
     selected_table_names: &[String],
 ) -> Result<CopyStats, Status> {
-    crate::capabilities::selection::lock_configuration(tx).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let source_schema_id = get_schema_id(tx, source_profile_name)
         .await?
         .ok_or_else(|| Status::not_found("Source profile not found"))?;
@@ -147,7 +147,7 @@ async fn execute_copy_profile(
     let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
     if !target_profile_is_new {
-        crate::capabilities::selection::copy_selection(tx, source_profile_name, target_profile_name).await?;
+        crate::capabilities::runtime::configuration::copy_selection(tx, source_profile_name, target_profile_name).await?;
     }
 
     let source_tables = select_source_tables(
@@ -470,7 +470,7 @@ async fn get_or_create_target_schema(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve copied module scope: {error}")))?;
     ensure_physical_schema(tx, target_profile_name).await?;
-    crate::capabilities::selection::copy_selection(tx, &source_profile_name, target_profile_name).await?;
+    crate::capabilities::runtime::configuration::copy_selection(tx, &source_profile_name, target_profile_name).await?;
     crate::capabilities::registry().profile_copy(
         tx, crate::capabilities::ProfileCopyPhase::ProfileCreated,
         &crate::capabilities::ProfileCopyContext {

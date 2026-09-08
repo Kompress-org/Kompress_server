@@ -1,0 +1,120 @@
+use sqlx::{PgConnection, PgPool};
+use tonic::Status;
+
+use super::*;
+
+use crate::modules::accounting::capability::AccountingCapability;
+use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents_text::TextCapability;
+
+pub(crate) enum ModuleIndexProjection {
+    Accounting(<AccountingCapability as Capability>::IndexProjection),
+    ExchangeRates(<ExchangeRatesCapability as Capability>::IndexProjection),
+    DocumentsTypst(<TypstCapability as Capability>::IndexProjection),
+    DocumentsText(<TextCapability as Capability>::IndexProjection),
+}
+
+impl IndexProjection for ModuleIndexProjection {
+    fn apply(
+        &self,
+        row_id: i64,
+        row: &mut crate::catalog::shared::row_data::PhysicalRow<serde_json::Value>,
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.apply(row_id, row),
+            Self::ExchangeRates(module) => IndexProjection::apply(module, row_id, row),
+            Self::DocumentsTypst(module) => IndexProjection::apply(module, row_id, row),
+            Self::DocumentsText(module) => IndexProjection::apply(module, row_id, row),
+        }
+    }
+}
+
+pub(crate) enum ModulePublicProjection {
+    Accounting(<AccountingCapability as Capability>::PublicProjection),
+    ExchangeRates(<ExchangeRatesCapability as Capability>::PublicProjection),
+    DocumentsTypst(<TypstCapability as Capability>::PublicProjection),
+    DocumentsText(<TextCapability as Capability>::PublicProjection),
+}
+
+impl PublicProjection for ModulePublicProjection {
+    fn apply(&self, row_id: i64, output: &mut serde_json::Value) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => module.apply(row_id, output),
+            Self::ExchangeRates(module) => PublicProjection::apply(module, row_id, output),
+            Self::DocumentsTypst(module) => PublicProjection::apply(module, row_id, output),
+            Self::DocumentsText(module) => PublicProjection::apply(module, row_id, output),
+        }
+    }
+    fn row_display_columns(&self, columns: &[String]) -> Option<Vec<String>> {
+        match self {
+            Self::Accounting(module) => module.row_display_columns(columns),
+            Self::ExchangeRates(module) => module.row_display_columns(columns),
+            Self::DocumentsTypst(module) => module.row_display_columns(columns),
+            Self::DocumentsText(module) => module.row_display_columns(columns),
+        }
+    }
+}
+
+impl CapabilityRegistry {
+    pub(crate) fn search_text_column(&self, table_name: &str) -> Result<Option<&'static str>, Status> {
+        self.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut column = None;
+        for entry in &self.entries {
+            if let Some(next) = entry.search_text_column(&canonical) {
+                if column.is_some_and(|current| current != next) {
+                    return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
+                }
+                column = Some(next);
+            }
+        }
+        Ok(column)
+    }
+
+    pub(crate) async fn authorize_structured_search(
+        &self,
+        pool: &PgPool,
+        role: &str,
+        profile_name: &str,
+        table_name: &str,
+    ) -> Result<bool, Status> {
+        let selected = super::selection::for_profile(pool, profile_name).await?;
+        selected.validate()?;
+        let canonical = common::alias::canonical_table_name(table_name);
+        let mut authorized = false;
+        for entry in &selected.entries {
+            authorized |= entry.authorize_structured_search(pool, role, profile_name, &canonical).await?;
+        }
+        Ok(authorized)
+    }
+
+    pub(crate) async fn public_projections(
+        &self,
+        pool: &PgPool,
+        context: &super::PublicProjectionContext<'_>,
+    ) -> Result<super::PublicProjections, Status> {
+        let selected = super::selection::for_profile(pool, context.profile_name).await?;
+        selected.validate()?;
+        let mut values = Vec::new();
+        for entry in &selected.entries {
+            values.extend(entry.public_projections(pool, context).await?);
+        }
+        Ok(super::PublicProjections::new(values))
+    }
+
+    pub(crate) async fn index_projections(
+        &self,
+        connection: &mut PgConnection,
+        profile_name: &str,
+        table_definition_id: i64,
+    ) -> Result<super::IndexProjections, Status> {
+        let selected = super::selection::for_profile_on(&mut *connection, profile_name).await?;
+        selected.validate()?;
+        let mut values = Vec::new();
+        for entry in &selected.entries {
+            values.extend(entry.index_projections(connection, profile_name, table_definition_id).await?);
+        }
+        Ok(super::IndexProjections::new(values))
+    }
+}

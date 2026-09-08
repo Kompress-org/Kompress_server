@@ -192,7 +192,7 @@ pub(crate) async fn expose_account_output(
     Ok(())
 }
 
-impl crate::capabilities::ValueBinding for AccountBinding {
+impl crate::capabilities::contracts::ValueBinding for AccountBinding {
     fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         self.add_input_name(names)
     }
@@ -242,7 +242,7 @@ mod tests {
     use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
-        ValueBindings::new(vec![crate::capabilities::module::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
+        ValueBindings::new(vec![crate::capabilities::runtime::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
             public_name: public_name.to_string(),
             mapped_name: "stored_alias".to_string(),
             physical_name: physical_name.to_string(),
@@ -266,7 +266,7 @@ mod tests {
         }
 
         let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
-        let original = ValueBindings::new(vec![binding("stored", "first"), binding("first", "second")].into_iter().map(crate::capabilities::module::ModuleValueBinding::Accounting).collect());
+        let original = ValueBindings::new(vec![binding("stored", "first"), binding("first", "second")].into_iter().map(crate::capabilities::runtime::ModuleValueBinding::Accounting).collect());
         let bindings = original.clone();
         drop(original);
         assert_eq!(bindings.expose_name("stored"), "second");
@@ -335,7 +335,7 @@ mod tests {
 
 pub(crate) struct ManagedAccountBinding;
 
-impl crate::capabilities::ValueBinding for ManagedAccountBinding {
+impl crate::capabilities::contracts::ValueBinding for ManagedAccountBinding {
     async fn expose_output(
         &self,
         pool: &PgPool,
@@ -354,9 +354,9 @@ pub(crate) enum AccountValueBinding {
     Managed(ManagedAccountBinding),
 }
 
-impl crate::capabilities::ValueBinding for AccountValueBinding {
+impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
     fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
-        use crate::capabilities::ValueBinding;
+        use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::add_input_names(binding, names),
             Self::Managed(binding) => ValueBinding::add_input_names(binding, names),
@@ -364,7 +364,7 @@ impl crate::capabilities::ValueBinding for AccountValueBinding {
     }
 
     fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
-        use crate::capabilities::ValueBinding;
+        use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::expose_name(binding, name),
             Self::Managed(binding) => ValueBinding::expose_name(binding, name),
@@ -378,7 +378,7 @@ impl crate::capabilities::ValueBinding for AccountValueBinding {
         record_id: i64,
         data: &mut HashMap<String, String>,
     ) -> Result<(), Status> {
-        use crate::capabilities::ValueBinding;
+        use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await,
             Self::Managed(binding) => ValueBinding::expose_output(binding, pool, profile_name, record_id, data).await,
@@ -391,7 +391,7 @@ impl crate::capabilities::ValueBinding for AccountValueBinding {
         profile_name: &str,
         data: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<Option<String>, Status> {
-        use crate::capabilities::ValueBinding;
+        use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::expose_search_output(binding, pool, profile_name, data).await,
             Self::Managed(binding) => ValueBinding::expose_search_output(binding, pool, profile_name, data).await,
@@ -406,7 +406,7 @@ impl crate::capabilities::ValueBinding for AccountValueBinding {
         record_id: i64,
         response: &mut common::proto::komp_ac::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
-        use crate::capabilities::ValueBinding;
+        use crate::capabilities::contracts::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::decorate_read_response(binding, pool, profile_name, table_definition_id, record_id, response).await,
             Self::Managed(binding) => ValueBinding::decorate_read_response(binding, pool, profile_name, table_definition_id, record_id, response).await,

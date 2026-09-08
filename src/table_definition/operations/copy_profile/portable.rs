@@ -111,7 +111,7 @@ pub async fn import_profile_blueprint(
     crate::db::migrate_modules(db.pool(), &blueprint.modules).await.map_err(|error| crate::error::internal(error.to_string()))?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint import"))?;
-    crate::capabilities::selection::lock_configuration(&mut tx).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
         .bind(&target)
@@ -908,7 +908,7 @@ async fn apply_blueprint(
         }, &blueprint.profile.settings,
     ).await?;
     let mut ids = initial.table_ids;
-    crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
+    crate::capabilities::runtime::configuration::activate_profile(tx, target_schema_id, target).await?;
 
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));

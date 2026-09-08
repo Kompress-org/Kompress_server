@@ -1,8 +1,11 @@
 # Built-in domain capabilities
 
 The server's `capabilities` module coordinates compiled Rust domain modules.
-`capabilities/module.rs` declares the `Module` enum and explicitly forwards
-hooks to each concrete implementation. `capabilities/builtins.rs` registers
+`capabilities/contracts/` defines module interfaces and generic hook contexts;
+`capabilities/runtime/` owns concrete dispatch, selection, and orchestration.
+See the [source layout](../src/capabilities/README.md) for responsibility boundaries.
+`capabilities/runtime/dispatch.rs` declares the `Module` enum and explicitly forwards
+hooks to each concrete implementation. `capabilities/runtime/builtins.rs` registers
 instances in execution order. The registry owns a vector of
 those enum values; there is no fixed module count. Errors stop hook execution.
 
@@ -342,7 +345,7 @@ tables actually created and their destination IDs; reused tables retain their
 validated definitions. Provisioned system-table IDs may only be returned in
 the first phase and must match the module's declared table names.
 
-Tests for this contract are under `capabilities::blueprint::tests`,
+Tests for this contract are under `capabilities::blueprint_tests`,
 `accounting::blueprint::tests`, `exchange_rates::blueprint::tests`, and the portable blueprint unit tests.
 They require the same cached Rust configuration as the other module tests.
 

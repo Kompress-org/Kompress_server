@@ -35,7 +35,7 @@ pub async fn delete_profile(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    crate::capabilities::selection::lock_configuration(&mut transaction).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(&mut transaction).await?;
     let schema_id = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM schemas WHERE name = $1 FOR UPDATE",
     )
@@ -147,7 +147,7 @@ pub async fn delete_profile(
     }
 
     crate::capabilities::registry().delete_profile(&mut transaction, schema_id).await?;
-    crate::capabilities::selection::delete_selection(&mut transaction, &profile_name).await?;
+    crate::capabilities::runtime::configuration::delete_selection(&mut transaction, &profile_name).await?;
     sqlx::query("DELETE FROM table_scripts WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut *transaction)

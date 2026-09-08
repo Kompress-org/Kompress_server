@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::system_column::ACCOUNT_API_COLUMN;
 use tonic::Status;
 
-use crate::capabilities::ExpansionContext;
+use crate::capabilities::contracts::ExpansionContext;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 

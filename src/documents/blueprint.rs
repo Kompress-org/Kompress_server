@@ -1,5 +1,5 @@
 use super::{DocumentFormat, format::AccountingBindingRole, provisioning, repo};
-use crate::capabilities::{
+use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintPlanContext, BlueprintSettings, BlueprintTableIds,
     ProfileBlueprint, TableContract,
@@ -153,9 +153,9 @@ impl ProfileBlueprint for DocumentBlueprint {
     ) -> Result<BlueprintApplyResult, Status> {
         let contract = self.decode(settings)?;
         if phase == BlueprintImportPhase::BeforeTables {
-            crate::capabilities::selection::activate_module(
+            crate::capabilities::runtime::configuration::activate_module(
                 tx,
-                crate::capabilities::ModuleContext {
+                crate::capabilities::contracts::ModuleContext {
                     schema_id: context.target_schema_id,
                     profile_name: context.target_profile_name,
                     global: false,
@@ -997,7 +997,7 @@ fn table_id(ids: &BlueprintTableIds, global: bool, name: &str) -> Result<i64, St
 pub(crate) async fn copy_bindings(
     tx: &mut Transaction<'_, Postgres>,
     source_profile: &str,
-    context: &crate::capabilities::ProfileCopyContext<'_>,
+    context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     version_id: i64,
 ) -> Result<(), Status> {
     let source = provisioning::qualified(source_profile, "document_template_bindings");

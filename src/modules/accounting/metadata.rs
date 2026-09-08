@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::capabilities::{ColumnPresentation, ColumnPresentationContext, SystemTablePolicy};
+use crate::capabilities::contracts::{ColumnPresentation, ColumnPresentationContext, SystemTablePolicy};
 use crate::table_definition::models::ColumnSemantics;
 
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
@@ -41,7 +41,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
             | "account_revaluation_gain" | "account_revaluation_loss" | "account_revaluation_policy"
             | "account_revaluation_source" | "account_revaluation_period"));
     ColumnPresentation {
-        required_capability: requires_conversion.then_some(crate::capabilities::ColumnCapability::CurrencyConversion),
+        required_capability: requires_conversion.then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
         read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
             && context.public_name != common::system_column::ACCOUNT_API_COLUMN,

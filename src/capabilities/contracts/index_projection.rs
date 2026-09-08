@@ -16,7 +16,7 @@ impl IndexProjection for () {
     }
 }
 
-pub(crate) struct IndexProjections<T = super::module::ModuleIndexProjection> {
+pub(crate) struct IndexProjections<T> {
     values: Vec<T>,
 }
 

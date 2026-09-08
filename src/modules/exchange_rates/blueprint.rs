@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{BlueprintAction, BlueprintSettings, ProfileBlueprint};
-use crate::capabilities::{
+use crate::capabilities::contracts::{BlueprintAction, BlueprintSettings, ProfileBlueprint};
+use crate::capabilities::contracts::{
     BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
 };
 
@@ -82,7 +82,7 @@ impl ProfileBlueprint for RateBlueprint {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<crate::capabilities::BlueprintApplyResult, Status> {
+    ) -> Result<crate::capabilities::contracts::BlueprintApplyResult, Status> {
         if phase == BlueprintImportPhase::BeforeTables {
             apply(tx, context.target_schema_id, &decode(settings)?).await?;
         }
@@ -100,7 +100,7 @@ impl ProfileBlueprint for RateBlueprint {
                 }
             }
         }
-        Ok(crate::capabilities::BlueprintApplyResult::default())
+        Ok(crate::capabilities::contracts::BlueprintApplyResult::default())
     }
 }
 

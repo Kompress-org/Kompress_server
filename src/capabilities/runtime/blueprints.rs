@@ -1,159 +1,238 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashSet;
 
-use serde::Serialize;
-use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::{CapabilityRegistry, module::ModuleBlueprint};
+use super::*;
 
-pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
-pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
+use crate::modules::accounting::capability::AccountingCapability;
+use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents_text::TextCapability;
 
-#[derive(Default)]
-pub(crate) struct BlueprintApplyResult {
-    pub table_ids: BlueprintTableIds,
-    pub templates_created: i32,
-    pub templates_reused: i32,
+
+pub(crate) enum ModuleBlueprint {
+    Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
+    ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
+    DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
+    DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
 }
 
-pub(crate) struct BlueprintPlanContext<'a> {
-    pub target_schema_id: Option<i64>,
-    pub target_profile_name: &'a str,
-    pub tables: &'a [super::TableContract],
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BlueprintImportPhase {
-    BeforeTables,
-    TablesCreated,
-    AfterTables,
-}
-
-pub(crate) struct BlueprintImportContext<'a> {
-    pub target_schema_id: i64,
-    pub target_profile_name: &'a str,
-    pub target_is_new: bool,
-    pub tables: &'a [super::TableContract],
-    pub created_tables: &'a [&'a super::TableContract],
-    pub table_ids: &'a BlueprintTableIds,
-}
-
-impl BlueprintImportContext<'_> {
-    pub(crate) fn table_id(&self, table: &super::TableContract) -> Result<i64, Status> {
-        self.table_ids
-            .get(&(
-                table.global,
-                common::alias::canonical_table_name(&table.name),
-            ))
-            .copied()
-            .ok_or_else(|| {
-                crate::error::internal(format!("Missing imported table '{}'", table.name))
-            })
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(crate) struct BlueprintAction {
-    pub action: String,
-    pub resource: String,
-    pub detail: String,
-}
-
-/// A module owns the declared fields in the portable profile contract. Only
-/// those fields are passed to it. All database work uses the import transaction.
-pub(crate) trait ProfileBlueprint {
-    fn fields(&self) -> &'static [&'static str];
-
-    fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> { Ok(0) }
-
-    fn validate_tables(&self, _settings: &BlueprintSettings, _tables: &[super::TableContract]) -> Result<(), Status> { Ok(()) }
-
-    fn table_fields(&self) -> &'static [&'static str] {
-        &[]
+impl ModuleBlueprint {
+    pub(crate) fn template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::template_count(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::template_count(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::template_count(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::template_count(module, settings),
+        }
     }
 
-    fn provisioned_local_tables(&self) -> &'static [&'static str] {
-        &[]
+    pub(crate) fn validate_tables(&self, settings: &BlueprintSettings, tables: &[TableContract]) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::DocumentsText(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+        }
     }
 
-    fn validate_table(
+    pub(crate) fn fields(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::fields(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::fields(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::fields(module),
+            Self::DocumentsText(module) => ProfileBlueprint::fields(module),
+        }
+    }
+
+    pub(crate) fn table_fields(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::table_fields(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::table_fields(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(module),
+            Self::DocumentsText(module) => ProfileBlueprint::table_fields(module),
+        }
+    }
+
+    pub(crate) fn provisioned_local_tables(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(module),
+        }
+    }
+
+    pub(crate) fn validate_table(
         &self,
-        _table: &super::TableContract,
-        _settings: &BlueprintSettings,
+        table: &super::TableContract,
+        settings: &BlueprintSettings,
     ) -> Result<(), Status> {
-        Ok(())
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::validate_table(module, table, settings),
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+        }
     }
 
-    fn binding_column(
+    pub(crate) fn binding_column(
         &self,
-        _settings: &BlueprintSettings,
-        _role: &str,
+        settings: &BlueprintSettings,
+        role: &str,
     ) -> Result<Option<String>, Status> {
-        Ok(None)
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::binding_column(module, settings, role),
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::binding_column(module, settings, role)
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::binding_column(module, settings, role)
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::binding_column(module, settings, role)
+            }
+        }
     }
 
-    fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status>;
-
-    fn normalize(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
-        Ok(settings)
+    pub(crate) fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::validate(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::validate(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::validate(module, settings),
+        }
     }
 
-    fn normalize_table(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
-        Ok(settings)
+    pub(crate) fn normalize(
+        &self,
+        settings: BlueprintSettings,
+    ) -> Result<BlueprintSettings, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::normalize(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::normalize(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
+        }
     }
 
-    async fn export(
+    pub(crate) fn normalize_table(
+        &self,
+        settings: BlueprintSettings,
+    ) -> Result<BlueprintSettings, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
+        }
+    }
+
+    pub(crate) async fn export(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
         table_ids: &[i64],
-    ) -> Result<BlueprintSettings, Status>;
-
-    async fn export_table(
-        &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        _table_id: i64,
     ) -> Result<BlueprintSettings, Status> {
-        Ok(BlueprintSettings::new())
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::ExchangeRates(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::DocumentsTypst(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::DocumentsText(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+        }
     }
 
-    async fn table_dependencies(
+    pub(crate) async fn export_table(
         &self,
-        _tx: &mut Transaction<'_, Postgres>,
-        _schema_id: i64,
-        _table: &super::TableContract,
-    ) -> Result<Vec<(i64, String)>, Status> {
-        Ok(Vec::new())
+        tx: &mut Transaction<'_, Postgres>,
+        table_id: i64,
+    ) -> Result<BlueprintSettings, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+        }
     }
 
-    async fn plan(
+    pub(crate) async fn table_dependencies(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        table: &super::TableContract,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        match self {
+            Self::Accounting(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
+        }
+    }
+
+    pub(crate) async fn plan(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<Vec<BlueprintAction>, Status>;
+    ) -> Result<Vec<BlueprintAction>, Status> {
+        match self {
+            Self::Accounting(module) => {
+                ProfileBlueprint::plan(module, tx, context, settings).await
+            }
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::plan(module, tx, context, settings).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::plan(module, tx, context, settings).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::plan(module, tx, context, settings).await
+            }
+        }
+    }
 
-    async fn apply(
+    pub(crate) async fn apply(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintApplyResult, Status>;
-}
-
-impl ProfileBlueprint for () {
-    fn fields(&self) -> &'static [&'static str] { &[] }
-    fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
-    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _table_ids: &[i64]) -> Result<BlueprintSettings, Status> {
-        Ok(BlueprintSettings::new())
-    }
-    async fn plan(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintPlanContext<'_>, _settings: &BlueprintSettings) -> Result<Vec<BlueprintAction>, Status> {
-        Ok(Vec::new())
-    }
-    async fn apply(&self, _tx: &mut Transaction<'_, Postgres>, _phase: BlueprintImportPhase, _context: &BlueprintImportContext<'_>, _settings: &BlueprintSettings) -> Result<BlueprintApplyResult, Status> {
-        Ok(BlueprintApplyResult::default())
+    ) -> Result<BlueprintApplyResult, Status> {
+        match self {
+            Self::Accounting(module) => {
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
+            }
+            Self::ExchangeRates(module) => {
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::apply(module, tx, phase, context, settings).await
+            }
+        }
     }
 }
 
@@ -229,7 +308,7 @@ impl CapabilityRegistry {
         self.validate_table_blueprint(table)
     }
 
-    pub(super) fn validate_profile_blueprint_owners(&self) -> Result<(), Status> {
+    pub(in crate::capabilities) fn validate_profile_blueprint_owners(&self) -> Result<(), Status> {
         let mut fields = HashSet::from(["description", "is_active"]);
         let mut table_fields = HashSet::from([
             "name",
@@ -485,53 +564,5 @@ impl CapabilityRegistry {
             dependencies.extend(provider.table_dependencies(tx, schema_id, table).await?);
         }
         Ok(dependencies)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn selected_blueprint_providers_reject_unknown_or_disabled_settings() {
-        let empty = crate::capabilities::registry().selected(&[]).unwrap();
-        empty.validate_profile_blueprint(&BlueprintSettings::new()).unwrap();
-        let settings = BlueprintSettings::from([("accounting_currency".into(), Value::String("EUR".into()))]);
-        assert_eq!(empty.validate_profile_blueprint(&settings).unwrap_err().code(), tonic::Code::InvalidArgument);
-        let accounting = crate::capabilities::registry().selected(&["accounting".into()]).unwrap();
-        accounting.validate_profile_blueprint(&settings).unwrap();
-        let mut unknown = settings.clone();
-        unknown.insert("unknown".into(), Value::Null);
-        assert!(accounting.validate_profile_blueprint(&unknown).is_err());
-        assert!(crate::capabilities::registry().selected(&["exchange_rates".into()]).unwrap()
-            .validate_profile_blueprint(&settings).is_err());
-    }
-
-    #[test]
-    fn blueprint_normalization_preserves_absent_modules_and_validates_present_settings() {
-        let registry = crate::capabilities::registry();
-        let mut settings = BlueprintSettings::new();
-        registry.normalize_profile_blueprint(&mut settings).unwrap();
-        assert!(settings.is_empty());
-
-        settings.insert("accounting_currency".into(), Value::String("EUR".into()));
-        registry.normalize_profile_blueprint(&mut settings).unwrap();
-        assert_eq!(settings.len(), 1);
-        assert_eq!(settings["accounting_currency"], "EUR");
-
-        settings.insert("enabled_rate_sources".into(), serde_json::json!(["ecb"]));
-        assert_eq!(registry.normalize_profile_blueprint(&mut settings).unwrap_err().code(), tonic::Code::InvalidArgument);
-        settings.insert("foreign_currency_sources".into(), serde_json::json!([]));
-        settings.insert("foreign_currency_defaults".into(), serde_json::json!([]));
-        registry.normalize_profile_blueprint(&mut settings).unwrap();
-        assert_eq!(settings.len(), 4);
-    }
-
-    #[test]
-    fn builtin_blueprint_owners_are_unambiguous() {
-        let registry = crate::capabilities::registry();
-        registry.validate_profile_blueprint_owners().unwrap();
-        let duplicate = CapabilityRegistry::new(vec![registry.entries[0], registry.entries[0]]);
-        assert!(duplicate.validate_profile_blueprint_owners().is_err());
     }
 }

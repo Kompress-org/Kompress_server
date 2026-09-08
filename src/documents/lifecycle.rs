@@ -2,7 +2,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::{DocumentFormat, provisioning};
-use crate::capabilities::{ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{ModuleContext, ProfileCopyContext, ProfileCopyPhase};
 
 pub(crate) const LOCAL_TABLES: &[&str] = &[
     "enabled_document_templates",

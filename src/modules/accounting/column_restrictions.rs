@@ -1,7 +1,7 @@
 use sqlx::PgConnection;
 use tonic::Status;
 
-use crate::capabilities::ColumnRestrictions;
+use crate::capabilities::contracts::ColumnRestrictions;
 
 pub(crate) async fn load(
     connection: &mut PgConnection,
@@ -88,11 +88,11 @@ pub(crate) async fn load(
             rename_error: transfer.then_some("Generated accounting transfer columns cannot be renamed"),
             required,
             manual_index: if account_catalog {
-                crate::capabilities::ManualIndexPolicy::Forbidden
+                crate::capabilities::contracts::ManualIndexPolicy::Forbidden
             } else if transfer_period {
-                crate::capabilities::ManualIndexPolicy::ExistingOnly
+                crate::capabilities::contracts::ManualIndexPolicy::ExistingOnly
             } else {
-                crate::capabilities::ManualIndexPolicy::Allowed
+                crate::capabilities::contracts::ManualIndexPolicy::Allowed
             },
         }))
     }).collect())

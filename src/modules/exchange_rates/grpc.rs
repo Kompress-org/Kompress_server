@@ -60,7 +60,7 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
     ) -> Result<Response<ProfileExchangeRateSettings>, Status> {
         rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
             .await?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "exchange_rates").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "exchange_rates").await?;
         let result = super::settings::get_profile_settings(
             &self.db_pool,
             &request.into_inner().profile_name,

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::OperationContext;
+use crate::capabilities::contracts::OperationContext;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

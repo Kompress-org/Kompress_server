@@ -26,7 +26,7 @@ impl PublicProjection for () {
     }
 }
 
-pub(crate) struct PublicProjections<T = super::module::ModulePublicProjection> {
+pub(crate) struct PublicProjections<T> {
     values: Vec<T>,
 }
 

@@ -2,7 +2,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use tonic::Status;
 
-use crate::capabilities::{Capability, RowInput, RowMutation};
+use crate::capabilities::contracts::{Capability, RowInput, RowMutation};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeRatesCapability;
@@ -26,11 +26,11 @@ impl Capability for ExchangeRatesCapability {
         Some(sqlx::migrate!("./migrations/modules/exchange_rates"))
     }
 
-    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
         super::provision_profile(tx, context.schema_id, context.profile_name).await
     }
 
-    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
         self.activate(tx, context).await
     }
 
@@ -38,7 +38,7 @@ impl Capability for ExchangeRatesCapability {
         &[super::CUSTOM_EXCHANGE_RATES_TABLE_NAME]
     }
 
-    fn system_tables(&self) -> &'static [crate::capabilities::SystemTablePolicy] {
+    fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
         super::storage::SYSTEM_TABLES
     }
 
@@ -53,8 +53,8 @@ impl Capability for ExchangeRatesCapability {
     async fn profile_copy(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        phase: crate::capabilities::ProfileCopyPhase,
-        context: &crate::capabilities::ProfileCopyContext<'_>,
+        phase: crate::capabilities::contracts::ProfileCopyPhase,
+        context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::profile::copy(tx, phase, context).await
     }
@@ -77,7 +77,7 @@ impl Capability for ExchangeRatesCapability {
         &self,
         connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status> {
+    ) -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
         let columns = sqlx::query_as::<_, (i64, String)>(
             r#"SELECT column_definition.id, column_definition.display_name
                    FROM table_definition_columns column_definition
@@ -91,7 +91,7 @@ impl Capability for ExchangeRatesCapability {
         .fetch_all(connection)
         .await
         .map_err(|error| crate::error::internal(format!("Exchange-rate column restrictions lookup failed: {error}")))?;
-        Ok(columns.into_iter().map(|(id, name)| (id, crate::capabilities::ColumnRestrictions {
+        Ok(columns.into_iter().map(|(id, name)| (id, crate::capabilities::contracts::ColumnRestrictions {
             required: name != "note",
             rename_error: matches!(name.as_str(), "rate_date" | "accounting_currency" | "accounting_units" | "foreign_currency" | "foreign_units" | "note").then_some("Core custom_exchange_rates columns cannot be renamed"),
             remove_error: None,
@@ -123,8 +123,8 @@ impl Capability for ExchangeRatesCapability {
         Ok(Some(RateDefinition { settings, custom_table }))
     }
 
-    fn column_policy(&self, column: &ColumnDefinition, state: Option<&Self::DefinitionState>) -> Result<crate::capabilities::ColumnPolicy, Status> {
-        Ok(crate::capabilities::ColumnPolicy {
+    fn column_policy(&self, column: &ColumnDefinition, state: Option<&Self::DefinitionState>) -> Result<crate::capabilities::contracts::ColumnPolicy, Status> {
+        Ok(crate::capabilities::contracts::ColumnPolicy {
             required: state.is_some_and(|definition| definition.custom_table) && column.name != "note",
             physical_name: None,
         })
@@ -133,19 +133,19 @@ impl Capability for ExchangeRatesCapability {
     async fn definition(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        phase: crate::capabilities::DefinitionPhase,
-        context: crate::capabilities::DefinitionContext<'_>,
+        phase: crate::capabilities::contracts::DefinitionPhase,
+        context: crate::capabilities::contracts::DefinitionContext<'_>,
         _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
         state: Option<&Self::DefinitionState>,
     ) -> Result<(), Status> {
         let Some(definition) = state else { return Ok(()); };
-        if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
+        if phase == crate::capabilities::contracts::DefinitionPhase::ProfileCreated && !context.global {
             let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
                 "Creating profile '{}' requires accounting_currency and an initial rate source", context.profile_name,
             )))?;
             super::settings::insert_initial_currencies(tx, context.schema_id, settings).await?;
         }
-        if phase == crate::capabilities::DefinitionPhase::AfterCreate && definition.custom_table {
+        if phase == crate::capabilities::contracts::DefinitionPhase::AfterCreate && definition.custom_table {
             super::constrain_custom_rate_table(tx, context.profile_name, context.table_definition_id.ok_or_else(|| crate::error::internal("Created table has no ID"))?).await?;
         }
         Ok(())

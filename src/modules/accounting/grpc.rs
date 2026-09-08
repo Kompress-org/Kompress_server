@@ -51,7 +51,7 @@ async fn authorize_journal<T>(
     action: &str,
 ) -> Result<Uuid, Status> {
     rbac::authorize_journal(db_pool, request, profile_name, action).await?;
-    crate::capabilities::selection::require_enabled(db_pool, profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(db_pool, profile_name, "accounting").await?;
     let claims = request
         .extensions()
         .get::<Claims>()
@@ -169,7 +169,7 @@ impl Accounting for AccountingServiceImpl {
         let request = request.into_inner();
         let journal = super::operations::journal_lifecycle(
             &self.db_pool,
-            &crate::capabilities::OperationContext {
+            &crate::capabilities::contracts::OperationContext {
                 actor_id, role: &role, profile_name: &request.profile_name,
             },
             "close_journal", request.journal_id,
@@ -187,7 +187,7 @@ impl Accounting for AccountingServiceImpl {
         let request = request.into_inner();
         let journal = super::operations::journal_lifecycle(
             &self.db_pool,
-            &crate::capabilities::OperationContext {
+            &crate::capabilities::contracts::OperationContext {
                 actor_id, role: &role, profile_name: &request.profile_name,
             },
             "reopen_journal", request.journal_id,
@@ -288,7 +288,7 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ConfigureAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
         authorize_accounting_setup(&self.db_pool, &request).await?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
         let period = configure_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
     }
@@ -300,7 +300,7 @@ impl Accounting for AccountingServiceImpl {
         let closed_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
         let period =
             close_accounting_period(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         Ok(Response::new(period))
@@ -313,7 +313,7 @@ impl Accounting for AccountingServiceImpl {
         let actor = authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().period_id))?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
         let period = reopen_accounting_period(&self.db_pool, request.into_inner(), actor).await?;
         Ok(Response::new(period))
     }
@@ -323,7 +323,7 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ApproveProfileRequest>,
     ) -> Result<Response<ProfileApproval>, Status> {
         let approved_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
         let approval =
             approve_profile(&self.db_pool, request.into_inner(), approved_by_user_id).await?;
         Ok(Response::new(approval))
@@ -423,7 +423,7 @@ impl Accounting for AccountingServiceImpl {
         let created_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().target_period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().target_period_id))?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
         let mapping =
             map_opening_balance_account(&self.db_pool, request.into_inner(), created_by_user_id)
                 .await?;
@@ -437,7 +437,7 @@ impl Accounting for AccountingServiceImpl {
         authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().target_period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().target_period_id))?;
-        crate::capabilities::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
         let response = unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }

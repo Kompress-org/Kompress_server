@@ -5,7 +5,8 @@ use common::proto::komp_ac::table_definition::{
 };
 use sqlx::PgPool;
 
-use super::{registry, selection};
+use super::registry;
+use super::runtime::configuration;
 use crate::db::DatabaseContext;
 
 async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i64, String)> {
@@ -73,7 +74,7 @@ async fn check_module(pool: PgPool, module_id: &str) {
                 .await
                 .unwrap();
         }
-        selection::set_configuration(
+        configuration::set_configuration(
             &db,
             SetModuleConfigurationRequest {
                 scope: Some(ModuleScope {

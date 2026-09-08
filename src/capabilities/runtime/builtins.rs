@@ -1,4 +1,4 @@
-use super::{CapabilityRegistry, module::Module};
+use super::{CapabilityRegistry, Module};
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
 

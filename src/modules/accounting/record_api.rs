@@ -24,7 +24,7 @@ pub async fn post_accounting_table_data_idempotent_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    crate::capabilities::selection::require_enabled(db_pool, &request.profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(db_pool, &request.profile_name, "accounting").await?;
     crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
         db_pool,
         request,
@@ -49,7 +49,7 @@ pub async fn put_accounting_table_data_for_actor_timezone(
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
 ) -> Result<PutTableDataResponse, Status> {
-    crate::capabilities::selection::require_enabled(db_pool, &request.profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(db_pool, &request.profile_name, "accounting").await?;
     crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
         db_pool,
         request,

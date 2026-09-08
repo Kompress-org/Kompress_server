@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::ColumnRole;
+use crate::capabilities::contracts::ColumnRole;
 
 pub(super) const ROLES: &[ColumnRole] = &[
     ColumnRole {

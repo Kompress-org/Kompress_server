@@ -49,7 +49,7 @@ fn tables(&self) -> Vec<ExposedTable> {
 The framework registers these declarations after the selected module's activation,
 bootstrap, and early profile-copy hooks. Logical names for blueprint planning come
 from the same declarations. Blueprint providers that provision storage in
-`BeforeTables` use `capabilities::selection::activate_module` and return the
+`BeforeTables` use `capabilities::runtime::configuration::activate_module` and return the
 provisioned table IDs. These operations use the caller's schema-change transaction,
 so metadata changes invalidate cached read plans when committed. The owning module
 must be enabled in the profile.

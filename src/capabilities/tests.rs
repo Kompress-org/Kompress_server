@@ -285,7 +285,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
         &names,
         &[],
     ).unwrap();
-    let mut input = super::RowInput {
+    let mut input: super::RowInput<'_> = super::RowInput {
         table: super::TableContext {
             schema_id: 1, profile_name: "books", table_definition_id: 2,
             table_name: "entries", qualified_table: "books.entries",

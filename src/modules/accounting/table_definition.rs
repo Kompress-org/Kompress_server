@@ -7,7 +7,7 @@ use common::system_column::ACCOUNT_API_COLUMN;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{ColumnPolicy, DefinitionContext, DefinitionPhase};
+use crate::capabilities::contracts::{ColumnPolicy, DefinitionContext, DefinitionPhase};
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{GeneratedAliases, link_target};

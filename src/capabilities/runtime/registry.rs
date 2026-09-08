@@ -1,0 +1,171 @@
+use std::collections::HashSet;
+
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+use super::*;
+
+#[derive(Clone)]
+pub(crate) struct CapabilityRegistry {
+    pub(in crate::capabilities) entries: Vec<super::Module>,
+}
+
+impl CapabilityRegistry {
+    pub(crate) fn new(entries: Vec<super::Module>) -> Self {
+        Self { entries }
+    }
+
+    pub(crate) fn ids(&self) -> Vec<&'static str> {
+        self.entries.iter().map(|entry| entry.id()).collect()
+    }
+
+    pub(crate) fn migrations(&self) -> impl Iterator<Item = (&'static str, sqlx::migrate::Migrator)> + '_ {
+        self.entries.iter().filter_map(|module| {
+            module.migrations().map(|migrator| (module.migration_id(), migrator))
+        })
+    }
+
+    pub(crate) fn contains(&self, id: &str) -> bool {
+        self.entries.iter().any(|entry| entry.id() == id)
+    }
+
+    pub(crate) fn selected(&self, ids: &[String]) -> Result<Self, Status> {
+        let mut unique = HashSet::new();
+        for id in ids {
+            if !unique.insert(id.as_str()) {
+                return Err(Status::invalid_argument(format!("Duplicate module '{id}'")));
+            }
+            if !self.contains(id) {
+                return Err(Status::failed_precondition(format!("Module '{id}' is not installed")));
+            }
+        }
+        let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
+        selected.validate()?;
+        selected.validate_conversion_selection()?;
+        selected.document_format()?;
+        Ok(selected)
+    }
+
+    pub(crate) fn document_format(&self) -> Result<Option<crate::documents::DocumentFormat>, Status> {
+        let mut formats = self.entries.iter().filter_map(|entry| entry.document_format());
+        let format = formats.next();
+        if formats.next().is_some() {
+            return Err(Status::failed_precondition("Select at most one document module per profile"));
+        }
+        Ok(format)
+    }
+
+    fn validate_conversion_selection(&self) -> Result<(), Status> {
+        if self.entries.iter().filter(|entry| entry.currency_conversion().is_some()).count() > 1 {
+            return Err(Status::failed_precondition("Select only one currency-conversion module for this scope"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::ModuleConversion), Status> {
+        self.validate_conversion_selection()?;
+        self.entries.iter().find_map(|entry| entry.currency_conversion().map(|provider| (entry.id(), provider)))
+            .ok_or_else(|| Status::failed_precondition("No currency-conversion module is enabled for this profile"))
+    }
+
+    pub(in crate::capabilities) fn blueprints(&self) -> impl Iterator<Item = super::ModuleBlueprint> + '_ {
+        self.entries.iter().filter_map(|entry| entry.profile_blueprint())
+    }
+
+    /// Reject ambiguous dispatch before invoking any module. Order is explicit:
+    /// cross-domain workflows should use named operations, not hidden hook order.
+    pub(crate) fn validate(&self) -> Result<(), Status> {
+        self.validate_profile_blueprint_owners()?;
+        let mut ids = HashSet::new();
+        let mut types = HashSet::new();
+        let mut system_tables = HashSet::new();
+        let mut column_roles = HashSet::new();
+        for entry in &self.entries {
+            if !valid_name(entry.id()) || !ids.insert(entry.id()) {
+                return Err(Status::failed_precondition(
+                    "Invalid or duplicate capability ID",
+                ));
+            }
+            for table in entry.system_tables() {
+                if !valid_name(table.name) || !system_tables.insert(table.name) {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability system table"));
+                }
+            }
+            for role in entry.column_roles() {
+                if !valid_name(role.name) || !column_roles.insert(role.name)
+                    || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability column role"));
+                }
+            }
+            let mut operations = HashSet::new();
+            for operation in entry.operations() {
+                if !valid_name(operation) || !operations.insert(operation) {
+                    return Err(Status::failed_precondition(
+                        "Invalid or duplicate capability operation",
+                    ));
+                }
+            }
+            for spec in entry.column_types() {
+                if !valid_name(spec.name) || !types.insert(spec.name)
+                    || crate::column_types::registry::CORE_COLUMN_TYPES.iter().any(|core| core.name == spec.name)
+                {
+                    return Err(Status::failed_precondition("Invalid or duplicate capability column type"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn require_modules(&self, ids: &[&str]) -> Result<(), Status> {
+        for id in ids {
+            if !self.contains(id) {
+                return Err(Status::failed_precondition(format!("Module '{id}' is not enabled for this scope")));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn operation_owner(
+        &self,
+        capability: &str,
+        operation: &str,
+    ) -> Result<&'static str, Status> {
+        self.validate()?;
+        for entry in &self.entries {
+            if entry.id() == capability {
+                if !entry.operations().contains(&operation) {
+                    return Err(Status::not_found("Unknown capability operation"));
+                }
+                return Ok(entry.id());
+            }
+        }
+        Err(Status::not_found("Unknown capability"))
+    }
+
+    /// Composable inside a larger domain workflow. The caller owns transaction
+    /// commit/rollback and must propagate errors; this method never commits.
+    pub(crate) async fn execute(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &OperationContext<'_>,
+        capability: &str,
+        operation: &str,
+        input: &serde_json::Value,
+    ) -> Result<serde_json::Value, Status> {
+        let selected = super::selection::for_profile_on(&mut **tx, context.profile_name).await?;
+        selected.operation_owner(capability, operation)?;
+        for entry in &selected.entries {
+            if entry.id() == capability {
+                return entry.execute(tx, context, operation, input).await;
+            }
+        }
+        Err(Status::not_found("Unknown capability"))
+    }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}

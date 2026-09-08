@@ -281,7 +281,7 @@ pub async fn add_currency_source(
         .begin()
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    crate::capabilities::selection::require_enabled_on(&mut tx, profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(&mut tx, profile_name, "exchange_rates").await?;
     let profile = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
     )
@@ -385,7 +385,7 @@ pub async fn get_profile_settings(
     pool: &sqlx::PgPool,
     profile_name: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings, Status> {
-    crate::capabilities::selection::require_enabled(pool, profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "exchange_rates").await?;
     let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT accounting_currency FROM schemas WHERE name = $1",
     )

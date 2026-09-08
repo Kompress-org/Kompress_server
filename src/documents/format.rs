@@ -47,7 +47,7 @@ impl DocumentFormat {
         connection: &mut PgConnection,
         profile_name: &str,
     ) -> Result<(), Status> {
-        crate::capabilities::selection::require_enabled_on(
+        crate::capabilities::runtime::selection::require_enabled_on(
             connection,
             profile_name,
             self.module_id(),

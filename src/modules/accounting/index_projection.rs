@@ -4,7 +4,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use tonic::Status;
 
-use crate::capabilities::IndexProjection;
+use crate::capabilities::contracts::IndexProjection;
 use crate::catalog::shared::row_data::PhysicalRow;
 
 pub(crate) struct AccountIndexProjection {

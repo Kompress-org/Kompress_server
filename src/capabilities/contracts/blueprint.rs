@@ -1,0 +1,156 @@
+use std::collections::{BTreeMap, HashMap};
+
+use serde::Serialize;
+use serde_json::Value;
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
+pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
+
+#[derive(Default)]
+pub(crate) struct BlueprintApplyResult {
+    pub table_ids: BlueprintTableIds,
+    pub templates_created: i32,
+    pub templates_reused: i32,
+}
+
+pub(crate) struct BlueprintPlanContext<'a> {
+    pub target_schema_id: Option<i64>,
+    pub target_profile_name: &'a str,
+    pub tables: &'a [super::TableContract],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlueprintImportPhase {
+    BeforeTables,
+    TablesCreated,
+    AfterTables,
+}
+
+pub(crate) struct BlueprintImportContext<'a> {
+    pub target_schema_id: i64,
+    pub target_profile_name: &'a str,
+    pub target_is_new: bool,
+    pub tables: &'a [super::TableContract],
+    pub created_tables: &'a [&'a super::TableContract],
+    pub table_ids: &'a BlueprintTableIds,
+}
+
+impl BlueprintImportContext<'_> {
+    pub(crate) fn table_id(&self, table: &super::TableContract) -> Result<i64, Status> {
+        self.table_ids
+            .get(&(
+                table.global,
+                common::alias::canonical_table_name(&table.name),
+            ))
+            .copied()
+            .ok_or_else(|| {
+                crate::error::internal(format!("Missing imported table '{}'", table.name))
+            })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct BlueprintAction {
+    pub action: String,
+    pub resource: String,
+    pub detail: String,
+}
+
+/// A module owns the declared fields in the portable profile contract. Only
+/// those fields are passed to it. All database work uses the import transaction.
+pub(crate) trait ProfileBlueprint {
+    fn fields(&self) -> &'static [&'static str];
+
+    fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> { Ok(0) }
+
+    fn validate_tables(&self, _settings: &BlueprintSettings, _tables: &[super::TableContract]) -> Result<(), Status> { Ok(()) }
+
+    fn table_fields(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn provisioned_local_tables(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn validate_table(
+        &self,
+        _table: &super::TableContract,
+        _settings: &BlueprintSettings,
+    ) -> Result<(), Status> {
+        Ok(())
+    }
+
+    fn binding_column(
+        &self,
+        _settings: &BlueprintSettings,
+        _role: &str,
+    ) -> Result<Option<String>, Status> {
+        Ok(None)
+    }
+
+    fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status>;
+
+    fn normalize(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
+        Ok(settings)
+    }
+
+    fn normalize_table(&self, settings: BlueprintSettings) -> Result<BlueprintSettings, Status> {
+        Ok(settings)
+    }
+
+    async fn export(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+        table_ids: &[i64],
+    ) -> Result<BlueprintSettings, Status>;
+
+    async fn export_table(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _table_id: i64,
+    ) -> Result<BlueprintSettings, Status> {
+        Ok(BlueprintSettings::new())
+    }
+
+    async fn table_dependencies(
+        &self,
+        _tx: &mut Transaction<'_, Postgres>,
+        _schema_id: i64,
+        _table: &super::TableContract,
+    ) -> Result<Vec<(i64, String)>, Status> {
+        Ok(Vec::new())
+    }
+
+    async fn plan(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: &BlueprintPlanContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<Vec<BlueprintAction>, Status>;
+
+    async fn apply(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: BlueprintImportPhase,
+        context: &BlueprintImportContext<'_>,
+        settings: &BlueprintSettings,
+    ) -> Result<BlueprintApplyResult, Status>;
+}
+
+impl ProfileBlueprint for () {
+    fn fields(&self) -> &'static [&'static str] { &[] }
+    fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
+    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _table_ids: &[i64]) -> Result<BlueprintSettings, Status> {
+        Ok(BlueprintSettings::new())
+    }
+    async fn plan(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintPlanContext<'_>, _settings: &BlueprintSettings) -> Result<Vec<BlueprintAction>, Status> {
+        Ok(Vec::new())
+    }
+    async fn apply(&self, _tx: &mut Transaction<'_, Postgres>, _phase: BlueprintImportPhase, _context: &BlueprintImportContext<'_>, _settings: &BlueprintSettings) -> Result<BlueprintApplyResult, Status> {
+        Ok(BlueprintApplyResult::default())
+    }
+}

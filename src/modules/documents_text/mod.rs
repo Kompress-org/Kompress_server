@@ -1,7 +1,7 @@
 pub mod template;
 pub(crate) mod tables;
 
-use crate::capabilities::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;

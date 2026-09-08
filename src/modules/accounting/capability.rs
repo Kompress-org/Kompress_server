@@ -1,7 +1,7 @@
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{
+use crate::capabilities::contracts::{
     Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
 };
 
@@ -41,7 +41,7 @@ impl Capability for AccountingCapability {
         Some(super::blueprint::AccountingBlueprint)
     }
 
-    fn column_roles(&self) -> &'static [crate::capabilities::ColumnRole] { super::column_roles::ROLES }
+    fn column_roles(&self) -> &'static [crate::capabilities::contracts::ColumnRole] { super::column_roles::ROLES }
 
     fn allows_system_column_alias(&self, canonical_alias: &str) -> bool {
         canonical_alias == common::system_column::ACCOUNT_API_COLUMN
@@ -58,7 +58,7 @@ impl Capability for AccountingCapability {
     async fn execute(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        context: &crate::capabilities::OperationContext<'_>,
+        context: &crate::capabilities::contracts::OperationContext<'_>,
         operation: &str,
         input: &serde_json::Value,
     ) -> Result<serde_json::Value, Status> {
@@ -86,7 +86,7 @@ impl Capability for AccountingCapability {
     async fn public_projections(
         &self,
         pool: &PgPool,
-        context: &crate::capabilities::PublicProjectionContext<'_>,
+        context: &crate::capabilities::contracts::PublicProjectionContext<'_>,
     ) -> Result<Vec<Self::PublicProjection>, Status> {
         let projection = super::public_projection::AccountPathProjection::load(
             pool, context.profile_name, context.table_name, context.physical_to_display,
@@ -123,7 +123,7 @@ impl Capability for AccountingCapability {
         field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE).then_some("TEXT")
     }
 
-    fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::IntrinsicOptions> {
+    fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
         let values = if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
             super::account_values::ACCOUNT_BALANCE_SIDES.as_slice()
         } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
@@ -131,7 +131,7 @@ impl Capability for AccountingCapability {
         } else {
             return None;
         };
-        Some(crate::capabilities::IntrinsicOptions { values, case_insensitive: true })
+        Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive: true })
     }
 
     fn decimal_type(&self, field_type: &str) -> bool {
@@ -149,7 +149,7 @@ impl Capability for AccountingCapability {
     fn expand_column(
         &self,
         column: &common::proto::komp_ac::table_definition::ColumnDefinition,
-        context: &mut crate::capabilities::ExpansionContext<'_>,
+        context: &mut crate::capabilities::contracts::ExpansionContext<'_>,
     ) -> Result<Option<Vec<crate::table_definition::models::ExpandedColumn>>, Status> {
         super::schema::expand_column(column, context)
     }
@@ -176,7 +176,7 @@ impl Capability for AccountingCapability {
         &self,
         column: &common::proto::komp_ac::table_definition::ColumnDefinition,
         state: Option<&Self::DefinitionState>,
-    ) -> Result<crate::capabilities::ColumnPolicy, Status> {
+    ) -> Result<crate::capabilities::contracts::ColumnPolicy, Status> {
         super::table_definition::column_policy(column, state)
     }
 
@@ -184,7 +184,7 @@ impl Capability for AccountingCapability {
         &[super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME, super::LEDGER_ACCOUNTS_TABLE_NAME]
     }
 
-    fn indexes(&self, context: &crate::capabilities::IndexContext<'_>) -> Result<Vec<String>, Status> {
+    fn indexes(&self, context: &crate::capabilities::contracts::IndexContext<'_>) -> Result<Vec<String>, Status> {
         if !super::schema::ACCOUNTING_TRANSFER_COLUMNS.iter().all(|name| context.columns.iter().any(|column| column.display_name == *name && super::schema::is_accounting_transfer_generated_type(column.field_type))) {
             return Ok(Vec::new());
         }
@@ -197,11 +197,11 @@ impl Capability for AccountingCapability {
           super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE]
     }
 
-    fn system_tables(&self) -> &'static [crate::capabilities::SystemTablePolicy] {
+    fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
         super::metadata::SYSTEM_TABLES
     }
 
-    fn column_presentation(&self, context: &crate::capabilities::ColumnPresentationContext<'_>) -> crate::capabilities::ColumnPresentation {
+    fn column_presentation(&self, context: &crate::capabilities::contracts::ColumnPresentationContext<'_>) -> crate::capabilities::contracts::ColumnPresentation {
         super::metadata::column_presentation(context)
     }
 
@@ -217,7 +217,7 @@ impl Capability for AccountingCapability {
         &self,
         connection: &mut sqlx::PgConnection,
         table_definition_id: i64,
-    ) -> Result<Vec<(i64, crate::capabilities::ColumnRestrictions)>, Status> {
+    ) -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
         super::column_restrictions::load(connection, table_definition_id).await
     }
 
@@ -233,8 +233,8 @@ impl Capability for AccountingCapability {
     async fn definition(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        phase: crate::capabilities::DefinitionPhase,
-        context: crate::capabilities::DefinitionContext<'_>,
+        phase: crate::capabilities::contracts::DefinitionPhase,
+        context: crate::capabilities::contracts::DefinitionContext<'_>,
         columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
         state: Option<&Self::DefinitionState>,
     ) -> Result<(), Status> {
@@ -244,21 +244,21 @@ impl Capability for AccountingCapability {
     async fn profile_copy(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        phase: crate::capabilities::ProfileCopyPhase,
-        context: &crate::capabilities::ProfileCopyContext<'_>,
+        phase: crate::capabilities::contracts::ProfileCopyPhase,
+        context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     ) -> Result<(), Status> {
         super::profile::copy(tx, phase, context).await
     }
 
-    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+    async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
         super::profile::activate(tx, context).await
     }
 
-    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+    async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
         super::profile::activate(tx, context).await
     }
 
-    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::ModuleContext<'_>) -> Result<(), Status> {
+    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
         super::profile::validate_deactivation(tx, context.schema_id).await
     }
 

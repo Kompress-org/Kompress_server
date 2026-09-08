@@ -11,15 +11,15 @@ use crate::table_definition::managed_table::{
 pub(crate) const CONVERSIONS: &str = "currency_conversions";
 pub(crate) const METADATA: &str = "currency_conversion_metadata";
 
-pub(crate) const SYSTEM_TABLES: &[crate::capabilities::SystemTablePolicy] = &[
-    crate::capabilities::SystemTablePolicy {
+pub(crate) const SYSTEM_TABLES: &[crate::capabilities::contracts::SystemTablePolicy] = &[
+    crate::capabilities::contracts::SystemTablePolicy {
         blocks_deactivation: false,
         name: CONVERSIONS,
         user_maintained: false,
         write_error: Some("Conversions are recorded by the conversion service"),
         delete_error: Some("Recorded conversions cannot be deleted"),
     },
-    crate::capabilities::SystemTablePolicy {
+    crate::capabilities::contracts::SystemTablePolicy {
         blocks_deactivation: false,
         name: METADATA,
         user_maintained: false,

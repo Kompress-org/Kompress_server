@@ -115,7 +115,7 @@ The relevant Rust coverage is `tests/module_table_registration.rs`,
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`,
 the modified SQL-generation tests in `steel::snapshot::tests`,
 `modules::documents_text::template::tests`, `documents::table_definition::tests`,
-`capabilities::selection::tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations`,
+`capabilities::configuration_tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations`,
 and the document-provider test in `capabilities::tests`. Run these using the
 workspace's already-cached test configuration and a disposable PostgreSQL test
 database. They were not executed during implementation under the repository's

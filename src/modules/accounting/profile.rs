@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{ProfileCopyContext, ProfileCopyPhase};
 
 pub(super) async fn copy(
     tx: &mut Transaction<'_, Postgres>,
@@ -26,7 +26,7 @@ pub(super) async fn copy(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to copy accounting currency: {error}"))
             })?;
-            activate(tx, crate::capabilities::ModuleContext {
+            activate(tx, crate::capabilities::contracts::ModuleContext {
                 schema_id: context.target_schema_id,
                 profile_name: context.target_profile_name,
                 global: false,
@@ -181,9 +181,9 @@ async fn copied_posting_count(
 
 pub(super) async fn activate(
     tx: &mut Transaction<'_, Postgres>,
-    context: crate::capabilities::ModuleContext<'_>,
+    context: crate::capabilities::contracts::ModuleContext<'_>,
 ) -> Result<(), Status> {
-    crate::capabilities::selection::require_enabled_on(&mut **tx, context.profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, context.profile_name, "accounting").await?;
     let profile = sqlx::query_as::<_, (Option<String>, bool)>(
         r#"SELECT profile.accounting_currency,
                   EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = profile.id AND table_name = 'ledger_accounts' AND table_kind = 'system' AND deleted = FALSE)

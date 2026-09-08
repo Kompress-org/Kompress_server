@@ -7,7 +7,7 @@ use super::{
     provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
     require_account_catalog,
 };
-use crate::capabilities::{
+use crate::capabilities::contracts::{
     BlueprintAction, BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
     BlueprintSettings, BlueprintTableIds, ProfileBlueprint, TableContract,
 };
@@ -215,8 +215,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<crate::capabilities::BlueprintApplyResult, Status> {
-        apply(tx, phase, context, settings).await.map(|table_ids| crate::capabilities::BlueprintApplyResult { table_ids, ..Default::default() })
+    ) -> Result<crate::capabilities::contracts::BlueprintApplyResult, Status> {
+        apply(tx, phase, context, settings).await.map(|table_ids| crate::capabilities::contracts::BlueprintApplyResult { table_ids, ..Default::default() })
     }
 }
 
@@ -565,7 +565,7 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capabilities::{LinkContract, ScriptContract};
+    use crate::capabilities::contracts::{LinkContract, ScriptContract};
 
     fn table(name: &str, create: bool) -> TableContract {
         TableContract {

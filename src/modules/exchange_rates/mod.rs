@@ -237,7 +237,7 @@ pub async fn provision_profile(
     schema_id: i64,
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
-    crate::capabilities::selection::require_enabled_on(&mut **tx, profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, profile_name, "exchange_rates").await?;
     let matches_profile = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM schemas WHERE id = $1 AND name = $2)",
     ).bind(schema_id).bind(profile_name).fetch_one(&mut **tx).await

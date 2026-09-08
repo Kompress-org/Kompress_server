@@ -43,7 +43,7 @@ impl AccountPathProjection {
     }
 }
 
-impl crate::capabilities::PublicProjection for AccountPathProjection {
+impl crate::capabilities::contracts::PublicProjection for AccountPathProjection {
     fn apply(&self, row_id: i64, value: &mut serde_json::Value) -> Result<(), Status> {
         let Some(object) = value.as_object_mut() else {
             return Ok(());

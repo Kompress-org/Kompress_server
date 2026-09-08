@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{ProfileCopyContext, ProfileCopyPhase};
+use crate::capabilities::contracts::{ProfileCopyContext, ProfileCopyPhase};
 
 pub(super) async fn copy(
     tx: &mut Transaction<'_, Postgres>,

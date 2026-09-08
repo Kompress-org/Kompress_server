@@ -14,7 +14,7 @@ pub async fn preview_direct_conversion(
     pool: &PgPool,
     request: PreviewDirectConversionRequest,
 ) -> Result<PreviewDirectConversionResponse, Status> {
-    crate::capabilities::selection::require_enabled(pool, &request.profile_name, "exchange_rates").await?;
+    crate::capabilities::runtime::selection::require_enabled(pool, &request.profile_name, "exchange_rates").await?;
     if request.original_amount != request.original_amount.trim() {
         return Err(Status::invalid_argument(
             "original_amount cannot have leading or trailing whitespace",

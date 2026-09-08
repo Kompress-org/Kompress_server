@@ -57,7 +57,7 @@ impl TableDefinition for TableDefinitionService {
         request: Request<GetModuleConfigurationRequest>,
     ) -> Result<Response<ModuleConfiguration>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = crate::capabilities::selection::get_configuration(&self.db_pool, request.into_inner()).await?;
+        let response = crate::capabilities::runtime::configuration::get_configuration(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
@@ -66,7 +66,7 @@ impl TableDefinition for TableDefinitionService {
         request: Request<SetModuleConfigurationRequest>,
     ) -> Result<Response<ModuleConfiguration>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = crate::capabilities::selection::set_configuration(&self.db_pool, request.into_inner()).await?;
+        let response = crate::capabilities::runtime::configuration::set_configuration(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

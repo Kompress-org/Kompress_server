@@ -99,7 +99,7 @@ pub(super) async fn resolve_accounting_relations(
     pool: &PgPool,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
-    crate::capabilities::selection::require_enabled(pool, profile_name, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting").await?;
     let profile = sqlx::query_as::<_, (i64, String)>(
         r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
@@ -189,7 +189,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
-    crate::capabilities::selection::require_enabled_on(&mut **tx, &profile.1, "accounting").await?;
+    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile.1, "accounting").await?;
     Ok(AccountingRelations::new(profile.0, profile.1))
 }
 

@@ -12,13 +12,11 @@ DOMAIN_STORAGE = re.compile(r"\b(?:table_accounting_definitions|profile_account_
 
 class CapabilityBoundaries(unittest.TestCase):
     def test_capability_and_blueprint_dispatch_use_unboxed_static_calls(self):
-        paths = [
-            "capabilities/registry.rs", "capabilities/blueprint.rs", "capabilities/builtins.rs",
-            "capabilities/bindings.rs", "capabilities/index_projection.rs", "capabilities/public_projection.rs",
-            "capabilities/module.rs", "capabilities/selection.rs",
-            "accounting/capability.rs", "accounting/blueprint.rs",
-            "accounting/value_binding.rs", "accounting/index_projection.rs", "accounting/public_projection.rs",
-            "exchange_rates/capability.rs", "exchange_rates/blueprint.rs",
+        paths = [str(path.relative_to(SOURCE)) for path in (SOURCE / "capabilities").rglob("*.rs")]
+        paths += [
+            "modules/accounting/capability.rs", "modules/accounting/blueprint.rs",
+            "modules/accounting/value_binding.rs", "modules/accounting/index_projection.rs", "modules/accounting/public_projection.rs",
+            "modules/exchange_rates/capability.rs", "modules/exchange_rates/blueprint.rs",
         ]
         for relative in paths:
             with self.subTest(source=relative):
@@ -27,34 +25,50 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertNotIn("Box::pin", source)
                 self.assertNotIn("HookFuture", source)
                 self.assertNotRegex(source, r"\bimpl\s+(?:[\w:]+::)?Future\b")
-        registry = (SOURCE / "capabilities/registry.rs").read_text()
-        dispatch = (SOURCE / "capabilities/module.rs").read_text()
-        self.assertIn("entries: Vec<&'a super::module::Module>", registry)
+        registry = (SOURCE / "capabilities/runtime/registry.rs").read_text()
+        dispatch = (SOURCE / "capabilities/runtime/dispatch.rs").read_text()
+        self.assertIn("entries: Vec<super::Module>", registry)
         self.assertNotIn("first:", registry)
         self.assertNotIn("second:", registry)
-        for variant in ["Accounting", "ExchangeRates"]:
+        for variant in ["Accounting", "ExchangeRates", "DocumentsTypst", "DocumentsText"]:
             self.assertIn("Self::" + variant + "(module)", dispatch)
         # Every trait hook needs an explicit forwarding method; no wildcard dispatch.
         contracts = [
-            ("capabilities/registry.rs", "Capability", "Module"),
-            ("capabilities/blueprint.rs", "ProfileBlueprint", "ModuleBlueprint"),
-            ("capabilities/bindings.rs", "ValueBinding", "ModuleValueBinding"),
+            ("capability", "Capability", ["dispatch", "state"]),
+            ("blueprint", "ProfileBlueprint", ["blueprints"]),
+            ("bindings", "ValueBinding", ["bindings"]),
         ]
-        for relative, trait, enum in contracts:
-            source = (SOURCE / relative).read_text()
-            contract = source.split("trait " + trait + ":", 1)[1].split("\n}\n", 1)[0]
-            implementation = dispatch.split("impl " + enum, 1)[1].split("\n}\n", 1)[0]
+        for relative, trait, implementations in contracts:
+            source = (SOURCE / ("capabilities/contracts/" + relative + ".rs")).read_text()
+            contract = source.split("trait " + trait + " {", 1)[1].split("\n}\n", 1)[0]
+            implementation = "\n".join(
+                (SOURCE / ("capabilities/runtime/" + name + ".rs")).read_text()
+                for name in implementations
+            )
             for name in re.findall(r"\bfn (\w+)", contract):
                 self.assertRegex(implementation, r"\bfn " + name + r"\b")
             self.assertNotRegex(implementation, r"\b_\s*=>")
+
+    def test_contracts_do_not_depend_on_runtime_or_domain_implementations(self):
+        for path in (SOURCE / "capabilities/contracts").glob("*.rs"):
+            with self.subTest(source=path.name):
+                source = re.sub(r"(?m)^\s*//.*$", "", path.read_text())
+                self.assertNotRegex(source, r"\b(?:crate::)?capabilities::(?!contracts\b)")
+                self.assertNotRegex(source, r"\b(?:crate::modules|runtime|super::super)::")
+                self.assertNotRegex(source, r"\b(?:CapabilityRegistry|ModuleRowOptions|ModuleIndexProjection|ModulePublicProjection)\b")
 
 
     def test_domain_imports_are_limited_to_modules_and_explicit_api_composition(self):
         composition = {
             "app/bootstrap.rs",
             "app/exchange_rate_sources.rs",
-            "capabilities/builtins.rs",
-            "capabilities/module.rs",
+            "capabilities/runtime/builtins.rs",
+            "capabilities/runtime/dispatch.rs",
+            "capabilities/runtime/bindings.rs",
+            "capabilities/runtime/blueprints.rs",
+            "capabilities/runtime/projections.rs",
+            "capabilities/runtime/state.rs",
+            "capabilities/runtime/conversion.rs",
             "dump/grpc.rs",
             "tables_data/grpc.rs",
             "tables_data/operations/mod.rs",
@@ -70,8 +84,11 @@ class CapabilityBoundaries(unittest.TestCase):
                 self.assertIsNone(DOMAIN_IMPORT.search(source))
 
     def test_dispatcher_only_names_domains_in_composition_root(self):
-        for path in (SOURCE / "capabilities").glob("*.rs"):
-            if path.name in {"builtins.rs", "module.rs", "tests.rs"}:
+        for path in (SOURCE / "capabilities").rglob("*.rs"):
+            if path.name.endswith("tests.rs") or path.relative_to(SOURCE / "capabilities").as_posix() in {
+                "runtime/builtins.rs", "runtime/dispatch.rs", "runtime/bindings.rs",
+                "runtime/blueprints.rs", "runtime/projections.rs", "runtime/state.rs", "runtime/conversion.rs",
+            }:
                 continue
             with self.subTest(source=path.name):
                 source = path.read_text().split("\n#[cfg(test)]\nmod tests", 1)[0]
