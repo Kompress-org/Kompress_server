@@ -232,6 +232,8 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
     let runs = provisioning::qualified(&context.profile_name, "document_runs");
     sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {runs} SET archive_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2")))
         .bind(archive_id).bind(snapshot.document_run_id).execute(&mut *tx).await?;
+    crate::tables_data::changes::record(&mut tx, &context.profile_name, "document_runs", snapshot.document_run_id, crate::tables_data::changes::RowChange::Upsert).await?;
+    crate::tables_data::changes::record(&mut tx, &context.profile_name, "document_archive", archive_id, crate::tables_data::changes::RowChange::Upsert).await?;
     tx.commit().await?;
     Ok((archive_id, output_hash))
 }
@@ -311,13 +313,15 @@ async fn snapshot_on(tx: &mut Transaction<'_, Postgres>, context: &ProfileContex
 async fn insert_snapshot(tx: &mut Transaction<'_, Postgres>, context: &ProfileContext, run: i64, version: i32, template: i64, sources: &[SourceRecord], data: &Value, change: DocumentDataChangeKind, actor: Option<Uuid>) -> Result<DocumentDataSnapshotRow> {
     let snapshots = provisioning::qualified(&context.profile_name, "document_snapshots");
     let hash = sha256_bytes(&serde_json::to_vec(data)?);
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {snapshots} (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    let snapshot_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {snapshots} (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
     ))).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor)
-        .execute(&mut **tx).await?;
+        .fetch_one(&mut **tx).await?;
     let runs = provisioning::qualified(&context.profile_name, "document_runs");
     sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {runs} SET updated_at = CURRENT_TIMESTAMP WHERE id = $1")))
         .bind(run).execute(&mut **tx).await?;
+    crate::tables_data::changes::record(tx, &context.profile_name, "document_runs", run, crate::tables_data::changes::RowChange::Upsert).await?;
+    crate::tables_data::changes::record(tx, &context.profile_name, "document_snapshots", snapshot_id, crate::tables_data::changes::RowChange::Upsert).await?;
     snapshot_on(tx, context, run, Some(version)).await?.ok_or_else(|| anyhow::anyhow!("Inserted snapshot not found"))
 }
 
@@ -349,8 +353,8 @@ async fn validate_sources(tx: &mut Transaction<'_, Postgres>, context: &ProfileC
                  AND definition.deleted = FALSE FOR SHARE OF definition"#,
         ).bind(source.table_def_id).bind(&source.table_name).bind(&source.profile_name).bind(context.schema_id)
             .fetch_optional(&mut **tx).await?;
-        let (profile, table) = owner.ok_or_else(|| Status::invalid_argument("Document sources must belong to the document profile or a shared table"))?;
-        let qualified = provisioning::qualified(&profile, &table);
+        owner.ok_or_else(|| Status::invalid_argument("Document sources must belong to the document profile or a shared table"))?;
+        let qualified = crate::catalog::table_source::load(&mut **tx, source.table_def_id).await?.read_sql();
         let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT id FROM {qualified} WHERE id = $1 AND deleted = FALSE FOR SHARE")))
             .bind(source.record_id).fetch_optional(&mut **tx).await?.is_some();
         if !exists { return Err(Status::invalid_argument("A document source record does not exist").into()); }

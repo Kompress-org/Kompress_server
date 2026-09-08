@@ -6,7 +6,6 @@ use tonic::Status;
 
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::models::{LINK_SQL_TYPE, map_field_type};
-use crate::table_validation::config::{default_field_validation, serialize_field_validation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
@@ -214,127 +213,9 @@ pub(crate) async fn create_managed_table(
     let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
     modules.validate_field_types(definition.columns.iter().map(|column| column.field_type.as_str()))?;
     let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
-    let stored_columns_json = serde_json::to_value(&definition.stored_columns)
-        .map_err(|error| crate::error::internal(format!("Failed to serialize columns: {error}")))?;
-    let stored_indexes_json = serde_json::to_value(&definition.indexes)
-        .map_err(|error| crate::error::internal(format!("Failed to serialize indexes: {error}")))?;
-
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, table_kind, row_display_columns, is_global)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id"#,
-    )
-    .bind(definition.schema_id)
-    .bind(&definition.table_name)
-    .bind(stored_columns_json)
-    .bind(stored_indexes_json)
-    .bind(definition.table_kind.as_str())
-    .bind(&definition.row_display_columns)
-    .bind(definition.global)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| {
-        if error.as_database_error().is_some_and(|database_error| {
-            database_error.constraint() == Some("idx_table_definitions_schema_table")
-        }) {
-            return Status::already_exists("Table already exists in this profile");
-        }
-        crate::error::internal(format!("Database error: {error}"))
-    })?;
-
-    // A generated column stores its parent by physical column, so the parent's
-    // physical name has to be known before any row is written. Every column in
-    // this table has one already -- they are assigned before this runs.
-    let physical_by_display = definition
-        .columns
-        .iter()
-        .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
-        .collect::<HashMap<_, _>>();
-
-    let mut column_ids = HashMap::new();
-    for column in &definition.columns {
-        let generated_from_physical_column = match &column.generated_from_display_name {
-            Some(parent) => Some(physical_by_display.get(parent.as_str()).copied().ok_or_else(
-                || {
-                    crate::error::internal(format!(
-                        "Column '{}' is generated from '{parent}', which this table does not have",
-                        column.display_name
-                    ))
-                },
-            )?),
-            None => None,
-        };
-        let column_id = sqlx::query_scalar::<_, i64>(
-            r#"INSERT INTO table_definition_columns (
-                   table_definition_id, ordinal, physical_name, display_name, canonical_display_name,
-                   field_type, rounding, currency,
-                   generated_from_physical_column, generated_role
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-               RETURNING id"#,
-        )
-        .bind(table_definition_id)
-        .bind(column.ordinal)
-        .bind(&column.physical_name)
-        .bind(&column.display_name)
-        .bind(common::alias::canonical_alias(&column.display_name))
-        .bind(&column.field_type)
-        .bind(column.rounding.as_storage_str())
-        .bind(&column.currency)
-        .bind(generated_from_physical_column)
-        .bind(column.generated_role)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;
-        column_ids.insert(column.display_name.clone(), column_id);
-    }
-
-    for column in &definition.columns {
-        let validation = default_field_validation(
-            column.physical_name.clone(),
-            &column.field_type,
-            column.required,
-        );
-        let default_config = serialize_field_validation(&validation)?;
-        sqlx::query(
-            r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
-               VALUES ($1, $2, $3)
-               ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
-        )
-        .bind(table_definition_id)
-        .bind(&column.physical_name)
-        .bind(default_config)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to insert default validation rule for column {}: {error}",
-                column.display_name
-            ))
-        })?;
-    }
-
-    for (linked_id, link_name) in &definition.links {
-        let column_id = column_ids.get(link_name).ok_or_else(|| {
-            crate::error::internal(format!("Link '{link_name}' has no column of its own"))
-        })?;
-        let physical_name = definition.columns.iter()
-            .find(|column| &column.display_name == link_name)
-            .map(|column| column.physical_name.as_str())
-            .ok_or_else(|| crate::error::internal(format!("Link '{link_name}' has no physical column")))?;
-        sqlx::query(
-            r#"INSERT INTO table_definition_links
-               (column_id, source_table_id, linked_table_id, version_column_name)
-               VALUES ($1, $2, $3, $4)"#,
-        )
-        .bind(column_id)
-        .bind(table_definition_id)
-        .bind(linked_id)
-        .bind(link_version_column_name(physical_name))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to save link: {error}")))?;
-    }
+    let table_definition_id = crate::catalog::registration::create_catalog_entry(
+        tx, definition, crate::catalog::registration::ValidationPolicy::Defaults,
+    ).await?;
 
     let create_schema_sql = format!(
         "CREATE SCHEMA IF NOT EXISTS {}",
@@ -512,19 +393,14 @@ async fn get_table_by_id(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<LinkedTable, Status> {
-    let row = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT definition.table_name, schema_meta.name
-           FROM table_definitions definition
-           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.id = $1"#,
-    )
-        .bind(table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
+    let source = crate::catalog::table_source::load(&mut **tx, table_id).await?;
+    let (schema_name, table_name) = match source.storage {
+        Some(storage) => (storage.schema, storage.relation),
+        None => (source.schema, source.relation),
+    };
     Ok(LinkedTable {
-        table_name: row.0,
-        schema_name: row.1,
+        table_name,
+        schema_name,
     })
 }
 

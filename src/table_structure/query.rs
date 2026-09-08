@@ -81,6 +81,7 @@ pub async fn get_table_structure(
         r#"SELECT definition.canonical_table_name, definition.table_name FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+             AND definition.deleted = FALSE
              AND definition.canonical_table_name = ANY($2)"#,
     )
     .bind(schema_id)
@@ -117,6 +118,7 @@ pub async fn get_table_structure(
         FROM table_definitions definition
         JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
         WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+          AND definition.deleted = FALSE
           AND definition.table_name = ANY($2)
         "#,
     )
@@ -148,6 +150,7 @@ pub async fn get_table_structure(
     let mut logical_types_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
+    let mut declared_storage = HashMap::new();
     for row in mapping_rows {
         let table_definition_id: i64 = row
             .try_get("id")
@@ -155,6 +158,9 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
+        if let Some(storage) = crate::catalog::table_source::load(db_pool, table_definition_id).await?.storage {
+            declared_storage.insert(table_name.clone(), storage);
+        }
         let table_kind: ManagedTableKind = row
             .try_get("table_kind")
             .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
@@ -313,7 +319,7 @@ pub async fn get_table_structure(
             c.ordinal_position;
     "#;
 
-    let db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
+    let mut db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
         .bind(&table_schemas)
         .bind(&table_names)
         .fetch_all(db_pool)
@@ -327,6 +333,20 @@ pub async fn get_table_structure(
             ))
         })?;
 
+    db_columns.retain(|column| !declared_storage.contains_key(&column.table_name));
+    for (table_name, storage) in &declared_storage {
+        for (name, kind, nullable) in [("id", "INT8", false), ("deleted", "BOOL", false), ("row_revision", "INT8", false), ("created_at", "TIMESTAMPTZ", true)] {
+            db_columns.push(DbColumnInfo {
+                table_name: table_name.clone(), column_name: name.into(), formatted_data_type: kind.into(),
+                is_nullable: nullable, is_primary_key: name == "id",
+            });
+        }
+        db_columns.extend(storage.columns.iter().map(|column| DbColumnInfo {
+            table_name: table_name.clone(), column_name: column.physical_name.clone(),
+            formatted_data_type: column.column_type.postgres_type().to_ascii_uppercase(),
+            is_nullable: !column.required, is_primary_key: false,
+        }));
+    }
     let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
     let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
     for db_col in db_columns {

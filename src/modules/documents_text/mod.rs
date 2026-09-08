@@ -1,4 +1,5 @@
 pub mod template;
+pub(crate) mod tables;
 
 use crate::capabilities::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
 use crate::documents::{DocumentFormat, lifecycle};
@@ -17,6 +18,7 @@ impl Capability for TextCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::PlainText.module_id()
     }
+    fn registered_tables(&self) -> &'static [&'static str] { crate::documents::tables::NAMES }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }

@@ -1,0 +1,155 @@
+use serde::{Deserialize, Serialize};
+use tonic::Status;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnType {
+    BigInt,
+    Integer,
+    Boolean,
+    Text,
+    Uuid,
+    Timestamp,
+    Json,
+}
+
+impl ColumnType {
+    pub fn field_type(self) -> &'static str {
+        match self {
+            Self::BigInt => "BIGINT",
+            Self::Integer => "INT",
+            Self::Boolean => "BOOLEAN",
+            Self::Text => "TEXT",
+            Self::Uuid => "TEXT",
+            Self::Timestamp => "instant(6)",
+            Self::Json => "TEXT",
+        }
+    }
+
+    pub(crate) fn postgres_type(self) -> &'static str {
+        match self {
+            Self::BigInt => "int8",
+            Self::Integer => "int4",
+            Self::Boolean => "bool",
+            Self::Text => "text",
+            Self::Uuid => "uuid",
+            Self::Timestamp => "timestamptz",
+            Self::Json => "jsonb",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnSpec {
+    pub physical_name: String,
+    pub display_name: String,
+    pub column_type: ColumnType,
+    pub required: bool,
+}
+
+impl ColumnSpec {
+    pub fn new(name: &str, column_type: ColumnType) -> Self {
+        Self {
+            physical_name: name.into(),
+            display_name: name.into(),
+            column_type,
+            required: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeletionPolicy {
+    None,
+    SoftDelete,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryPolicy {
+    CurrentOnly,
+    ManagedVersions,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationPolicy {
+    Direct,
+    Tracked,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RowScope {
+    All,
+    Profile { column: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageSpec {
+    pub schema: String,
+    pub relation: String,
+    pub columns: Vec<ColumnSpec>,
+    pub row_scope: RowScope,
+    pub deletion: DeletionPolicy,
+    pub history: HistoryPolicy,
+    pub navigation: NavigationPolicy,
+    pub created_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TableSpec {
+    pub name: String,
+    pub storage: StorageSpec,
+    pub row_display_columns: Vec<String>,
+}
+
+impl TableSpec {
+    pub(crate) fn validate(&self) -> Result<(), Status> {
+        use std::collections::HashSet;
+        crate::table_definition::operations::post_table_definition::validate_table_identifier(
+            &self.name, crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Declared table" },
+        )?;
+        let identifier = |name: &str| {
+            if name.is_empty() || name.len() > 63 || name.contains('\0') {
+                Err(Status::invalid_argument("Invalid storage identifier"))
+            } else {
+                Ok(())
+            }
+        };
+        identifier(&self.name)?;
+        identifier(&self.storage.schema)?;
+        identifier(&self.storage.relation)?;
+        let mut physical = HashSet::new();
+        let mut aliases = HashSet::new();
+        for column in &self.storage.columns {
+            identifier(&column.physical_name)?;
+            let canonical = common::alias::canonical_alias(&column.display_name);
+            if canonical.is_empty() || canonical.starts_with("__registration_")
+                || common::system_column::is_system_column(&canonical)
+                || common::system_column::is_system_column(&column.physical_name)
+                || !physical.insert(&column.physical_name)
+                || !aliases.insert(canonical)
+            {
+                return Err(Status::invalid_argument("Duplicate or reserved declared column"));
+            }
+        }
+        for name in &self.row_display_columns {
+            if name != "id" && !self.storage.columns.iter().any(|column| column.display_name == *name) {
+                return Err(Status::invalid_argument("Row display column is not declared"));
+            }
+        }
+        if let RowScope::Profile { column } = &self.storage.row_scope {
+            identifier(column)?;
+            if self.storage.navigation == NavigationPolicy::Tracked {
+                return Err(Status::invalid_argument("Scoped relations require direct navigation"));
+            }
+        }
+        if let Some(column) = &self.storage.created_at {
+            identifier(column)?;
+        }
+        Ok(())
+    }
+}

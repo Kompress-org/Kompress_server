@@ -2,7 +2,7 @@ use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data.rs
 
 use crate::catalog::column_mapping::{load_table_column_mappings, ordered_display_names};
-use crate::catalog::schema_qualifier::qualified_table_name;
+use crate::catalog::table_spec::HistoryPolicy;
 use crate::catalog::table_resolution::ResolvedTable;
 use crate::catalog::column_mapping::TableColumnMapping;
 use crate::column_types::temporal::{
@@ -254,6 +254,8 @@ struct LinkColumnPlan {
 pub(crate) struct TableReadPlan {
     resolved: ResolvedTable,
     qualified_table: String,
+    physical_table: String,
+    history: HistoryPolicy,
     column_mappings: Vec<TableColumnMapping>,
     temporal_types: HashMap<String, TemporalType>,
     all_column_names: Vec<String>,
@@ -345,7 +347,8 @@ async fn load_table_read_plan(
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;
-    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+    let source = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?;
+    let qualified_table = source.read_sql();
     // The binding is table metadata, not row data. Resolving it with the rest of
     // the plan avoids adding a binding metadata query per row.
     let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, resolved.table_definition_id).await?;
@@ -360,6 +363,8 @@ async fn load_table_read_plan(
     Ok(TableReadPlan {
         resolved,
         qualified_table,
+        physical_table: source.physical_relation(),
+        history: source.history(),
         column_mappings,
         temporal_types,
         all_column_names,
@@ -422,10 +427,12 @@ async fn load_link_rows_batch(
             .map(|mapping| mapping.physical_name.as_str())
             .unwrap_or(column_name);
         let physical_name = physical_name.replace('"', "\"\"");
-        let saved_value = format!(
+        let saved_value = if plan.history == HistoryPolicy::CurrentOnly {
+            format!("current_row.\"{physical_name}\"")
+        } else { format!(
             "CASE WHEN requested.saved_version = current_row.version \
              THEN current_row.\"{physical_name}\" ELSE archived_row.\"{physical_name}\" END"
-        );
+        ) };
         let current_value = format!("current_row.\"{physical_name}\"");
         let native_value = mapping.is_some_and(|mapping| {
             plan.temporal_types.contains_key(&mapping.display_name)
@@ -447,7 +454,14 @@ async fn load_link_rows_batch(
             }
         }
     }
-    let sql = format!(
+    let sql = if plan.history == HistoryPolicy::CurrentOnly {
+        format!(
+            "WITH requested AS (SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version))
+             SELECT {} FROM requested JOIN {} current_row ON current_row.id = requested.id
+             WHERE requested.saved_version = current_row.version",
+            selected_columns.join(", "), plan.qualified_table,
+        )
+    } else { format!(
         "WITH requested AS (\
              SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version)\
          ) \
@@ -464,8 +478,8 @@ async fn load_link_rows_batch(
         selected_columns.join(", "),
         plan.qualified_table,
         plan.resolved.table_definition_id,
-        plan.qualified_table,
-    );
+        plan.physical_table,
+    ) };
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(ids)
         .bind(versions)
@@ -690,6 +704,9 @@ async fn load_table_data_payload_with_plan(
         .map_err(|e| crate::error::internal(format!("Deleted state read error: {e}")))?;
     let selected_version = if requested_version == 0 { current_version } else { requested_version };
     let archived = selected_version != current_version;
+    if archived && plan.history == HistoryPolicy::CurrentOnly {
+        return Err(Status::not_found("This table does not retain managed row versions"));
+    }
     if current_deleted && !archived {
         return Err(Status::not_found("Record not found"));
     }
@@ -736,7 +753,7 @@ async fn load_table_data_payload_with_plan(
              CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) restored \
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",
-            columns_clause, plan.qualified_table,
+            columns_clause, plan.physical_table,
         )
     } else {
         format!(

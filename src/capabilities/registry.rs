@@ -23,6 +23,7 @@ pub(crate) trait Capability: Sync {
     type ProfileBlueprint: super::ProfileBlueprint;
 
     fn id(&self) -> &'static str;
+    fn registered_tables(&self) -> &'static [&'static str] { &[] }
 
     fn row_options(&self, _request: &super::RowOptionsRequest) -> Option<super::RowOptions> {
         None

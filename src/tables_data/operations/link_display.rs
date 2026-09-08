@@ -38,6 +38,7 @@ struct LinkTarget {
     display_name: String,
     target_schema: String,
     target_table: String,
+    read_source: String,
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
@@ -246,9 +247,8 @@ async fn resolve_label(
     // Two rows are as much as this needs to see: one answers the lookup, the
     // second is the whole of what makes the answer unusable.
     let sql = format!(
-        "SELECT id FROM {}.{} WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
-        quote(&link.target_schema),
-        quote(&link.target_table),
+        "SELECT id FROM {} candidate WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
+        link.read_source,
         parts,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -318,6 +318,7 @@ async fn load_link_targets(
             display_name: row.try_get("display_name").map_err(row_error)?,
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
+            read_source: crate::catalog::table_source::load(db_pool, target_id).await?.read_sql(),
             display_physical_names: display_physical_names(
                 db_pool,
                 target_id,

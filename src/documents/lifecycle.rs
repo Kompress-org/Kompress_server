@@ -12,7 +12,8 @@ pub(crate) const LOCAL_TABLES: &[&str] = &[
 ];
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
-    if LOCAL_TABLES.contains(&common::alias::canonical_table_name(name).as_str()) {
+    if LOCAL_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
+        || common::alias::canonical_table_name(name) == "document_archive" {
         return Err(Status::invalid_argument(
             "Table name is reserved for document storage",
         ));
@@ -40,7 +41,8 @@ pub(crate) async fn activate(
     let control: String = sqlx::query_scalar(
         "SELECT namespace.nspname FROM schemas profile JOIN pg_class relation ON relation.oid = profile.tableoid JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace WHERE profile.id = $1",
     ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    let control = quote_identifier(&control);
+    let control_name = control;
+    let control = quote_identifier(&control_name);
     let runs = provisioning::qualified(context.profile_name, "document_runs");
     let snapshots = provisioning::qualified(context.profile_name, "document_snapshots");
     let sql = include_str!("profile_storage.sql")
@@ -65,6 +67,13 @@ pub(crate) async fn activate(
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
+    }
+    let declarations = match format {
+        DocumentFormat::Typst => crate::modules::documents_typst::tables::declarations(context.profile_name, &control_name),
+        DocumentFormat::PlainText => crate::modules::documents_text::tables::declarations(context.profile_name, &control_name),
+    };
+    for declaration in declarations {
+        crate::catalog::registration::register(tx, format.module_id(), context.schema_id, context.profile_name, &declaration).await?;
     }
     Ok(())
 }
@@ -172,6 +181,7 @@ pub(crate) async fn copy(
             .bind(target_root).execute(&mut **tx).await.map_err(crate::error::internal)?;
         super::blueprint::copy_bindings(tx, &source, context, version).await?;
     }
+    super::tables::reindex_configuration(tx, context.target_profile_name).await?;
     Ok(())
 }
 

@@ -231,11 +231,12 @@ impl AnalyticsEngine {
         let schema = Arc::new(MemorySchemaProvider::new());
 
         for table in tables {
+            let storage = table.source.as_ref().and_then(|source| source.storage.as_ref());
             let provider = self
                 .table_factory
                 .table_provider(TableReference::partial(
-                    table.physical_schema.clone(),
-                    table.table_name.clone(),
+                    storage.map_or_else(|| table.physical_schema.clone(), |storage| storage.schema.clone()),
+                    storage.map_or_else(|| table.table_name.clone(), |storage| storage.relation.clone()),
                 ))
                 .await
                 .map_err(|error| {
@@ -297,16 +298,26 @@ fn alias_view(
         };
         expressions.push(public.alias(&column.display_name));
     }
-    if provider_names.contains("created_at") {
+    let storage = table.source.as_ref().and_then(|source| source.storage.as_ref());
+    let created_at = match storage {
+        Some(storage) => storage.created_at.as_deref(),
+        None => provider_names.contains("created_at").then_some("created_at"),
+    };
+    if let Some(column) = created_at {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
-        expressions.push(col("created_at"));
+        expressions.push(col(column).alias("created_at"));
     }
 
     let mut dataframe = context.read_table(provider).map_err(map_catalog_error)?;
-    if provider_names.contains("deleted") {
+    if storage.map_or_else(|| provider_names.contains("deleted"), |storage| storage.deletion == crate::catalog::table_spec::DeletionPolicy::SoftDelete) {
         dataframe = dataframe
             .filter(col("deleted").eq(lit(false)))
             .map_err(map_catalog_error)?;
+    }
+    if let Some(source) = &table.source {
+        if let Some(crate::catalog::table_spec::StorageSpec { row_scope: crate::catalog::table_spec::RowScope::Profile { column }, .. }) = &source.storage {
+            dataframe = dataframe.filter(col(column).eq(lit(source.schema_id))).map_err(map_catalog_error)?;
+        }
     }
     dataframe
         .select(expressions)
@@ -490,6 +501,7 @@ mod tests {
             id: 1,
             table_name: "invoices".to_string(),
             physical_schema: "billing".to_string(),
+            source: None,
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),
@@ -543,6 +555,7 @@ mod tests {
             id: 1,
             table_name: "orders".to_string(),
             physical_schema: "sales".to_string(),
+            source: None,
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "status".to_string(),

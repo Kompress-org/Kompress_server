@@ -73,6 +73,12 @@ pub async fn reject_system_table_rows_by_name(
     table_name: &str,
 ) -> Result<(), Status> {
     if is_user_maintained_system_table(table_name) {
+        let registered: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_storage_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id
+             WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2)",
+        ).bind(schema_id).bind(common::alias::canonical_table_name(table_name))
+            .fetch_one(db_pool).await.map_err(crate::error::internal)?;
+        if registered { return Err(system_table_write_error()); }
         return Ok(());
     }
     reject_system_table_by_name(db_pool, schema_id, table_name).await
@@ -96,6 +102,9 @@ pub async fn reject_system_table_rows_by_id(
     {
         return Err(Status::failed_precondition(message));
     }
+    let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = $1)")
+        .bind(table_definition_id).fetch_one(db_pool).await.map_err(crate::error::internal)?;
+    if registered { return Err(system_table_write_error()); }
     if table.0 == ManagedTableKind::System && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());
     }

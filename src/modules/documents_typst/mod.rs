@@ -1,3 +1,5 @@
+pub(crate) mod tables;
+
 use crate::capabilities::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
 use crate::documents::{DocumentFormat, lifecycle};
 use sqlx::{Postgres, Transaction};
@@ -15,6 +17,7 @@ impl Capability for TypstCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::Typst.module_id()
     }
+    fn registered_tables(&self) -> &'static [&'static str] { crate::documents::tables::NAMES }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }

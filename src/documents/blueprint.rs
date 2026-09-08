@@ -163,6 +163,14 @@ impl ProfileBlueprint for DocumentBlueprint {
                 self.0,
             )
             .await?;
+            let rows = sqlx::query_as::<_, (String, i64)>(
+                "SELECT definition.table_name, definition.id FROM table_definitions definition
+                 JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+                 WHERE definition.schema_id = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
+            ).bind(context.target_schema_id).bind(self.0.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            return Ok(BlueprintApplyResult {
+                table_ids: rows.into_iter().map(|(name, id)| ((false, name), id)).collect(), ..Default::default()
+            });
         }
         if phase != BlueprintImportPhase::AfterTables {
             return Ok(BlueprintApplyResult::default());
@@ -190,6 +198,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             &template_ids,
         )
         .await?;
+        super::tables::reindex_configuration(tx, context.target_profile_name).await?;
         let create_ids = context
             .tables
             .iter()

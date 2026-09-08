@@ -6,6 +6,7 @@ pub mod table_definition;
 mod format;
 pub(crate) mod lifecycle;
 pub(crate) mod blueprint;
+pub(crate) mod tables;
 
 pub use format::DocumentFormat;
 pub use provisioning::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME;

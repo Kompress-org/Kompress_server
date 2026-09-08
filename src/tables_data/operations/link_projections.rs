@@ -41,7 +41,6 @@ struct LinkMetadata {
     display_name: String,
     physical_name: String,
     version_column: String,
-    target_schema: String,
     target_table: String,
     target_table_id: i64,
     projections: Vec<ProjectionMetadata>,
@@ -155,13 +154,18 @@ pub(crate) async fn resolve_writes_with_versions(
 
         let target_version = match target_row_id {
             Some(row_id) => {
+                let source = crate::catalog::table_source::load(&mut **tx, link.target_table_id).await?;
+                let history = source.history() == crate::catalog::table_spec::HistoryPolicy::ManagedVersions;
                 let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
+                if !history && inherited.is_some_and(|version| version != 1) {
+                    return Err(Status::not_found("Linked row version is unavailable"));
+                }
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
                     return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
                 }
                 let source_value = |column: &str| {
                     let column = quote(column);
-                    if inherited.is_some() {
+                    if inherited.is_some() && history {
                         format!("CASE WHEN source_row.version = $2 THEN source_row.{column} ELSE archived_row.{column} END")
                     } else {
                         format!("source_row.{column}")
@@ -191,12 +195,13 @@ pub(crate) async fn resolve_writes_with_versions(
                 } else {
                     "FOR SHARE"
                 };
-                let qualified = format!("{}.{}", quote(&link.target_schema), quote(&link.target_table));
-                let sql = if inherited.is_some() {
+                let qualified = source.read_sql();
+                let physical = source.physical_relation();
+                let sql = if inherited.is_some() && history {
                     format!("SELECT $2::BIGINT AS version{projection_clause} FROM {qualified} source_row \
                         LEFT JOIN table_row_archives archive_row ON archive_row.table_definition_id = {} \
                         AND archive_row.source_row_id = source_row.id AND archive_row.version_number = $2 \
-                        LEFT JOIN LATERAL jsonb_populate_record(NULL::{qualified}, archive_row.snapshot) archived_row \
+                        LEFT JOIN LATERAL jsonb_populate_record(NULL::{physical}, archive_row.snapshot) archived_row \
                         ON archive_row.id IS NOT NULL WHERE source_row.id = $1 \
                         AND (source_row.version = $2 OR archive_row.id IS NOT NULL) {lock} OF source_row", link.target_table_id)
                 } else {
@@ -204,7 +209,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         WHERE source_row.id = $1 AND source_row.deleted = FALSE {lock} OF source_row")
                 };
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id);
-                if let Some(version) = inherited {
+                if let Some(version) = inherited.filter(|_| history) {
                     query = query.bind(version);
                 }
                 let row = query
@@ -315,7 +320,6 @@ async fn load_links(
         r#"SELECT link.column_id, link.version_column_name,
                   link_column.physical_name AS link_name, link_column.display_name AS link_display_name,
                   target.table_name AS target_table, target.id AS target_table_id,
-                  target_schema.name AS target_schema,
                   output.display_name AS output_display,
                   output.physical_name AS output_physical,
                   output.field_type AS output_field_type,
@@ -326,7 +330,6 @@ async fn load_links(
            FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
            LEFT JOIN table_definition_link_projections projection
              ON projection.link_column_id = link.column_id
            LEFT JOIN table_definition_columns output
@@ -354,7 +357,6 @@ async fn load_links(
                 physical_name: row.try_get("link_name").map_err(row_error)?,
                 display_name: row.try_get("link_display_name").map_err(row_error)?,
                 version_column: row.try_get("version_column_name").map_err(row_error)?,
-                target_schema: row.try_get("target_schema").map_err(row_error)?,
                 target_table: row.try_get("target_table").map_err(row_error)?,
                 target_table_id: row.try_get("target_table_id").map_err(row_error)?,
                 projections: Vec::new(),

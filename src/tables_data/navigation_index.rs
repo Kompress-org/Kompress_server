@@ -3,10 +3,18 @@ use tonic::Status;
 
 pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
 
+async fn direct_source(pool: &PgPool, table_id: i64) -> Result<Option<String>, Status> {
+    let source = crate::catalog::table_source::load(pool, table_id).await?;
+    Ok((source.navigation() == crate::catalog::table_spec::NavigationPolicy::Direct).then(|| source.read_sql()))
+}
+
 pub async fn visible_total(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<u64, Status> {
+    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
+        return Ok(super::direct_navigation::last(db_pool, &source).await?.1);
+    }
     let total = sqlx::query_scalar::<_, i64>(
         r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT
            FROM public.table_navigation_blocks
@@ -25,6 +33,9 @@ pub async fn last_id_and_total(
     qualified_table: &str,
     table_definition_id: i64,
 ) -> Result<(Option<i64>, u64), Status> {
+    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
+        return super::direct_navigation::last(db_pool, &source).await;
+    }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT candidate.id, totals.visible_count
            FROM (
@@ -60,6 +71,9 @@ pub async fn adjacent_id_and_total(
     anchor_id: i64,
     next: bool,
 ) -> Result<(Option<i64>, Option<i64>, u64), Status> {
+    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
+        return super::direct_navigation::adjacent(db_pool, &source, anchor_id, next).await;
+    }
     let comparison = if next { ">" } else { "<" };
     let order = if next { "ASC" } else { "DESC" };
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -104,6 +118,9 @@ pub async fn id_at_position(
     table_definition_id: i64,
     position: u64,
 ) -> Result<(i64, u64), Status> {
+    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
+        return super::direct_navigation::at_position(db_pool, &source, position).await;
+    }
     if position == 0 {
         return Err(Status::invalid_argument("Position must be at least 1"));
     }
@@ -181,6 +198,9 @@ pub async fn position_of_id(
     table_definition_id: i64,
     id: i64,
 ) -> Result<(u64, u64), Status> {
+    if let Some(source) = direct_source(db_pool, table_definition_id).await? {
+        return super::direct_navigation::position(db_pool, &source, id).await;
+    }
     if id < 0 {
         return Err(Status::invalid_argument("Record id cannot be negative"));
     }

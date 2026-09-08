@@ -1,6 +1,5 @@
 use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data_by_position.rs
-use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
     GetTableDataByPositionRequest, GetTableDataResponse, RowNavigation, RowNavigationMode,
 };
@@ -80,7 +79,7 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
     let requested_id = request.record_id;
     let profile_name = request.profile_name;
 
-    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
 
     let (id, current, total) = if requested_position > 0 {
         let position = u64::try_from(requested_position)

@@ -154,19 +154,22 @@ pub async fn apply_invoice_template_table(
     let enable_sql = format!(
         "INSERT INTO {enabled_table} \
          (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id) \
-         VALUES ($1, $2, $3, $4, $5)"
+         VALUES ($1, $2, $3, $4, $5) RETURNING id"
     );
-    sqlx::query(sqlx::AssertSqlSafe(enable_sql))
+    let enabled_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(enable_sql))
         .bind(template.template_id)
         .bind(template.version_id)
         .bind(&template.template_name)
         .bind(&template.input_table_name)
         .bind(root_table_definition_id)
-        .execute(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to enable invoice template: {error}"))
         })?;
+
+    crate::tables_data::changes::record(&mut tx, &profile_name, crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME, enabled_id, crate::tables_data::changes::RowChange::Upsert).await?;
+    crate::search::enqueue_table_search_reindex(&mut tx, &profile_name, "document_template_bindings").await.map_err(crate::error::internal)?;
 
     schema_change.commit(tx)
         .await

@@ -1,5 +1,5 @@
 // src/catalog/schema_qualifier.rs
-use sqlx::{Executor, Postgres};
+use sqlx::{Executor, Postgres, Row};
 use tonic::Status;
 
 // TODO in the future, remove database query on every request and implement caching for scalable
@@ -53,7 +53,23 @@ pub async fn qualify_table_name_for_data<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    qualify_table_name(executor, profile_name, table_name).await
+    let row = sqlx::query(
+        "SELECT definition.schema_id, owner.name AS schema_name, definition.table_name, binding.storage
+         FROM table_definitions definition
+         JOIN schemas owner ON owner.id = definition.schema_id
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.canonical_table_name = $2 AND definition.deleted = FALSE
+           AND (owner.name = $1 OR definition.is_global = TRUE)
+         ORDER BY definition.is_global ASC LIMIT 1",
+    ).bind(profile_name).bind(common::alias::canonical_table_name(table_name))
+        .fetch_optional(executor).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::not_found("Table not found"))?;
+    Ok(super::table_source::from_metadata(
+        row.try_get("schema_id").map_err(crate::error::internal)?,
+        row.try_get("schema_name").map_err(crate::error::internal)?,
+        row.try_get("table_name").map_err(crate::error::internal)?,
+        row.try_get("storage").map_err(crate::error::internal)?,
+    )?.read_sql())
 }
 
 pub(crate) fn qualified_table_name(schema_name: &str, table_name: &str) -> String {

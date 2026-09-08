@@ -28,6 +28,7 @@ pub struct AnalyticsTableMetadata {
     pub id: i64,
     pub table_name: String,
     pub physical_schema: String,
+    pub(crate) source: Option<crate::catalog::table_source::TableSource>,
     pub columns: Vec<AnalyticsColumnMetadata>,
     pub links: Vec<AnalyticsLinkMetadata>,
 }
@@ -184,14 +185,18 @@ pub async fn load_profile_catalog(
             });
     }
 
-    Ok(table_rows
-        .into_iter()
-        .map(|row| AnalyticsTableMetadata {
+    let mut tables = Vec::with_capacity(table_rows.len());
+    for row in table_rows {
+        let source = crate::catalog::table_source::load(db_pool, row.id).await
+            .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
+        tables.push(AnalyticsTableMetadata {
             id: row.id,
             table_name: row.table_name,
             physical_schema: row.physical_schema,
+            source: Some(source),
             columns: columns_by_table.remove(&row.id).unwrap_or_default(),
             links: links_by_table.remove(&row.id).unwrap_or_default(),
-        })
-        .collect())
+        });
+    }
+    Ok(tables)
 }

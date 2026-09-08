@@ -45,6 +45,7 @@ pub async fn archive_table_data(
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let qualified_table = qualified(&target.schema_name, &target.table_name);
+    crate::catalog::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
     let snapshot_sql = format!(
         "SELECT to_jsonb(current_row) AS snapshot, row_revision, version FROM {qualified_table} current_row \
          WHERE id = $1 AND deleted = FALSE FOR UPDATE"
@@ -291,9 +292,10 @@ async fn current_version(
     target: &ResolvedTable,
     row_id: i64,
 ) -> Result<i64, Status> {
+    let source = crate::catalog::table_source::load(&mut **tx, target.table_definition_id).await?;
     let sql = format!(
         "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
-        qualified(&target.schema_name, &target.table_name),
+        source.read_sql(),
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(row_id)

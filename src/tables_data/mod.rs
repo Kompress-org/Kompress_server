@@ -1,9 +1,11 @@
 // src/tables_data/mod.rs
 
 pub mod grpc;
+pub mod changes;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
 pub(crate) mod navigation_index;
+mod direct_navigation;
 pub(crate) mod operations;
 mod retry;
 pub(crate) mod status;

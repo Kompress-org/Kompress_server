@@ -190,6 +190,9 @@ pub async fn prepare_script_context(
                         ensure_identifier(&dependency_schema, "schema")?;
                         ensure_table_identifier(&table)?;
                         ensure_identifier(&physical_column, "physical column")?;
+                        let source = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+                            &mut **tx, &dependency_schema, &table,
+                        ).await?;
                         if field_type
                             .as_deref()
                             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
@@ -198,7 +201,7 @@ pub async fn prepare_script_context(
                                 Status::failed_precondition("Money script input has no currency")
                             })?;
                             let sql = dependency_column_sql(
-                                &dependency_schema, &table, &physical_column,
+                                &source, &physical_column,
                                 false, false,
                             )?;
                             let money_row = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -226,7 +229,7 @@ pub async fn prepare_script_context(
                             .and_then(|field_type| TemporalType::parse(field_type).ok())
                         {
                             let sql = dependency_column_sql(
-                                &dependency_schema, &table, &physical_column,
+                                &source, &physical_column,
                                 false, true,
                             )?;
                             let row = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(row_id)
@@ -247,7 +250,7 @@ pub async fn prepare_script_context(
                             ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type)?)
                         } else {
                             let sql = dependency_column_sql(
-                                &dependency_schema, &table, &physical_column,
+                                &source, &physical_column,
                                 true, false,
                             )?;
                             let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
@@ -320,14 +323,11 @@ pub async fn prepare_script_context(
 }
 
 fn dependency_column_sql(
-    schema: &str,
-    table: &str,
+    source: &str,
     column: &str,
     text_output: bool,
     value_alias: bool,
 ) -> Result<String, Status> {
-    ensure_identifier(schema, "schema")?;
-    ensure_table_identifier(table)?;
     ensure_identifier(column, "physical column")?;
     let expression = if text_output {
         format!("COALESCE(\"{column}\"::TEXT, '')")
@@ -340,7 +340,7 @@ fn dependency_column_sql(
         expression
     };
     Ok(format!(
-        "SELECT {expression} FROM \"{schema}\".\"{table}\" \
+        "SELECT {expression} FROM {source} dependency \
          WHERE id = $1 AND deleted = FALSE"
     ))
 }
@@ -445,12 +445,21 @@ pub(crate) async fn aggregate_dependency_value(
         return empty_aggregate_value(operation, money_currency);
     };
 
+    let mut sources = HashMap::new();
+    for table in std::iter::once(start_table).chain(query_path.iter().map(|hop| hop.to_table.as_str())) {
+        if !sources.contains_key(table) {
+            sources.insert(table.to_string(), crate::catalog::schema_qualifier::qualify_table_name_for_data(
+                &mut **tx, schema_name, table,
+            ).await?);
+        }
+    }
     let reachable = reachable_rows_sql(
         schema_name,
         start_table,
         target_table,
         query_path,
         column,
+        &sources,
     )?;
 
     let sql = format!(
@@ -566,6 +575,7 @@ fn reachable_rows_sql(
     target_table: &str,
     path: &[RelationshipHop],
     physical_column: Option<&str>,
+    sources: &HashMap<String, String>,
 ) -> Result<String, Status> {
     ensure_identifier(schema_name, "schema")?;
     ensure_table_identifier(start_table)?;
@@ -578,14 +588,14 @@ fn reachable_rows_sql(
         ensure_identifier(&hop.fk_column, "relationship foreign key")?;
     }
 
+    let source = |table: &str| sources.get(table).ok_or_else(|| crate::error::internal("Missing relationship table source"));
     let mut sql = format!(
-        "SELECT DISTINCT t{}.id{} FROM \"{}\".\"{}\" t0",
+        "SELECT DISTINCT t{}.id{} FROM {} t0",
         path.len(),
         physical_column
             .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
             .unwrap_or_default(),
-        schema_name,
-        start_table
+        source(start_table)?,
     );
     for (index, hop) in path.iter().enumerate() {
         let condition = if hop.fk_source_table == hop.from_table {
@@ -594,9 +604,8 @@ fn reachable_rows_sql(
             format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
         };
         sql.push_str(&format!(
-            " JOIN \"{}\".\"{}\" t{} ON {} AND t{}.deleted = FALSE",
-            schema_name,
-            hop.to_table,
+            " JOIN {} t{} ON {} AND t{}.deleted = FALSE",
+            source(&hop.to_table)?,
             index + 1,
             condition,
             index + 1
@@ -788,7 +797,8 @@ mod tests {
     #[test]
     fn script_snapshot_sql_accepts_supported_table_names() {
         for table_name in ["Invoices", "2026_Invoices", "Invoice-Lines", "sales_2026"] {
-            let sql = dependency_column_sql("finance", table_name, "1", false, false)
+            let source = crate::catalog::schema_qualifier::qualified_table_name("finance", table_name);
+            let sql = dependency_column_sql(&source, "1", false, false)
                 .expect("supported table name must remain usable by Steel");
 
             assert!(sql.contains(&format!("\"finance\".\"{table_name}\"")));
@@ -804,7 +814,9 @@ mod tests {
             fk_column: "4".to_string(),
         }];
 
-        let sql = reachable_rows_sql("finance", "invoice", "item", &path, Some("column_2"))
+        let sql = reachable_rows_sql("finance", "invoice", "item", &path, Some("column_2"), &HashMap::from([
+            ("invoice".into(), "\"finance\".\"invoice\"".into()), ("item".into(), "\"finance\".\"item\"".into()),
+        ]))
             .expect("valid relationship path should produce SQL");
 
         assert!(sql.contains("\"finance\".\"invoice\" t0"));
@@ -835,7 +847,9 @@ mod tests {
             fk_column: "4".to_string(),
         }];
 
-        let error = reachable_rows_sql("finance", "invoice", "payment", &path, None)
+        let error = reachable_rows_sql("finance", "invoice", "payment", &path, None, &HashMap::from([
+            ("invoice".into(), "\"finance\".\"invoice\"".into()), ("item".into(), "\"finance\".\"item\"".into()),
+        ]))
             .expect_err("wrong terminal table must be rejected");
 
         assert_eq!(error.code(), tonic::Code::Internal);

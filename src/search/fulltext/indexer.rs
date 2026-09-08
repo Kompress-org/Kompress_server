@@ -588,17 +588,14 @@ async fn lock_data_table(
     )
     .await
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let qualified = format!(
-        "\"{}\".\"{}\"",
-        resolved.schema_name.replace('"', "\"\""),
-        resolved.table_name.replace('"', "\"\"")
-    );
+    let source = crate::catalog::table_source::load(&mut **tx, resolved.table_definition_id).await?;
+    let qualified = source.physical_relation();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "LOCK TABLE {qualified} IN SHARE MODE"
     )))
     .execute(&mut **tx)
     .await?;
-    Ok((qualified, resolved.table_definition_id, resolved.table_name))
+    Ok((source.read_sql(), resolved.table_definition_id, resolved.table_name))
 }
 
 async fn lock_profile_tables(

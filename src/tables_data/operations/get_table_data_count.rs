@@ -23,15 +23,9 @@ pub(crate) async fn get_table_data_count_with_resolved(
     db_pool: &PgPool,
     resolved: &crate::catalog::table_resolution::ResolvedTable,
 ) -> Result<CountResponse, Status> {
-    let physical_table_exists = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1
-               FROM information_schema.tables
-               WHERE table_schema = $1 AND table_name = $2
-           )"#,
-    )
-    .bind(&resolved.schema_name)
-    .bind(&resolved.table_name)
+    let source = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?;
+    let physical_table_exists = sqlx::query_scalar::<_, bool>("SELECT to_regclass($1) IS NOT NULL")
+    .bind(source.physical_relation())
     .fetch_one(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Physical table lookup failed: {error}")))?;

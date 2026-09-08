@@ -396,6 +396,7 @@ mod tests {
             id: 1,
             table_name: "invoice".to_string(),
             physical_schema: "billing".to_string(),
+            source: None,
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "customer".to_string(),

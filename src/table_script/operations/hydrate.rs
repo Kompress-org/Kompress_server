@@ -302,11 +302,13 @@ async fn hydrate_column_values(
             })
             .collect::<Vec<_>>()
             .join(", ");
+        let source = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+            &mut **transaction, &request.profile_name, &target_table,
+        ).await?;
         let sql = format!(
-            "SELECT {} FROM {}.{} WHERE id = $1 AND deleted = FALSE",
+            "SELECT {} FROM {} dependency WHERE id = $1 AND deleted = FALSE",
             selections,
-            quote_identifier(&request.profile_name),
-            quote_identifier(&target_table)
+            source,
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(row_id)

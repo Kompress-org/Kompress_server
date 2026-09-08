@@ -1,5 +1,4 @@
 use crate::db::DatabaseContext;
-use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
     GetAdjacentTableDataRequest, GetAdjacentTableDataResponse, GetLastTableDataRequest,
     GetLastTableDataResponse, RowIdDirection, RowNavigation, RowNavigationMode,
@@ -59,7 +58,7 @@ pub(crate) async fn get_last_table_data_with_resolved(
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
 
     let profile_name = request.profile_name;
-    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
 
     let (last_id, visible_count) = crate::tables_data::navigation_index::last_id_and_total(
         db_pool,
@@ -161,7 +160,7 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let direction = validate_adjacent_request(&request)?;
 
     let profile_name = request.profile_name;
-    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
     let next = direction == RowIdDirection::Next;

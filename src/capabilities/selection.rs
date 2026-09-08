@@ -315,6 +315,7 @@ async fn validate_deactivation(
             )));
         }
     }
+    crate::catalog::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;
     module.validate_deactivation(tx, context).await
 }
 
@@ -406,6 +407,7 @@ pub(crate) async fn set_configuration(
         for module in &previous.entries {
             if !current.contains(module.id()) {
                 validate_deactivation(&mut tx, *module, context).await?;
+                crate::catalog::registration::deactivate(&mut tx, schema_id, module.id()).await?;
             }
         }
         for module in &current.entries {

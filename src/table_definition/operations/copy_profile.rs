@@ -834,19 +834,15 @@ async fn add_foreign_key(
     link: &Link,
 ) -> Result<(), Status> {
     let fk_name = foreign_key_name(&link.physical_name);
-    let linked_schema = if link.linked_table_global {
-        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME
-    } else {
-        profile_name
-    };
+    let target = crate::catalog::table_resolution::resolve_visible_table(&mut **tx, profile_name, &link.linked_table_name).await?;
+    let target = crate::catalog::table_source::load(&mut **tx, target.table_definition_id).await?.physical_relation();
     let alter_sql = format!(
-        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES "{}"."{}"(id)"#,
+        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES {}(id)"#,
         profile_name,
         link.source_table_name,
         fk_name,
         link.physical_name,
-        linked_schema,
-        link.linked_table_name
+        target,
     );
 
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))

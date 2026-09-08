@@ -24,6 +24,15 @@ pub(crate) enum Module {
 }
 
 impl Module {
+    pub(crate) fn registered_tables(&self) -> &'static [&'static str] {
+        match self {
+            Self::Accounting(module) => Capability::registered_tables(module),
+            Self::ExchangeRates(module) => Capability::registered_tables(module),
+            Self::DocumentsTypst(module) => Capability::registered_tables(module),
+            Self::DocumentsText(module) => Capability::registered_tables(module),
+        }
+    }
+
     pub(crate) fn document_format(&self) -> Option<crate::documents::DocumentFormat> {
         match self {
             Self::DocumentsTypst(_) => Some(crate::documents::DocumentFormat::Typst),
