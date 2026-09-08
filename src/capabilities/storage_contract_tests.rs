@@ -1,0 +1,129 @@
+use std::collections::BTreeSet;
+
+use common::proto::komp_ac::table_definition::{
+    ModuleScope, SetModuleConfigurationRequest, module_scope,
+};
+use sqlx::PgPool;
+
+use super::{registry, selection};
+use crate::db::DatabaseContext;
+
+async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i64, String)> {
+    let selected = registry().selected(&[module_id.to_string()]).unwrap();
+    let declared: BTreeSet<_> = selected.entries[0]
+        .tables()
+        .iter()
+        .map(|table| table.name().to_string())
+        .collect();
+    let registered: BTreeSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT definition.table_name
+         FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE profile.name = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
+    )
+    .bind(profile)
+    .bind(module_id)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(registered, declared, "{module_id} must register every declaration for {profile}");
+
+    let tables: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT definition.id, definition.table_name
+         FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.deleted = FALSE
+         ORDER BY definition.table_name",
+    )
+    .bind(profile)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    for (id, name) in &tables {
+        let source = crate::catalog::table_source::load(pool, *id)
+            .await
+            .unwrap_or_else(|error| panic!("{module_id}: cannot load {profile}/{name}: {error:?}"));
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT * FROM {} AS module_storage LIMIT 0",
+            source.read_sql(),
+        )))
+        .fetch_all(pool)
+        .await
+        .unwrap_or_else(|error| panic!("{module_id}: catalog read for {profile}/{name} failed: {error}"));
+    }
+    tables
+}
+
+async fn check_module(pool: PgPool, module_id: &str) {
+    crate::db::migrate(&pool).await.expect("Core migrations must succeed on an empty database");
+    sqlx::query("INSERT INTO schemas (name) VALUES ('contract_first'), ('contract_unused')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    let mut catalogs = Vec::new();
+    for profile in ["contract_first", "contract_second"] {
+        if profile == "contract_second" {
+            sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
+                .bind(profile)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        selection::set_configuration(
+            &db,
+            SetModuleConfigurationRequest {
+                scope: Some(ModuleScope {
+                    target: Some(module_scope::Target::ProfileName(profile.to_string())),
+                }),
+                enabled_modules: vec![module_id.to_string()],
+            },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{module_id}: migration or activation for {profile} failed: {error:?}"));
+        catalogs.push((profile, check_catalog(&pool, module_id, profile).await));
+    }
+
+    crate::db::migrate(&pool)
+        .await
+        .unwrap_or_else(|error| panic!("{module_id}: startup after activation failed: {error}"));
+    for (profile, before) in catalogs {
+        assert_eq!(
+            check_catalog(&pool, module_id, profile).await,
+            before,
+            "{module_id}: startup must preserve catalog IDs for {profile}",
+        );
+    }
+    let unused_tables: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'contract_unused'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unused_tables, 0, "{module_id} must not provision an unselected profile");
+}
+
+macro_rules! module_storage_contract_tests {
+    ($($module:ident),+ $(,)?) => {
+        #[test]
+        fn every_installed_module_has_a_storage_contract_test() {
+            let installed: BTreeSet<_> = registry().ids().into_iter().collect();
+            let covered = BTreeSet::from([$(stringify!($module)),+]);
+            assert_eq!(installed, covered, "Add new modules to module_storage_contract_tests!");
+        }
+
+        $(
+            #[sqlx::test(migrations = false)]
+            async fn $module(pool: PgPool) {
+                check_module(pool, stringify!($module)).await;
+            }
+        )+
+    };
+}
+
+module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text);

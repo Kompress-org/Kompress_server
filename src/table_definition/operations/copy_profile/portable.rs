@@ -1303,9 +1303,13 @@ mod tests {
     fn table_settings_normalize_optional_fields_and_reject_unknown_or_duplicate_fields() {
         let original = blueprint(vec![table("orders", true)]);
         let mut serialized = serde_json::to_value(&original).unwrap();
-        serialized["tables"][0].as_object_mut().unwrap().remove("accounting");
-        serialized["tables"][0].as_object_mut().unwrap().remove("accounting_transfer");
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["tables"][0].as_object_mut().unwrap().remove("accounting");
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["tables"][0].as_object_mut().unwrap().remove("accounting_transfer");
+        let mut without_settings = original.clone();
+        without_settings.tables[0].settings.clear();
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), without_settings);
         serialized["tables"][0]["unknown_setting"] = true.into();
         assert!(parse_blueprint(&serialized.to_string()).is_err());
         let json = serde_json::to_string(&original).unwrap();

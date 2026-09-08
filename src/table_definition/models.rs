@@ -368,12 +368,14 @@ pub(crate) fn expand_generated_columns_with_modules(
         .collect::<HashSet<_>>();
     let mut generated_names = HashSet::new();
     let mut expanded = Vec::with_capacity(columns.len());
+    let column_types = crate::column_types::registry::column_type_catalog();
     // The generated columns this request really produces, under the names the
     // backend gives them. An alias for anything not in here is a mistake.
     let mut claimed = HashSet::new();
 
     for column in columns {
-        if column_semantics(&column.field_type, None).generated
+        if (column_semantics(&column.field_type, None).generated
+            || column_types.iter().any(|spec| !spec.declarable && spec.describes(&column.field_type)))
             && column.linked_value.is_none()
         {
             return Err(Status::invalid_argument(format!(

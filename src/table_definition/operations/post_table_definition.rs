@@ -393,7 +393,7 @@ fn prepare_table_definition_with_scope(
                  identify rows by id alone",
             ));
         }
-        if !requested_column_names.contains(column) {
+        if !stored_columns.iter().any(|stored| stored.name == *column) {
             return Err(Status::invalid_argument(format!(
                 "Row display column '{}' does not exist in the table definition",
                 column
@@ -755,6 +755,41 @@ mod tests {
         assert_eq!(prepared.stored_columns[0].name, display_name);
         assert_eq!(prepared.indexes, [display_name]);
         assert_eq!(prepared.row_display_columns, [display_name]);
+    }
+
+    #[test]
+    fn generated_account_currency_can_supply_row_labels_under_its_alias() {
+        for alias in ["Denomination", "1"] {
+            let request = PostTableDefinitionRequest {
+                columns: vec![ColumnDefinition {
+                    name: "code".into(),
+                    field_type: "account".into(),
+                    ..Default::default()
+                }],
+                generated_aliases: vec![GeneratedColumnAlias {
+                    generated_name: "Account currency".into(),
+                    alias: alias.into(),
+                }],
+                row_display_columns: vec![alias.into()],
+                ..money_request()
+            };
+            let prepared = prepare_table_definition(request.clone()).unwrap();
+            assert_eq!(prepared.row_display_columns, [alias]);
+            assert_eq!(prepared.sql_columns[1].physical_name, "2");
+            assert_eq!(prepared.sql_columns[1].display_name, alias);
+
+            for missing in ["Account currency", "missing", "2"] {
+                let mut invalid = request.clone();
+                invalid.row_display_columns = vec![missing.into()];
+                assert!(prepare_table_definition(invalid).is_err());
+            }
+            let mut duplicate = request.clone();
+            duplicate.row_display_columns.push(alias.into());
+            assert!(prepare_table_definition(duplicate).is_err());
+            let mut collision = request;
+            collision.generated_aliases[0].alias = "CODE".into();
+            assert!(prepare_table_definition(collision).is_err());
+        }
     }
 
     #[test]

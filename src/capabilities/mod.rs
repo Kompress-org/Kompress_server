@@ -35,3 +35,6 @@ pub(crate) use registry::{Capability, CapabilityRegistry};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod storage_contract_tests;

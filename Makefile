@@ -7,7 +7,12 @@ PGBACKREST_ARGS := --config="$(PGBACKREST_CONFIG)" --stanza="$(PGBACKREST_STANZA
 TEST_ENV_FILE ?= .env_test
 SERVER_TEST_FEATURES ?= full
 
-test: reset_db run_tests
+test: reset_db
+	@echo "Running integration tests..."
+	@set -a; . ./$(TEST_ENV_FILE); set +a; \
+	DATABASE_URL="$$TEST_DATABASE_URL" \
+	RUST_MIN_STACK=16777216 \
+	cargo test -p server --test '*' --features "$(SERVER_TEST_FEATURES)"
 
 backup: backup-incr
 
@@ -33,12 +38,12 @@ reset_db:
 	@echo "Resetting test database..."
 	@TEST_ENV_FILE="$(TEST_ENV_FILE)" bash ./scripts/reset_test_db.sh
 
-run_tests:
-	@echo "Running tests..."
+test_unit:
+	@echo "Running unit tests..."
 	@set -a; . ./$(TEST_ENV_FILE); set +a; \
 	DATABASE_URL="$$TEST_DATABASE_URL" \
 	RUST_MIN_STACK=16777216 \
-	cargo test --test mod --features "$(SERVER_TEST_FEATURES)"
+	cargo test -p server --lib --features "$(SERVER_TEST_FEATURES)"
 
 # Resumable mutation run. Completed outcomes are checkpointed, so interrupting
 # with Ctrl-C and running `make mutants` again continues the same mutation plan.
@@ -53,4 +58,4 @@ mutants:
 		--property=MemorySwapMax=$(MUTANTS_SWAP_MAX) \
 		./scripts/mutants_resume.sh
 
-.PHONY: test reset_db run_tests backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants
+.PHONY: test test_unit reset_db backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants

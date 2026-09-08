@@ -132,7 +132,7 @@ pub(crate) async fn config_columns(
 pub(crate) async fn input_currency(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-    data: &PhysicalRow<Value>,
+    data: &mut PhysicalRow<Value>,
     fallback: &str,
 ) -> Result<String, Status> {
     let columns = config_columns(tx, table_id).await?;
@@ -150,7 +150,13 @@ pub(crate) async fn input_currency(
             ));
         }
     };
-    crate::column_types::money::normalize_currency_code(&currency)
+    let currency = crate::column_types::money::normalize_currency_code(&currency)?;
+    if let Some(column) = columns.get("account_currency") {
+        data.insert(column.clone(), Value {
+            kind: Some(Kind::StringValue(currency.clone())),
+        });
+    }
+    Ok(currency)
 }
 
 pub(crate) async fn guard_config_creation(

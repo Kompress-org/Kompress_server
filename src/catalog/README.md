@@ -183,6 +183,18 @@ copying drafts or archive rows.
 
 ## Verification
 
+`make run_tests` runs the server library and all integration-test targets, including
+the module storage contract tests in `capabilities::storage_contract_tests`. Each
+module gets a fresh database, runs its real migrations and activation for two
+profiles, and repeats normal startup. The tests check every exposure declaration,
+execute the catalog read sources, preserve table IDs across startup, and leave an
+unselected profile unprovisioned. Adding an installed module without a corresponding
+test case fails the coverage check.
+
+These checks cover fresh installation and repeated startup. Changes that upgrade
+existing storage also need a fixture from the supported previous schema with
+representative data; module behavior tests cover its writes and business rules.
+
 Run `tests/module_table_registration.rs` and `tests/document_data_lifecycle.rs`
 with a disposable PostgreSQL database and the existing cached test configuration.
 They cover full-table discovery, schema evolution at startup, ordinary grants,
