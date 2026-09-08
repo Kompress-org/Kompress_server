@@ -47,7 +47,7 @@ impl ExposedTable {
             schema: StorageSchema::Profile,
             columns: None,
             aliases: Vec::new(),
-            display_columns: vec!["id".into()],
+            display_columns: Vec::new(),
             row_scope: RowScope::All,
             deletion: None,
             history: HistoryPolicy::CurrentOnly,
@@ -273,7 +273,7 @@ mod tests {
         assert_eq!(spec.storage.deletion, DeletionPolicy::SoftDelete);
         assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
-        assert_eq!(spec.row_display_columns, vec!["id"]);
+        assert!(spec.row_display_columns.is_empty());
     }
 
     #[test]

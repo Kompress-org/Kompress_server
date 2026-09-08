@@ -135,11 +135,10 @@ async fn attach(db: &DatabaseContext, profile: &str, spec: &TableSpec) -> i64 {
 async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTable) -> i64 {
     let schema_id = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
         .bind(profile).fetch_one(db).await.unwrap();
-    let guard = server::catalog::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.unwrap();
     let id = registration::register_exposed(&mut tx, "documents_text", schema_id, profile, table)
         .await.unwrap();
-    guard.commit(tx).await.unwrap();
+    tx.commit().await.unwrap();
     id
 }
 

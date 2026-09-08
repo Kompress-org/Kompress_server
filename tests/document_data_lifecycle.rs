@@ -155,7 +155,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
     use server::table_definition::{copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import};
 
     let pool = setup_isolated_db().await;
-    let shared_table = format!("doc_customers_{}", uuid::Uuid::new_v4().simple());
+    let shared_table = format!("doc_c_{}", uuid::Uuid::new_v4().simple());
     post_table_definition(&pool, PostTableDefinitionRequest {
         global: true, table_name: shared_table.clone(),
         columns: vec![ColumnDefinition { name: "Company Name".into(), field_type: "text".into(), ..Default::default() }],
