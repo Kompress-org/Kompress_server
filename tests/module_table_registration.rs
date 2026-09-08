@@ -5,6 +5,7 @@ use data::tables_data_server::TablesData;
 use search2::search2_server::Search2;
 use server::auth::{jwt::Claims, rbac};
 use server::catalog::{registration, table_spec::*};
+use server::catalog::exposure::ExposedTable;
 use server::db::DatabaseContext;
 use server::table_definition::grpc::TableDefinitionService;
 use server::tables_data::grpc::TablesDataService;
@@ -131,6 +132,17 @@ async fn attach(db: &DatabaseContext, profile: &str, spec: &TableSpec) -> i64 {
     id
 }
 
+async fn attach_exposed(db: &DatabaseContext, profile: &str, table: &ExposedTable) -> i64 {
+    let schema_id = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile).fetch_one(db).await.unwrap();
+    let guard = server::catalog::read_plan_cache::begin_schema_change(db).await;
+    let mut tx = db.begin().await.unwrap();
+    let id = registration::register_exposed(&mut tx, "documents_text", schema_id, profile, table)
+        .await.unwrap();
+    guard.commit(tx).await.unwrap();
+    id
+}
+
 fn text(value: &str) -> prost_types::Value {
     prost_types::Value {
         kind: Some(prost_types::value::Kind::StringValue(value.into())),
@@ -147,8 +159,11 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
         FROM (VALUES (1::BIGINT, 'first', 'Allowed A', 41), (2, 'second', 'Private B', 42), (9, 'first', 'Allowed C', 43)) sample(id, profile, title, number)
         JOIN schemas profile ON profile.name = sample.profile")
         .execute(&pool).await.unwrap();
-    let first_id = attach(&db, "first", &declaration()).await;
-    let second_id = attach(&db, "second", &declaration()).await;
+    let exposure = ExposedTable::shared("migrated_records").named("registered_notes")
+        .columns(["title", "number"]).alias("title", "Document label")
+        .alias("number", "title").display_by("title");
+    let first_id = attach_exposed(&db, "first", &exposure).await;
+    let second_id = attach_exposed(&db, "second", &exposure).await;
     assert_ne!(first_id, second_id);
     let reader: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('reader', 'accountant', 'SK') RETURNING id")
         .fetch_one(&pool).await.unwrap();
@@ -611,4 +626,103 @@ async fn registration_reconciles_metadata_without_ddl_and_rejects_invalid_storag
         .await
         .unwrap();
     assert_eq!(attach(&db, "first", &spec).await, id);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: PgPool) {
+    let (db, _admin) = setup(&pool).await;
+    sqlx::query(
+        "CREATE TABLE first.exposed_reports (
+            id BIGINT PRIMARY KEY, title TEXT NOT NULL, year INTEGER,
+            tag UUID, details JSONB NOT NULL, flag BOOLEAN NOT NULL,
+            calculated INTEGER GENERATED ALWAYS AS (year + 1) STORED,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            deleted BOOLEAN NOT NULL DEFAULT FALSE,
+            version BIGINT NOT NULL DEFAULT 9, row_revision BIGINT NOT NULL DEFAULT 4
+        )",
+    ).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO first.exposed_reports (id, title, year, details, flag)
+         VALUES (1, 'First report', 2026, '{\"status\":\"ready\"}', TRUE)",
+    ).execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("exposed_reports")
+        .alias("title", "Report title").display_by("title");
+    let id = attach_exposed(&db, "first", &exposure).await;
+    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    let storage = source.storage.as_ref().unwrap();
+    assert_eq!(storage.columns.iter().map(|column| {
+        (column.physical_name.as_str(), column.column_type, column.required)
+    }).collect::<Vec<_>>(), vec![
+        ("title", ColumnType::Text, true), ("year", ColumnType::Integer, false),
+        ("tag", ColumnType::Uuid, false), ("details", ColumnType::Json, true),
+        ("flag", ColumnType::Boolean, true), ("calculated", ColumnType::Integer, false),
+    ]);
+    assert_eq!(storage.columns[0].display_name, "Report title");
+    assert_eq!(storage.deletion, DeletionPolicy::SoftDelete);
+    assert_eq!(storage.history, HistoryPolicy::CurrentOnly);
+    let row = sqlx::query_as::<_, (String, i32, i64, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT title, calculated, version, details FROM {} visible_rows WHERE id = 1",
+        source.read_sql(),
+    ))).fetch_one(&pool).await.unwrap();
+    assert_eq!(row.0, "First report");
+    assert_eq!(row.1, 2027);
+    assert_eq!(row.2, 1);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&row.3).unwrap(), serde_json::json!({"status": "ready"}));
+    let title_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+
+    sqlx::query("ALTER TABLE first.exposed_reports ADD COLUMN note TEXT")
+        .execute(&pool).await.unwrap();
+    assert_eq!(attach_exposed(&db, "first", &exposure).await, id);
+    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    assert_eq!(source.storage.as_ref().unwrap().columns.last().unwrap().physical_name, "note");
+    let retained_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
+    ).bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained_id, title_id);
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM search_index_outbox
+         WHERE profile_name = 'first' AND table_name = 'exposed_reports' AND row_id = 1 AND operation = 'upsert')",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(queued);
+
+    sqlx::query("ALTER TABLE first.exposed_reports ADD COLUMN private_output BYTEA")
+        .execute(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+        .await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("private_output"));
+    assert!(error.message().contains("bytea"));
+    tx.rollback().await.unwrap();
+    assert_eq!(attach_exposed(&db, "first", &exposure.columns(["title", "year"])).await, id);
+    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    assert_eq!(source.storage.unwrap().columns.len(), 2);
+
+    let document_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_runs' AND deleted = FALSE",
+    ).bind(schema_id).fetch_one(&pool).await.unwrap();
+    let document = server::catalog::table_source::load(&pool, document_id).await.unwrap();
+    let columns = document.storage.unwrap().columns;
+    assert!(columns.iter().find(|column| column.physical_name == "updated_at").unwrap().required);
+    assert!(!columns.iter().find(|column| column.physical_name == "created_by").unwrap().required);
+
+    sqlx::query("ALTER TABLE first.document_runs ADD COLUMN public_note TEXT")
+        .execute(&pool).await.unwrap();
+    sqlx::query("ALTER TABLE first.document_snapshots ADD COLUMN private_note TEXT")
+        .execute(&pool).await.unwrap();
+    server::db::migrate(&pool).await.unwrap();
+    let document = server::catalog::table_source::load(&pool, document_id).await.unwrap();
+    assert!(document.storage.unwrap().columns.iter().any(|column| column.physical_name == "public_note"));
+    let snapshot_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_snapshots' AND deleted = FALSE",
+    ).bind(schema_id).fetch_one(&pool).await.unwrap();
+    let snapshots = server::catalog::table_source::load(&pool, snapshot_id).await.unwrap();
+    assert!(snapshots.storage.unwrap().columns.iter().all(|column| {
+        !["data", "source_records", "private_note"].contains(&column.physical_name.as_str())
+    }));
 }

@@ -2,56 +2,74 @@
 
 The catalog supports two creation paths. `CreateTable` creates managed storage
 and its catalog metadata. A module can instead create storage through its SQL
-migrations and attach it with `catalog::registration::register`. Both paths use
+migrations and expose it through `Capability::tables`. Both paths use
 the same catalog entries, column mappings, table grants, links, and read APIs.
 Registration writes metadata only; it never creates or alters physical tables,
 indexes, or triggers.
 
 ## Declare and register
 
-Keep exposure declarations in `src/modules/<module>/tables.rs`. `TableSpec`
-separates the public table name and column aliases from its physical storage:
+Keep exposure declarations in `src/modules/<module>/tables.rs`. Full-table
+exposure is the default; PostgreSQL supplies column types, nullability, and
+physical column order after the module's migrations and provisioning have run:
 
 ```rust
-use crate::catalog::table_spec::{
-    ColumnSpec, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy,
-    RowScope, StorageSpec, TableSpec,
-};
+use crate::catalog::exposure::ExposedTable;
 
-let table = TableSpec {
-    name: "reports".into(),
-    storage: StorageSpec {
-        schema: "public".into(),
-        relation: "module_reports".into(),
-        columns: vec![ColumnSpec {
-            physical_name: "title".into(),
-            display_name: "Report title".into(),
-            column_type: ColumnType::Text,
-            required: true,
-        }],
-        row_scope: RowScope::Profile { column: "schema_id".into() },
-        deletion: DeletionPolicy::None,
-        history: HistoryPolicy::CurrentOnly,
-        navigation: NavigationPolicy::Direct,
-        created_at: Some("created_at".into()),
-    },
-    row_display_columns: vec!["Report title".into()],
-};
-
-crate::catalog::registration::register(
-    tx, module_id, context.schema_id, context.profile_name, &table,
-).await?;
+// In the module's Capability implementation:
+fn tables(&self) -> Vec<ExposedTable> {
+    vec![ExposedTable::profile("reports").display_by("title")]
+}
 ```
 
-Call registration from the selected module's activation hook after its storage
-migrations/provisioning. The caller must hold the existing schema-change guard
-and commit through it so cached read plans are invalidated with the metadata.
-The owner module must be enabled in the catalog's owning profile. For blueprint
-support, declare its logical names through `Capability::registered_tables` and
-return the provisioned IDs from the module's `BeforeTables` import hook.
+The framework registers these declarations after the selected module's activation,
+bootstrap, and early profile-copy hooks. Logical names for blueprint planning come
+from the same declarations. Blueprint providers that provision storage in
+`BeforeTables` use `capabilities::selection::activate_module` and return the
+provisioned table IDs. These operations use the caller's schema-change transaction,
+so metadata changes invalidate cached read plans when committed. The owning module
+must be enabled in the profile.
 
-Registration validates physical column types, required nullability, and a unique,
-non-null `BIGINT id`. Supported declared types are `BIGINT`, `INTEGER`, `BOOLEAN`,
+`profile` uses the owning profile's physical schema. `shared` uses the control
+schema and filters by `schema_id`; `.scope_by_profile("owner_id")` changes that
+ownership column. `in_schema("physical_schema", "relation")` selects a fixed
+schema, and `.named("public_name")` changes the catalog name without changing storage.
+
+Use an explicit selection for storage that also contains private payloads:
+
+```rust
+ExposedTable::shared("module_reports")
+    .named("reports")
+    .columns(["title", "finalized_at"])
+    .alias("title", "Report title")
+    .display_by("title")
+    .created_at("finalized_at")
+```
+
+Selections, alias targets, and row-display selections use physical column names.
+Aliases only affect the public representation. Explicit selections retain the
+declared order; unknown columns, duplicate selections, and colliding canonical
+aliases fail registration. Full exposure follows PostgreSQL column order and
+includes new ordinary columns after the next registration. Reserved system
+columns and the profile ownership column are handled separately and excluded
+from automatic ordinary-column discovery. An unsupported exposed SQL type fails
+registration with the table, column, and type in the error; it is never silently
+omitted. Unsupported columns outside an explicit selection can remain private.
+
+The default policies are current-only history and direct navigation. A physical
+`deleted` column selects soft deletion; a physical `created_at` column supplies
+the timestamp. Otherwise these default to no deletion and a null timestamp.
+The `.deletion(...)`, `.history(...)`, `.navigation(...)`, `.created_at(...)`, and
+`.without_created_at()` methods override those policies. The existing storage
+contract validates system columns and policy combinations.
+
+Internally, discovery produces `TableSpec` and passes it through the same catalog
+registration engine. For an explicit call outside the module hooks, use
+`catalog::registration::register_exposed(tx, module_id, schema_id, profile_name, &table)`
+inside the existing schema-change guard and commit through that guard.
+
+Registration discovers exposed physical column types and nullability, and
+validates a unique, non-null `BIGINT id`. Supported types are `BIGINT`, `INTEGER`, `BOOLEAN`,
 `TEXT`, `UUID`, `TIMESTAMPTZ`, and `JSONB`. UUID and JSON values have public text
 representations; timestamps use the existing `instant(6)` domain type. Undeclared
 storage columns are excluded from generic reads, schema responses, search, and
@@ -122,13 +140,14 @@ copying drafts or archive rows.
 
 Run `tests/module_table_registration.rs` and `tests/document_data_lifecycle.rs`
 with a disposable PostgreSQL database and the existing cached test configuration.
-They cover ordinary grants, profile isolation, navigation, structured search,
-aliases, script/link reads, registration reconciliation, rejected dependencies,
+They cover full-table discovery, schema evolution at startup, ordinary grants,
+profile isolation, navigation, structured search, aliases, script/link reads,
+registration reconciliation, rejected dependencies,
 document metadata exposure, and archive links during copy/import. Also run
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`
-and the modified SQL-generation tests in `steel::snapshot::tests`.
+and the SQL-generation tests in `steel::snapshot::tests`. The unit tests in
+`catalog::exposure::tests` cover type inference, explicit selections, unsupported
+types, system policies, and physical/public alias boundaries.
 
-Builds and tests were not run during this change because cache reuse was not
-established under the workspace's build and disk restrictions. The new core
-migration `20260908071000_create_table_storage_bindings.sql` must be applied by
-normal server startup before registration; it was not applied during editing.
+The core migration `20260908071000_create_table_storage_bindings.sql` must be
+applied by normal server startup before registration.

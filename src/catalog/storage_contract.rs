@@ -3,6 +3,35 @@ use tonic::Status;
 
 use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, TableSpec};
 
+pub(crate) struct StorageColumn {
+    pub name: String,
+    pub kind: String,
+    pub required: bool,
+}
+
+pub(crate) async fn load_columns(
+    connection: &mut PgConnection,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<StorageColumn>, Status> {
+    let relation = super::schema_qualifier::qualified_table_name(schema, table);
+    let columns = sqlx::query(
+        "SELECT attribute.attname, kind.typname, attribute.attnotnull
+         FROM pg_attribute attribute
+         JOIN pg_type kind ON kind.oid = attribute.atttypid
+         WHERE attribute.attrelid = to_regclass($1) AND attribute.attnum > 0 AND NOT attribute.attisdropped
+         ORDER BY attribute.attnum",
+    )
+    .bind(&relation).fetch_all(connection).await.map_err(crate::error::internal)?;
+    columns.into_iter().map(|column| {
+        Ok(StorageColumn {
+            name: column.try_get("attname").map_err(crate::error::internal)?,
+            kind: column.try_get("typname").map_err(crate::error::internal)?,
+            required: column.try_get("attnotnull").map_err(crate::error::internal)?,
+        })
+    }).collect()
+}
+
 pub(crate) async fn validate(
     connection: &mut PgConnection,
     spec: &TableSpec,
@@ -10,24 +39,17 @@ pub(crate) async fn validate(
     spec.validate()?;
     let relation =
         super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
-    let columns = sqlx::query(
-        "SELECT attribute.attname, kind.typname, attribute.attnotnull
-         FROM pg_attribute attribute
-         JOIN pg_type kind ON kind.oid = attribute.atttypid
-         WHERE attribute.attrelid = to_regclass($1) AND attribute.attnum > 0 AND NOT attribute.attisdropped",
-    )
-    .bind(&relation).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let columns = load_columns(connection, &spec.storage.schema, &spec.storage.relation).await?;
     let require = |name: &str, kind: &str, required: bool| -> Result<(), Status> {
         let column = columns
             .iter()
-            .find(|row| row.get::<String, _>("attname") == name)
+            .find(|column| column.name == name)
             .ok_or_else(|| {
                 Status::failed_precondition(format!(
                     "Storage column '{relation}.{name}' is missing"
                 ))
             })?;
-        if column.get::<String, _>("typname") != kind
-            || (required && !column.get::<bool, _>("attnotnull"))
+        if column.kind != kind || (required && !column.required)
         {
             return Err(Status::failed_precondition(format!(
                 "Storage column '{relation}.{name}' does not match its declaration"

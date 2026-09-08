@@ -456,6 +456,17 @@ async fn enqueue_reindex(
     Ok(())
 }
 
+pub(crate) async fn activate_module(
+    tx: &mut Transaction<'_, Postgres>,
+    context: ModuleContext<'_>,
+    module_id: &str,
+) -> Result<(), Status> {
+    let selected = for_profile_on(&mut **tx, context.profile_name).await?;
+    let module = selected.entries.iter().find(|module| module.id() == module_id)
+        .ok_or_else(|| Status::failed_precondition("The table's module is not enabled"))?;
+    module.activate(tx, context).await
+}
+
 pub(crate) async fn activate_profile(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,

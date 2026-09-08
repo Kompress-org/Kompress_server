@@ -55,6 +55,10 @@ Blueprint import rejects an incompatible document provider in the destination.
 Activation registers `document_runs`, `document_snapshots`,
 `document_template_bindings`, and `document_archive` as ordinary readable system
 tables. They use the shared [module storage registration API](../catalog/README.md).
+Each provider declares its tables through `Capability::tables`; the framework
+registers them after storage provisioning. Runs expose all ordinary columns;
+snapshots, bindings, and archives explicitly select metadata columns. SQL types
+and nullability are discovered from the provisioned storage.
 Their catalog entries belong to the enabled profile. The archive's physical
 storage remains shared, with a mandatory `schema_id` filter for each profile's
 catalog entry; it is not a globally visible catalog table.

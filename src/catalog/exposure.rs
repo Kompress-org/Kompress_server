@@ -1,0 +1,345 @@
+use sqlx::PgConnection;
+use tonic::Status;
+
+use super::table_spec::{
+    ColumnSpec, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope,
+    StorageSpec, TableSpec,
+};
+
+#[derive(Clone, Debug)]
+enum StorageSchema {
+    Profile,
+    Control,
+    Named(String),
+}
+
+#[derive(Clone, Debug)]
+enum CreatedAt {
+    Auto,
+    Column(String),
+    None,
+}
+
+/// Describes the public exposure of storage owned by a module's SQL migrations.
+/// SQL types and nullability are discovered when the module is activated.
+#[derive(Clone, Debug)]
+pub struct ExposedTable {
+    name: String,
+    relation: String,
+    schema: StorageSchema,
+    columns: Option<Vec<String>>,
+    aliases: Vec<(String, String)>,
+    display_columns: Vec<String>,
+    row_scope: RowScope,
+    deletion: Option<DeletionPolicy>,
+    history: HistoryPolicy,
+    navigation: NavigationPolicy,
+    created_at: CreatedAt,
+}
+
+impl ExposedTable {
+    /// Exposes all ordinary columns of a table in the owning profile's schema.
+    pub fn profile(name: impl Into<String>) -> Self {
+        let name = name.into();
+        Self {
+            relation: name.clone(),
+            name,
+            schema: StorageSchema::Profile,
+            columns: None,
+            aliases: Vec::new(),
+            display_columns: vec!["id".into()],
+            row_scope: RowScope::All,
+            deletion: None,
+            history: HistoryPolicy::CurrentOnly,
+            navigation: NavigationPolicy::Direct,
+            created_at: CreatedAt::Auto,
+        }
+    }
+
+    /// Shared control-schema storage is filtered by its schema_id column.
+    pub fn shared(name: impl Into<String>) -> Self {
+        let mut table = Self::profile(name);
+        table.schema = StorageSchema::Control;
+        table.row_scope = RowScope::Profile { column: "schema_id".into() };
+        table
+    }
+
+    pub fn in_schema(schema: impl Into<String>, relation: impl Into<String>) -> Self {
+        let mut table = Self::profile(relation);
+        table.schema = StorageSchema::Named(schema.into());
+        table
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn named(mut self, name: impl Into<String>) -> Self {
+        self.name = name.into();
+        self
+    }
+
+    /// Explicit selections and alias targets always use physical storage names.
+    pub fn columns(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.columns = Some(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn alias(mut self, physical: impl Into<String>, display: impl Into<String>) -> Self {
+        self.aliases.push((physical.into(), display.into()));
+        self
+    }
+
+    /// Selects a physical column for row labels, independently of its public alias.
+    pub fn display_by(self, physical: impl Into<String>) -> Self {
+        self.display_columns([physical])
+    }
+
+    pub fn display_columns(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.display_columns = names.into_iter().map(Into::into).collect();
+        self
+    }
+
+    pub fn scope_by_profile(mut self, column: impl Into<String>) -> Self {
+        self.row_scope = RowScope::Profile { column: column.into() };
+        self
+    }
+
+    pub fn deletion(mut self, policy: DeletionPolicy) -> Self {
+        self.deletion = Some(policy);
+        self
+    }
+
+    pub fn history(mut self, policy: HistoryPolicy) -> Self {
+        self.history = policy;
+        self
+    }
+
+    pub fn navigation(mut self, policy: NavigationPolicy) -> Self {
+        self.navigation = policy;
+        self
+    }
+
+    pub fn created_at(mut self, column: impl Into<String>) -> Self {
+        self.created_at = CreatedAt::Column(column.into());
+        self
+    }
+
+    pub fn without_created_at(mut self) -> Self {
+        self.created_at = CreatedAt::None;
+        self
+    }
+
+    pub async fn resolve(
+        &self,
+        connection: &mut PgConnection,
+        profile_schema: &str,
+        control_schema: &str,
+    ) -> Result<TableSpec, Status> {
+        let schema = match &self.schema {
+            StorageSchema::Profile => profile_schema,
+            StorageSchema::Control => control_schema,
+            StorageSchema::Named(schema) => schema,
+        };
+        let stored = super::storage_contract::load_columns(connection, schema, &self.relation).await?;
+        self.resolve_columns(schema, &stored)
+    }
+
+    fn resolve_columns(
+        &self,
+        schema: &str,
+        stored: &[super::storage_contract::StorageColumn],
+    ) -> Result<TableSpec, Status> {
+        let names = match &self.columns {
+            Some(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
+            None => stored.iter().filter(|column| {
+                !common::system_column::is_system_column(&column.name)
+                    && !matches!(&self.row_scope, RowScope::Profile { column: owner } if owner == &column.name)
+            }).map(|column| column.name.as_str()).collect(),
+        };
+        let mut columns = Vec::with_capacity(names.len());
+        for name in names {
+            let column = stored.iter().find(|column| column.name == name).ok_or_else(|| {
+                Status::failed_precondition(format!("Storage column '{}.{}.{name}' is missing", schema, self.relation))
+            })?;
+            let column_type = ColumnType::from_postgres_type(&column.kind).ok_or_else(|| {
+                Status::failed_precondition(format!(
+                    "Exposed column '{}.{}.{name}' has unsupported PostgreSQL type '{}'",
+                    schema, self.relation, column.kind,
+                ))
+            })?;
+            columns.push(ColumnSpec {
+                physical_name: name.into(),
+                display_name: name.into(),
+                column_type,
+                required: column.required,
+            });
+        }
+        let mut aliased = std::collections::HashSet::new();
+        for (physical, display) in &self.aliases {
+            if !aliased.insert(physical) {
+                return Err(Status::invalid_argument("A storage column has more than one alias declaration"));
+            }
+            let column = columns.iter_mut().find(|column| &column.physical_name == physical)
+                .ok_or_else(|| Status::invalid_argument(format!("Alias target '{physical}' is not an exposed physical column")))?;
+            column.display_name = display.clone();
+        }
+        let row_display_columns = self.display_columns.iter().map(|physical| {
+            if physical == "id" {
+                return Ok(physical.clone());
+            }
+            columns.iter().find(|column| &column.physical_name == physical)
+                .map(|column| column.display_name.clone())
+                .ok_or_else(|| Status::invalid_argument(format!("Row display column '{physical}' is not an exposed physical column")))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let created_at = match &self.created_at {
+            CreatedAt::Auto => stored.iter().any(|column| column.name == "created_at").then(|| "created_at".into()),
+            CreatedAt::Column(column) => Some(column.clone()),
+            CreatedAt::None => None,
+        };
+        let deletion = self.deletion.unwrap_or_else(|| {
+            if stored.iter().any(|column| column.name == "deleted") {
+                DeletionPolicy::SoftDelete
+            } else {
+                DeletionPolicy::None
+            }
+        });
+        let spec = TableSpec {
+            name: self.name.clone(),
+            storage: StorageSpec {
+                schema: schema.into(),
+                relation: self.relation.clone(),
+                columns,
+                row_scope: self.row_scope.clone(),
+                deletion,
+                history: self.history,
+                navigation: self.navigation,
+                created_at,
+            },
+            row_display_columns,
+        };
+        spec.validate()?;
+        Ok(spec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use crate::catalog::storage_contract::StorageColumn;
+    use std::collections::HashMap;
+
+    fn stored(columns: &[(&str, &str, bool)]) -> Vec<StorageColumn> {
+        columns.iter().map(|(name, kind, required)| StorageColumn {
+            name: (*name).into(), kind: (*kind).into(), required: *required,
+        }).collect()
+    }
+
+    #[test]
+    fn full_exposure_discovers_types_nullability_and_system_policies() {
+        let columns = stored(&[
+            ("id", "int8", true), ("title", "text", true), ("number", "int4", false),
+            ("owner", "uuid", false), ("payload", "jsonb", true), ("enabled", "bool", true),
+            ("total", "int8", false), ("updated_at", "timestamptz", true),
+            ("deleted", "bool", true), ("created_at", "timestamptz", true),
+            ("version", "int8", true), ("row_revision", "int8", true),
+            ("closed_by_user_id", "uuid", false),
+        ]);
+        let spec = ExposedTable::profile("reports").resolve_columns("billing", &columns).unwrap();
+        assert_eq!(spec.storage.schema, "billing");
+        assert_eq!(spec.storage.columns.iter().map(|column| {
+            (column.physical_name.as_str(), column.column_type, column.required)
+        }).collect::<Vec<_>>(), vec![
+            ("title", ColumnType::Text, true), ("number", ColumnType::Integer, false),
+            ("owner", ColumnType::Uuid, false), ("payload", ColumnType::Json, true),
+            ("enabled", ColumnType::Boolean, true), ("total", ColumnType::BigInt, false),
+            ("updated_at", ColumnType::Timestamp, true),
+        ]);
+        assert_eq!(spec.storage.created_at.as_deref(), Some("created_at"));
+        assert_eq!(spec.storage.deletion, DeletionPolicy::SoftDelete);
+        assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
+        assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
+        assert_eq!(spec.row_display_columns, vec!["id"]);
+    }
+
+    #[test]
+    fn explicit_selection_preserves_order_and_can_omit_unsupported_storage() {
+        let columns = stored(&[
+            ("id", "int8", true), ("title", "text", true), ("number", "int4", false),
+            ("output", "bytea", true),
+        ]);
+        let error = ExposedTable::profile("reports").resolve_columns("billing", &columns).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("output"));
+        assert!(error.message().contains("bytea"));
+        let spec = ExposedTable::profile("reports").columns(["number", "title"])
+            .resolve_columns("billing", &columns).unwrap();
+        assert_eq!(spec.storage.columns.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(), ["number", "title"]);
+        assert_eq!(spec.storage.created_at, None);
+        assert_eq!(spec.storage.deletion, DeletionPolicy::None);
+    }
+
+    #[test]
+    fn shared_storage_keeps_ownership_separate_from_exposed_columns() {
+        let columns = stored(&[
+            ("id", "int8", true), ("tenant", "int8", true), ("title", "text", true),
+            ("finalized_at", "timestamptz", true),
+        ]);
+        let spec = ExposedTable::shared("archive").scope_by_profile("tenant")
+            .created_at("finalized_at").resolve_columns("control", &columns).unwrap();
+        assert_eq!(spec.storage.row_scope, RowScope::Profile { column: "tenant".into() });
+        assert_eq!(spec.storage.columns.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(), ["title", "finalized_at"]);
+        assert_eq!(spec.storage.created_at.as_deref(), Some("finalized_at"));
+        assert!(ExposedTable::shared("archive").navigation(NavigationPolicy::Tracked)
+            .resolve_columns("control", &columns).is_err());
+    }
+
+    #[test]
+    fn alias_mapping_uses_physical_identity_and_public_rows_use_the_existing_resolver() {
+        let columns = stored(&[
+            ("id", "int8", true), ("title", "text", true), ("number", "int4", true),
+        ]);
+        let spec = ExposedTable::profile("reports").columns(["title", "number"])
+            .alias("title", "Report label").alias("number", "title").display_by("title")
+            .resolve_columns("billing", &columns).unwrap();
+        assert_eq!(spec.row_display_columns, ["Report label"]);
+        let mut names = ColumnNames::default();
+        for column in &spec.storage.columns {
+            names.insert(&column.display_name, &column.physical_name).unwrap();
+        }
+        let row = PhysicalRow::from_public(HashMap::from([
+            ("report label".into(), 10), ("title".into(), 20),
+        ]), &names, &[]).unwrap();
+        assert_eq!(row.get("title"), Some(&10));
+        assert_eq!(row.get("number"), Some(&20));
+        for unknown in ["number", "missing"] {
+            assert!(PhysicalRow::from_public(HashMap::from([(unknown.into(), 1)]), &names, &[]).is_err());
+        }
+        assert!(PhysicalRow::from_public(HashMap::from([
+            ("Report label".into(), 1), ("report label".into(), 2),
+        ]), &names, &[]).is_err());
+    }
+
+    #[test]
+    fn invalid_selections_and_aliases_fail_without_fallbacks() {
+        let columns = stored(&[
+            ("id", "int8", true), ("title", "text", true), ("number", "int4", true),
+        ]);
+        let table = ExposedTable::profile("reports");
+        for invalid in [
+            table.clone().columns(["missing"]),
+            table.clone().columns(["title", "title"]),
+            table.clone().columns(["id"]),
+            table.clone().alias("title", "Label").alias("number", "label"),
+            table.clone().alias("title", "id"),
+            table.clone().alias("title", "Label").alias("title", "Other"),
+            table.clone().columns(["title"]).alias("number", "Other"),
+            table.clone().alias("title", "Label").columns(["Label"]),
+            table.clone().alias("title", "Label").display_by("Label"),
+            table.display_by("missing"),
+        ] {
+            assert!(invalid.resolve_columns("billing", &columns).is_err());
+        }
+    }
+}

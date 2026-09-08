@@ -14,6 +14,19 @@ pub enum ColumnType {
 }
 
 impl ColumnType {
+    pub(crate) fn from_postgres_type(kind: &str) -> Option<Self> {
+        match kind {
+            "int8" => Some(Self::BigInt),
+            "int4" => Some(Self::Integer),
+            "bool" => Some(Self::Boolean),
+            "text" => Some(Self::Text),
+            "uuid" => Some(Self::Uuid),
+            "timestamptz" => Some(Self::Timestamp),
+            "jsonb" => Some(Self::Json),
+            _ => None,
+        }
+    }
+
     pub(crate) fn text_representation(self) -> bool {
         matches!(self, Self::Uuid | Self::Json)
     }

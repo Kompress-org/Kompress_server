@@ -68,13 +68,6 @@ pub(crate) async fn activate(
             .await
             .map_err(crate::error::internal)?;
     }
-    let declarations = match format {
-        DocumentFormat::Typst => crate::modules::documents_typst::tables::declarations(context.profile_name, &control_name),
-        DocumentFormat::PlainText => crate::modules::documents_text::tables::declarations(context.profile_name, &control_name),
-    };
-    for declaration in declarations {
-        crate::catalog::registration::register(tx, format.module_id(), context.schema_id, context.profile_name, &declaration).await?;
-    }
     Ok(())
 }
 

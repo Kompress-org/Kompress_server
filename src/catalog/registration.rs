@@ -151,6 +151,23 @@ pub(crate) async fn create_catalog_entry(
     Ok(table_definition_id)
 }
 
+pub async fn register_exposed(
+    tx: &mut Transaction<'_, Postgres>,
+    owner_module: &str,
+    schema_id: i64,
+    profile_name: &str,
+    exposure: &super::exposure::ExposedTable,
+) -> Result<i64, Status> {
+    let control: String = sqlx::query_scalar(
+        "SELECT namespace.nspname FROM schemas profile
+         JOIN pg_class relation ON relation.oid = profile.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         WHERE profile.id = $1",
+    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let spec = exposure.resolve(&mut **tx, profile_name, &control).await?;
+    register(tx, owner_module, schema_id, profile_name, &spec).await
+}
+
 /// Attaches module-owned storage after its migrations have run. This function
 /// reconciles catalog metadata only; it never creates or alters a relation.
 pub async fn register(

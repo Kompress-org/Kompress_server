@@ -1,6 +1,3 @@
-pub(crate) fn declarations(
-    profile: &str,
-    control: &str,
-) -> Vec<crate::catalog::table_spec::TableSpec> {
-    crate::documents::tables::declarations(profile, control)
+pub(crate) fn declarations() -> Vec<crate::catalog::exposure::ExposedTable> {
+    crate::documents::tables::declarations()
 }

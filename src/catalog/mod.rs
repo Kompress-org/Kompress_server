@@ -10,6 +10,7 @@ pub mod system_table;
 pub mod table_data_state;
 pub mod table_resolution;
 pub mod table_spec;
+pub mod exposure;
 pub mod table_source;
 pub(crate) mod storage_contract;
 pub mod registration;

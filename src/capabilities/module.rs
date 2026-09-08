@@ -24,13 +24,33 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    pub(crate) fn registered_tables(&self) -> &'static [&'static str] {
+    pub(crate) fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> {
         match self {
-            Self::Accounting(module) => Capability::registered_tables(module),
-            Self::ExchangeRates(module) => Capability::registered_tables(module),
-            Self::DocumentsTypst(module) => Capability::registered_tables(module),
-            Self::DocumentsText(module) => Capability::registered_tables(module),
+            Self::Accounting(module) => Capability::tables(module),
+            Self::ExchangeRates(module) => Capability::tables(module),
+            Self::DocumentsTypst(module) => Capability::tables(module),
+            Self::DocumentsText(module) => Capability::tables(module),
         }
+    }
+
+    async fn register_tables(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: super::ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        let tables = self.tables();
+        let mut names = HashSet::new();
+        for table in &tables {
+            if !names.insert(common::alias::canonical_table_name(table.name())) {
+                return Err(Status::invalid_argument("Module declares a table more than once"));
+            }
+        }
+        for table in &tables {
+            crate::catalog::registration::register_exposed(
+                tx, self.id(), context.schema_id, context.profile_name, table,
+            ).await?;
+        }
+        Ok(())
     }
 
     pub(crate) fn document_format(&self) -> Option<crate::documents::DocumentFormat> {
@@ -94,7 +114,8 @@ impl Module {
             Self::ExchangeRates(module) => Capability::activate(module, tx, context).await,
             Self::DocumentsTypst(module) => Capability::activate(module, tx, context).await,
             Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
-        }
+        }?;
+        self.register_tables(tx, context).await
     }
 
     pub(crate) async fn validate_deactivation(
@@ -699,7 +720,15 @@ impl Module {
             Self::DocumentsText(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+        }?;
+        if matches!(phase, super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables) {
+            self.register_tables(tx, super::ModuleContext {
+                schema_id: context.target_schema_id,
+                profile_name: context.target_profile_name,
+                global: false,
+            }).await?;
         }
+        Ok(())
     }
 
     pub(crate) async fn bootstrap(
@@ -712,7 +741,8 @@ impl Module {
             Self::ExchangeRates(module) => Capability::bootstrap(module, tx, context).await,
             Self::DocumentsTypst(module) => Capability::bootstrap(module, tx, context).await,
             Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
-        }
+        }?;
+        self.register_tables(tx, context).await
     }
 
     pub(crate) async fn delete_profile(

@@ -153,14 +153,14 @@ impl ProfileBlueprint for DocumentBlueprint {
     ) -> Result<BlueprintApplyResult, Status> {
         let contract = self.decode(settings)?;
         if phase == BlueprintImportPhase::BeforeTables {
-            super::lifecycle::activate(
+            crate::capabilities::selection::activate_module(
                 tx,
                 crate::capabilities::ModuleContext {
                     schema_id: context.target_schema_id,
                     profile_name: context.target_profile_name,
                     global: false,
                 },
-                self.0,
+                self.0.module_id(),
             )
             .await?;
             let rows = sqlx::query_as::<_, (String, i64)>(

@@ -18,7 +18,7 @@ impl Capability for TextCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::PlainText.module_id()
     }
-    fn registered_tables(&self) -> &'static [&'static str] { crate::documents::tables::NAMES }
+    fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> { tables::declarations() }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }

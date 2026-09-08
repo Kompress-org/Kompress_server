@@ -313,8 +313,8 @@ impl CapabilityRegistry<'_> {
 
     pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
         if global { return false; }
-        if self.entries.iter().any(|module| module.registered_tables().iter().any(|table| {
-            common::alias::canonical_table_name(table) == common::alias::canonical_table_name(name)
+        if self.entries.iter().any(|module| module.tables().iter().any(|table| {
+            common::alias::canonical_table_name(table.name()) == common::alias::canonical_table_name(name)
         })) { return true; }
         for provider in self.blueprints() {
             if provider.provisioned_local_tables().iter().any(|owned| {
