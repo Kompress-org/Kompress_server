@@ -96,9 +96,12 @@ pub async fn get_internal_error(
     pool: &PgPool,
     request: Request<GetInternalErrorRequest>,
 ) -> Result<Response<InternalError>, Status> {
-    authorize(pool, &request).await?;
+    let role = rbac::role_of(pool, &request).await?;
     let reference_id = parse_uuid(&request.get_ref().reference_id, "reference_id")?
         .ok_or_else(|| Status::invalid_argument("reference_id is required"))?;
+    if !rbac::may_lookup_internal_error(&role, reference_id)? {
+        return Err(Status::permission_denied("Role may not read this error diagnostic"));
+    }
     let row = sqlx::query_as::<_, InternalErrorRow>(
         r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
                   error_entry.grpc_method, error_entry.detail, error_entry.occurred_at
@@ -115,11 +118,11 @@ pub async fn get_internal_error(
 
 async fn authorize<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status> {
     let role = rbac::role_of(pool, request).await?;
-    if rbac::may_view_internal_error_details(&role)? {
+    if rbac::is_structural(&role) {
         Ok(())
     } else {
         Err(Status::permission_denied(
-            "Role may not read internal error diagnostics",
+            "Only admin or superadmin may browse internal error diagnostics",
         ))
     }
 }

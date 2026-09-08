@@ -8,15 +8,12 @@ struct InternalErrorDetail(String);
 
 /// Records the full internal failure and returns a client-safe gRPC status.
 pub fn internal(detail: impl Display) -> Status {
-    internal_with_visibility(
-        detail,
-        crate::diagnostics::may_reveal_internal_error_details(),
-    )
-}
-
-/// Records the full internal failure and optionally returns its detail to the client.
-pub fn internal_with_details(detail: impl Display, reveal_detail: bool) -> Status {
-    internal_with_visibility(detail, reveal_detail)
+    let detail = detail.to_string();
+    if is_retryable_transaction_detail(&detail) {
+        recorded_status(Code::Aborted, "Concurrent database transaction conflict", detail)
+    } else {
+        recorded_status(Code::Internal, "Internal server error", detail)
+    }
 }
 
 pub fn data_loss(detail: impl Display) -> Status {
@@ -32,7 +29,7 @@ pub fn deadline_exceeded(detail: impl Display) -> Status {
 }
 
 fn server_failure(code: Code, label: &str, detail: impl Display) -> Status {
-    recorded_status(code, label, detail.to_string(), crate::diagnostics::may_reveal_internal_error_details())
+    recorded_status(code, label, detail.to_string())
 }
 
 pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Status {
@@ -79,24 +76,11 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
     }
 }
 
-fn internal_with_visibility(detail: impl Display, reveal_detail: bool) -> Status {
-    let detail = detail.to_string();
-    if is_retryable_transaction_detail(&detail) {
-        recorded_status(Code::Aborted, "Concurrent database transaction conflict", detail, false)
-    } else {
-        recorded_status(Code::Internal, "Internal server error", detail, reveal_detail)
-    }
-}
-
-fn recorded_status(code: Code, label: &str, detail: String, reveal_detail: bool) -> Status {
+fn recorded_status(code: Code, label: &str, detail: String) -> Status {
     let error_id = Uuid::new_v4();
     tracing::error!(%error_id, error = %detail, "request failed internally");
     crate::diagnostics::record_internal_error(error_id, detail.clone());
-    let message = if reveal_detail {
-        format!("{label}: {detail} (reference: {error_id})")
-    } else {
-        format!("{label} (reference: {error_id})")
-    };
+    let message = format!("{label} (reference: {error_id})");
     let mut status = Status::new(code, message);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
@@ -122,7 +106,7 @@ fn database_message_starts_with(detail: &str, expected: &str) -> bool {
 mod tests {
     #[test]
     fn wrapped_status_keeps_its_reference_and_original_cause() {
-        let original = super::internal_with_details("database connection refused", false);
+        let original = super::internal("database connection refused");
         let message = original.message().to_string();
         let wrapped = anyhow::Error::new(original).context("Loading validation rules failed");
         let returned = super::from_error(wrapped.as_ref());
@@ -176,7 +160,7 @@ mod tests {
             ("Profile cleanup failed: database relation is missing", tonic::Code::Internal),
             ("Profile cleanup failed: deadlock detected", tonic::Code::Aborted),
         ] {
-            let status = super::internal_with_details(detail, false);
+            let status = super::internal(detail);
             assert_eq!(status.code(), code);
             assert_eq!(std::error::Error::source(&status).unwrap().to_string(), detail);
             assert!(format!("{status:?}").contains(detail));
@@ -201,21 +185,15 @@ mod tests {
         assert!(!status.message().contains("production"));
     }
 
-    #[test]
-    fn authorized_internal_details_are_returned() {
-        let status = super::internal_with_details("database relation is missing", true);
-
-        assert_eq!(status.code(), tonic::Code::Internal);
-        assert!(status.message().contains("database relation is missing"));
+    #[tokio::test]
+    async fn request_context_does_not_reveal_details() {
+        let status = crate::diagnostics::in_request(
+            uuid::Uuid::new_v4(),
+            "/example.Service/Call".to_string(),
+            async { super::internal("database relation is missing") },
+        ).await;
         assert!(status.message().contains("reference: "));
-    }
-
-    #[test]
-    fn unauthorized_internal_details_remain_hidden() {
-        let status = super::internal_with_details("database relation is missing", false);
-
-        assert_eq!(status.code(), tonic::Code::Internal);
-        assert!(status.message().starts_with("Internal server error (reference: "));
         assert!(!status.message().contains("database relation is missing"));
+        assert_eq!(std::error::Error::source(&status).unwrap().to_string(), "database relation is missing");
     }
 }

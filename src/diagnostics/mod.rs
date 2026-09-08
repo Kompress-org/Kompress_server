@@ -11,7 +11,6 @@ pub mod grpc;
 struct RequestContext {
     user_id: Uuid,
     grpc_method: String,
-    reveal_internal_error_details: bool,
 }
 
 #[derive(Debug)]
@@ -55,7 +54,6 @@ pub fn init_internal_error_recorder(pool: PgPool) {
 pub async fn in_request<F>(
     user_id: Uuid,
     grpc_method: String,
-    reveal_internal_error_details: bool,
     future: F,
 ) -> F::Output
 where
@@ -66,17 +64,10 @@ where
             RequestContext {
                 user_id,
                 grpc_method,
-                reveal_internal_error_details,
             },
             future,
         )
         .await
-}
-
-pub fn may_reveal_internal_error_details() -> bool {
-    REQUEST_CONTEXT
-        .try_with(|context| context.reveal_internal_error_details)
-        .unwrap_or(false)
 }
 
 pub fn record_internal_error(reference_id: Uuid, detail: String) {

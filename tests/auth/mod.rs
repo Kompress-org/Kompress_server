@@ -1,3 +1,5 @@
+mod diagnostics;
+
 use server::db::DatabaseContext;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,

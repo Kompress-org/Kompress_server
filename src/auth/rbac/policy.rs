@@ -10,8 +10,9 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
-    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, INTERNAL_ERROR_DETAILS, MANAGE,
-    STRUCTURAL_ACTIONS, action, area, is_grantable_object,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, MANAGE,
+    STRUCTURAL_ACTIONS, action, area, is_grantable_object, is_grantable_action,
+    INTERNAL_ERROR_DETAILS, internal_error_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
 
@@ -71,11 +72,6 @@ fn base_policies() -> Vec<Vec<String>> {
     policies.push(vec![
         ADMIN.to_string(),
         ALL_EXCHANGE_RATES.to_string(),
-        action::READ.to_string(),
-    ]);
-    policies.push(vec![
-        ADMIN.to_string(),
-        INTERNAL_ERROR_DETAILS.to_string(),
         action::READ.to_string(),
     ]);
     policies.push(vec![
@@ -186,7 +182,7 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
         // Defence in depth: the grant API rejects these, and so does loading,
         // so a row written directly to the database still cannot break the
         // "structural roles never write data" invariant.
-        if !is_grantable_object(&grant.object) || !DATA_ACTIONS.contains(&grant.action.as_str()) {
+        if !is_grantable_object(&grant.object) || !is_grantable_action(&grant.object, &grant.action) {
             tracing::warn!(
                 role = grant.role,
                 object = grant.object,
@@ -270,6 +266,21 @@ pub fn enforce(role: &str, object: &str, action: &str) -> Result<bool, AuthError
         .map_err(|e| AuthError::ConfigError(format!("RBAC enforce error: {e}")))
 }
 
+pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result<bool, AuthError> {
+    internal_error_access(&policy()?.enforcer, role, reference_id)
+}
+
+fn internal_error_access(enforcer: &Enforcer, role: &str, reference_id: uuid::Uuid) -> Result<bool, AuthError> {
+    if is_structural(role) {
+        return Ok(true);
+    }
+    let object = internal_error_object(reference_id);
+    let denied = enforcer.enforce((role, INTERNAL_ERROR_DETAILS, action::DENY_READ))
+        .and_then(|all| if all { Ok(true) } else { enforcer.enforce((role, object.as_str(), action::DENY_READ)) })
+        .map_err(|error| AuthError::ConfigError(format!("RBAC enforce error: {error}")))?;
+    Ok(!denied)
+}
+
 /// Every grant a role holds, including inherited ones, as (object, action).
 pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthError> {
     let policy = policy()?;
@@ -342,24 +353,36 @@ mod tests {
         let e = enforcer_with(&[], &[]).await;
         assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
         assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
-        assert!(
-            e.enforce((ADMIN, INTERNAL_ERROR_DETAILS, action::READ))
-                .unwrap()
-        );
-        assert!(
-            e.enforce((SUPERADMIN, INTERNAL_ERROR_DETAILS, action::READ))
-                .unwrap()
-        );
-        assert!(
-            !e.enforce((GUEST, INTERNAL_ERROR_DETAILS, action::READ))
-                .unwrap()
-        );
         assert!(e.enforce((ADMIN, ALL_EXCHANGE_RATES, action::READ)).unwrap());
         assert!(e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
         assert!(
             !e.enforce((ADMIN, "data:acme/invoices", action::INSERT))
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn error_lookup_is_public_to_roles_unless_restricted() {
+        let reference = uuid::Uuid::new_v4();
+        let other = uuid::Uuid::new_v4();
+        let object = internal_error_object(reference);
+        let e = enforcer_with(&[("accountant", object.as_str(), action::DENY_READ)], &[("junior", "accountant")]).await;
+        assert!(!internal_error_access(&e, "accountant", reference).unwrap());
+        assert!(!internal_error_access(&e, "junior", reference).unwrap());
+        assert!(internal_error_access(&e, "accountant", other).unwrap());
+        assert!(internal_error_access(&e, "junior", other).unwrap());
+        for role in [GUEST, ADMIN, SUPERADMIN, "unrestricted"] {
+            assert!(internal_error_access(&e, role, reference).unwrap());
+        }
+        let e = enforcer_with(&[("accountant", INTERNAL_ERROR_DETAILS, action::DENY_READ)], &[("junior", "accountant")]).await;
+        for reference in [reference, other] {
+            assert!(!internal_error_access(&e, "accountant", reference).unwrap());
+            assert!(!internal_error_access(&e, "junior", reference).unwrap());
+            assert!(internal_error_access(&e, GUEST, reference).unwrap());
+        }
+        let e = enforcer_with(&[], &[("junior", "accountant")]).await;
+        assert!(internal_error_access(&e, "accountant", reference).unwrap());
+        assert!(internal_error_access(&e, "junior", reference).unwrap());
     }
 
     /// An admin granted `import` may run the bulk load and nothing else. The

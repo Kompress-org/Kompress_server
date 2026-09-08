@@ -22,6 +22,8 @@ pub const MANAGE: &str = "manage";
 /// Actions on the data plane.
 pub mod action {
     pub const READ: &str = "read";
+    /// Restricts UUID diagnostic lookup; valid only on diagnostic objects.
+    pub const DENY_READ: &str = "deny_read";
     pub const INSERT: &str = "insert";
     pub const UPDATE: &str = "update";
     pub const DELETE: &str = "delete";
@@ -70,6 +72,24 @@ pub const ALL_JOURNALS: &str = "journal:*";
 pub const ALL_EXCHANGE_RATES: &str = "exchange-rates:*";
 /// Server diagnostics that may contain database and deployment details.
 pub const INTERNAL_ERROR_DETAILS: &str = "diagnostics:internal-errors";
+
+pub fn internal_error_object(reference_id: uuid::Uuid) -> String {
+    format!("{INTERNAL_ERROR_DETAILS}/{reference_id}")
+}
+
+pub fn is_internal_error_object(object: &str) -> bool {
+    object == INTERNAL_ERROR_DETAILS || object.strip_prefix("diagnostics:internal-errors/")
+        .and_then(|reference| uuid::Uuid::parse_str(reference).ok().map(|id| (reference, id)))
+        .is_some_and(|(reference, id)| reference == id.to_string())
+}
+
+pub fn is_grantable_action(object: &str, action: &str) -> bool {
+    if is_internal_error_object(object) {
+        action == action::DENY_READ
+    } else {
+        DATA_ACTIONS.contains(&action)
+    }
+}
 
 /// Exchange-rate conversion data is imported and written by the server alone, so its
 /// objects only ever carry `read`.
@@ -125,13 +145,13 @@ fn is_table_name(value: &str) -> bool {
 }
 
 /// Whether an object string is one an admin is allowed to grant. Structural
-/// areas are excluded on purpose; the diagnostic read capability is the one
-/// non-data permission that may be delegated to a support role.
+/// areas are excluded on purpose. Diagnostic restrictions use the same role
+/// grant store, scoped to all errors or an exact UUID.
 pub fn is_grantable_object(object: &str) -> bool {
     if object == ALL_DATA
         || object == ALL_JOURNALS
         || object == ALL_EXCHANGE_RATES
-        || object == INTERNAL_ERROR_DETAILS
+        || is_internal_error_object(object)
     {
         return true;
     }

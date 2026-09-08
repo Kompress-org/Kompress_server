@@ -42,7 +42,6 @@ pub struct AuthenticatedUser {
 
 struct VerifiedUser {
     claims: Claims,
-    role: String,
 }
 
 /// Verifies the bearer token of every request reaching the wrapped service and
@@ -114,16 +113,10 @@ where
             };
             let user_id = verified.claims.sub;
             let grpc_method = request.uri().path().to_string();
-            let reveal_internal_error_details =
-                match crate::auth::rbac::may_view_internal_error_details(&verified.role) {
-                    Ok(allowed) => allowed,
-                    Err(status) => return Ok(status.into_http()),
-                };
             request.extensions_mut().insert(verified.claims);
             crate::diagnostics::in_request(
                 user_id,
                 grpc_method,
-                reveal_internal_error_details,
                 ready.call(request),
             )
             .await
@@ -147,7 +140,7 @@ fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
     request.metadata().as_ref()
 }
 
-/// Verifies the token and returns the database-current role alongside it.
+/// Verifies the token and checks that its session is still current.
 async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser, Status> {
     let token = headers
         .get(http::header::AUTHORIZATION)
@@ -157,7 +150,7 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser
 
     let claims =
         jwt::validate_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
-    let role = sessions::ensure_current_role(pool, &claims).await?;
+    sessions::ensure_current_role(pool, &claims).await?;
 
-    Ok(VerifiedUser { claims, role })
+    Ok(VerifiedUser { claims })
 }

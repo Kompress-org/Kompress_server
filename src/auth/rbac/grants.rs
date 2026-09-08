@@ -7,7 +7,8 @@
 use tonic::Status;
 
 use crate::auth::rbac::objects::{
-    DATA_ACTIONS, INTERNAL_ERROR_DETAILS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object,
+    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object,
+    is_grantable_action, is_internal_error_object,
     is_grantable_object,
 };
 use crate::auth::rbac::roles::{RoleKind, outranks};
@@ -18,8 +19,8 @@ use crate::auth::rbac::roles::{RoleKind, outranks};
 /// Together these keep the two planes apart: a structural role can be handed
 /// read access (that is how a superadmin lets an admin see data) and either
 /// bulk transfer, but never a bare row write, and nobody can grant at or above
-/// their own authority. Reading internal diagnostics is a separate, read-only
-/// capability that may be delegated to a support role.
+/// their own authority. Diagnostic lookup is available by default; deny_read
+/// grants restrict it for the target role and its descendants.
 pub fn validate_grant_rules(
     actor: &str,
     target: &str,
@@ -27,22 +28,20 @@ pub fn validate_grant_rules(
     object: &str,
     action: &str,
 ) -> Result<(), Status> {
-    if !DATA_ACTIONS.contains(&action) {
+    if !is_grantable_action(object, action) {
         return Err(Status::invalid_argument(format!(
-            "Action must be one of {DATA_ACTIONS:?}"
+            "Action must be one of {DATA_ACTIONS:?}, or deny_read for internal error diagnostics"
         )));
     }
     if !is_grantable_object(object) {
         return Err(Status::invalid_argument(format!(
             "'{object}' is not a grantable object; expected data:<profile>/<table>, \
              data:<profile>/*, data:*, journal:<profile>, journal:*, exchange-rates:<profile> \
-             exchange-rates:* or diagnostics:internal-errors"
+             exchange-rates:*, diagnostics:internal-errors or diagnostics:internal-errors/<uuid>"
         )));
     }
-    if object == INTERNAL_ERROR_DETAILS && action != action::READ {
-        return Err(Status::invalid_argument(
-            "Internal error diagnostics can only be granted for reading",
-        ));
+    if is_internal_error_object(object) && target_kind == RoleKind::Structural {
+        return Err(Status::permission_denied("Admin and superadmin retain access to all error diagnostics"));
     }
     if is_exchange_rate_object(object) && action != action::READ {
         return Err(Status::invalid_argument(
@@ -196,18 +195,18 @@ mod tests {
     }
 
     #[test]
-    fn internal_error_details_are_grantable_for_reading_only() {
+    fn internal_error_restrictions_use_role_grants() {
         assert!(
             validate_grant_rules(
                 ADMIN,
                 "support",
                 RoleKind::Data,
                 INTERNAL_ERROR_DETAILS,
-                action::READ,
+                action::DENY_READ,
             )
             .is_ok()
         );
-        for act in WRITE_ACTIONS {
+        for act in [action::READ, action::INSERT, action::UPDATE, action::DELETE] {
             let error = validate_grant_rules(
                 ADMIN,
                 "support",
@@ -215,8 +214,23 @@ mod tests {
                 INTERNAL_ERROR_DETAILS,
                 act,
             )
-            .expect_err("Internal diagnostics are read-only");
+            .expect_err("Diagnostics only accept deny_read");
             assert_eq!(error.code(), tonic::Code::InvalidArgument, "{act}");
         }
     }
+    #[test]
+    fn diagnostic_restrictions_cannot_change_other_permissions_or_admin_access() {
+        let object = crate::auth::rbac::objects::internal_error_object(uuid::Uuid::new_v4());
+        assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, &object, action::DENY_READ).is_ok());
+        for object in ["data:*", "journal:*", "exchange-rates:*", "struct:role"] {
+            assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, object, action::DENY_READ).is_err());
+        }
+        assert!(validate_grant_rules(SUPERADMIN, ADMIN, RoleKind::Structural, INTERNAL_ERROR_DETAILS, action::DENY_READ).is_err());
+        assert!(validate_grant_rules("accountant", "support", RoleKind::Data, INTERNAL_ERROR_DETAILS, action::DENY_READ).is_err());
+        for reference in ["not-a-uuid", "*", "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", "aaaaaaaaaaaa4aaa8aaaaaaaaaaaaaaa"] {
+            let object = format!("{INTERNAL_ERROR_DETAILS}/{reference}");
+            assert!(validate_grant_rules(ADMIN, "accountant", RoleKind::Data, &object, action::DENY_READ).is_err());
+        }
+    }
+
 }

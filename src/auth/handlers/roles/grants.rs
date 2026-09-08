@@ -266,7 +266,7 @@ pub async fn list_grantable_objects(
             profile: String::new(),
             table: String::new(),
             kind: "diagnostics".to_string(),
-            allowed_actions: vec![rbac::action::READ.to_string()],
+            allowed_actions: if target_kind == RoleKind::Data { vec![rbac::action::DENY_READ.to_string()] } else { Vec::new() },
         },
     ];
 

@@ -10,7 +10,7 @@ use tonic::{Request, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::rbac::objects::{
-    INTERNAL_ERROR_DETAILS, MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object,
+    MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object,
     profile_object, table_object,
 };
 use crate::auth::rbac::policy::enforce;
@@ -73,9 +73,9 @@ pub async fn authorize_area<T>(
     authorize(pool, request, area, MANAGE).await
 }
 
-/// Whether the role may receive server and database details in internal errors.
-pub fn may_view_internal_error_details(role: &str) -> Result<bool, Status> {
-    enforce(role, INTERNAL_ERROR_DETAILS, action::READ)
+/// Whether the role may retrieve a diagnostic by its exact reference.
+pub fn may_lookup_internal_error(role: &str, reference_id: uuid::Uuid) -> Result<bool, Status> {
+    super::policy::may_lookup_internal_error(role, reference_id)
         .map_err(|error| crate::error::internal(error.to_string()))
 }
 

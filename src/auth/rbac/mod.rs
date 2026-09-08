@@ -32,7 +32,8 @@
 //   journal:*                  every profile's journal
 //   exchange-rates:<profile>              Conversion previews and evidence, one profile
 //   exchange-rates:*                      Exchange-rate conversion data everywhere
-//   diagnostics:internal-errors            Detailed internal server failures
+//   diagnostics:internal-errors            Restrict all diagnostic UUID lookups
+//   diagnostics:internal-errors/<uuid>     Restrict one diagnostic UUID lookup
 //
 // `keyMatch` gives the wildcards their meaning, so a grant on `data:acme/*`
 // automatically covers a table defined in `acme` tomorrow.
@@ -56,7 +57,7 @@ pub use guard::{
     authorize, authorize_area, authorize_exchange_rates,
     authorize_journal, authorize_journal_for_role, authorize_table, authorize_table_for_role, authorize_table_for_role_any,
     claims, may_read_any_in_profile, may_read_table, may_read_table_definition,
-    may_see_table_definition, may_view_internal_error_details, resolve_table_object, role_of,
+    may_see_table_definition, may_lookup_internal_error, resolve_table_object, role_of,
 };
 pub use objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, EXCHANGE_RATE_ACTIONS,
