@@ -9,6 +9,10 @@ use tonic::Status;
 pub(crate) struct TypstCapability;
 
 impl Capability for TypstCapability {
+    type DefinitionState = ();
+    type WriteState = ();
+    type WriteOutput = ();
+    type RowOptions = ();
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();

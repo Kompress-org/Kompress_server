@@ -6,7 +6,7 @@ use crate::catalog::row_data::PhysicalRow;
 /// Prepared once per indexing batch, using the batch's database connection.
 /// Values may change, but keys remain physical column identities. The same
 /// projection applies to current rows and archived storage snapshots.
-pub(crate) trait IndexProjection: Send + Sync {
+pub(crate) trait IndexProjection {
     fn apply(&self, row_id: i64, row: &mut PhysicalRow<Value>) -> Result<(), Status>;
 }
 

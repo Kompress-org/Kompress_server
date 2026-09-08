@@ -34,7 +34,7 @@ pub(crate) struct PreparedTableDefinition {
     /// Linked table name and the column naming the link, in column order.
     links: Vec<(String, String)>,
     row_display_columns: Vec<String>,
-    capability_state: crate::capabilities::Extensions,
+    capability_state: Vec<crate::capabilities::ModuleDefinition>,
     required_modules: Vec<&'static str>,
     prepared_modules: Vec<&'static str>,
 }
@@ -303,7 +303,7 @@ fn prepare_table_definition_with_scope(
         let generated_from = expanded.generated_from.clone();
         let generated_role = expanded.generated_role;
         let col_def = expanded.definition;
-        let policy = modules.column_policy(&col_def, &capability_state)?;
+        let policy = modules.column_policy(&col_def, Some(&capability_state))?;
         let col_name = validate_column_alias(&col_def.name)?;
 
         if !seen_columns.insert(canonical_alias(&col_name)) {
@@ -582,13 +582,13 @@ pub(crate) async fn execute_table_definition(
     if profile_is_new {
         crate::capabilities::registry().definition(
             tx, crate::capabilities::DefinitionPhase::ProfileCreated,
-            definition_context, &sql_columns, &capability_state,
+            definition_context, &sql_columns, Some(&capability_state),
         ).await?;
         crate::capabilities::selection::activate_profile(tx, schema_id, &profile_name).await?;
     }
     crate::capabilities::registry().definition(
         tx, crate::capabilities::DefinitionPhase::BeforeCreate,
-        definition_context, &sql_columns, &capability_state,
+        definition_context, &sql_columns, Some(&capability_state),
     ).await?;
     if !global && (profile_is_new || uses_quantity_ledger) {
         provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
@@ -641,7 +641,7 @@ pub(crate) async fn execute_table_definition(
             profile_is_new,
         },
         &managed_table.columns,
-        &capability_state,
+        Some(&capability_state),
     ).await?;
     Ok(TableDefinitionResponse {
         success: true,
@@ -661,8 +661,16 @@ mod tests {
     use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
     use common::search::JOURNAL_TABLE_NAME;
     use common::system_column::ACCOUNT_API_COLUMN;
-    use crate::modules::accounting::table_definition::AccountingDefinition;
     use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
+    use crate::capabilities::ModuleDefinition;
+    use crate::modules::accounting::table_definition::AccountingDefinition;
+
+    fn accounting_definition(prepared: &PreparedTableDefinition) -> &AccountingDefinition {
+        prepared.capability_state.iter().find_map(|state| match state {
+            ModuleDefinition::Accounting(_, Some(state)) => Some(state),
+            _ => None,
+        }).expect("accounting definition was prepared")
+    }
 
     fn prepare_table_definition(request: PostTableDefinitionRequest) -> Result<PreparedTableDefinition, Status> {
         super::prepare_table_definition(request, &crate::capabilities::registry())
@@ -834,7 +842,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().account_column.as_deref(), Some("c_uctu"));
+        assert_eq!(accounting_definition(&prepared).account_column.as_deref(), Some("c_uctu"));
         assert_eq!(prepared.sql_columns.len(), 2);
         assert_eq!(prepared.stored_columns.len(), 2);
         assert_eq!(prepared.stored_columns[1].name, "Account currency");
@@ -975,7 +983,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("USD"));
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_currency.as_deref(), Some("EUR"));
+        assert_eq!(accounting_definition(&prepared).accounting_currency.as_deref(), Some("EUR"));
     }
 
     #[test]
@@ -1019,7 +1027,7 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_currency.as_deref(), Some("EUR"));
+        assert_eq!(accounting_definition(&prepared).accounting_currency.as_deref(), Some("EUR"));
     }
 
     #[test]
@@ -1092,11 +1100,11 @@ mod tests {
         })
         .unwrap();
 
-        assert!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting);
+        assert!(accounting_definition(&prepared).accounting);
         assert_eq!(prepared.row_display_columns, vec!["popis".to_string()]);
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_columns.name, "popis");
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_columns.debit, "md");
-        assert_eq!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_columns.credit, ACCOUNTING_CREDIT_COLUMN);
+        assert_eq!(accounting_definition(&prepared).accounting_columns.name, "popis");
+        assert_eq!(accounting_definition(&prepared).accounting_columns.debit, "md");
+        assert_eq!(accounting_definition(&prepared).accounting_columns.credit, ACCOUNTING_CREDIT_COLUMN);
 
         // The account link keeps its own physical name and its FK, which are
         // what it is rather than what it is called.
@@ -1176,7 +1184,7 @@ mod tests {
         })
         .unwrap();
 
-        assert!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting);
+        assert!(accounting_definition(&prepared).accounting);
         assert_eq!(
             prepared.links,
             vec![(
@@ -1220,7 +1228,7 @@ mod tests {
         })
         .unwrap();
 
-        assert!(prepared.capability_state.get::<AccountingDefinition>().unwrap().accounting_transfer);
+        assert!(accounting_definition(&prepared).accounting_transfer);
         assert_eq!(prepared.stored_columns.len(), 12);
         assert_eq!(
             prepared

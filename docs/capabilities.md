@@ -3,16 +3,43 @@
 The server's `capabilities` module coordinates compiled Rust domain modules.
 `capabilities/module.rs` declares the `Module` enum and explicitly forwards
 hooks to each concrete implementation. `capabilities/builtins.rs` registers
-instances in execution order. The registry contains a vector of references to
+instances in execution order. The registry owns a vector of
 those enum values; there is no fixed module count. Errors stop hook execution.
 
 Adding a module means implementing `Capability`, adding its `Module` variant
 and exhaustive dispatch arms, and registering it in `builtins.rs`. Add the
-corresponding variants to the blueprint, value-binding, index-projection, and
-public-projection enums as well; associated types let unused adapters remain
-`()`. Rebuild the application to include the new module. Rust's exhaustive
-matches identify missing dispatch arms. Shared context and registry orchestration
-do not import domain implementation types.
+corresponding variants to the blueprint, value-binding, index-projection,
+public-projection, definition-state, write-state, and write-output enums as well.
+Register an options variant and request dispatch only if the module accepts
+options. Associated types let unused adapters and state remain `()`. Rebuild the
+application to include the new module. Rust's exhaustive matches identify missing
+dispatch arms. Shared context and registry orchestration do not import domain
+implementation types.
+
+Each capability declares its own `DefinitionState`, `WriteState`, `WriteOutput`,
+and `RowOptions` associated types without `Default`, `Send`, or `Sync` bounds.
+Preparation and row hooks return their associated payload inside
+`Result<Option<_>, Status>`; their no-op implementations return `None`.
+`ModuleDefinition`, `ModuleWriteState`, `ModuleWriteOutput`, and `ModuleRowOptions`
+carry separate concrete payloads. Each state or output variant owns its module
+instance and dispatches directly to that instance. There is no generic extension
+container, type lookup, downcast, or automatic construction of missing state.
+
+Definition preparation produces states in registration order. Applying them
+checks that the profile still selects those modules. Column additions and
+deletions explicitly pass no preparation; their hooks receive `None`.
+Input normalization changes the physical row and returns no state. Write
+preparation creates state inside each transaction attempt, and storage-error
+handling uses that attempt's prepared states. Row hooks return only actual
+outputs, which are dispatched to their owners for response decoration. No output
+leaves the response unchanged; an explicit output may clear an existing value.
+
+At dispatch, row contexts receive only the selected module's options. Input
+projection reborrows the existing `PhysicalRow`, so alias resolution stays at
+the public boundary and hook writes update the original physical data. Row
+options retain their required-module validation and idempotency fingerprint.
+The dispatcher routes options requests directly to their owner's concrete
+request handler. Domain modules never receive another module's request enum.
 
 Module selection is persisted in `profile_modules` using stable module IDs.
 `GetModuleConfiguration` and `SetModuleConfiguration` require profile-structure
@@ -54,6 +81,10 @@ relationship. No macro generates trait signatures or future bounds:
 
 ```rust
 impl Capability for AccountingCapability {
+    type DefinitionState = super::table_definition::AccountingDefinition;
+    type WriteState = AccountDefinitionPath;
+    type WriteOutput = PostingOutput;
+    type RowOptions = PostingOptions;
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
     type PublicProjection = super::public_projection::AccountPathProjection;
@@ -88,7 +119,7 @@ plan does not clone each binding. Accounting represents its account-reference
 and managed-account bindings with a module-owned enum. Projections are stored
 directly in typed vectors. These adapters use no trait objects or boxed
 futures, but their prepared data and collections still allocate. Request-local
-`Extensions` retains its existing typed storage.
+prepared states and results use separate concrete enum collections.
 
 This is an internal Rust API, not a dynamic plugin ABI or a Cargo feature.
 Modules share the process and database. They are trusted application code, not
@@ -196,8 +227,8 @@ rollback. A module adds its domain validation and resource permissions. Hooks
 receive physical rows; they must never index those rows by a display alias.
 
 Modules own their supporting storage, migrations, business operations, and
-request-local state. `Extensions` transports typed domain state without making
-the platform import domain types. It is not a persistent configuration format.
+request-local state. The platform transports typed enum collections without
+importing domain payload types. These are not persistent configuration formats.
 Persisted definitions must be validated and versioned by their owning module.
 
 `Capability::value_bindings` loads module-owned adapters using the caller's

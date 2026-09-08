@@ -567,7 +567,7 @@ pub(crate) async fn execute_add_columns(
             profile_is_new: false,
         },
         &[],
-        &crate::capabilities::Extensions::default(),
+        None,
     ).await?;
     Ok(TableDefinitionResponse {
         success: true,

@@ -7,7 +7,7 @@ use common::system_column::ACCOUNT_API_COLUMN;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::{ColumnPolicy, DefinitionContext, DefinitionPhase, Extensions};
+use crate::capabilities::{ColumnPolicy, DefinitionContext, DefinitionPhase};
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{GeneratedAliases, link_target};
@@ -60,8 +60,7 @@ impl AccountingColumnNames {
 pub(crate) fn prepare_definition(
     request: &mut PostTableDefinitionRequest,
     global: bool,
-    state: &mut Extensions,
-) -> Result<(), Status> {
+) -> Result<AccountingDefinition, Status> {
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let accounting = has_accounting_column(&request.columns);
     let account = has_account_column(&request.columns);
@@ -148,22 +147,21 @@ pub(crate) fn prepare_definition(
     } else {
         Some(normalize_currency_code(&request.accounting_currency)?)
     };
-    state.insert(AccountingDefinition {
+    Ok(AccountingDefinition {
         accounting,
         accounting_transfer,
         account_column,
         accounting_columns: AccountingColumnNames::resolve(&aliases),
         accounting_currency,
         aliases,
-    });
-    Ok(())
+    })
 }
 
 pub(crate) fn definition_column_names(
-    state: &Extensions,
+    state: Option<&AccountingDefinition>,
     requested_column_names: &mut HashSet<String>,
 ) {
-    let Some(definition) = state.get::<AccountingDefinition>() else {
+    let Some(definition) = state else {
         return;
     };
     if definition.accounting {
@@ -188,9 +186,9 @@ pub(crate) fn definition_column_names(
 
 pub(crate) fn column_policy(
     column: &ColumnDefinition,
-    state: &Extensions,
+    state: Option<&AccountingDefinition>,
 ) -> Result<ColumnPolicy, Status> {
-    let definition = state.get::<AccountingDefinition>();
+    let definition = state;
     if is_accounting_transfer_generated_type(&column.field_type) {
         validate_exact_identifier(&column.name, "Column name")?;
     }
@@ -220,7 +218,7 @@ pub(crate) async fn definition(
     phase: DefinitionPhase,
     context: DefinitionContext<'_>,
     columns: &[ManagedColumnDefinition],
-    state: &Extensions,
+    state: Option<&AccountingDefinition>,
 ) -> Result<(), Status> {
     let schema_id = context.schema_id;
     let profile_name = context.profile_name;
@@ -236,7 +234,6 @@ pub(crate) async fn definition(
         return before_delete(tx, context).await;
     }
     let definition = state
-        .get::<AccountingDefinition>()
         .ok_or_else(|| crate::error::internal("Accounting definition preparation is missing"))?;
     if phase == DefinitionPhase::ProfileCreated {
         if !context.global {

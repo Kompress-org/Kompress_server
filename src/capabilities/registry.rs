@@ -5,7 +5,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{
-    DefinitionPhase, Extensions, OperationContext, RowContext, RowInput, RowPhase, RowResponse,
+    DefinitionPhase, ModuleDefinition, ModuleWriteState, ModuleWriteOutput, ModuleRowOptions, OperationContext, RowContext, RowInput, RowPhase, RowResponse,
 };
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
@@ -16,18 +16,18 @@ use super::{ColumnPolicy, ColumnRestrictions, DefinitionContext, ExpansionContex
 /// boundaries, not the server's entire application state. Implement only the
 /// boundaries the domain needs. Database access is intentionally SQLx: module
 /// storage can participate in the exact transaction used for ordinary records.
-pub(crate) trait Capability: Sync {
+pub(crate) trait Capability {
     type ValueBinding: super::ValueBinding + 'static;
     type IndexProjection: super::IndexProjection + 'static;
     type PublicProjection: super::PublicProjection + 'static;
     type ProfileBlueprint: super::ProfileBlueprint;
+    type DefinitionState;
+    type WriteState;
+    type WriteOutput;
+    type RowOptions;
 
     fn id(&self) -> &'static str;
     fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> { Vec::new() }
-
-    fn row_options(&self, _request: &super::RowOptionsRequest) -> Option<super::RowOptions> {
-        None
-    }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         None
@@ -101,9 +101,9 @@ pub(crate) trait Capability: Sync {
         Ok(None)
     }
 
-    fn definition_column_names(&self, _state: &Extensions, _names: &mut HashSet<String>) {}
+    fn definition_column_names(&self, _state: Option<&Self::DefinitionState>, _names: &mut HashSet<String>) {}
 
-    fn column_policy(&self, _column: &ColumnDefinition, _state: &Extensions) -> Result<ColumnPolicy, Status> {
+    fn column_policy(&self, _column: &ColumnDefinition, _state: Option<&Self::DefinitionState>) -> Result<ColumnPolicy, Status> {
         Ok(ColumnPolicy::default())
     }
 
@@ -166,9 +166,8 @@ pub(crate) trait Capability: Sync {
         &self,
         _request: &mut PostTableDefinitionRequest,
         _global: bool,
-        _state: &mut Extensions,
-    ) -> Result<(), Status> {
-        Ok(())
+    ) -> Result<Option<Self::DefinitionState>, Status> {
+        Ok(None)
     }
 
     fn validate_public_definition(&self, _request: &PostTableDefinitionRequest) -> Result<(), Status> {
@@ -181,7 +180,7 @@ pub(crate) trait Capability: Sync {
         _phase: DefinitionPhase,
         _table: DefinitionContext<'_>,
         _columns: &[ManagedColumnDefinition],
-        _state: &Extensions,
+        _state: Option<&Self::DefinitionState>,
     ) -> Result<(), Status> {
         Ok(())
     }
@@ -251,8 +250,7 @@ pub(crate) trait Capability: Sync {
     async fn row_input(
         &self,
         _pool: &PgPool,
-        _input: &mut RowInput<'_>,
-        _state: &mut Extensions,
+        _input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         Ok(())
     }
@@ -261,26 +259,24 @@ pub(crate) trait Capability: Sync {
         &self,
         _tx: &mut Transaction<'_, Postgres>,
         _phase: RowPhase,
-        _context: &RowContext<'_>,
-        _output: &mut Extensions,
-    ) -> Result<(), Status> {
-        Ok(())
+        _context: &RowContext<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteOutput>, Status> {
+        Ok(None)
     }
 
     async fn prepare_write(
         &self,
         _tx: &mut Transaction<'_, Postgres>,
-        _input: &mut RowInput<'_>,
-        _state: &mut Extensions,
-    ) -> Result<(), Status> {
-        Ok(())
+        _input: &mut RowInput<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteState>, Status> {
+        Ok(None)
     }
 
-    fn storage_error(&self, _error: &sqlx::Error, _state: &Extensions) -> Option<Status> {
+    fn storage_error(&self, _error: &sqlx::Error, _state: Option<&Self::WriteState>) -> Option<Status> {
         None
     }
 
-    fn decorate_response(&self, _output: &Extensions, _response: &mut RowResponse<'_>) {}
+    fn decorate_response(&self, _output: &Self::WriteOutput, _response: &mut RowResponse<'_>) {}
 
     async fn execute(
         &self,
@@ -447,8 +443,11 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) fn validate_row_options(&self, options: &Extensions) -> Result<(), Status> {
-        self.require_modules(options.required_modules())
+    pub(crate) fn validate_row_options(&self, options: Option<&ModuleRowOptions>) -> Result<(), Status> {
+        if let Some(options) = options {
+            self.require_modules(&[options.module_id()])?;
+        }
+        Ok(())
     }
 
     pub(crate) fn definition_modules(&self, request: &PostTableDefinitionRequest) -> Vec<&'static str> {
@@ -496,16 +495,24 @@ impl CapabilityRegistry {
         Ok(None)
     }
 
-    pub(crate) fn definition_column_names(&self, state: &Extensions, names: &mut HashSet<String>) {
-        for entry in &self.entries {
-            entry.definition_column_names(state, names);
+    pub(crate) fn definition_column_names(&self, state: &[ModuleDefinition], names: &mut HashSet<String>) {
+        for entry in state {
+            entry.definition_column_names(names);
         }
     }
 
-    pub(crate) fn column_policy(&self, column: &ColumnDefinition, state: &Extensions) -> Result<ColumnPolicy, Status> {
+    pub(crate) fn column_policy(&self, column: &ColumnDefinition, state: Option<&[ModuleDefinition]>) -> Result<ColumnPolicy, Status> {
+        let unprepared;
+        let state = match state {
+            Some(state) => state,
+            None => {
+                unprepared = self.entries.iter().map(|module| module.unprepared_definition()).collect::<Vec<_>>();
+                &unprepared
+            }
+        };
         let mut policy = ColumnPolicy::default();
-        for entry in &self.entries {
-            let next = entry.column_policy(column, state)?;
+        for entry in state {
+            let next = entry.column_policy(column)?;
             policy.required |= next.required;
             if let Some(name) = next.physical_name {
                 if policy.physical_name.as_ref().is_some_and(|existing| existing != &name) {
@@ -617,7 +624,7 @@ impl CapabilityRegistry {
             if self.column_types().any(|spec| spec.describes(&column.field_type) && spec.creation_only) {
                 return Err(Status::invalid_argument(format!("{} must be selected when the table is created", column.field_type.to_ascii_uppercase())));
             }
-            self.column_policy(column, &Extensions::default())?;
+            self.column_policy(column, None)?;
         }
         Ok(())
     }
@@ -626,11 +633,11 @@ impl CapabilityRegistry {
         &self,
         request: &mut PostTableDefinitionRequest,
         global: bool,
-    ) -> Result<Extensions, Status> {
+    ) -> Result<Vec<ModuleDefinition>, Status> {
         self.validate()?;
-        let mut state = Extensions::default();
+        let mut state = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
-            entry.prepare_definition(request, global, &mut state)?;
+            state.push(entry.prepare_definition(request, global)?);
         }
         Ok(state)
     }
@@ -658,13 +665,13 @@ impl CapabilityRegistry {
         Ok(column)
     }
 
-    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
-        self.entries.iter().find_map(|entry| entry.storage_error(error, state))
+    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &[ModuleWriteState]) -> Option<Status> {
+        state.iter().find_map(|entry| entry.storage_error(error))
     }
 
-    pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
-        for entry in &self.entries {
-            entry.decorate_response(output, response);
+    pub(crate) fn decorate_response(&self, output: &[ModuleWriteOutput], response: &mut RowResponse<'_>) {
+        for entry in output {
+            entry.decorate_response(response);
         }
     }
 
@@ -689,17 +696,10 @@ impl CapabilityRegistry {
 impl CapabilityRegistry {
     pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Result<super::RowOptions, Status> {
         self.validate()?;
-        let mut options = None;
-        for entry in &self.entries {
-            if let Some(next) = entry.row_options(request) {
-                if options.is_some() {
-                    return Err(Status::failed_precondition("Multiple modules handle the requested row options"));
-                }
-                self.validate_row_options(next.values())?;
-                options = Some(next);
-            }
+        if !self.contains(request.module_id()) {
+            return Err(Status::failed_precondition("The module required by these row options is not enabled"));
         }
-        options.ok_or_else(|| Status::failed_precondition("The module required by these row options is not enabled"))
+        Ok(request.prepare())
     }
 
     pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
@@ -790,12 +790,24 @@ impl CapabilityRegistry {
         phase: DefinitionPhase,
         table: DefinitionContext<'_>,
         columns: &[ManagedColumnDefinition],
-        state: &Extensions,
+        state: Option<&[ModuleDefinition]>,
     ) -> Result<(), Status> {
         let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
-        for entry in &selected.entries {
-            entry.definition(tx, phase, table, columns, state).await?;
+        match state {
+            Some(state) => {
+                if selected.ids() != state.iter().map(|entry| entry.module_id()).collect::<Vec<_>>() {
+                    return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
+                }
+                for entry in state {
+                    entry.definition(tx, phase, table, columns).await?;
+                }
+            }
+            None => {
+                for entry in &selected.entries {
+                    entry.unprepared_definition().definition(tx, phase, table, columns).await?;
+                }
+            }
         }
         Ok(())
     }
@@ -929,16 +941,15 @@ impl CapabilityRegistry {
         &self,
         pool: &PgPool,
         input: &mut RowInput<'_>,
-    ) -> Result<Extensions, Status> {
+    ) -> Result<(), Status> {
         let selected = super::selection::for_profile(pool, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
         self.validate_table_module_write(input.table.table_name, &selected)?;
-        let mut state = Extensions::default();
         for entry in &selected.entries {
-            entry.row_input(pool, input, &mut state).await?;
+            entry.row_input(pool, input).await?;
         }
-        Ok(state)
+        Ok(())
     }
 
     pub(crate) async fn row(
@@ -946,14 +957,16 @@ impl CapabilityRegistry {
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
         context: &RowContext<'_>,
-    ) -> Result<Extensions, Status> {
+    ) -> Result<Vec<ModuleWriteOutput>, Status> {
         let selected = super::selection::for_profile_on(&mut **tx, context.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(context.options)?;
         self.validate_table_module_write(context.table.table_name, &selected)?;
-        let mut output = Extensions::default();
+        let mut output = Vec::new();
         for entry in &selected.entries {
-            entry.row(tx, phase, context, &mut output).await?;
+            if let Some(result) = entry.row(tx, phase, context).await? {
+                output.push(result);
+            }
         }
         Ok(output)
     }
@@ -962,14 +975,14 @@ impl CapabilityRegistry {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_>,
-    ) -> Result<Extensions, Status> {
+    ) -> Result<Vec<ModuleWriteState>, Status> {
         let selected = super::selection::for_profile_on(&mut **tx, input.table.profile_name).await?;
         selected.validate()?;
         selected.validate_row_options(input.options)?;
         self.validate_table_module_write(input.table.table_name, &selected)?;
-        let mut state = Extensions::default();
+        let mut state = Vec::with_capacity(selected.entries.len());
         for entry in &selected.entries {
-            entry.prepare_write(tx, input, &mut state).await?;
+            state.push(entry.prepare_write(tx, input).await?);
         }
         Ok(state)
     }

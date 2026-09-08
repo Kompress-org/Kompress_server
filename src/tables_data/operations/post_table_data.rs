@@ -443,8 +443,7 @@ async fn post_table_data_attempt(
         &table_name,
     )
     .await?;
-    let empty_options = crate::capabilities::Extensions::default();
-    let capability_values = capability_options.as_ref().map(|options| options.values()).unwrap_or(&empty_options);
+    let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
         profile_name: &profile_name,
@@ -1234,7 +1233,7 @@ async fn post_table_data_attempt(
 #[cfg(test)]
 mod capability_tests {
     use super::*;
-    use crate::capabilities::{Extensions, RowOptions};
+    use crate::capabilities::RowOptionsRequest;
 
     #[test]
     fn idempotency_includes_domain_options_and_ignores_input_map_order() {
@@ -1244,8 +1243,12 @@ mod capability_tests {
             table_name: "entries".to_string(),
             data: HashMap::from([("a".to_string(), value("1")), ("b".to_string(), value("2"))]),
         };
-        let first = RowOptions::new(Extensions::default(), vec![1, 2]);
-        let second = RowOptions::new(Extensions::default(), vec![1, 3]);
+        let first = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
+            module_id: "exchange_rates".into(), options_json: "{}".into(),
+        }).prepare();
+        let second = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
+            module_id: "exchange_rates".into(), options_json: "{\"policy\":\"custom\"}".into(),
+        }).prepare();
         let hash = post_request_hash(&request, Some(&first)).unwrap();
         assert_ne!(hash, post_request_hash(&request, Some(&second)).unwrap());
         assert_ne!(hash, post_request_hash(&request, None).unwrap());

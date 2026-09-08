@@ -2,17 +2,21 @@ use sqlx::{PgPool, Postgres, Transaction};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use tonic::Status;
 
-use crate::capabilities::{Capability, Extensions, RowInput, RowMutation};
+use crate::capabilities::{Capability, RowInput, RowMutation};
 
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeRatesCapability;
 
-struct RateDefinition {
+pub(crate) struct RateDefinition {
     settings: Option<super::settings::PreparedProfileRateSettings>,
     custom_table: bool,
 }
 
 impl Capability for ExchangeRatesCapability {
+    type DefinitionState = RateDefinition;
+    type WriteState = ();
+    type WriteOutput = ();
+    type RowOptions = ();
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();
@@ -95,7 +99,7 @@ impl Capability for ExchangeRatesCapability {
         })).collect())
     }
 
-    fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool, state: &mut Extensions) -> Result<(), Status> {
+    fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, global: bool) -> Result<Option<Self::DefinitionState>, Status> {
         let custom_table = common::alias::canonical_table_name(&request.table_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
         if custom_table {
             if global {
@@ -116,13 +120,12 @@ impl Capability for ExchangeRatesCapability {
             (Some(_), "") => None,
             _ => return Err(Status::invalid_argument("accounting_currency and rate_source_id must be supplied together")),
         };
-        state.insert(RateDefinition { settings, custom_table });
-        Ok(())
+        Ok(Some(RateDefinition { settings, custom_table }))
     }
 
-    fn column_policy(&self, column: &ColumnDefinition, state: &Extensions) -> Result<crate::capabilities::ColumnPolicy, Status> {
+    fn column_policy(&self, column: &ColumnDefinition, state: Option<&Self::DefinitionState>) -> Result<crate::capabilities::ColumnPolicy, Status> {
         Ok(crate::capabilities::ColumnPolicy {
-            required: state.get::<RateDefinition>().is_some_and(|definition| definition.custom_table) && column.name != "note",
+            required: state.is_some_and(|definition| definition.custom_table) && column.name != "note",
             physical_name: None,
         })
     }
@@ -133,9 +136,9 @@ impl Capability for ExchangeRatesCapability {
         phase: crate::capabilities::DefinitionPhase,
         context: crate::capabilities::DefinitionContext<'_>,
         _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
-        state: &Extensions,
+        state: Option<&Self::DefinitionState>,
     ) -> Result<(), Status> {
-        let Some(definition) = state.get::<RateDefinition>() else { return Ok(()); };
+        let Some(definition) = state else { return Ok(()); };
         if phase == crate::capabilities::DefinitionPhase::ProfileCreated && !context.global {
             let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(format!(
                 "Creating profile '{}' requires accounting_currency and an initial rate source", context.profile_name,
@@ -151,8 +154,7 @@ impl Capability for ExchangeRatesCapability {
     async fn row_input(
         &self,
         _pool: &PgPool,
-        input: &mut RowInput<'_>,
-        _state: &mut Extensions,
+        input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         if input.table.table_name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
             match input.mutation {
@@ -168,7 +170,7 @@ impl Capability for ExchangeRatesCapability {
         Ok(())
     }
 
-    fn storage_error(&self, error: &sqlx::Error, _state: &Extensions) -> Option<Status> {
+    fn storage_error(&self, error: &sqlx::Error, _state: Option<&Self::WriteState>) -> Option<Status> {
         super::duplicate_custom_rate_status(error)
     }
 }

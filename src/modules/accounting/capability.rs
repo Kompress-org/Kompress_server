@@ -2,7 +2,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::{
-    Capability, Extensions, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
+    Capability, RowContext, RowInput, RowMutation, RowPhase, RowResponse,
 };
 
 #[derive(Clone, Copy)]
@@ -10,10 +10,20 @@ pub(crate) struct AccountingCapability;
 
 pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConversionOptions);
 
-struct PostingOutput(Option<i64>);
-struct AccountDefinitionPath(String);
+pub(crate) struct PostingOutput(Option<i64>);
+pub(crate) struct AccountDefinitionPath(String);
+
+impl AccountingCapability {
+    pub(crate) fn row_options(&self, selection: &crate::currency_conversion::CurrencyConversionOptions) -> (PostingOptions, Vec<u8>) {
+        (PostingOptions(selection.clone()), prost::Message::encode_to_vec(selection))
+    }
+}
 
 impl Capability for AccountingCapability {
+    type DefinitionState = super::table_definition::AccountingDefinition;
+    type WriteState = AccountDefinitionPath;
+    type WriteOutput = PostingOutput;
+    type RowOptions = PostingOptions;
     type ValueBinding = super::value_binding::AccountValueBinding;
     type IndexProjection = super::index_projection::AccountIndexProjection;
     type PublicProjection = super::public_projection::AccountPathProjection;
@@ -25,14 +35,6 @@ impl Capability for AccountingCapability {
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/accounting"))
-    }
-
-    fn row_options(&self, request: &crate::capabilities::RowOptionsRequest) -> Option<crate::capabilities::RowOptions> {
-        match request {
-            crate::capabilities::RowOptionsRequest::Accounting(selection) => {
-                Some(super::record_api::posting_options(selection.clone()))
-            }
-        }
     }
 
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> {
@@ -162,19 +164,18 @@ impl Capability for AccountingCapability {
         &self,
         request: &mut common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
         global: bool,
-        state: &mut Extensions,
-    ) -> Result<(), Status> {
-        super::table_definition::prepare_definition(request, global, state)
+    ) -> Result<Option<Self::DefinitionState>, Status> {
+        super::table_definition::prepare_definition(request, global).map(Some)
     }
 
-    fn definition_column_names(&self, state: &Extensions, names: &mut std::collections::HashSet<String>) {
+    fn definition_column_names(&self, state: Option<&Self::DefinitionState>, names: &mut std::collections::HashSet<String>) {
         super::table_definition::definition_column_names(state, names);
     }
 
     fn column_policy(
         &self,
         column: &common::proto::komp_ac::table_definition::ColumnDefinition,
-        state: &Extensions,
+        state: Option<&Self::DefinitionState>,
     ) -> Result<crate::capabilities::ColumnPolicy, Status> {
         super::table_definition::column_policy(column, state)
     }
@@ -235,7 +236,7 @@ impl Capability for AccountingCapability {
         phase: crate::capabilities::DefinitionPhase,
         context: crate::capabilities::DefinitionContext<'_>,
         columns: &[crate::table_definition::managed_table::ManagedColumnDefinition],
-        state: &Extensions,
+        state: Option<&Self::DefinitionState>,
     ) -> Result<(), Status> {
         super::table_definition::definition(tx, phase, context, columns, state).await
     }
@@ -272,8 +273,7 @@ impl Capability for AccountingCapability {
     async fn row_input(
         &self,
         pool: &PgPool,
-        input: &mut RowInput<'_>,
-        _state: &mut Extensions,
+        input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
         if input.mutation == RowMutation::Update {
             if let Some(column) =
@@ -327,9 +327,8 @@ impl Capability for AccountingCapability {
     async fn prepare_write(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        input: &mut RowInput<'_>,
-        state: &mut Extensions,
-    ) -> Result<(), Status> {
+        input: &mut RowInput<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteState>, Status> {
         if input.mutation == RowMutation::Insert {
             if let Some(path) = super::resolve_account_definition_input(
                 tx,
@@ -339,18 +338,18 @@ impl Capability for AccountingCapability {
             )
             .await?
             {
-                state.insert(AccountDefinitionPath(path));
+                return Ok(Some(AccountDefinitionPath(path)));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
+    fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("account_catalog_account_unique")
         {
-            return state.get::<AccountDefinitionPath>().map(|path| {
+            return state.map(|path| {
                 Status::already_exists(format!("Account path '{}' already exists", path.0))
             });
         }
@@ -361,9 +360,8 @@ impl Capability for AccountingCapability {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
-        context: &RowContext<'_>,
-        output: &mut Extensions,
-    ) -> Result<(), Status> {
+        context: &RowContext<'_, Self::RowOptions>,
+    ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
         let record_id = || {
             context
@@ -411,7 +409,6 @@ impl Capability for AccountingCapability {
                 .await?;
                 let selection = context
                     .options
-                    .get::<PostingOptions>()
                     .map(|options| options.0.clone());
                 let journal_id = if mutation == RowMutation::Insert {
                     super::post_after_insert(
@@ -440,18 +437,16 @@ impl Capability for AccountingCapability {
                     )
                     .await?
                 };
-                output.insert(PostingOutput(journal_id));
+                return Ok(Some(PostingOutput(journal_id)));
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
-        if let Some(posting) = output.get::<PostingOutput>() {
-            match response {
-                RowResponse::Insert(response) => response.journal_id = posting.0,
-                RowResponse::Update(response) => response.journal_id = posting.0,
-            }
+    fn decorate_response(&self, output: &Self::WriteOutput, response: &mut RowResponse<'_>) {
+        match response {
+            RowResponse::Insert(response) => response.journal_id = output.0,
+            RowResponse::Update(response) => response.journal_id = output.0,
         }
     }
 }
@@ -464,17 +459,25 @@ mod tests {
 
     #[test]
     fn posting_results_are_exposed_by_the_domain_for_both_write_paths() {
-        let mut output = Extensions::default();
-        output.insert(PostingOutput(Some(42)));
+        let registry = crate::capabilities::registry();
+        let mut output = vec![crate::capabilities::ModuleWriteOutput::Accounting(AccountingCapability, PostingOutput(Some(42)))];
         let mut inserted = PostTableDataResponse::default();
         let mut updated = PutTableDataResponse::default();
-        AccountingCapability.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
-        AccountingCapability.decorate_response(&output, &mut RowResponse::Update(&mut updated));
+        registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
+        registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
         assert_eq!(inserted.journal_id, Some(42));
         assert_eq!(updated.journal_id, Some(42));
 
-        output.insert(PostingOutput(None));
-        AccountingCapability.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
+        output.clear();
+        registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
+        registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
+        assert_eq!(inserted.journal_id, Some(42));
+        assert_eq!(updated.journal_id, Some(42));
+
+        output.push(crate::capabilities::ModuleWriteOutput::Accounting(AccountingCapability, PostingOutput(None)));
+        registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
+        registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
         assert_eq!(inserted.journal_id, None);
+        assert_eq!(updated.journal_id, None);
     }
 }

@@ -94,7 +94,7 @@ pub async fn delete_table(
             profile_is_new: false,
         },
         &[],
-        &crate::capabilities::Extensions::default(),
+        None,
     ).await?;
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)

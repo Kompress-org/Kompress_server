@@ -62,7 +62,7 @@ pub(crate) struct BlueprintAction {
 
 /// A module owns the declared fields in the portable profile contract. Only
 /// those fields are passed to it. All database work uses the import transaction.
-pub(crate) trait ProfileBlueprint: Sync {
+pub(crate) trait ProfileBlueprint {
     fn fields(&self) -> &'static [&'static str];
 
     fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> { Ok(0) }

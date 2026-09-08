@@ -1,5 +1,3 @@
-use std::any::{Any, TypeId};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -9,32 +7,20 @@ use uuid::Uuid;
 
 use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 
-/// Request-local, typed data owned by a capability. The platform transports it
-/// without depending on domain types. It is never persisted or sent to clients.
-#[derive(Default)]
-pub(crate) struct Extensions(HashMap<TypeId, Box<dyn Any + Send + Sync>>);
-
-pub(crate) enum RowOptionsRequest {
-    Accounting(crate::currency_conversion::CurrencyConversionOptions),
-}
-
-#[derive(Default)]
-struct RequiredModules(Vec<&'static str>);
-
 /// Immutable options can be shared across transaction retries. The fingerprint
 /// participates in the record operation's idempotency hash.
 #[derive(Clone, Debug)]
 pub(crate) struct RowOptions {
-    values: Arc<Extensions>,
+    values: Arc<super::module::ModuleRowOptions>,
     fingerprint: Vec<u8>,
 }
 
 impl RowOptions {
-    pub(crate) fn new(values: Extensions, fingerprint: Vec<u8>) -> Self {
+    pub(crate) fn new(values: super::module::ModuleRowOptions, fingerprint: Vec<u8>) -> Self {
         Self { values: Arc::new(values), fingerprint }
     }
 
-    pub(crate) fn values(&self) -> &Extensions {
+    pub(crate) fn values(&self) -> &super::module::ModuleRowOptions {
         &self.values
     }
 
@@ -48,43 +34,6 @@ impl RowOptions {
 pub(crate) enum RowResponse<'a> {
     Insert(&'a mut PostTableDataResponse),
     Update(&'a mut PutTableDataResponse),
-}
-
-impl Extensions {
-    pub(crate) fn require_module(&mut self, id: &'static str) {
-        if self.get::<RequiredModules>().is_none() {
-            self.insert(RequiredModules::default());
-        }
-        let modules = self.get_mut::<RequiredModules>().unwrap();
-        if !modules.0.contains(&id) {
-            modules.0.push(id);
-        }
-    }
-
-    pub(super) fn required_modules(&self) -> &[&'static str] {
-        self.get::<RequiredModules>().map(|modules| modules.0.as_slice()).unwrap_or(&[])
-    }
-
-    pub(crate) fn insert<T: Any + Send + Sync>(&mut self, value: T) {
-        self.0.insert(TypeId::of::<T>(), Box::new(value));
-    }
-
-    pub(crate) fn get<T: Any>(&self) -> Option<&T> {
-        self.0.get(&TypeId::of::<T>())?.downcast_ref()
-    }
-
-    pub(crate) fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
-        self.0.get_mut(&TypeId::of::<T>())?.downcast_mut()
-    }
-}
-
-impl std::fmt::Debug for Extensions {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Extensions")
-            .field("types", &self.0.len())
-            .finish()
-    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -112,7 +61,7 @@ pub(crate) enum RowPhase {
     AfterWrite,
 }
 
-pub(crate) struct RowContext<'a> {
+pub(crate) struct RowContext<'a, O = super::module::ModuleRowOptions> {
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
     pub record_id: Option<i64>,
@@ -120,19 +69,47 @@ pub(crate) struct RowContext<'a> {
     pub actor_id: Option<Uuid>,
     pub previous: Option<&'a PhysicalRow<String>>,
     pub changes: Option<&'a PhysicalRow<Value>>,
-    pub options: &'a Extensions,
+    pub options: Option<&'a O>,
 }
 
 /// Input has passed public-name resolution. This hook may normalize values,
 /// but must preserve physical keys and leave authorization to the platform
 /// plus any additional domain checks.
-pub(crate) struct RowInput<'a> {
+pub(crate) struct RowInput<'a, O = super::module::ModuleRowOptions> {
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
     pub columns: &'a [ColumnDefinition],
     pub names: &'a ColumnNames,
     pub data: &'a mut PhysicalRow<Value>,
-    pub options: &'a Extensions,
+    pub options: Option<&'a O>,
+}
+
+impl RowContext<'_> {
+    pub(super) fn with_options<'a, O>(&'a self, options: Option<&'a O>) -> RowContext<'a, O> {
+        RowContext {
+            table: self.table,
+            mutation: self.mutation,
+            record_id: self.record_id,
+            revision: self.revision,
+            actor_id: self.actor_id,
+            previous: self.previous,
+            changes: self.changes,
+            options,
+        }
+    }
+}
+
+impl RowInput<'_> {
+    pub(super) fn with_options<'a, O>(&'a mut self, options: Option<&'a O>) -> RowInput<'a, O> {
+        RowInput {
+            table: self.table,
+            mutation: self.mutation,
+            columns: self.columns,
+            names: self.names,
+            data: &mut *self.data,
+            options,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

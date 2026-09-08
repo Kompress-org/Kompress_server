@@ -114,7 +114,19 @@ fn builtin_async_dispatch_futures_are_send() {
         };
         require_send(registry.public_projections(pool, &context));
     }
-    let _ = (transaction_futures, pool_futures);
+    fn row_futures(
+        pool: &sqlx::PgPool,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        input: &mut super::RowInput<'_>,
+        context: &super::RowContext<'_>,
+    ) {
+        let registry = registry();
+        require_send(registry.row_input(pool, input));
+        require_send(registry.prepare_write(tx, input));
+        require_send(registry.row(tx, super::RowPhase::BeforeWrite, context));
+        require_send(registry.row(tx, super::RowPhase::AfterWrite, context));
+    }
+    let _ = (transaction_futures, pool_futures, row_futures);
 }
 
 #[test]
@@ -191,8 +203,10 @@ fn accounting_row_options_are_dispatched_only_by_an_enabled_owner() {
     let selected = registry().selected(&["accounting".into()]).unwrap();
     let options = selected.row_options(&request).unwrap();
     assert_eq!(options.fingerprint(), conversion.encode_to_vec());
+    let super::ModuleRowOptions::Accounting(payload) = options.values();
+    assert_eq!(payload.0, conversion);
     let disabled = registry().selected(&[]).unwrap();
-    assert_eq!(disabled.validate_row_options(options.clone().values()).unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(disabled.validate_row_options(Some(options.clone().values())).unwrap_err().code(), Code::FailedPrecondition);
 }
 
 #[test]
@@ -222,4 +236,73 @@ fn document_providers_are_independent_alternatives_with_shared_migrations() {
     assert_eq!(text.migrations().next().unwrap().0, "documents");
     assert_eq!(registry.selected(&["documents_typst".into(), "documents_text".into()]).err().unwrap().code(), Code::FailedPrecondition);
     assert_eq!(registry.selected(&[]).unwrap().document_format().unwrap(), None);
+}
+
+
+#[test]
+fn prepared_definitions_preserve_order_and_route_column_policies() {
+    let selected = registry().selected(&["exchange_rates".into(), "accounting".into()]).unwrap();
+    let mut request = PostTableDefinitionRequest {
+        table_name: "custom_exchange_rates".into(),
+        accounting_currency: "EUR".into(),
+        columns: [
+            ("rate_date", "date"),
+            ("accounting_currency", "text"),
+            ("accounting_units", "numeric"),
+            ("foreign_currency", "text"),
+            ("foreign_units", "numeric"),
+            ("note", "text"),
+        ].into_iter().map(|(name, field_type)| ColumnDefinition {
+            name: name.into(), field_type: field_type.into(), ..Default::default()
+        }).collect(),
+        ..Default::default()
+    };
+    let states = selected.prepare_definition(&mut request, false).unwrap();
+    assert_eq!(states.iter().map(|state| state.module_id()).collect::<Vec<_>>(), ["accounting", "exchange_rates"]);
+    let super::ModuleDefinition::Accounting(_, Some(accounting)) = &states[0] else {
+        panic!("accounting definition was not prepared");
+    };
+    assert_eq!(accounting.accounting_currency.as_deref(), Some("EUR"));
+    for column in &request.columns {
+        assert_eq!(selected.column_policy(column, Some(&states)).unwrap().required, column.name != "note");
+        assert!(!selected.column_policy(column, None).unwrap().required);
+    }
+
+    request.columns.pop();
+    assert_eq!(selected.prepare_definition(&mut request, false).unwrap_err().code(), Code::InvalidArgument);
+}
+
+#[test]
+fn narrowing_row_options_preserves_physical_data_and_mutations() {
+    use std::collections::HashMap;
+    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use prost_types::{Value, value::Kind};
+
+    let mut names = ColumnNames::default();
+    names.insert("Renamed amount", "column_7").unwrap();
+    let mut data = PhysicalRow::from_public(
+        HashMap::from([("Renamed amount".into(), Value { kind: Some(Kind::NumberValue(12.0)) })]),
+        &names,
+        &[],
+    ).unwrap();
+    let mut input = super::RowInput {
+        table: super::TableContext {
+            schema_id: 1, profile_name: "books", table_definition_id: 2,
+            table_name: "entries", qualified_table: "books.entries",
+        },
+        mutation: super::RowMutation::Update,
+        columns: &[],
+        names: &names,
+        data: &mut data,
+        options: None,
+    };
+    {
+        let narrowed = input.with_options(Some(&()));
+        assert_eq!(narrowed.names.physical("Renamed amount").unwrap(), "column_7");
+        assert_eq!(narrowed.table.table_definition_id, 2);
+        assert_eq!(narrowed.mutation, super::RowMutation::Update);
+        assert!(!narrowed.data.contains_key("Renamed amount"));
+        narrowed.data.get_mut("column_7").unwrap().kind = Some(Kind::NumberValue(24.0));
+    }
+    assert_eq!(input.data["column_7"].kind, Some(Kind::NumberValue(24.0)));
 }

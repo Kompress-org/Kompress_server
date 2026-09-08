@@ -2,21 +2,16 @@ use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::tables_data::{
     PostTableDataRequest, PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
 };
-use prost::Message;
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::capabilities::{Extensions, RowOptions};
+use crate::capabilities::RowOptions;
 use crate::search::IndexCommand;
 
 pub(super) fn posting_options(selection: CurrencyConversionOptions) -> RowOptions {
-    let fingerprint = selection.encode_to_vec();
-    let mut values = Extensions::default();
-    values.insert(super::capability::PostingOptions(selection));
-    values.require_module("accounting");
-    RowOptions::new(values, fingerprint)
+    crate::capabilities::RowOptionsRequest::Accounting(selection).prepare()
 }
 
 pub async fn post_accounting_table_data_idempotent_for_timezone(
@@ -72,6 +67,7 @@ pub async fn put_accounting_table_data_for_actor_timezone(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use prost::Message;
     use crate::capabilities::{registry, RowContext, RowInput, RowMutation, RowPhase, TableContext};
     use crate::catalog::row_data::{ColumnNames, PhysicalRow};
 
@@ -85,12 +81,13 @@ mod tests {
         let options = original.clone();
         drop(original);
         assert_eq!(options.fingerprint(), selection.encode_to_vec());
-        assert!(options.values().get::<super::super::capability::PostingOptions>().is_some());
+        let crate::capabilities::ModuleRowOptions::Accounting(payload) = options.values();
+        assert_eq!(&payload.0, &selection);
         let disabled = registry().selected(&[]).unwrap();
-        assert_eq!(disabled.validate_row_options(options.values()).unwrap_err().code(), tonic::Code::FailedPrecondition);
-        disabled.validate_row_options(&Extensions::default()).unwrap();
-        registry().selected(&["accounting".into()]).unwrap().validate_row_options(options.values()).unwrap();
-        assert!(registry().selected(&["exchange_rates".into()]).unwrap().validate_row_options(options.values()).is_err());
+        assert_eq!(disabled.validate_row_options(Some(options.values())).unwrap_err().code(), tonic::Code::FailedPrecondition);
+        disabled.validate_row_options(None).unwrap();
+        registry().selected(&["accounting".into()]).unwrap().validate_row_options(Some(options.values())).unwrap();
+        assert!(registry().selected(&["exchange_rates".into()]).unwrap().validate_row_options(Some(options.values())).is_err());
     }
 
     async fn selection_table(pool: &PgPool) {
@@ -125,19 +122,18 @@ mod tests {
             .execute(&pool).await.unwrap();
         let options = posting_options(CurrencyConversionOptions::default());
         crate::capabilities::for_profile(&pool, "books").await.unwrap()
-            .validate_row_options(options.values()).unwrap();
+            .validate_row_options(Some(options.values())).unwrap();
         sqlx::query("DELETE FROM profile_modules WHERE scope_name = 'global'")
             .execute(&pool).await.unwrap();
         let table = TableContext {
             schema_id: 1, profile_name: "books", table_definition_id: 1,
             table_name: "entries", qualified_table: "books.entries",
         };
-        let ordinary_options = Extensions::default();
         let names = ColumnNames::default();
         let mut data = PhysicalRow::from_storage(std::collections::HashMap::new());
         let mut input = RowInput {
             table, mutation: RowMutation::Insert, columns: &[], names: &names,
-            data: &mut data, options: options.values(),
+            data: &mut data, options: Some(options.values()),
         };
         let registry = registry();
         let error = registry.row_input(&pool, &mut input).await.unwrap_err();
@@ -147,11 +143,11 @@ mod tests {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         let context = RowContext {
             table, mutation: RowMutation::Update, record_id: Some(1), revision: 1,
-            actor_id: None, previous: None, changes: None, options: options.values(),
+            actor_id: None, previous: None, changes: None, options: Some(options.values()),
         };
         let error = registry.row(&mut tx, RowPhase::BeforeWrite, &context).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-        input.options = &ordinary_options;
+        input.options = None;
         registry.prepare_write(&mut tx, &mut input).await.unwrap();
         tx.rollback().await.unwrap();
     }

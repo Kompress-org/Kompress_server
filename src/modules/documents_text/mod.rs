@@ -10,6 +10,10 @@ use tonic::Status;
 pub(crate) struct TextCapability;
 
 impl Capability for TextCapability {
+    type DefinitionState = ();
+    type WriteState = ();
+    type WriteOutput = ();
+    type RowOptions = ();
     type ValueBinding = ();
     type IndexProjection = ();
     type PublicProjection = ();

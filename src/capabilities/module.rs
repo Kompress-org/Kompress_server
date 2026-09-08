@@ -87,15 +87,6 @@ impl Module {
         }
     }
 
-    pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Option<super::RowOptions> {
-        match self {
-            Self::Accounting(module) => Capability::row_options(module, request),
-            Self::ExchangeRates(module) => Capability::row_options(module, request),
-            Self::DocumentsTypst(module) => Capability::row_options(module, request),
-            Self::DocumentsText(module) => Capability::row_options(module, request),
-        }
-    }
-
     pub(crate) fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         match self {
             Self::Accounting(module) => Capability::migrations(module),
@@ -290,33 +281,7 @@ impl Module {
         }
     }
 
-    pub(crate) fn definition_column_names(&self, state: &Extensions, names: &mut HashSet<String>) {
-        match self {
-            Self::Accounting(module) => Capability::definition_column_names(module, state, names),
-            Self::ExchangeRates(module) => {
-                Capability::definition_column_names(module, state, names)
-            }
-            Self::DocumentsTypst(module) => {
-                Capability::definition_column_names(module, state, names)
-            }
-            Self::DocumentsText(module) => {
-                Capability::definition_column_names(module, state, names)
-            }
-        }
-    }
 
-    pub(crate) fn column_policy(
-        &self,
-        column: &ColumnDefinition,
-        state: &Extensions,
-    ) -> Result<ColumnPolicy, Status> {
-        match self {
-            Self::Accounting(module) => Capability::column_policy(module, column, state),
-            Self::ExchangeRates(module) => Capability::column_policy(module, column, state),
-            Self::DocumentsTypst(module) => Capability::column_policy(module, column, state),
-            Self::DocumentsText(module) => Capability::column_policy(module, column, state),
-        }
-    }
 
     pub(crate) fn indexes(&self, context: &IndexContext<'_>) -> Result<Vec<String>, Status> {
         match self {
@@ -452,20 +417,23 @@ impl Module {
         &self,
         request: &mut PostTableDefinitionRequest,
         global: bool,
-        state: &mut Extensions,
-    ) -> Result<(), Status> {
+    ) -> Result<ModuleDefinition, Status> {
         match self {
             Self::Accounting(module) => {
-                Capability::prepare_definition(module, request, global, state)
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::Accounting(*module, state))
             }
             Self::ExchangeRates(module) => {
-                Capability::prepare_definition(module, request, global, state)
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::ExchangeRates(*module, state))
             }
             Self::DocumentsTypst(module) => {
-                Capability::prepare_definition(module, request, global, state)
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::DocumentsTypst(*module, state))
             }
             Self::DocumentsText(module) => {
-                Capability::prepare_definition(module, request, global, state)
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::DocumentsText(*module, state))
             }
         }
     }
@@ -482,26 +450,19 @@ impl Module {
         }
     }
 
-    pub(crate) async fn definition(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        phase: DefinitionPhase,
-        table: DefinitionContext<'_>,
-        columns: &[ManagedColumnDefinition],
-        state: &Extensions,
-    ) -> Result<(), Status> {
+    pub(crate) fn unprepared_definition(&self) -> ModuleDefinition {
         match self {
             Self::Accounting(module) => {
-                Capability::definition(module, tx, phase, table, columns, state).await
+                ModuleDefinition::Accounting(*module, None)
             }
             Self::ExchangeRates(module) => {
-                Capability::definition(module, tx, phase, table, columns, state).await
+                ModuleDefinition::ExchangeRates(*module, None)
             }
             Self::DocumentsTypst(module) => {
-                Capability::definition(module, tx, phase, table, columns, state).await
+                ModuleDefinition::DocumentsTypst(*module, None)
             }
             Self::DocumentsText(module) => {
-                Capability::definition(module, tx, phase, table, columns, state).await
+                ModuleDefinition::DocumentsText(*module, None)
             }
         }
     }
@@ -763,13 +724,31 @@ impl Module {
         &self,
         pool: &PgPool,
         input: &mut RowInput<'_>,
-        state: &mut Extensions,
     ) -> Result<(), Status> {
         match self {
-            Self::Accounting(module) => Capability::row_input(module, pool, input, state).await,
-            Self::ExchangeRates(module) => Capability::row_input(module, pool, input, state).await,
-            Self::DocumentsTypst(module) => Capability::row_input(module, pool, input, state).await,
-            Self::DocumentsText(module) => Capability::row_input(module, pool, input, state).await,
+            Self::Accounting(module) => {
+                let options = match input.options {
+                    Some(ModuleRowOptions::Accounting(options)) => Some(options),
+                    None => None,
+                };
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::ExchangeRates(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::DocumentsTypst(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::DocumentsText(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
         }
     }
 
@@ -778,18 +757,34 @@ impl Module {
         tx: &mut Transaction<'_, Postgres>,
         phase: RowPhase,
         context: &RowContext<'_>,
-        output: &mut Extensions,
-    ) -> Result<(), Status> {
+    ) -> Result<Option<ModuleWriteOutput>, Status> {
         match self {
-            Self::Accounting(module) => Capability::row(module, tx, phase, context, output).await,
+            Self::Accounting(module) => {
+                let options = match context.options {
+                    Some(ModuleRowOptions::Accounting(options)) => Some(options),
+                    None => None,
+                };
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::Accounting(*module, output)))
+            }
             Self::ExchangeRates(module) => {
-                Capability::row(module, tx, phase, context, output).await
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::ExchangeRates(*module, output)))
             }
             Self::DocumentsTypst(module) => {
-                Capability::row(module, tx, phase, context, output).await
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::DocumentsTypst(*module, output)))
             }
             Self::DocumentsText(module) => {
-                Capability::row(module, tx, phase, context, output).await
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::DocumentsText(*module, output)))
             }
         }
     }
@@ -798,39 +793,39 @@ impl Module {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_>,
-        state: &mut Extensions,
-    ) -> Result<(), Status> {
+    ) -> Result<ModuleWriteState, Status> {
         match self {
-            Self::Accounting(module) => Capability::prepare_write(module, tx, input, state).await,
+            Self::Accounting(module) => {
+                let options = match input.options {
+                    Some(ModuleRowOptions::Accounting(options)) => Some(options),
+                    None => None,
+                };
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::Accounting(*module, state))
+            }
             Self::ExchangeRates(module) => {
-                Capability::prepare_write(module, tx, input, state).await
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::ExchangeRates(*module, state))
             }
             Self::DocumentsTypst(module) => {
-                Capability::prepare_write(module, tx, input, state).await
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::DocumentsTypst(*module, state))
             }
             Self::DocumentsText(module) => {
-                Capability::prepare_write(module, tx, input, state).await
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::DocumentsText(*module, state))
             }
         }
     }
 
-    pub(crate) fn storage_error(&self, error: &sqlx::Error, state: &Extensions) -> Option<Status> {
-        match self {
-            Self::Accounting(module) => Capability::storage_error(module, error, state),
-            Self::ExchangeRates(module) => Capability::storage_error(module, error, state),
-            Self::DocumentsTypst(module) => Capability::storage_error(module, error, state),
-            Self::DocumentsText(module) => Capability::storage_error(module, error, state),
-        }
-    }
 
-    pub(crate) fn decorate_response(&self, output: &Extensions, response: &mut RowResponse<'_>) {
-        match self {
-            Self::Accounting(module) => Capability::decorate_response(module, output, response),
-            Self::ExchangeRates(module) => Capability::decorate_response(module, output, response),
-            Self::DocumentsTypst(module) => Capability::decorate_response(module, output, response),
-            Self::DocumentsText(module) => Capability::decorate_response(module, output, response),
-        }
-    }
 
     pub(crate) async fn execute(
         &self,
@@ -1283,6 +1278,166 @@ impl PublicProjection for ModulePublicProjection {
             Self::ExchangeRates(module) => module.row_display_columns(columns),
             Self::DocumentsTypst(module) => module.row_display_columns(columns),
             Self::DocumentsText(module) => module.row_display_columns(columns),
+        }
+    }
+}
+
+
+pub(crate) enum ModuleDefinition {
+    Accounting(AccountingCapability, Option<<AccountingCapability as Capability>::DefinitionState>),
+    ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::DefinitionState>),
+    DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::DefinitionState>),
+    DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
+}
+
+impl std::fmt::Debug for ModuleDefinition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accounting(_, _) => formatter.write_str("Accounting"),
+            Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
+            Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
+            Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+        }
+    }
+}
+
+pub(crate) enum ModuleWriteState {
+    Accounting(AccountingCapability, Option<<AccountingCapability as Capability>::WriteState>),
+    ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::WriteState>),
+    DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::WriteState>),
+    DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
+}
+
+impl std::fmt::Debug for ModuleWriteState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accounting(_, _) => formatter.write_str("Accounting"),
+            Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
+            Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
+            Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+        }
+    }
+}
+
+pub(crate) enum ModuleWriteOutput {
+    Accounting(AccountingCapability, <AccountingCapability as Capability>::WriteOutput),
+    ExchangeRates(ExchangeRatesCapability, <ExchangeRatesCapability as Capability>::WriteOutput),
+    DocumentsTypst(TypstCapability, <TypstCapability as Capability>::WriteOutput),
+    DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
+}
+
+impl std::fmt::Debug for ModuleWriteOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Accounting(_, _) => formatter.write_str("Accounting"),
+            Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
+            Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
+            Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+        }
+    }
+}
+
+impl ModuleDefinition {
+    pub(crate) fn module_id(&self) -> &'static str {
+        match self {
+            Self::Accounting(module, _) => module.id(),
+            Self::ExchangeRates(module, _) => module.id(),
+            Self::DocumentsTypst(module, _) => module.id(),
+            Self::DocumentsText(module, _) => module.id(),
+        }
+    }
+
+    pub(crate) fn definition_column_names(&self, names: &mut HashSet<String>) {
+        match self {
+            Self::Accounting(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::ExchangeRates(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::DocumentsTypst(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+        }
+    }
+
+    pub(crate) fn column_policy(&self, column: &ColumnDefinition) -> Result<ColumnPolicy, Status> {
+        match self {
+            Self::Accounting(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::ExchangeRates(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::DocumentsTypst(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
+        }
+    }
+
+    pub(crate) async fn definition(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: DefinitionPhase,
+        table: DefinitionContext<'_>,
+        columns: &[ManagedColumnDefinition],
+    ) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::ExchangeRates(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::DocumentsTypst(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+        }
+    }
+}
+
+impl ModuleWriteState {
+    pub(crate) fn storage_error(&self, error: &sqlx::Error) -> Option<Status> {
+        match self {
+            Self::Accounting(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::ExchangeRates(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::DocumentsTypst(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
+        }
+    }
+}
+
+impl ModuleWriteOutput {
+    pub(crate) fn decorate_response(&self, response: &mut RowResponse<'_>) {
+        match self {
+            Self::Accounting(module, state) => Capability::decorate_response(module, state, response),
+            Self::ExchangeRates(module, state) => Capability::decorate_response(module, state, response),
+            Self::DocumentsTypst(module, state) => Capability::decorate_response(module, state, response),
+            Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
+        }
+    }
+}
+
+pub(crate) enum ModuleRowOptions {
+    Accounting(<AccountingCapability as Capability>::RowOptions),
+}
+
+impl ModuleRowOptions {
+    pub(crate) fn module_id(&self) -> &'static str {
+        match self {
+            Self::Accounting(_) => AccountingCapability.id(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ModuleRowOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("ModuleRowOptions").field("module", &self.module_id()).finish()
+    }
+}
+
+pub(crate) enum RowOptionsRequest {
+    Accounting(crate::currency_conversion::CurrencyConversionOptions),
+}
+
+impl RowOptionsRequest {
+    pub(crate) fn module_id(&self) -> &'static str {
+        match self {
+            Self::Accounting(_) => AccountingCapability.id(),
+        }
+    }
+
+    pub(crate) fn prepare(&self) -> RowOptions {
+        match self {
+            Self::Accounting(selection) => {
+                let (options, fingerprint) = AccountingCapability.row_options(selection);
+                RowOptions::new(ModuleRowOptions::Accounting(options), fingerprint)
+            }
         }
     }
 }

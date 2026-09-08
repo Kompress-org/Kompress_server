@@ -12,7 +12,7 @@ pub(crate) struct PublicProjectionContext<'a> {
 /// A prepared response adapter. Unlike index projections, these methods run
 /// after the platform maps physical columns to public output names. Their
 /// results must never be used as an internal row or persisted back to storage.
-pub(crate) trait PublicProjection: Send + Sync {
+pub(crate) trait PublicProjection {
     fn apply(&self, row_id: i64, output: &mut Value) -> Result<(), Status>;
 
     fn row_display_columns(&self, _columns: &[String]) -> Option<Vec<String>> {

@@ -152,7 +152,6 @@ async fn delete_table_data_attempt(
     )
     .await?;
 
-    let capability_options = crate::capabilities::Extensions::default();
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
             schema_id: resolved.schema_id,
@@ -167,7 +166,7 @@ async fn delete_table_data_attempt(
         actor_id: None,
         previous: None,
         changes: None,
-        options: &capability_options,
+        options: None,
     };
     crate::capabilities::registry().row(
         &mut tx, crate::capabilities::RowPhase::BeforeWrite, &capability_context,

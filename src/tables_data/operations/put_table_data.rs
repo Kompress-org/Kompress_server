@@ -286,8 +286,7 @@ async fn put_table_data_attempt(
         &table_name,
     )
     .await?;
-    let empty_options = crate::capabilities::Extensions::default();
-    let capability_values = capability_options.as_ref().map(|options| options.values()).unwrap_or(&empty_options);
+    let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
         profile_name: &profile_name,

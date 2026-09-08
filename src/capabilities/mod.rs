@@ -27,6 +27,7 @@ pub(crate) use selection::{
     ModuleScope, for_profile, for_profile_on, for_schema, for_schema_on, for_table, for_table_on,
 };
 pub(crate) use context::*;
+pub(crate) use module::{ModuleDefinition, ModuleWriteState, ModuleWriteOutput, ModuleRowOptions, RowOptionsRequest};
 pub(crate) use definition::*;
 pub(crate) use profile::{ProfileCopyContext, ProfileCopyPhase};
 pub(crate) use index_projection::{IndexProjection, IndexProjections};
