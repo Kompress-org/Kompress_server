@@ -148,6 +148,17 @@ fn text(value: &str) -> prost_types::Value {
     }
 }
 
+async fn lifecycle_writer(pool: &PgPool) -> Uuid {
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('lifecycle_writer', 'data', FALSE)")
+        .execute(pool).await.unwrap();
+    let actor = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('lifecycle_writer', 'lifecycle_writer', 'SK') RETURNING id")
+        .fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('lifecycle_writer', 'data:first/*', 'read'), ('lifecycle_writer', 'data:first/*', 'update'), ('lifecycle_writer', 'data:first/*', 'delete')")
+        .execute(pool).await.unwrap();
+    rbac::reload(pool).await.unwrap();
+    actor
+}
+
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
 async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPool) {
@@ -391,15 +402,18 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             .is_err()
     );
 
+    let mut insert = request(
+        reader,
+        data::PostTableDataRequest {
+            profile_name: "first".into(),
+            table_name: "registered_notes".into(),
+            data: HashMap::new(),
+        },
+    );
+    insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
+    insert.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
     assert_eq!(
-        rows.post_table_data(request(
-            reader,
-            data::PostTableDataRequest {
-                profile_name: "first".into(),
-                table_name: "registered_notes".into(),
-                data: HashMap::new(),
-            }
-        ))
+        rows.post_table_data(insert)
         .await
         .unwrap_err()
         .code(),
@@ -825,6 +839,7 @@ async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycl
 #[serial_test::serial]
 async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delete_apis(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
+    let writer = lifecycle_writer(&pool).await;
     sqlx::query("CREATE TABLE public.lifecycle_records (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, details JSONB, private_data BYTEA)")
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO public.lifecycle_records SELECT sample.id, profile.id, sample.title, 7, '{\"status\":\"original\"}'::JSONB, decode('abcdef', 'hex') FROM (VALUES (1::BIGINT, 'first', 'Original'), (2, 'second', 'Private')) sample(id, profile, title) JOIN schemas profile ON profile.name = sample.profile")
@@ -847,8 +862,8 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
     let delete = |profile: &str, id, revision| data::DeleteTableDataRequest {
         profile_name: profile.into(), table_name: "reports".into(), record_id: id, expected_revision: revision,
     };
-    assert_eq!(rows.archive_table_data(request(admin, archive("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.delete_table_data(request(admin, delete("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(rows.archive_table_data(request(writer, archive("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(rows.delete_table_data(request(writer, delete("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
     server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
         profile_name: "first".into(), table_name: "report_links".into(),
         columns: vec![td::ColumnDefinition { name: "Report".into(), field_type: "link(reports)".into(), ..Default::default() }],
@@ -858,13 +873,13 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
         profile_name: "first".into(), table_name: "report_links".into(),
         data: HashMap::from([("Report".into(), text("Original"))]),
     }, &rows.indexer_tx).await.unwrap();
-    assert_eq!(rows.delete_table_data(request(admin, delete("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
-    let result = rows.archive_table_data(request(admin, archive("first", 1, 1))).await.unwrap().into_inner();
+    assert_eq!(rows.delete_table_data(request(writer, delete("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
+    let result = rows.archive_table_data(request(writer, archive("first", 1, 1))).await.unwrap().into_inner();
     assert_eq!((result.archived_version, result.current_version, result.row_revision), (1, 2, 2));
-    assert_eq!(rows.archive_table_data(request(admin, archive("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.archive_table_data(request(writer, archive("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
     let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, archived_by FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = 1")
         .bind(table_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(actor, admin);
+    assert_eq!(actor, writer);
     assert_eq!(snapshot["title"], "Original");
     assert_eq!(snapshot["number"], 7);
     assert_eq!(snapshot["details"]["status"], "original");
@@ -885,8 +900,8 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
     assert_eq!(saved.data["number"], "Original");
     assert_eq!(saved.data["Report number"], "7");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&saved.data["details"]).unwrap()["status"], "original");
-    assert_eq!(rows.delete_table_data(request(admin, delete("first", 1, 2))).await.unwrap_err().code(), Code::FailedPrecondition);
-    rows.delete_table_data(request(admin, delete("first", 1, 3))).await.unwrap();
+    assert_eq!(rows.delete_table_data(request(writer, delete("first", 1, 2))).await.unwrap_err().code(), Code::FailedPrecondition);
+    rows.delete_table_data(request(writer, delete("first", 1, 3))).await.unwrap();
     assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
         profile_name: "first".into(), table_name: "reports".into(), id: 1,
     })).await.unwrap_err().code(), Code::NotFound);
@@ -924,6 +939,7 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
 #[serial_test::serial]
 async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permissions(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
+    let writer = lifecycle_writer(&pool).await;
     for name in ["plain", "soft", "history"] {
         sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE first.{name} (id BIGINT PRIMARY KEY, title TEXT, deleted BOOLEAN NOT NULL DEFAULT FALSE)")))
             .execute(&pool).await.unwrap();
@@ -946,10 +962,12 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
     let archive = |name: &str| data::ArchiveTableDataRequest {
         profile_name: "first".into(), table_name: name.into(), id: 1, expected_revision: 1,
     };
-    assert_eq!(rows.delete_table_data(request(admin, delete("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.archive_table_data(request(admin, archive("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.archive_table_data(request(admin, archive("soft"))).await.unwrap_err().code(), Code::FailedPrecondition);
-    assert_eq!(rows.delete_table_data(request(admin, delete("history"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.delete_table_data(request(admin, delete("soft"))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(rows.archive_table_data(request(admin, archive("history"))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(rows.delete_table_data(request(writer, delete("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.archive_table_data(request(writer, archive("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.archive_table_data(request(writer, archive("soft"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.delete_table_data(request(writer, delete("history"))).await.unwrap_err().code(), Code::FailedPrecondition);
     assert_eq!(rows.delete_table_data(request(reader, delete("soft"))).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(rows.archive_table_data(request(reader, archive("history"))).await.unwrap_err().code(), Code::PermissionDenied);
     sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/soft', 'delete'), ('accountant', 'data:first/history', 'update')")
