@@ -44,7 +44,9 @@ messages are preserved from before the directory reorganization.
 
 `settings.rs` prepares and writes profile source configuration.
 `settings_read.rs` resolves effective sources, checks currency coverage, and reads
-settings. `profile.rs` handles copy and provisioning; `blueprint.rs` handles
+settings. Profile settings load currency sources and coverage in one batched query,
+preserving currency/source ordering and the latest default by history ID.
+`profile.rs` handles copy and provisioning; `blueprint.rs` handles
 portable settings. `availability.rs` contains module availability checks.
 
 `create_table.rs` creates the managed custom-rate table. `custom_table.rs` owns

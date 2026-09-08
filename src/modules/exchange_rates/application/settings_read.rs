@@ -116,12 +116,27 @@ pub(super) async fn profile_currency(
     profile_name: &str,
     currency: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency, Status> {
+    Ok(profile_currencies(pool, profile_name, Some(currency)).await?
+        .into_iter().next().unwrap_or_else(|| {
+            common::proto::komp_ac::exchange_rates::ProfileForeignCurrency {
+                currency: currency.to_string(),
+                default_source_id: String::new(),
+                sources: Vec::new(),
+            }
+        }))
+}
+
+async fn profile_currencies(
+    pool: &sqlx::PgPool,
+    profile_name: &str,
+    currency: Option<&str>,
+) -> Result<Vec<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency>, Status> {
     use common::proto::komp_ac::exchange_rates::{ProfileCurrencySource, ProfileForeignCurrency};
     let rows = sqlx::query(
-        r#"SELECT binding.source_id, coverage.status, coverage.verified_from_date,
+        r#"SELECT binding.foreign_currency, binding.source_id, coverage.status, coverage.verified_from_date,
                   coverage.verified_through_date,
                   (SELECT defaults.source_id FROM profile_foreign_currency_source_defaults defaults
-                   WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = $2
+                   WHERE defaults.schema_id = profile.id AND defaults.foreign_currency = binding.foreign_currency
                    ORDER BY defaults.id DESC LIMIT 1) AS default_source_id
            FROM schemas profile
            JOIN profile_foreign_currency_sources binding ON binding.schema_id = profile.id
@@ -129,25 +144,19 @@ pub(super) async fn profile_currency(
              ON coverage.source_id = binding.source_id
             AND coverage.accounting_currency = profile.accounting_currency
             AND coverage.foreign_currency = binding.foreign_currency
-           WHERE profile.name = $1 AND binding.foreign_currency = $2
-           ORDER BY binding.source_id"#,
+           WHERE profile.name = $1 AND ($2::TEXT IS NULL OR binding.foreign_currency = $2)
+           ORDER BY binding.foreign_currency, binding.source_id"#,
     )
     .bind(profile_name)
     .bind(currency)
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
-    let default_source_id = rows
-        .first()
-        .and_then(|row| {
-            row.try_get::<Option<String>, _>("default_source_id")
-                .ok()
-                .flatten()
-        })
-        .unwrap_or_default();
-    let sources = rows
-        .into_iter()
-        .map(|row| ProfileCurrencySource {
+    let mut currencies: Vec<ProfileForeignCurrency> = Vec::new();
+    for row in rows {
+        let currency: String = row.try_get("foreign_currency")
+            .map_err(|error| crate::error::internal(error.to_string()))?;
+        let source = ProfileCurrencySource {
             source_id: row.try_get("source_id").unwrap_or_default(),
             coverage_complete: row
                 .try_get::<Option<String>, _>("status")
@@ -165,13 +174,19 @@ pub(super) async fn profile_currency(
                 .ok()
                 .flatten()
                 .map(|date| date.to_jiff().to_string()),
-        })
-        .collect();
-    Ok(ProfileForeignCurrency {
-        currency: currency.to_string(),
-        default_source_id,
-        sources,
-    })
+        };
+        if let Some(previous) = currencies.last_mut().filter(|previous| previous.currency == currency) {
+            previous.sources.push(source);
+        } else {
+            currencies.push(ProfileForeignCurrency {
+                currency,
+                default_source_id: row.try_get::<Option<String>, _>("default_source_id")
+                    .ok().flatten().unwrap_or_default(),
+                sources: vec![source],
+            });
+        }
+    }
+    Ok(currencies)
 }
 
 pub async fn get_profile_settings(
@@ -197,19 +212,7 @@ pub async fn get_profile_settings(
     .fetch_all(pool)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
-    let currencies = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT foreign_currency FROM profile_foreign_currency_sources binding
-           JOIN schemas profile ON profile.id = binding.schema_id
-           WHERE profile.name = $1 ORDER BY foreign_currency"#,
-    )
-    .bind(profile_name)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| crate::error::internal(error.to_string()))?;
-    let mut foreign_currencies = Vec::with_capacity(currencies.len());
-    for currency in currencies {
-        foreign_currencies.push(profile_currency(pool, profile_name, &currency).await?);
-    }
+    let foreign_currencies = profile_currencies(pool, profile_name, None).await?;
     Ok(
         common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings {
             profile_name: profile_name.to_string(),

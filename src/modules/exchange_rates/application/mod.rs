@@ -24,3 +24,6 @@ pub use evidence::list_conversion_evidence;
 pub use options::conversion_options;
 pub use preview::preview_direct_conversion;
 pub use profile::provision_profile;
+
+#[cfg(test)]
+mod settings_read_tests;
