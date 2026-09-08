@@ -21,7 +21,7 @@ invoice-root commit. `journal_entries` contains adjacent equal debit/credit
 pairs, keeping every generated journal balanced.
 
 The invoice path exercises three separate capabilities. First,
-`RegisterTypstTemplate` stores an immutable global template version. Second,
+`RegisterDocumentTemplate` stores an immutable global template version. Second,
 `ApplyInvoiceTemplateTable` creates explicitly typed root/child tables and
 persists every `komp_ac_fields` binding. Finally, `SaveDocument` stores nested
 invoice JSON with source-row provenance and the exact template version. PDF

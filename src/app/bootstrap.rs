@@ -8,7 +8,7 @@ use crate::analytics::{
 use crate::auth::grpc::AuthServiceImpl;
 use crate::auth::middleware::AuthLayer;
 use crate::db::{DatabaseConfig, DatabaseMode};
-use crate::document_data::grpc::DocumentDataServiceImpl;
+use crate::documents::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::modules::exchange_rates::ecb::grpc::EcbServiceImpl;
 use crate::modules::exchange_rates::ecb::spawn_ecb_importer;
@@ -204,7 +204,9 @@ pub async fn run_server(
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
         .add_service(auth_layer.wrap(BackupServiceServer::new(backup_service)))
-        .add_service(auth_layer.wrap(DocumentDataServiceServer::new(document_data_service)))
+        .add_service(auth_layer.wrap(DocumentDataServiceServer::new(document_data_service)
+            .max_decoding_message_size(64 * 1024 * 1024)
+            .max_encoding_message_size(64 * 1024 * 1024)))
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)))
         .add_service(auth_layer.wrap(SearcherServer::new(search_service)))

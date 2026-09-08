@@ -105,7 +105,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .collect::<Vec<_>>();
     assert_eq!(
         table_names,
-        vec!["customers", "enabled_invoice_templates", "quantity_ledger"]
+        vec!["customers", "quantity_ledger"]
     );
     let managed_tables = response
         .tables
@@ -127,7 +127,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
              AND relation.relname IN ('ledger_accounts', 'custom_exchange_rates',
-                 'general_ledger', 'journal_lines', 'enabled_invoice_templates', 'quantity_ledger')
+                 'general_ledger', 'journal_lines', 'quantity_ledger')
            ORDER BY relation.relname"#,
     )
     .bind(&profile_name)
@@ -137,7 +137,6 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
     assert_eq!(
         physical_tables,
         vec![
-            ("enabled_invoice_templates".to_string(), "r".to_string()),
             ("quantity_ledger".to_string(), "r".to_string()),
         ]
     );

@@ -7,9 +7,9 @@ use super::{CapabilityRegistry, registry};
 fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids() {
     let installed = registry();
     installed.validate().unwrap();
-    assert_eq!(installed.ids(), ["accounting", "exchange_rates"]);
+    assert_eq!(installed.ids(), ["accounting", "exchange_rates", "documents_typst", "documents_text"]);
     let selected = installed.selected(&["exchange_rates".into(), "accounting".into()]).unwrap();
-    assert_eq!(selected.ids(), installed.ids());
+    assert_eq!(selected.ids(), ["accounting", "exchange_rates"]);
     assert!(installed.selected(&[]).unwrap().ids().is_empty());
     assert_eq!(installed.selected(&["missing".into()]).err().unwrap().code(), Code::FailedPrecondition);
     assert_eq!(installed.selected(&["accounting".into(), "accounting".into()]).err().unwrap().code(), Code::InvalidArgument);
@@ -71,7 +71,7 @@ fn builtin_async_dispatch_futures_are_send() {
     fn transaction_futures(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) {
         let registry = registry();
         require_send(registry.bootstrap(tx));
-        require_send(registry.export_profile_blueprint(tx, 1));
+        require_send(registry.export_profile_blueprint(tx, 1, &[]));
         require_send(registry.delete_profile(tx, 1));
     }
     fn pool_futures(pool: &sqlx::PgPool) {
@@ -178,4 +178,17 @@ fn hidden_display_columns_remove_their_values_without_shifting_visible_values() 
     visibility.retain_display_values(&mut columns, &mut values);
     assert!(columns.is_empty());
     assert!(values.is_empty());
+}
+
+#[test]
+fn document_providers_are_independent_alternatives_with_shared_migrations() {
+    let registry = registry();
+    let typst = registry.selected(&["documents_typst".into()]).unwrap();
+    let text = registry.selected(&["documents_text".into()]).unwrap();
+    assert_eq!(typst.document_format().unwrap(), Some(crate::documents::DocumentFormat::Typst));
+    assert_eq!(text.document_format().unwrap(), Some(crate::documents::DocumentFormat::PlainText));
+    assert_eq!(typst.migrations().next().unwrap().0, "documents");
+    assert_eq!(text.migrations().next().unwrap().0, "documents");
+    assert_eq!(registry.selected(&["documents_typst".into(), "documents_text".into()]).err().unwrap().code(), Code::FailedPrecondition);
+    assert_eq!(registry.selected(&[]).unwrap().document_format().unwrap(), None);
 }

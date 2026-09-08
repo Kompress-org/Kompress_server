@@ -4,7 +4,7 @@ use tonic::Status;
 
 use crate::capabilities::{BlueprintAction, BlueprintSettings, ProfileBlueprint};
 use crate::capabilities::{
-    BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext, BlueprintTableIds,
+    BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
 };
 
 pub(crate) struct RateBlueprint;
@@ -48,6 +48,7 @@ impl ProfileBlueprint for RateBlueprint {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
+        _table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         let value = serde_json::to_value(load(tx, schema_id).await?).map_err(|error| {
             crate::error::internal(format!("Failed to encode rate settings: {error}"))
@@ -67,7 +68,11 @@ impl ProfileBlueprint for RateBlueprint {
             return Ok(Vec::new());
         };
         let source = decode(settings)?;
-        let target = load(tx, schema_id).await?;
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('profile_enabled_rate_sources') IS NOT NULL")
+            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect rate storage"))?;
+        let target = if installed { load(tx, schema_id).await? } else {
+            RateSettings { enabled_rate_sources: vec![], foreign_currency_sources: vec![], foreign_currency_defaults: vec![] }
+        };
         Ok(plan_settings(&source, &target))
     }
 
@@ -77,7 +82,7 @@ impl ProfileBlueprint for RateBlueprint {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintTableIds, Status> {
+    ) -> Result<crate::capabilities::BlueprintApplyResult, Status> {
         if phase == BlueprintImportPhase::BeforeTables {
             apply(tx, context.target_schema_id, &decode(settings)?).await?;
         }
@@ -95,7 +100,7 @@ impl ProfileBlueprint for RateBlueprint {
                 }
             }
         }
-        Ok(BlueprintTableIds::new())
+        Ok(crate::capabilities::BlueprintApplyResult::default())
     }
 }
 

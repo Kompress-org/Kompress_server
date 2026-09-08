@@ -5,6 +5,11 @@ accounting, linked-record, document snapshot, and Typst invoice paths. It can
 coexist with the compact fixture in `simulation/` because it defaults to the
 separate `slovakia_production_demo` profile and a separate token directory.
 
+Select `documents_typst` for the fixture profile before running the document
+steps (alongside its accounting/exchange-rate selections). The scripts use the
+generic document-template RPCs and save profile-local drafts; they do not finalize
+documents.
+
 With the server running on `localhost:50051`, run from `server/`:
 
 ```bash

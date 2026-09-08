@@ -308,7 +308,7 @@ impl<'a> CapabilityRegistry<'a> {
 
     pub(crate) fn migrations(&self) -> impl Iterator<Item = (&'static str, sqlx::migrate::Migrator)> + '_ {
         self.entries.iter().filter_map(|module| {
-            module.migrations().map(|migrator| (module.id(), migrator))
+            module.migrations().map(|migrator| (module.migration_id(), migrator))
         })
     }
 
@@ -329,7 +329,17 @@ impl<'a> CapabilityRegistry<'a> {
         let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
         selected.validate()?;
         selected.validate_conversion_selection()?;
+        selected.document_format()?;
         Ok(selected)
+    }
+
+    pub(crate) fn document_format(&self) -> Result<Option<crate::documents::DocumentFormat>, Status> {
+        let mut formats = self.entries.iter().filter_map(|entry| entry.document_format());
+        let format = formats.next();
+        if formats.next().is_some() {
+            return Err(Status::failed_precondition("Select at most one document module per profile"));
+        }
+        Ok(format)
     }
 
     fn validate_conversion_selection(&self) -> Result<(), Status> {

@@ -121,13 +121,6 @@ pub async fn delete_profile(
             ));
         }
     }
-    let has_document_data = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM document_data_runs WHERE schema_id = $1)",
-    )
-    .bind(schema_id)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Document-data lookup failed: {error}")))?;
     let has_staged_import = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_data_imports WHERE profile_name = $1)",
     )
@@ -145,8 +138,7 @@ pub async fn delete_profile(
     .fetch_one(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Posted-record history lookup failed: {error}")))?;
-    if has_document_data
-        || has_staged_import
+    if has_staged_import
         || has_posted_record_history
     {
         return Err(Status::failed_precondition(

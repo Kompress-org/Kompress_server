@@ -29,9 +29,7 @@ struct Blueprint {
     source_profile: String,
     profile: ProfileContract,
     tables: Vec<TableContract>,
-    templates: Vec<TemplateContract>,
-    enabled_templates: Vec<EnabledTemplateContract>,
-    invoice_bindings: Vec<InvoiceBindingContract>,
+    modules: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -43,39 +41,6 @@ struct ProfileContract {
 }
 
 use crate::capabilities::{TableContract, ColumnContract, OptionAliasContract, LinkContract, ProjectionContract, ValidationContract, ScriptContract};
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateContract {
-    name: String,
-    input_table_name: String,
-    source_code: String,
-    source_sha256: String,
-    compiler_version: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct EnabledTemplateContract {
-    template_name: String,
-    template_source_sha256: String,
-    root_table: String,
-    input_table_name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct InvoiceBindingContract {
-    template_name: String,
-    template_source_sha256: String,
-    field_path: String,
-    ordinal: i32,
-    table: String,
-    column: String,
-    source_table: Option<String>,
-    source_column: Option<String>,
-    accounting_role: Option<String>,
-}
 
 use crate::capabilities::BlueprintAction as ActionRecord;
 
@@ -117,7 +82,7 @@ pub async fn export_profile_blueprint(
         tables,
         required_local_tables,
         required_global_tables,
-        templates: blueprint.templates.len() as i32,
+        templates: crate::capabilities::registry().blueprint_template_count(&blueprint.profile.settings)? as i32,
     })
 }
 
@@ -143,8 +108,10 @@ pub async fn import_profile_blueprint(
 ) -> Result<ImportProfileBlueprintResponse, Status> {
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
+    crate::db::migrate_modules(db.pool(), &blueprint.modules).await.map_err(|error| crate::error::internal(error.to_string()))?;
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint import"))?;
+    crate::capabilities::selection::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_903_i32)
         .bind(&target)
@@ -162,7 +129,6 @@ pub async fn import_profile_blueprint(
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
-    verify_applied_templates(&mut tx, &target, &blueprint).await?;
     schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
@@ -197,7 +163,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
-    crate::capabilities::registry().validate_profile_blueprint(&blueprint.profile.settings)?;
+    crate::capabilities::registry().selected(&blueprint.modules)?.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
         validate_table_identifier(&table.name, TableIdentifierKind::Reference { label: "Blueprint table name" })?;
@@ -324,94 +290,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         }
     }
     validate_blueprint_script_paths(blueprint)?;
-    let mut template_versions = HashSet::new();
-    let mut template_fields = HashMap::new();
-    for template in &blueprint.templates {
-        if template.name.trim().is_empty() || template.name != template.name.trim() {
-            return Err(Status::invalid_argument("Blueprint template name is empty or has surrounding whitespace"));
-        }
-        validate_table_identifier(&template.input_table_name, TableIdentifierKind::Reference { label: "Blueprint template input table" })?;
-        if digest(template.source_code.as_bytes()) != template.source_sha256 {
-            return Err(Status::invalid_argument(format!("Typst template '{}' has an invalid source checksum", template.name)));
-        }
-        let fields = crate::table_definition::operations::create_invoice_template_table::parse_contract(&template.source_code)?;
-        if !template_versions.insert((common::alias::canonical_table_name(&template.name), template.source_sha256.clone())) {
-            return Err(Status::invalid_argument(format!("Blueprint contains duplicate template version '{}'", template.name)));
-        }
-        template_fields.insert((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), fields.into_iter().collect::<HashSet<_>>());
-    }
-    let mut binding_paths = HashSet::new();
-    let mut binding_ordinals = HashSet::new();
-    for binding in &blueprint.invoice_bindings {
-        validate_table_identifier(&binding.table, TableIdentifierKind::Reference { label: "Blueprint binding table" })?;
-        validate_physical_identifier(&binding.column, "Blueprint binding column")?;
-        if binding.source_table.is_some() != binding.source_column.is_some() {
-            return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an incomplete linked source", binding.field_path)));
-        }
-        let template_key = (common::alias::canonical_table_name(&binding.template_name), binding.template_source_sha256.clone());
-        if !template_fields.get(&template_key).is_some_and(|fields| fields.contains(&binding.field_path)) {
-            return Err(Status::invalid_argument(format!("Blueprint binding '{}' is not declared by its Typst template", binding.field_path)));
-        }
-        if !binding_paths.insert((template_key.clone(), binding.field_path.clone()))
-            || !binding_ordinals.insert((template_key.clone(), binding.ordinal)) {
-            return Err(Status::invalid_argument(format!("Blueprint contains duplicate invoice binding '{}'", binding.field_path)));
-        }
-        let table = blueprint.tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
-            .ok_or_else(|| Status::invalid_argument(format!("Blueprint binding '{}' has missing table '{}'", binding.field_path, binding.table)))?;
-        if !table.columns.iter().any(|column| column.physical_name == binding.column) {
-            return Err(Status::invalid_argument(format!("Blueprint binding '{}' has missing column '{}.{}'", binding.field_path, binding.table, binding.column)));
-        }
-        if let (Some(source_table), Some(source_column)) = (&binding.source_table, &binding.source_column) {
-            validate_table_identifier(source_table, TableIdentifierKind::Reference { label: "Blueprint binding source table" })?;
-            validate_physical_identifier(source_column, "Blueprint binding source column")?;
-            let source = blueprint.tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(source_table))
-                .ok_or_else(|| Status::invalid_argument(format!("Blueprint binding '{}' has missing source table '{}'", binding.field_path, source_table)))?;
-            if !source.columns.iter().any(|column| column.physical_name == *source_column) {
-                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has missing source column '{}.{}'", binding.field_path, source_table, source_column)));
-            }
-            if !table.links.iter().any(|link| link.physical_column == binding.column
-                && !link.target_global
-                && common::alias::canonical_table_name(&link.target_table) == common::alias::canonical_table_name(source_table)) {
-                return Err(Status::invalid_argument(format!("Blueprint binding '{}' source does not match its LINK column", binding.field_path)));
-            }
-        }
-        if let Some(role) = binding.accounting_role.as_deref() {
-            let expected_column = crate::capabilities::registry().blueprint_binding_column(table, role)?;
-            if expected_column.as_deref() != Some(binding.column.as_str()) || binding.source_table.is_some() {
-                return Err(Status::invalid_argument(format!("Blueprint binding '{}' has an invalid binding role", binding.field_path)));
-            }
-        }
-    }
-    let mut enabled_names = HashSet::new();
-    for enabled in &blueprint.enabled_templates {
-        validate_table_identifier(&enabled.root_table, TableIdentifierKind::Reference { label: "Blueprint enabled-template root" })?;
-        validate_table_identifier(&enabled.input_table_name, TableIdentifierKind::Reference { label: "Blueprint enabled-template input" })?;
-        let key = (common::alias::canonical_table_name(&enabled.template_name), enabled.template_source_sha256.clone());
-        let template = blueprint.templates.iter().find(|template| {
-            common::alias::canonical_table_name(&template.name) == key.0
-                && template.source_sha256 == key.1
-        }).ok_or_else(|| Status::invalid_argument(format!("Enabled template '{}' has no matching source version", enabled.template_name)))?;
-        if template.input_table_name != enabled.input_table_name {
-            return Err(Status::invalid_argument(format!("Enabled template '{}' has inconsistent input-table metadata", enabled.template_name)));
-        }
-        let root = blueprint.tables.iter().find(|table| !table.global
-            && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&enabled.root_table))
-            .ok_or_else(|| Status::invalid_argument(format!("Enabled template '{}' has missing root table '{}'", enabled.template_name, enabled.root_table)))?;
-        if !root.create || root.root_table.is_some() || common::alias::canonical_table_name(&root.name) != common::alias::canonical_table_name(&enabled.input_table_name) {
-            return Err(Status::invalid_argument(format!("Enabled template '{}' does not identify its imported root table", enabled.template_name)));
-        }
-        if !enabled_names.insert(key.clone()) {
-            return Err(Status::invalid_argument(format!("Blueprint enables template '{}' more than once", enabled.template_name)));
-        }
-        let declared = template_fields.get(&key).expect("validated template version");
-        let bound = binding_paths.iter().filter_map(|(binding_key, path)| (binding_key == &key).then_some(path)).collect::<HashSet<_>>();
-        if declared.len() != bound.len() || !declared.iter().all(|path| bound.contains(path)) {
-            return Err(Status::invalid_argument(format!("Enabled template '{}' does not bind every declared field exactly once", enabled.template_name)));
-        }
-    }
-    if binding_paths.iter().any(|(key, _)| !enabled_names.contains(key)) {
-        return Err(Status::invalid_argument("Blueprint contains invoice bindings for a template that is not enabled"));
-    }
+    crate::capabilities::registry().validate_blueprint_tables(&blueprint.profile.settings, &blueprint.tables)?;
     Ok(())
 }
 
@@ -569,18 +448,15 @@ async fn build_blueprint(
     }
     tables.sort_by(|left, right| (left.global, &left.name).cmp(&(right.global, &right.name)));
 
-    let profile = load_profile_contract(tx, schema_id).await?;
-    let (templates, enabled_templates, invoice_bindings) =
-        load_template_contracts(tx, profile_name, schema_id, &create_ids).await?;
+    let profile = load_profile_contract(tx, schema_id, &create_ids.iter().copied().collect::<Vec<_>>()).await?;
+    let modules = crate::capabilities::for_schema_on(&mut **tx, schema_id).await?.ids().into_iter().map(str::to_string).collect();
     Ok(Blueprint {
         format: FORMAT.to_string(),
         version: VERSION,
         source_profile: profile_name.to_string(),
         profile,
         tables,
-        templates,
-        enabled_templates,
-        invoice_bindings,
+        modules,
     })
 }
 
@@ -606,10 +482,7 @@ async fn outgoing_dependencies(tx: &mut Transaction<'_, Postgres>, source_id: i6
     sqlx::query_as(
         r#"SELECT linked_table_id, 'table link'::text FROM table_definition_links WHERE source_table_id = $1
            UNION
-           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1
-           UNION
-           SELECT source_table_definition_id, 'invoice template binding'::text FROM invoice_template_field_bindings
-           WHERE table_definition_id = $1 AND source_table_definition_id IS NOT NULL"#,
+           SELECT target_table_id, 'script dependency'::text FROM script_dependencies WHERE source_table_id = $1"#,
     )
     .bind(source_id)
     .fetch_all(&mut **tx)
@@ -738,7 +611,7 @@ async fn load_table_contract(
     })
 }
 
-async fn load_profile_contract(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<ProfileContract, Status> {
+async fn load_profile_contract(tx: &mut Transaction<'_, Postgres>, schema_id: i64, table_ids: &[i64]) -> Result<ProfileContract, Status> {
     let row = sqlx::query(
         "SELECT description, is_active
         FROM schemas
@@ -747,75 +620,8 @@ async fn load_profile_contract(tx: &mut Transaction<'_, Postgres>, schema_id: i6
         .bind(schema_id).fetch_one(&mut **tx).await.map_err(internal("Failed to load profile settings"))?;
     Ok(ProfileContract {
         description: row.get("description"), is_active: row.get::<Option<bool>, _>("is_active").unwrap_or(true),
-        settings: crate::capabilities::registry().export_profile_blueprint(tx, schema_id).await?,
+        settings: crate::capabilities::registry().export_profile_blueprint(tx, schema_id, table_ids).await?,
     })
-}
-
-async fn load_template_contracts(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    schema_id: i64,
-    create_ids: &HashSet<i64>,
-) -> Result<(Vec<TemplateContract>, Vec<EnabledTemplateContract>, Vec<InvoiceBindingContract>), Status> {
-    let has_enabled_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
-    ).bind(schema_id).bind(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME)
-        .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect enabled templates"))?;
-    if !has_enabled_table {
-        return Ok((Vec::new(), Vec::new(), Vec::new()));
-    }
-    let enabled_table = format!("{}.{}", quote_identifier(profile_name), quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME));
-    let query = format!(
-        r#"SELECT template.template_name, template.input_table_name, version.source_code,
-                  version.source_sha256, version.typst_compiler_version, root.table_name
-           FROM {enabled_table} enabled
-           JOIN typst_templates template ON template.id = enabled.template_id
-           JOIN typst_template_versions version ON version.id = enabled.applied_template_version_id
-           JOIN table_definitions root ON root.id = enabled.root_table_definition_id
-           WHERE enabled.root_table_definition_id = ANY($1) ORDER BY template.canonical_template_name"#,
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query)).bind(&create_ids.iter().copied().collect::<Vec<_>>())
-        .fetch_all(&mut **tx).await.map_err(internal("Failed to export enabled templates"))?;
-    let mut templates = Vec::new();
-    let mut enabled = Vec::new();
-    for row in rows {
-        let template = TemplateContract {
-            name: row.get("template_name"), input_table_name: row.get("input_table_name"),
-            source_code: row.get("source_code"), source_sha256: row.get("source_sha256"),
-            compiler_version: row.get("typst_compiler_version"),
-        };
-        enabled.push(EnabledTemplateContract {
-            template_name: template.name.clone(), template_source_sha256: template.source_sha256.clone(),
-            root_table: row.get("table_name"), input_table_name: template.input_table_name.clone(),
-        });
-        if !templates.iter().any(|existing: &TemplateContract| existing.name == template.name && existing.source_sha256 == template.source_sha256) {
-            templates.push(template);
-        }
-    }
-    let bindings = sqlx::query(
-        r#"SELECT template.template_name, version.source_sha256, binding.field_path, binding.ordinal,
-                  target_table.table_name, target_column.physical_name,
-                  source_table.table_name AS source_table, source_column.physical_name AS source_column,
-                  binding.accounting_role
-           FROM invoice_template_field_bindings binding
-           JOIN typst_template_versions version ON version.id = binding.template_version_id
-           JOIN typst_templates template ON template.id = version.template_id
-           JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
-           JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
-           LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
-           LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2)
-           ORDER BY template.canonical_template_name, binding.ordinal"#,
-    ).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>())
-        .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
-        .into_iter().map(|row| InvoiceBindingContract {
-            template_name: row.get("template_name"), template_source_sha256: row.get("source_sha256"),
-            field_path: row.get("field_path"), ordinal: row.get("ordinal"), table: row.get("table_name"),
-            column: row.get("physical_name"), source_table: row.get("source_table"),
-            source_column: row.get("source_column"), accounting_role: row.get("accounting_role"),
-        }).collect();
-    templates.sort_by(|left, right| (&left.name, &left.source_sha256).cmp(&(&right.name, &right.source_sha256)));
-    Ok((templates, enabled, bindings))
 }
 
 async fn plan_in_tx(
@@ -824,8 +630,15 @@ async fn plan_in_tx(
     blueprint: &Blueprint,
 ) -> Result<Plan, Status> {
     let target_schema_id = get_schema_id(tx, target).await?;
+    let current = crate::capabilities::for_profile_on(&mut **tx, target).await?;
+    let mut module_ids = current.ids().into_iter().map(str::to_string).collect::<Vec<_>>();
+    for module in &blueprint.modules { if !module_ids.contains(module) { module_ids.push(module.clone()); } }
+    let prospective = crate::capabilities::registry().selected(&module_ids)?;
     let mut actions = Vec::new();
-    actions.extend(crate::capabilities::registry().plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
+    for module in &blueprint.modules {
+        if !current.contains(module) { actions.push(action("enable", format!("profile/{target}/module/{module}"), "enable imported profile module")); }
+    }
+    actions.extend(prospective.plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
         target_schema_id, target_profile_name: target, tables: &blueprint.tables,
     }, &blueprint.profile.settings).await?);
     match target_schema_id {
@@ -838,7 +651,9 @@ async fn plan_in_tx(
 
     for table in &blueprint.tables {
         let scope_name = if table.global { crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
-        let modules = crate::capabilities::for_profile_on(&mut **tx, scope_name).await?;
+        let modules = if table.global {
+            crate::capabilities::for_profile_on(&mut **tx, scope_name).await?
+        } else { crate::capabilities::registry().selected(&module_ids)? };
         modules.validate_field_types(table.columns.iter().map(|column| column.field_type.as_str()))?;
         modules.validate_table_blueprint(table)?;
 
@@ -883,10 +698,6 @@ async fn plan_in_tx(
         }
     }
 
-    plan_templates(tx, blueprint, &mut actions).await?;
-    if let Some(schema_id) = target_schema_id {
-        plan_enabled_templates(tx, schema_id, target, blueprint, &mut actions).await?;
-    }
     let can_import = actions.iter().all(|item| item.action != "conflict");
     let hash = plan_hash(blueprint, target, &actions)?;
     Ok(Plan { actions, can_import, hash })
@@ -908,18 +719,6 @@ async fn lock_import_resources(
     tx: &mut Transaction<'_, Postgres>,
     blueprint: &Blueprint,
 ) -> Result<(), Status> {
-    let mut template_names = blueprint.templates.iter()
-        .map(|template| template.name.trim().to_lowercase())
-        .collect::<Vec<_>>();
-    template_names.sort();
-    template_names.dedup();
-    for template_name in template_names {
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
-            .bind(template_name)
-            .execute(&mut **tx)
-            .await
-            .map_err(internal("Failed to lock imported Typst template"))?;
-    }
     let mut table_names = blueprint.tables.iter()
         .map(|table| common::alias::canonical_table_name(&table.name))
         .collect::<Vec<_>>();
@@ -1077,65 +876,6 @@ async fn find_local_table(tx: &mut Transaction<'_, Postgres>, schema_id: i64, na
         .map_err(internal("Failed to inspect destination profile table"))
 }
 
-async fn plan_templates(
-    tx: &mut Transaction<'_, Postgres>,
-    blueprint: &Blueprint,
-    actions: &mut Vec<ActionRecord>,
-) -> Result<(), Status> {
-    for template in &blueprint.templates {
-        let existing = sqlx::query_as::<_, (i64, String)>(
-            "SELECT id, input_table_name FROM typst_templates WHERE canonical_template_name = lower(btrim($1))",
-        ).bind(&template.name).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?;
-        let Some((template_id, input_table_name)) = existing else {
-            actions.push(action("create", format!("template/{}", template.name), "template and tested source version are missing"));
-            continue;
-        };
-        if input_table_name != template.input_table_name {
-            actions.push(action("conflict", format!("template/{}", template.name), "input-table contract differs"));
-            continue;
-        }
-        let same = sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (SELECT 1 FROM typst_template_versions
-               WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND typst_compiler_version = $4)"#,
-        ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.compiler_version)
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
-        actions.push(if same {
-            action("reuse", format!("template/{}/{}", template.name, template.source_sha256), "identical immutable source exists")
-        } else {
-            action("conflict", format!("template/{}", template.name), "a template with this name exists but the tested source version differs")
-        });
-    }
-    Ok(())
-}
-
-async fn plan_enabled_templates(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    target: &str,
-    blueprint: &Blueprint,
-    actions: &mut Vec<ActionRecord>,
-) -> Result<(), Status> {
-    if blueprint.enabled_templates.is_empty() {
-        return Ok(());
-    }
-    let has_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
-    ).bind(schema_id).bind(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME)
-        .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?;
-    if !has_table {
-        return Ok(());
-    }
-    let qualified = format!("{}.{}", quote_identifier(target), quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME));
-    for enabled in &blueprint.enabled_templates {
-        let query = format!("SELECT root_table_definition_id FROM {qualified} WHERE lower(btrim(template_name)) = lower(btrim($1))");
-        if sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query)).bind(&enabled.template_name)
-            .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?.is_some() {
-            actions.push(action("conflict", format!("profile/{target}/enabled-template/{}", enabled.template_name), "template is already enabled for another destination table family"));
-        }
-    }
-    Ok(())
-}
-
 fn action(action: impl Into<String>, resource: impl Into<String>, detail: impl Into<String>) -> ActionRecord {
     ActionRecord { action: action.into(), resource: resource.into(), detail: detail.into() }
 }
@@ -1156,19 +896,19 @@ async fn apply_blueprint(
     blueprint: &Blueprint,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
-    if target_is_new || !blueprint.enabled_templates.is_empty() {
-        provision_enabled_invoice_templates_system_table(tx, target_schema_id, target).await?;
+    for module in &blueprint.modules {
+        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(target).bind(module).execute(&mut **tx).await.map_err(internal("Failed to import module selection"))?;
     }
-    let mut ids = crate::capabilities::registry().apply_profile_blueprint(
+    let initial = crate::capabilities::registry().apply_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::BeforeTables,
         &crate::capabilities::BlueprintImportContext {
             target_schema_id, target_profile_name: target, target_is_new,
             tables: &blueprint.tables, created_tables: &[], table_ids: &HashMap::new(),
         }, &blueprint.profile.settings,
     ).await?;
-    if target_is_new {
-        crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
-    }
+    let mut ids = initial.table_ids;
+    crate::capabilities::selection::activate_profile(tx, target_schema_id, target).await?;
 
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));
@@ -1278,7 +1018,7 @@ async fn apply_blueprint(
         insert_validations(tx, id, &table.validations).await?;
     }
 
-    crate::capabilities::registry().apply_profile_blueprint(
+    let completed = crate::capabilities::registry().apply_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::AfterTables,
         &crate::capabilities::BlueprintImportContext {
             target_schema_id, target_profile_name: target, target_is_new,
@@ -1305,16 +1045,13 @@ async fn apply_blueprint(
         insert_scripts(tx, schema_id, id, &scripts).await?;
     }
 
-    let (template_ids, templates_created, templates_reused) = apply_templates(tx, &blueprint.templates).await?;
-    apply_enabled_templates(tx, target_schema_id, target, blueprint, &ids, &template_ids).await?;
-    apply_invoice_bindings(tx, target_schema_id, blueprint, &ids, &template_ids).await?;
 
     Ok(ApplyStats {
         tables_created,
         globals_created,
         globals_reused,
-        templates_created,
-        templates_reused,
+        templates_created: completed.templates_created,
+        templates_reused: completed.templates_reused,
     })
 }
 
@@ -1341,36 +1078,6 @@ async fn verify_applied_tables(
                 contract_difference(&expected, &actual)
             )));
         }
-    }
-    Ok(())
-}
-
-async fn verify_applied_templates(
-    tx: &mut Transaction<'_, Postgres>,
-    target: &str,
-    blueprint: &Blueprint,
-) -> Result<(), Status> {
-    if blueprint.templates.is_empty() && blueprint.enabled_templates.is_empty() && blueprint.invoice_bindings.is_empty() {
-        return Ok(());
-    }
-    let schema_id = get_schema_id(tx, target).await?
-        .ok_or_else(|| crate::error::internal("Imported destination profile is missing"))?;
-    let mut table_ids = HashSet::new();
-    for table in blueprint.tables.iter().filter(|table| !table.global && table.create) {
-        table_ids.insert(find_local_table(tx, schema_id, &table.name).await?
-            .ok_or_else(|| crate::error::internal("Imported template table is missing"))?);
-    }
-    let (actual_templates, mut actual_enabled, mut actual_bindings) =
-        load_template_contracts(tx, target, schema_id, &table_ids).await?;
-    let expected_templates = blueprint.templates.clone();
-    let mut expected_enabled = blueprint.enabled_templates.clone();
-    let mut expected_bindings = blueprint.invoice_bindings.clone();
-    actual_enabled.sort_by(|left, right| (&left.template_name, &left.root_table).cmp(&(&right.template_name, &right.root_table)));
-    expected_enabled.sort_by(|left, right| (&left.template_name, &left.root_table).cmp(&(&right.template_name, &right.root_table)));
-    actual_bindings.sort_by(|left, right| (&left.template_name, left.ordinal, &left.field_path).cmp(&(&right.template_name, right.ordinal, &right.field_path)));
-    expected_bindings.sort_by(|left, right| (&left.template_name, left.ordinal, &left.field_path).cmp(&(&right.template_name, right.ordinal, &right.field_path)));
-    if actual_templates != expected_templates || actual_enabled != expected_enabled || actual_bindings != expected_bindings {
-        return Err(Status::failed_precondition("Imported Typst templates or field bindings failed final contract verification"));
     }
     Ok(())
 }
@@ -1546,136 +1253,6 @@ async fn insert_scripts(
     Ok(())
 }
 
-async fn apply_templates(
-    tx: &mut Transaction<'_, Postgres>,
-    templates: &[TemplateContract],
-) -> Result<(HashMap<(String, String), (i64, i64)>, i32, i32), Status> {
-    let mut ids = HashMap::new();
-    let mut created = 0;
-    let mut reused = 0;
-    for template in templates {
-        if digest(template.source_code.as_bytes()) != template.source_sha256 {
-            return Err(Status::invalid_argument(format!("Typst template '{}' has an invalid source checksum", template.name)));
-        }
-        let existing = sqlx::query_as::<_, (i64, String)>(
-            "SELECT id, input_table_name FROM typst_templates WHERE canonical_template_name = lower(btrim($1)) FOR UPDATE",
-        ).bind(&template.name).fetch_optional(&mut **tx).await.map_err(internal("Failed to lock imported template"))?;
-        let template_existed = existing.is_some();
-        let template_id = match existing {
-            Some((id, input)) if input == template.input_table_name => id,
-            Some(_) => return Err(Status::failed_precondition(format!("Typst template '{}' changed after preflight", template.name))),
-            None => {
-                sqlx::query(
-                    "INSERT INTO typst_templates (template_name, input_table_name, created_by) VALUES ($1, $2, NULL) RETURNING id",
-                ).bind(&template.name).bind(&template.input_table_name).fetch_one(&mut **tx).await
-                    .map_err(internal("Failed to create imported template"))?.get("id")
-            }
-        };
-        let existing_version = sqlx::query_scalar::<_, i64>(
-            r#"SELECT id FROM typst_template_versions
-               WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND typst_compiler_version = $4
-               ORDER BY version LIMIT 1"#,
-        ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.compiler_version)
-            .fetch_optional(&mut **tx).await.map_err(internal("Failed to resolve imported template version"))?;
-        let version_id = if let Some(id) = existing_version {
-            reused += 1;
-            id
-        } else if template_existed {
-            return Err(Status::failed_precondition(format!("Typst template '{}' changed after preflight", template.name)));
-        } else {
-            let next_version: i32 = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(version), 0)::INT + 1 FROM typst_template_versions WHERE template_id = $1",
-            ).bind(template_id).fetch_one(&mut **tx).await.map_err(internal("Failed to allocate imported template version"))?;
-            let id = sqlx::query(
-                r#"INSERT INTO typst_template_versions
-                   (template_id, version, source_code, source_sha256, typst_compiler_version, created_by)
-                   VALUES ($1,$2,$3,$4,$5,NULL) RETURNING id"#,
-            ).bind(template_id).bind(next_version).bind(&template.source_code).bind(&template.source_sha256)
-                .bind(&template.compiler_version).fetch_one(&mut **tx).await
-                .map_err(internal("Failed to create imported template version"))?.get("id");
-            created += 1;
-            id
-        };
-        ids.insert((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), (template_id, version_id));
-    }
-    Ok((ids, created, reused))
-}
-
-async fn apply_enabled_templates(
-    tx: &mut Transaction<'_, Postgres>,
-    _schema_id: i64,
-    target: &str,
-    blueprint: &Blueprint,
-    table_ids: &HashMap<(bool, String), i64>,
-    template_ids: &HashMap<(String, String), (i64, i64)>,
-) -> Result<(), Status> {
-    if blueprint.enabled_templates.is_empty() {
-        return Ok(());
-    }
-    let qualified = format!("{}.{}", quote_identifier(target), quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME));
-    for enabled in &blueprint.enabled_templates {
-        let (template_id, version_id) = template_ids.get(&(
-            common::alias::canonical_table_name(&enabled.template_name), enabled.template_source_sha256.clone(),
-        )).copied().ok_or_else(|| crate::error::internal(format!("Enabled template '{}' was not resolved", enabled.template_name)))?;
-        let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        let query = format!(
-            r#"INSERT INTO {qualified}
-               (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id)
-               VALUES ($1,$2,$3,$4,$5)"#,
-        );
-        sqlx::query(sqlx::AssertSqlSafe(query)).bind(template_id).bind(version_id).bind(&enabled.template_name)
-            .bind(&enabled.input_table_name).bind(root_id).execute(&mut **tx).await
-            .map_err(internal("Failed to enable imported template"))?;
-    }
-    Ok(())
-}
-
-async fn apply_invoice_bindings(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    blueprint: &Blueprint,
-    table_ids: &HashMap<(bool, String), i64>,
-    template_ids: &HashMap<(String, String), (i64, i64)>,
-) -> Result<(), Status> {
-    for binding in &blueprint.invoice_bindings {
-        let (_, version_id) = template_ids.get(&(
-            common::alias::canonical_table_name(&binding.template_name), binding.template_source_sha256.clone(),
-        )).copied().ok_or_else(|| crate::error::internal(format!("Invoice binding template '{}' was not resolved", binding.template_name)))?;
-        let target_table_id = table_id(table_ids, false, &binding.table)?;
-        let target_column_id = find_column_id(tx, target_table_id, &binding.column).await?;
-        let (source_table_id, source_column_id) = match (&binding.source_table, &binding.source_column) {
-            (Some(table), Some(column)) => {
-                let table_id = table_id(table_ids, false, table)?;
-                (Some(table_id), Some(find_column_id(tx, table_id, column).await?))
-            }
-            (None, None) => (None, None),
-            _ => return Err(Status::invalid_argument(format!("Invoice binding '{}' has an incomplete source", binding.field_path))),
-        };
-        sqlx::query(
-            r#"INSERT INTO invoice_template_field_bindings
-               (schema_id, template_version_id, field_path, ordinal, table_definition_id,
-                column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
-        ).bind(schema_id).bind(version_id).bind(&binding.field_path).bind(binding.ordinal)
-            .bind(target_table_id).bind(target_column_id).bind(source_table_id).bind(source_column_id)
-            .bind(&binding.accounting_role).execute(&mut **tx).await
-            .map_err(internal("Failed to create imported invoice binding"))?;
-    }
-    Ok(())
-}
-
-async fn find_column_id(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-    physical_name: &str,
-) -> Result<i64, Status> {
-    sqlx::query_scalar(
-        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
-    ).bind(table_id).bind(physical_name).fetch_optional(&mut **tx).await
-        .map_err(internal("Failed to resolve imported column"))?
-        .ok_or_else(|| Status::failed_precondition(format!("Imported column '{physical_name}' was not found")))
-}
-
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -1697,8 +1274,7 @@ mod tests {
                     "accounting_currency": "EUR", "enabled_rate_sources": [], "foreign_currency_sources": [], "foreign_currency_defaults": [],
                 })).unwrap(),
             },
-            tables, templates: Vec::new(), enabled_templates: Vec::new(),
-            invoice_bindings: Vec::new(),
+            tables, modules: vec!["accounting".into(), "exchange_rates".into()],
         }
     }
 
@@ -1918,10 +1494,12 @@ mod tests {
     fn blueprint_rejects_malformed_typst_contract_even_with_valid_checksum() {
         let source = "#let something_else = (\"number\",)";
         let mut blueprint = blueprint(Vec::new());
-        blueprint.templates.push(TemplateContract {
-            name: "invoice".into(), input_table_name: "invoices".into(), source_code: source.into(),
-            source_sha256: digest(source.as_bytes()), compiler_version: "test".into(),
-        });
+        blueprint.modules.push("documents_typst".into());
+        blueprint.profile.settings.insert("documents_typst".into(), serde_json::json!({
+            "templates": [{"name": "invoice", "input_table_name": "invoices", "source_code": source,
+                "source_sha256": digest(source.as_bytes()), "renderer_version": "test"}],
+            "enabled_templates": [], "invoice_bindings": [],
+        }));
         assert!(validate_contract(&blueprint).is_err());
     }
 }

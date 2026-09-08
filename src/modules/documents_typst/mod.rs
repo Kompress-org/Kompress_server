@@ -1,0 +1,71 @@
+use crate::capabilities::{Capability, ModuleContext, ProfileCopyContext, ProfileCopyPhase};
+use crate::documents::{DocumentFormat, lifecycle};
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+#[derive(Clone, Copy)]
+pub(crate) struct TypstCapability;
+
+impl Capability for TypstCapability {
+    type ValueBinding = ();
+    type IndexProjection = ();
+    type PublicProjection = ();
+    type ProfileBlueprint = crate::documents::blueprint::DocumentBlueprint;
+
+    fn id(&self) -> &'static str {
+        DocumentFormat::Typst.module_id()
+    }
+    fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        Some(sqlx::migrate!("./migrations/modules/documents"))
+    }
+    fn profile_blueprint(&self) -> Option<&Self::ProfileBlueprint> {
+        Some(&crate::documents::blueprint::DocumentBlueprint(
+            DocumentFormat::Typst,
+        ))
+    }
+    async fn activate(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        lifecycle::activate(tx, context, DocumentFormat::Typst).await
+    }
+    async fn bootstrap(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        self.activate(tx, context).await
+    }
+    async fn validate_deactivation(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        context: ModuleContext<'_>,
+    ) -> Result<(), Status> {
+        lifecycle::validate_deactivation(tx, context).await
+    }
+    async fn delete_profile(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        schema_id: i64,
+    ) -> Result<(), Status> {
+        lifecycle::delete_profile(tx, schema_id).await
+    }
+    async fn profile_copy(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        phase: ProfileCopyPhase,
+        context: &ProfileCopyContext<'_>,
+    ) -> Result<(), Status> {
+        lifecycle::copy(tx, phase, context, DocumentFormat::Typst).await
+    }
+    fn validate_public_definition(
+        &self,
+        request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+    ) -> Result<(), Status> {
+        lifecycle::validate_table_name(&request.table_name)
+    }
+    fn validate_table_rename(&self, name: &str) -> Result<(), Status> {
+        lifecycle::validate_table_name(name)
+    }
+}

@@ -6,7 +6,7 @@ use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
 
-pub const ENABLED_INVOICE_TEMPLATES_TABLE_NAME: &str = "enabled_invoice_templates";
+pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "enabled_document_templates";
 
 const ENABLED_TEMPLATE_COLUMNS: [(&str, &str); 5] = [
     ("template_id", "BIGINT"),
@@ -16,7 +16,7 @@ const ENABLED_TEMPLATE_COLUMNS: [(&str, &str); 5] = [
     ("root_table_definition_id", "BIGINT"),
 ];
 
-pub async fn provision_enabled_invoice_templates_system_table(
+pub(crate) async fn provision_enabled_document_templates_system_table(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     profile_name: &str,
@@ -41,13 +41,28 @@ pub async fn provision_enabled_invoice_templates_system_table(
         )));
     }
 
+    let present = sqlx::query_as::<_, (crate::table_definition::managed_table::ManagedTableKind, bool)>(
+        "SELECT table_kind, deleted FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+    ).bind(schema_id).bind(ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some((kind, deleted)) = present {
+        if kind != ManagedTableKind::System || deleted {
+            return Err(Status::failed_precondition("The enabled-document-template table conflicts with an existing definition"));
+        }
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(qualified(profile_name, ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME))
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if !exists { return Err(Status::failed_precondition("The enabled-document-template storage is missing")); }
+        return Ok(());
+    }
+
     create_managed_table(
         tx,
         &managed_enabled_templates_table(schema_id, profile_name),
     )
     .await?;
 
-    let table = qualified(profile_name, ENABLED_INVOICE_TEMPLATES_TABLE_NAME);
+    let table = qualified(profile_name, ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME);
     let control_schema = quote_identifier(&profile.1);
     execute_ddl(
         tx,
@@ -59,21 +74,21 @@ pub async fn provision_enabled_invoice_templates_system_table(
                    ALTER COLUMN input_table_name SET NOT NULL,
                    ALTER COLUMN root_table_definition_id SET NOT NULL,
                    ALTER COLUMN created_at SET NOT NULL,
-                   ADD CONSTRAINT enabled_invoice_templates_template_fk
+                   ADD CONSTRAINT enabled_document_templates_template_fk
                        FOREIGN KEY (template_id)
-                       REFERENCES {control_schema}.typst_templates(id)
+                       REFERENCES {control_schema}.document_templates(id)
                        ON DELETE RESTRICT,
-                   ADD CONSTRAINT enabled_invoice_templates_applied_version_fk
+                   ADD CONSTRAINT enabled_document_templates_applied_version_fk
                        FOREIGN KEY (applied_template_version_id)
-                       REFERENCES {control_schema}.typst_template_versions(id)
+                       REFERENCES {control_schema}.document_template_versions(id)
                        ON DELETE RESTRICT,
-                   ADD CONSTRAINT enabled_invoice_templates_root_table_fk
+                   ADD CONSTRAINT enabled_document_templates_root_table_fk
                        FOREIGN KEY (root_table_definition_id)
                        REFERENCES {control_schema}.table_definitions(id)
                        ON DELETE RESTRICT,
-                   ADD CONSTRAINT enabled_invoice_templates_template_unique UNIQUE (template_id),
-                   ADD CONSTRAINT enabled_invoice_templates_name_unique UNIQUE (template_name),
-                   ADD CONSTRAINT enabled_invoice_templates_not_deleted CHECK (deleted = FALSE)"#,
+                   ADD CONSTRAINT enabled_document_templates_template_unique UNIQUE (template_id),
+                   ADD CONSTRAINT enabled_document_templates_name_unique UNIQUE (template_name),
+                   ADD CONSTRAINT enabled_document_templates_not_deleted CHECK (deleted = FALSE)"#,
         ),
         "apply enabled invoice template behavior",
     )
@@ -81,9 +96,9 @@ pub async fn provision_enabled_invoice_templates_system_table(
     execute_ddl(
         tx,
         format!(
-            "CREATE TRIGGER protect_enabled_invoice_template \
+            "CREATE TRIGGER protect_enabled_document_template \
              BEFORE INSERT OR UPDATE OR DELETE ON {table} FOR EACH ROW \
-             EXECUTE FUNCTION {control_schema}.protect_enabled_invoice_template('{schema_id}')"
+             EXECUTE FUNCTION {control_schema}.protect_enabled_document_template('{schema_id}')"
         ),
         "protect enabled invoice templates",
     )
@@ -131,7 +146,7 @@ fn managed_enabled_templates_table(
         schema_id,
         global: false,
         profile_name: profile_name.to_string(),
-        table_name: ENABLED_INVOICE_TEMPLATES_TABLE_NAME.to_string(),
+        table_name: ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME.to_string(),
         stored_columns,
         columns,
         indexes: vec!["template_name".to_string()],

@@ -10,6 +10,13 @@ use super::{CapabilityRegistry, module::ModuleBlueprint};
 pub(crate) type BlueprintSettings = BTreeMap<String, Value>;
 pub(crate) type BlueprintTableIds = HashMap<(bool, String), i64>;
 
+#[derive(Default)]
+pub(crate) struct BlueprintApplyResult {
+    pub table_ids: BlueprintTableIds,
+    pub templates_created: i32,
+    pub templates_reused: i32,
+}
+
 pub(crate) struct BlueprintPlanContext<'a> {
     pub target_schema_id: Option<i64>,
     pub target_profile_name: &'a str,
@@ -58,6 +65,10 @@ pub(crate) struct BlueprintAction {
 pub(crate) trait ProfileBlueprint: Sync {
     fn fields(&self) -> &'static [&'static str];
 
+    fn template_count(&self, _settings: &BlueprintSettings) -> Result<usize, Status> { Ok(0) }
+
+    fn validate_tables(&self, _settings: &BlueprintSettings, _tables: &[super::TableContract]) -> Result<(), Status> { Ok(()) }
+
     fn table_fields(&self) -> &'static [&'static str] {
         &[]
     }
@@ -96,6 +107,7 @@ pub(crate) trait ProfileBlueprint: Sync {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status>;
 
     async fn export_table(
@@ -128,20 +140,20 @@ pub(crate) trait ProfileBlueprint: Sync {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintTableIds, Status>;
+    ) -> Result<BlueprintApplyResult, Status>;
 }
 
 impl ProfileBlueprint for () {
     fn fields(&self) -> &'static [&'static str] { &[] }
     fn validate(&self, _settings: &BlueprintSettings) -> Result<(), Status> { Ok(()) }
-    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<BlueprintSettings, Status> {
+    async fn export(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _table_ids: &[i64]) -> Result<BlueprintSettings, Status> {
         Ok(BlueprintSettings::new())
     }
     async fn plan(&self, _tx: &mut Transaction<'_, Postgres>, _context: &BlueprintPlanContext<'_>, _settings: &BlueprintSettings) -> Result<Vec<BlueprintAction>, Status> {
         Ok(Vec::new())
     }
-    async fn apply(&self, _tx: &mut Transaction<'_, Postgres>, _phase: BlueprintImportPhase, _context: &BlueprintImportContext<'_>, _settings: &BlueprintSettings) -> Result<BlueprintTableIds, Status> {
-        Ok(BlueprintTableIds::new())
+    async fn apply(&self, _tx: &mut Transaction<'_, Postgres>, _phase: BlueprintImportPhase, _context: &BlueprintImportContext<'_>, _settings: &BlueprintSettings) -> Result<BlueprintApplyResult, Status> {
+        Ok(BlueprintApplyResult::default())
     }
 }
 
@@ -282,6 +294,23 @@ impl CapabilityRegistry<'_> {
         Ok(())
     }
 
+    pub(crate) fn validate_blueprint_tables(&self, settings: &BlueprintSettings, tables: &[super::TableContract]) -> Result<(), Status> {
+        for provider in self.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if !owned.is_empty() { provider.validate_tables(&owned, tables)?; }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn blueprint_template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
+        let mut count = 0;
+        for provider in self.blueprints() {
+            let owned = owned_settings(&provider, settings);
+            if !owned.is_empty() { count += provider.template_count(&owned)?; }
+        }
+        Ok(count)
+    }
+
     pub(crate) fn is_provisioned_blueprint_table(&self, global: bool, name: &str) -> bool {
         if global { return false; }
         for provider in self.blueprints() {
@@ -340,12 +369,13 @@ impl CapabilityRegistry<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         let selected = super::selection::for_schema_on(&mut **tx, schema_id).await?;
         selected.validate()?;
         let mut settings = BlueprintSettings::new();
         for provider in selected.blueprints() {
-            let exported = provider.export(tx, schema_id).await?;
+            let exported = provider.export(tx, schema_id, table_ids).await?;
             if exported
                 .keys()
                 .any(|key| !provider.fields().contains(&key.as_str()))
@@ -366,8 +396,8 @@ impl CapabilityRegistry<'_> {
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
     ) -> Result<Vec<BlueprintAction>, Status> {
-        let selected = super::selection::for_profile_on(&mut **tx, context.target_profile_name).await?;
-        selected.validate_profile_blueprint(settings)?;
+        self.validate_profile_blueprint(settings)?;
+        let selected = self;
         let mut actions = Vec::new();
         for provider in selected.blueprints() {
             let owned = owned_settings(&provider, settings);
@@ -387,17 +417,17 @@ impl CapabilityRegistry<'_> {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintTableIds, Status> {
+    ) -> Result<BlueprintApplyResult, Status> {
         let selected = super::selection::for_profile_on(&mut **tx, context.target_profile_name).await?;
         selected.validate_profile_blueprint(settings)?;
-        let mut provisioned = BlueprintTableIds::new();
+        let mut result = BlueprintApplyResult::default();
         for provider in selected.blueprints() {
             let owned = owned_settings(&provider, settings);
             if owned.is_empty() { continue; }
-            for ((global, name), id) in provider
-                .apply(tx, phase, context, &owned)
-                .await?
-            {
+            let applied = provider.apply(tx, phase, context, &owned).await?;
+            result.templates_created += applied.templates_created;
+            result.templates_reused += applied.templates_reused;
+            for ((global, name), id) in applied.table_ids {
                 let name = common::alias::canonical_table_name(&name);
                 if phase != BlueprintImportPhase::BeforeTables
                     || global
@@ -405,7 +435,7 @@ impl CapabilityRegistry<'_> {
                         .provisioned_local_tables()
                         .iter()
                         .any(|owned| common::alias::canonical_table_name(owned) == name)
-                    || provisioned.insert((global, name), id).is_some()
+                    || result.table_ids.insert((global, name), id).is_some()
                 {
                     return Err(crate::error::internal(
                         "Capability returned an invalid provisioned blueprint table",
@@ -413,7 +443,7 @@ impl CapabilityRegistry<'_> {
                 }
             }
         }
-        Ok(provisioned)
+        Ok(result)
     }
 
     pub(crate) async fn export_table_blueprint(

@@ -13,15 +13,15 @@ register_request="$(jq -cn \
   --arg template_name "$TEMPLATE_NAME" \
   --arg input_table_name sales_invoices \
   --rawfile typst_source "$SCRIPT_DIR/invoice.typ" \
-  '{template_name:$template_name,input_table_name:$input_table_name,typst_source:$typst_source,typst_compiler_version:"typst 0.13.1"}')"
+  '{template_name:$template_name,input_table_name:$input_table_name,template_source:$typst_source,format:"DOCUMENT_FORMAT_TYPST",renderer_version:"typst 0.13.1"}')"
 template_version_id="$(printf '%s' "$register_request" \
   | grpcurl -plaintext -H "authorization: $ADMIN_BEARER" -d @ \
-      "$SERVER" komp_ac.document_data.DocumentDataService/RegisterTypstTemplate \
+      "$SERVER" komp_ac.document_data.DocumentDataService/RegisterDocumentTemplate \
   | jq -er '.templateVersion.id')"
 
 enabled_version_id="$(grpcurl -plaintext -H "authorization: $ADMIN_BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledTypstTemplates \
+  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -r --arg name "$TEMPLATE_NAME" '.templates[]? | select(.templateName == $name) | .id' \
   | head -n 1)"
 

@@ -13,17 +13,38 @@ use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
 
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::capability::ExchangeRatesCapability;
+use crate::modules::documents_typst::TypstCapability;
+use crate::modules::documents_text::TextCapability;
 
 pub(crate) enum Module {
     Accounting(AccountingCapability),
     ExchangeRates(ExchangeRatesCapability),
+    DocumentsTypst(TypstCapability),
+    DocumentsText(TextCapability),
 }
 
 impl Module {
+    pub(crate) fn document_format(&self) -> Option<crate::documents::DocumentFormat> {
+        match self {
+            Self::DocumentsTypst(_) => Some(crate::documents::DocumentFormat::Typst),
+            Self::DocumentsText(_) => Some(crate::documents::DocumentFormat::PlainText),
+            Self::Accounting(_) | Self::ExchangeRates(_) => None,
+        }
+    }
+
+    pub(crate) fn migration_id(&self) -> &'static str {
+        match self {
+            Self::DocumentsTypst(_) | Self::DocumentsText(_) => "documents",
+            Self::Accounting(_) | Self::ExchangeRates(_) => self.id(),
+        }
+    }
+
     pub(crate) fn currency_conversion(&self) -> Option<ModuleConversion> {
         match self {
             Self::Accounting(_) => None,
             Self::ExchangeRates(module) => Some(ModuleConversion::ExchangeRates(*module)),
+            Self::DocumentsTypst(_) => None,
+            Self::DocumentsText(_) => None,
         }
     }
 
@@ -31,6 +52,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::id(module),
             Self::ExchangeRates(module) => Capability::id(module),
+            Self::DocumentsTypst(module) => Capability::id(module),
+            Self::DocumentsText(module) => Capability::id(module),
         }
     }
 
@@ -38,6 +61,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::row_options(module, request),
             Self::ExchangeRates(module) => Capability::row_options(module, request),
+            Self::DocumentsTypst(module) => Capability::row_options(module, request),
+            Self::DocumentsText(module) => Capability::row_options(module, request),
         }
     }
 
@@ -45,6 +70,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::migrations(module),
             Self::ExchangeRates(module) => Capability::migrations(module),
+            Self::DocumentsTypst(module) => Capability::migrations(module),
+            Self::DocumentsText(module) => Capability::migrations(module),
         }
     }
 
@@ -56,6 +83,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::activate(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::activate(module, tx, context).await,
+            Self::DocumentsTypst(module) => Capability::activate(module, tx, context).await,
+            Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
         }
     }
 
@@ -71,6 +100,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
         }
     }
 
@@ -82,6 +117,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::ExchangeRates)
             }
+            Self::DocumentsTypst(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::DocumentsTypst)
+            }
+            Self::DocumentsText(module) => {
+                Capability::profile_blueprint(module).map(ModuleBlueprint::DocumentsText)
+            }
         }
     }
 
@@ -89,6 +130,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_roles(module),
             Self::ExchangeRates(module) => Capability::column_roles(module),
+            Self::DocumentsTypst(module) => Capability::column_roles(module),
+            Self::DocumentsText(module) => Capability::column_roles(module),
         }
     }
 
@@ -98,6 +141,12 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::ExchangeRates(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::DocumentsText(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
         }
@@ -116,6 +165,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
         }
     }
 
@@ -123,6 +178,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::operations(module),
             Self::ExchangeRates(module) => Capability::operations(module),
+            Self::DocumentsTypst(module) => Capability::operations(module),
+            Self::DocumentsText(module) => Capability::operations(module),
         }
     }
 
@@ -130,6 +187,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_types(module),
             Self::ExchangeRates(module) => Capability::column_types(module),
+            Self::DocumentsTypst(module) => Capability::column_types(module),
+            Self::DocumentsText(module) => Capability::column_types(module),
         }
     }
 
@@ -137,6 +196,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::storage_type(module, field_type),
             Self::ExchangeRates(module) => Capability::storage_type(module, field_type),
+            Self::DocumentsTypst(module) => Capability::storage_type(module, field_type),
+            Self::DocumentsText(module) => Capability::storage_type(module, field_type),
         }
     }
 
@@ -144,6 +205,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validation_type(module, field_type),
             Self::ExchangeRates(module) => Capability::validation_type(module, field_type),
+            Self::DocumentsTypst(module) => Capability::validation_type(module, field_type),
+            Self::DocumentsText(module) => Capability::validation_type(module, field_type),
         }
     }
 
@@ -151,6 +214,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::intrinsic_options(module, field_type),
             Self::ExchangeRates(module) => Capability::intrinsic_options(module, field_type),
+            Self::DocumentsTypst(module) => Capability::intrinsic_options(module, field_type),
+            Self::DocumentsText(module) => Capability::intrinsic_options(module, field_type),
         }
     }
 
@@ -158,6 +223,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::decimal_type(module, field_type),
             Self::ExchangeRates(module) => Capability::decimal_type(module, field_type),
+            Self::DocumentsTypst(module) => Capability::decimal_type(module, field_type),
+            Self::DocumentsText(module) => Capability::decimal_type(module, field_type),
         }
     }
 
@@ -165,6 +232,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_semantics(module, field_type),
             Self::ExchangeRates(module) => Capability::column_semantics(module, field_type),
+            Self::DocumentsTypst(module) => Capability::column_semantics(module, field_type),
+            Self::DocumentsText(module) => Capability::column_semantics(module, field_type),
         }
     }
 
@@ -172,6 +241,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_declarations(module, columns),
             Self::ExchangeRates(module) => Capability::validate_declarations(module, columns),
+            Self::DocumentsTypst(module) => Capability::validate_declarations(module, columns),
+            Self::DocumentsText(module) => Capability::validate_declarations(module, columns),
         }
     }
 
@@ -183,6 +254,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::expand_column(module, column, context),
             Self::ExchangeRates(module) => Capability::expand_column(module, column, context),
+            Self::DocumentsTypst(module) => Capability::expand_column(module, column, context),
+            Self::DocumentsText(module) => Capability::expand_column(module, column, context),
         }
     }
 
@@ -190,6 +263,12 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::definition_column_names(module, state, names),
             Self::ExchangeRates(module) => {
+                Capability::definition_column_names(module, state, names)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::definition_column_names(module, state, names)
+            }
+            Self::DocumentsText(module) => {
                 Capability::definition_column_names(module, state, names)
             }
         }
@@ -203,6 +282,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_policy(module, column, state),
             Self::ExchangeRates(module) => Capability::column_policy(module, column, state),
+            Self::DocumentsTypst(module) => Capability::column_policy(module, column, state),
+            Self::DocumentsText(module) => Capability::column_policy(module, column, state),
         }
     }
 
@@ -210,6 +291,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::indexes(module, context),
             Self::ExchangeRates(module) => Capability::indexes(module, context),
+            Self::DocumentsTypst(module) => Capability::indexes(module, context),
+            Self::DocumentsText(module) => Capability::indexes(module, context),
         }
     }
 
@@ -217,6 +300,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::reserved_tables(module),
             Self::ExchangeRates(module) => Capability::reserved_tables(module),
+            Self::DocumentsTypst(module) => Capability::reserved_tables(module),
+            Self::DocumentsText(module) => Capability::reserved_tables(module),
         }
     }
 
@@ -224,6 +309,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::row_write_tables(module),
             Self::ExchangeRates(module) => Capability::row_write_tables(module),
+            Self::DocumentsTypst(module) => Capability::row_write_tables(module),
+            Self::DocumentsText(module) => Capability::row_write_tables(module),
         }
     }
 
@@ -231,6 +318,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::system_tables(module),
             Self::ExchangeRates(module) => Capability::system_tables(module),
+            Self::DocumentsTypst(module) => Capability::system_tables(module),
+            Self::DocumentsText(module) => Capability::system_tables(module),
         }
     }
 
@@ -241,6 +330,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::column_presentation(module, context),
             Self::ExchangeRates(module) => Capability::column_presentation(module, context),
+            Self::DocumentsTypst(module) => Capability::column_presentation(module, context),
+            Self::DocumentsText(module) => Capability::column_presentation(module, context),
         }
     }
 
@@ -256,6 +347,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
         }
     }
 
@@ -269,6 +366,12 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::ExchangeRates(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::DocumentsText(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
         }
@@ -287,6 +390,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
         }
     }
 
@@ -294,6 +403,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_table_rename(module, new_name),
             Self::ExchangeRates(module) => Capability::validate_table_rename(module, new_name),
+            Self::DocumentsTypst(module) => Capability::validate_table_rename(module, new_name),
+            Self::DocumentsText(module) => Capability::validate_table_rename(module, new_name),
         }
     }
 
@@ -301,6 +412,8 @@ impl Module {
         match self {
             Self::Accounting(module) => module.uses_definition(request),
             Self::ExchangeRates(module) => module.uses_definition(request),
+            Self::DocumentsTypst(module) => module.uses_definition(request),
+            Self::DocumentsText(module) => module.uses_definition(request),
         }
     }
 
@@ -317,6 +430,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::prepare_definition(module, request, global, state)
             }
+            Self::DocumentsTypst(module) => {
+                Capability::prepare_definition(module, request, global, state)
+            }
+            Self::DocumentsText(module) => {
+                Capability::prepare_definition(module, request, global, state)
+            }
         }
     }
 
@@ -327,6 +446,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::validate_public_definition(module, request),
             Self::ExchangeRates(module) => Capability::validate_public_definition(module, request),
+            Self::DocumentsTypst(module) => Capability::validate_public_definition(module, request),
+            Self::DocumentsText(module) => Capability::validate_public_definition(module, request),
         }
     }
 
@@ -343,6 +464,12 @@ impl Module {
                 Capability::definition(module, tx, phase, table, columns, state).await
             }
             Self::ExchangeRates(module) => {
+                Capability::definition(module, tx, phase, table, columns, state).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::definition(module, tx, phase, table, columns, state).await
+            }
+            Self::DocumentsText(module) => {
                 Capability::definition(module, tx, phase, table, columns, state).await
             }
         }
@@ -376,6 +503,26 @@ impl Module {
                 )
                 .await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
+            Self::DocumentsText(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
         }
     }
 
@@ -385,6 +532,12 @@ impl Module {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::ExchangeRates(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
+            Self::DocumentsText(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
         }
@@ -406,6 +559,20 @@ impl Module {
                     .await?
                     .into_iter()
                     .map(ModulePublicProjection::ExchangeRates)
+                    .collect())
+            }
+            Self::DocumentsTypst(module) => {
+                Ok(Capability::public_projections(module, pool, context)
+                    .await?
+                    .into_iter()
+                    .map(ModulePublicProjection::DocumentsTypst)
+                    .collect())
+            }
+            Self::DocumentsText(module) => {
+                Ok(Capability::public_projections(module, pool, context)
+                    .await?
+                    .into_iter()
+                    .map(ModulePublicProjection::DocumentsText)
                     .collect())
             }
         }
@@ -438,6 +605,26 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::ExchangeRates)
             .collect()),
+            Self::DocumentsTypst(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::DocumentsTypst)
+            .collect()),
+            Self::DocumentsText(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::DocumentsText)
+            .collect()),
         }
     }
 
@@ -465,6 +652,24 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::DocumentsTypst(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::DocumentsTypst)
+                        .collect(),
+                )
+            }
+            Self::DocumentsText(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::DocumentsText)
+                        .collect(),
+                )
+            }
         }
     }
 
@@ -479,6 +684,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
         }
     }
 
@@ -490,6 +701,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::bootstrap(module, tx, context).await,
             Self::ExchangeRates(module) => Capability::bootstrap(module, tx, context).await,
+            Self::DocumentsTypst(module) => Capability::bootstrap(module, tx, context).await,
+            Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
         }
     }
 
@@ -501,6 +714,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::ExchangeRates(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::DocumentsTypst(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::DocumentsText(module) => Capability::delete_profile(module, tx, schema_id).await,
         }
     }
 
@@ -513,6 +728,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::row_input(module, pool, input, state).await,
             Self::ExchangeRates(module) => Capability::row_input(module, pool, input, state).await,
+            Self::DocumentsTypst(module) => Capability::row_input(module, pool, input, state).await,
+            Self::DocumentsText(module) => Capability::row_input(module, pool, input, state).await,
         }
     }
 
@@ -526,6 +743,12 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::row(module, tx, phase, context, output).await,
             Self::ExchangeRates(module) => {
+                Capability::row(module, tx, phase, context, output).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::row(module, tx, phase, context, output).await
+            }
+            Self::DocumentsText(module) => {
                 Capability::row(module, tx, phase, context, output).await
             }
         }
@@ -542,6 +765,12 @@ impl Module {
             Self::ExchangeRates(module) => {
                 Capability::prepare_write(module, tx, input, state).await
             }
+            Self::DocumentsTypst(module) => {
+                Capability::prepare_write(module, tx, input, state).await
+            }
+            Self::DocumentsText(module) => {
+                Capability::prepare_write(module, tx, input, state).await
+            }
         }
     }
 
@@ -549,6 +778,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::storage_error(module, error, state),
             Self::ExchangeRates(module) => Capability::storage_error(module, error, state),
+            Self::DocumentsTypst(module) => Capability::storage_error(module, error, state),
+            Self::DocumentsText(module) => Capability::storage_error(module, error, state),
         }
     }
 
@@ -556,6 +787,8 @@ impl Module {
         match self {
             Self::Accounting(module) => Capability::decorate_response(module, output, response),
             Self::ExchangeRates(module) => Capability::decorate_response(module, output, response),
+            Self::DocumentsTypst(module) => Capability::decorate_response(module, output, response),
+            Self::DocumentsText(module) => Capability::decorate_response(module, output, response),
         }
     }
 
@@ -571,6 +804,12 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::ExchangeRates(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::DocumentsTypst(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::DocumentsText(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
         }
@@ -610,13 +849,35 @@ impl crate::currency_conversion::CurrencyConversion for ModuleConversion {
 pub(crate) enum ModuleBlueprint<'m> {
     Accounting(&'m <AccountingCapability as Capability>::ProfileBlueprint),
     ExchangeRates(&'m <ExchangeRatesCapability as Capability>::ProfileBlueprint),
+    DocumentsTypst(&'m <TypstCapability as Capability>::ProfileBlueprint),
+    DocumentsText(&'m <TextCapability as Capability>::ProfileBlueprint),
 }
 
 impl ModuleBlueprint<'_> {
+    pub(crate) fn template_count(&self, settings: &BlueprintSettings) -> Result<usize, Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::template_count(*module, settings),
+            Self::ExchangeRates(module) => ProfileBlueprint::template_count(*module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::template_count(*module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::template_count(*module, settings),
+        }
+    }
+
+    pub(crate) fn validate_tables(&self, settings: &BlueprintSettings, tables: &[TableContract]) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
+            Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
+            Self::DocumentsText(module) => ProfileBlueprint::validate_tables(*module, settings, tables),
+        }
+    }
+
     pub(crate) fn fields(&self) -> &'static [&'static str] {
         match self {
             Self::Accounting(module) => ProfileBlueprint::fields(*module),
             Self::ExchangeRates(module) => ProfileBlueprint::fields(*module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::fields(*module),
+            Self::DocumentsText(module) => ProfileBlueprint::fields(*module),
         }
     }
 
@@ -624,6 +885,8 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::table_fields(*module),
             Self::ExchangeRates(module) => ProfileBlueprint::table_fields(*module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(*module),
+            Self::DocumentsText(module) => ProfileBlueprint::table_fields(*module),
         }
     }
 
@@ -631,6 +894,8 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(*module),
             Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(*module),
+            Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(*module),
+            Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(*module),
         }
     }
 
@@ -642,6 +907,12 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate_table(*module, table, settings),
             Self::ExchangeRates(module) => {
+                ProfileBlueprint::validate_table(*module, table, settings)
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::validate_table(*module, table, settings)
+            }
+            Self::DocumentsText(module) => {
                 ProfileBlueprint::validate_table(*module, table, settings)
             }
         }
@@ -657,6 +928,12 @@ impl ModuleBlueprint<'_> {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::binding_column(*module, settings, role)
             }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::binding_column(*module, settings, role)
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::binding_column(*module, settings, role)
+            }
         }
     }
 
@@ -664,6 +941,8 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate(*module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::validate(*module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::validate(*module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::validate(*module, settings),
         }
     }
 
@@ -674,6 +953,8 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::normalize(*module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize(*module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize(*module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize(*module, settings),
         }
     }
 
@@ -684,6 +965,8 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::normalize_table(*module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(*module, settings),
+            Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(*module, settings),
+            Self::DocumentsText(module) => ProfileBlueprint::normalize_table(*module, settings),
         }
     }
 
@@ -691,10 +974,13 @@ impl ModuleBlueprint<'_> {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
+        table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         match self {
-            Self::Accounting(module) => ProfileBlueprint::export(*module, tx, schema_id).await,
-            Self::ExchangeRates(module) => ProfileBlueprint::export(*module, tx, schema_id).await,
+            Self::Accounting(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
+            Self::ExchangeRates(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
+            Self::DocumentsTypst(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
+            Self::DocumentsText(module) => ProfileBlueprint::export(*module, tx, schema_id, table_ids).await,
         }
     }
 
@@ -706,6 +992,12 @@ impl ModuleBlueprint<'_> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::export_table(*module, tx, table_id).await,
             Self::ExchangeRates(module) => {
+                ProfileBlueprint::export_table(*module, tx, table_id).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::export_table(*module, tx, table_id).await
+            }
+            Self::DocumentsText(module) => {
                 ProfileBlueprint::export_table(*module, tx, table_id).await
             }
         }
@@ -724,6 +1016,12 @@ impl ModuleBlueprint<'_> {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
             }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::table_dependencies(*module, tx, schema_id, table).await
+            }
         }
     }
 
@@ -740,6 +1038,12 @@ impl ModuleBlueprint<'_> {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::plan(*module, tx, context, settings).await
             }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::plan(*module, tx, context, settings).await
+            }
+            Self::DocumentsText(module) => {
+                ProfileBlueprint::plan(*module, tx, context, settings).await
+            }
         }
     }
 
@@ -749,12 +1053,18 @@ impl ModuleBlueprint<'_> {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintTableIds, Status> {
+    ) -> Result<BlueprintApplyResult, Status> {
         match self {
             Self::Accounting(module) => {
                 ProfileBlueprint::apply(*module, tx, phase, context, settings).await
             }
             Self::ExchangeRates(module) => {
+                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+            }
+            Self::DocumentsTypst(module) => {
+                ProfileBlueprint::apply(*module, tx, phase, context, settings).await
+            }
+            Self::DocumentsText(module) => {
                 ProfileBlueprint::apply(*module, tx, phase, context, settings).await
             }
         }
@@ -764,6 +1074,8 @@ impl ModuleBlueprint<'_> {
 pub(crate) enum ModuleValueBinding {
     Accounting(<AccountingCapability as Capability>::ValueBinding),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ValueBinding),
+    DocumentsTypst(<TypstCapability as Capability>::ValueBinding),
+    DocumentsText(<TextCapability as Capability>::ValueBinding),
 }
 
 impl ModuleValueBinding {
@@ -771,6 +1083,8 @@ impl ModuleValueBinding {
         match self {
             Self::Accounting(module) => ValueBinding::add_input_names(module, names),
             Self::ExchangeRates(module) => ValueBinding::add_input_names(module, names),
+            Self::DocumentsTypst(module) => ValueBinding::add_input_names(module, names),
+            Self::DocumentsText(module) => ValueBinding::add_input_names(module, names),
         }
     }
 
@@ -778,6 +1092,8 @@ impl ModuleValueBinding {
         match self {
             Self::Accounting(module) => ValueBinding::expose_name(module, name),
             Self::ExchangeRates(module) => ValueBinding::expose_name(module, name),
+            Self::DocumentsTypst(module) => ValueBinding::expose_name(module, name),
+            Self::DocumentsText(module) => ValueBinding::expose_name(module, name),
         }
     }
 
@@ -795,6 +1111,12 @@ impl ModuleValueBinding {
             Self::ExchangeRates(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
+            Self::DocumentsTypst(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::DocumentsText(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
         }
     }
 
@@ -809,6 +1131,12 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::ExchangeRates(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::DocumentsTypst(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::DocumentsText(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
         }
@@ -845,6 +1173,28 @@ impl ModuleValueBinding {
                 )
                 .await
             }
+            Self::DocumentsTypst(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::DocumentsText(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
         }
     }
 }
@@ -852,6 +1202,8 @@ impl ModuleValueBinding {
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),
     ExchangeRates(<ExchangeRatesCapability as Capability>::IndexProjection),
+    DocumentsTypst(<TypstCapability as Capability>::IndexProjection),
+    DocumentsText(<TextCapability as Capability>::IndexProjection),
 }
 
 impl IndexProjection for ModuleIndexProjection {
@@ -863,6 +1215,8 @@ impl IndexProjection for ModuleIndexProjection {
         match self {
             Self::Accounting(module) => module.apply(row_id, row),
             Self::ExchangeRates(module) => IndexProjection::apply(module, row_id, row),
+            Self::DocumentsTypst(module) => IndexProjection::apply(module, row_id, row),
+            Self::DocumentsText(module) => IndexProjection::apply(module, row_id, row),
         }
     }
 }
@@ -870,6 +1224,8 @@ impl IndexProjection for ModuleIndexProjection {
 pub(crate) enum ModulePublicProjection {
     Accounting(<AccountingCapability as Capability>::PublicProjection),
     ExchangeRates(<ExchangeRatesCapability as Capability>::PublicProjection),
+    DocumentsTypst(<TypstCapability as Capability>::PublicProjection),
+    DocumentsText(<TextCapability as Capability>::PublicProjection),
 }
 
 impl PublicProjection for ModulePublicProjection {
@@ -877,12 +1233,16 @@ impl PublicProjection for ModulePublicProjection {
         match self {
             Self::Accounting(module) => module.apply(row_id, output),
             Self::ExchangeRates(module) => PublicProjection::apply(module, row_id, output),
+            Self::DocumentsTypst(module) => PublicProjection::apply(module, row_id, output),
+            Self::DocumentsText(module) => PublicProjection::apply(module, row_id, output),
         }
     }
     fn row_display_columns(&self, columns: &[String]) -> Option<Vec<String>> {
         match self {
             Self::Accounting(module) => module.row_display_columns(columns),
             Self::ExchangeRates(module) => module.row_display_columns(columns),
+            Self::DocumentsTypst(module) => module.row_display_columns(columns),
+            Self::DocumentsText(module) => module.row_display_columns(columns),
         }
     }
 }

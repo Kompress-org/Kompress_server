@@ -15,7 +15,7 @@ pub mod column_types;
 pub mod db;
 pub mod database_admin;
 pub mod diagnostics;
-pub mod document_data;
+pub mod documents;
 pub mod dump;
 pub mod modules;
 pub mod currency_conversion;

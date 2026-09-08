@@ -1,7 +1,6 @@
 // server/src/table_definition/operations/mod.rs
 pub mod add_table_columns;
 pub mod copy_profile;
-pub mod create_invoice_template_table;
 pub mod delete_table;
 pub mod delete_profile;
 pub mod get_alias_change_history;
@@ -25,7 +24,7 @@ pub use copy_profile::{
     plan_profile_blueprint_import,
 };
 pub use crate::modules::exchange_rates::create_table::create_custom_exchange_rates_table;
-pub use create_invoice_template_table::{
+pub use crate::documents::table_definition::{
     apply_invoice_template_table, create_invoice_template_table,
 };
 pub use delete_table::delete_table;

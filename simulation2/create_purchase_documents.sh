@@ -27,7 +27,7 @@ purchase_invoice_items=$((180 + (SEED + 16 * 7919) % 121))
 
 template_version_id="$(grpcurl -plaintext -H "authorization: $BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
-  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledTypstTemplates \
+  "$SERVER" komp_ac.document_data.DocumentDataService/ListEnabledDocumentTemplates \
   | jq -er --arg name "$TEMPLATE_NAME" '.templates[] | select(.templateName == $name) | .id')"
 table_definition_id="$(grpcurl -plaintext -H "authorization: $BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" \
@@ -35,7 +35,7 @@ table_definition_id="$(grpcurl -plaintext -H "authorization: $BEARER" \
   | jq -er '.tables[] | select(.name == "purchase_invoices") | .id')"
 
 existing_documents="$(grpcurl -plaintext -H "authorization: $BEARER" \
-  -d "{\"limit\":1000,\"template_name\":\"$TEMPLATE_NAME\",\"source_profile_name\":\"$PROFILE\",\"source_table_name\":\"purchase_invoices\"}" \
+  -d "{\"profile_name\":\"$PROFILE\",\"limit\":1000,\"template_name\":\"$TEMPLATE_NAME\",\"source_profile_name\":\"$PROFILE\",\"source_table_name\":\"purchase_invoices\"}" \
   "$SERVER" komp_ac.document_data.DocumentDataService/GetDocuments \
   | jq -er '.documents | length')"
 if (( existing_documents > purchase_invoices )); then
@@ -75,7 +75,7 @@ for ((invoice_id = existing_documents + 1; invoice_id <= purchase_invoices; invo
     --arg template "$TEMPLATE_NAME" --arg data "$data_json" \
     --argjson table_def_id "$table_definition_id" --argjson record_id "$invoice_id" \
     --argjson version "$template_version_id" \
-    '{source_records:[{profile_name:$profile,table_name:$table,table_def_id:$table_def_id,record_id:$record_id}],
+    '{profile_name:$profile,source_records:[{profile_name:$profile,table_name:$table,table_def_id:$table_def_id,record_id:$record_id}],
       template_name:$template,data_json:$data,expected_template_version_id:$version}' \
     | grpcurl -plaintext -H "authorization: $BEARER" -d @ \
         "$SERVER" komp_ac.document_data.DocumentDataService/SaveDocument >/dev/null

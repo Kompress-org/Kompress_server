@@ -2,10 +2,17 @@ use sqlx::PgPool;
 use sqlx::migrate::MigrateError;
 
 pub async fn migrate_modules(pool: &PgPool, module_ids: &[String]) -> Result<(), MigrateError> {
-    let selected = crate::capabilities::registry()
-        .selected(module_ids)
-        .map_err(|error| MigrateError::Source(Box::new(error)))?;
-    for (module_id, mut migrator) in selected.migrations() {
+    let mut requested = std::collections::HashSet::new();
+    for module_id in module_ids {
+        let selected = crate::capabilities::registry()
+            .selected(std::slice::from_ref(module_id))
+            .map_err(|error| MigrateError::Source(Box::new(error)))?;
+        for (migration_id, _) in selected.migrations() {
+            requested.insert(migration_id);
+        }
+    }
+    for (module_id, mut migrator) in crate::capabilities::registry().migrations() {
+        if !requested.remove(module_id) { continue; }
         migrator.dangerous_set_table_name(format!("public._sqlx_migrations_{module_id}"));
         let mut connection = pool.acquire().await?;
         // Migration errors or cancellation must not leave a session lock in the pool.

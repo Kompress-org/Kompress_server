@@ -7,141 +7,255 @@ use common::proto::komp_ac::table_definition::{
     InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use serde_json::json;
-use sqlx::postgres::PgPoolOptions;
-use server::document_data::{
-    DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
-    TypstTemplateVersionInput, create_run, list_enabled_typst_templates,
-    register_typst_template_version, save_snapshot_version,
+use server::documents::{
+    DocumentDataSnapshotInput, DocumentFormat, DocumentState, FinalizeDocumentInput,
+    GeneratedDocumentInput, DocumentTemplateVersionInput, generate_document, finalize_document,
+    get_archived_document, get_latest_snapshot_for_run, get_snapshot_version_for_run,
+    list_enabled_document_templates, register_document_template_version, save_snapshot_version,
 };
 use server::table_definition::{apply_invoice_template_table, post_table_definition};
 
 use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
 
 #[tokio::test]
-async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
+async fn profile_local_drafts_finalize_into_an_immutable_global_archive() {
+    use common::proto::komp_ac::document_data::SourceRecord;
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-
-    let first = register_typst_template_version(
-        &pool,
-        template_input("#let invoice = 1", "typst 0.13.1"),
-    )
-    .await
-    .unwrap();
-    let reused = register_typst_template_version(
-        &pool,
-        template_input("#let invoice = 1", "typst 0.13.1"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(reused.id, first.id);
-    assert_eq!(reused.version, 1);
-
-    let changed = register_typst_template_version(
-        &pool,
-        template_input("#let invoice = 2", "typst 0.13.1"),
-    )
-    .await
-    .unwrap();
+    test_support::enable_profile_modules(&pool, &profile_name, &["documents_text"]).await;
+    let template_name = format!("invoice_{}", uuid::Uuid::new_v4().simple());
+    let input = DocumentTemplateVersionInput {
+        template_name: template_name.clone(), input_table_name: "sales_invoice".into(),
+        format: DocumentFormat::PlainText, source_code: "Invoice {{invoice.number}}".into(),
+        renderer_version: server::modules::documents_text::template::VERSION.into(), created_by: None,
+    };
+    let template = register_document_template_version(&pool, input.clone()).await.unwrap();
+    let reused = register_document_template_version(&pool, input.clone()).await.unwrap();
+    assert_eq!(reused.id, template.id);
+    let changed = register_document_template_version(&pool, DocumentTemplateVersionInput {
+        source_code: "Invoice no. {{invoice.number}}".into(), ..input
+    }).await.unwrap();
     assert_eq!(changed.version, 2);
+    let applied = apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
+        profile_name: profile_name.clone(), template_name: template_name.clone(), template_version_id: template.id,
+        tables: vec![InvoiceTemplateTableDefinition {
+            collection_path: String::new(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: profile_name.clone(), table_name: "sales_invoice".into(),
+                columns: vec![ColumnDefinition { name: "number".into(), field_type: "text".into(), ..Default::default() }],
+                row_display_columns: vec!["number".into()], ..Default::default()
+            }),
+        }],
+        field_bindings: vec![regular_binding("invoice.number", "", "number")],
+    }).await.unwrap();
+    assert_eq!(applied.template_version_id, template.id);
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let inserted = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "sales_invoice".into(),
+        data: std::collections::HashMap::from([("number".into(), prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue("INV-001".into())),
+        })]),
+    }, &indexer).await.unwrap();
+    let draft = generate_document(&pool, GeneratedDocumentInput {
+        profile_name: profile_name.clone(), template_name, expected_template_version_id: template.id,
+        source_records: vec![SourceRecord {
+            profile_name: profile_name.clone(), table_name: "sales_invoice".into(),
+            table_def_id: table_id, record_id: inserted.inserted_id,
+        }],
+        data: json!({"invoice": {"number": "INV-001"}}), created_by: None,
+    }).await.unwrap().snapshot;
+    assert_eq!(draft.state, DocumentState::Draft);
+    let archived: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM document_archive WHERE document_run_id = $1")
+        .bind(draft.document_run_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(archived, 0);
+    let update = DocumentDataSnapshotInput {
+        profile_name: profile_name.clone(), document_run_id: draft.document_run_id,
+        expected_version_number: 1, data: json!({"invoice": {"number": "INV-002"}}), changed_by: None,
+    };
+    let revised = save_snapshot_version(&pool, update.clone()).await.unwrap();
+    assert_eq!(revised.version_number, 2);
+    assert!(save_snapshot_version(&pool, update).await.is_err());
+    let old = get_snapshot_version_for_run(&pool, &profile_name, draft.document_run_id, Some(1)).await.unwrap().unwrap();
+    assert_eq!(old.data["invoice"]["number"], "INV-001");
+    assert_eq!(old.template_version_id, template.id);
+    let finalize = FinalizeDocumentInput {
+        profile_name: profile_name.clone(), document_run_id: draft.document_run_id,
+        expected_version_number: 1, rendered_output: vec![], renderer_version: String::new(), finalized_by: None,
+    };
+    assert!(finalize_document(&pool, finalize.clone()).await.is_err());
+    let finalize = FinalizeDocumentInput { expected_version_number: 2, ..finalize };
+    let (archive_id, _) = finalize_document(&pool, finalize.clone()).await.unwrap();
+    assert!(finalize_document(&pool, finalize).await.is_err());
+    assert!(save_snapshot_version(&pool, DocumentDataSnapshotInput {
+        profile_name: profile_name.clone(), document_run_id: draft.document_run_id,
+        expected_version_number: 2, data: json!({"invoice": {"number": "changed"}}), changed_by: None,
+    }).await.is_err());
+    let archive = get_archived_document(&pool, &profile_name, archive_id).await.unwrap().unwrap();
+    assert_eq!(archive.output, b"Invoice INV-002");
+    assert_eq!(archive.template_version.id, template.id);
+    assert_eq!(archive.snapshot.state, DocumentState::Finalized);
+    assert!(sqlx::query("UPDATE document_archive SET output = $1 WHERE id = $2")
+        .bind(b"changed".as_slice()).bind(archive_id).execute(&pool).await.is_err());
+    assert!(sqlx::query("DELETE FROM document_archive WHERE id = $1")
+        .bind(archive_id).execute(&pool).await.is_err());
+    assert!(sqlx::query("UPDATE document_template_versions SET source_code = 'changed' WHERE id = $1")
+        .bind(template.id).execute(&pool).await.is_err());
 
-    let compiler_changed = register_typst_template_version(
-        &pool,
-        template_input("#let invoice = 2", "typst 0.14.0"),
-    )
-    .await
-    .unwrap();
-    assert_eq!(compiler_changed.version, 3);
+    let other_profile = unique_profile_name();
+    test_support::enable_profile_modules(&pool, &other_profile, &["documents_typst"]).await;
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: other_profile.clone(), table_name: "notes".into(),
+        columns: vec![ColumnDefinition { name: "text".into(), field_type: "text".into(), ..Default::default() }],
+        row_display_columns: vec!["text".into()], ..Default::default()
+    }).await.unwrap();
+    assert!(get_latest_snapshot_for_run(&pool, &other_profile, draft.document_run_id).await.unwrap().is_none());
+    assert!(get_archived_document(&pool, &other_profile, archive_id).await.unwrap().is_none());
+    let typst = register_document_template_version(&pool, template_input("#let invoice = 1", "typst 0.13.1")).await.unwrap();
+    assert_eq!(typst.format, DocumentFormat::Typst);
+    assert!(apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
+        profile_name, template_name: typst.template_name, template_version_id: typst.id,
+        tables: vec![], field_bindings: vec![],
+    }).await.is_err());
+}
 
-    let run = create_run(
-        &pool,
-        DocumentDataRunInput {
-            schema_id,
-            created_by: None,
-        },
-    )
-    .await
-    .unwrap();
-    let saved = save_snapshot_version(
-        &pool,
-        DocumentDataSnapshotInput {
-            document_run_id: run.id,
-            schema_id,
-            source_records: json!([{"table_def_id": 10, "record_id": 55}]),
-            template_version_id: first.id,
-            data: json!({"number": "INV-001", "total": "42.00"}),
-            change_kind: DocumentDataChangeKind::Generated,
-            changed_by: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(saved.snapshot.template_version_id, first.id);
+#[tokio::test]
+async fn both_formats_copy_template_configuration_and_shared_sources_without_history() {
+    use common::proto::komp_ac::table_definition::{
+        CopyProfileRequest, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest, SetModuleConfigurationRequest, ModuleScope, module_scope,
+        table_definition_server::TableDefinition,
+    };
+    use server::table_definition::{copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import};
 
-    assert!(first.source_code.ends_with("#let invoice = 1"));
-    assert_eq!(saved.snapshot.data["number"], "INV-001");
+    let pool = setup_isolated_db().await;
+    let shared_table = format!("doc_customers_{}", uuid::Uuid::new_v4().simple());
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        global: true, table_name: shared_table.clone(),
+        columns: vec![ColumnDefinition { name: "Company Name".into(), field_type: "text".into(), ..Default::default() }],
+        row_display_columns: vec!["Company Name".into()], ..Default::default()
+    }).await.unwrap();
+    let shared = insert_source_row(&pool, "global", &shared_table, &[("Company Name", "Shared customer")]).await;
+    let template_name = format!("doc_template_{}", uuid::Uuid::new_v4().simple());
+    for format in [DocumentFormat::Typst, DocumentFormat::PlainText] {
+        let profile = unique_profile_name();
+        test_support::enable_profile_modules(&pool, &profile, &[format.module_id()]).await;
+        let template = register_document_template_version(&pool, DocumentTemplateVersionInput {
+            template_name: template_name.clone(), input_table_name: "invoices".into(), format,
+            source_code: match format {
+                DocumentFormat::Typst => "#let komp_ac_fields = (\"invoice.number\", \"buyer.name\")".into(),
+                DocumentFormat::PlainText => "{{invoice.number}} / {{buyer.name}}".into(),
+            },
+            renderer_version: match format {
+                DocumentFormat::Typst => "typst 0.13.1".into(),
+                DocumentFormat::PlainText => server::modules::documents_text::template::VERSION.into(),
+            }, created_by: None,
+        }).await.unwrap();
+        let mut buyer = regular_binding("buyer.name", "", "Buyer");
+        buyer.source_table_name = shared_table.clone();
+        buyer.source_column_name = "Company Name".into();
+        apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(), template_name: template_name.clone(), template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(), definition: Some(PostTableDefinitionRequest {
+                    profile_name: profile.clone(), table_name: "invoices".into(),
+                    columns: vec![
+                        ColumnDefinition { name: "Invoice No".into(), field_type: "text".into(), ..Default::default() },
+                        ColumnDefinition { name: "Buyer".into(), field_type: format!("link({shared_table})"), ..Default::default() },
+                    ], row_display_columns: vec!["Invoice No".into()], ..Default::default()
+                }),
+            }],
+            field_bindings: vec![regular_binding("invoice.number", "", "Invoice No"), buyer],
+        }).await.unwrap();
+        let bindings = server::documents::list_document_template_field_bindings(&pool, &profile, template.id).await.unwrap();
+        assert_eq!(bindings[0].column_name, "Invoice No");
+        assert_eq!(bindings[1].source_profile_name, "global");
+        assert_eq!(bindings[1].source_column_name, "Company Name");
+        let invoice = insert_source_row(&pool, &profile, "invoices", &[("Invoice No", "D-001"), ("Buyer", &shared.record_id.to_string())]).await;
+        let generated = generate_document(&pool, GeneratedDocumentInput {
+            profile_name: profile.clone(), template_name: template_name.clone(), expected_template_version_id: template.id,
+            source_records: vec![invoice, shared.clone()],
+            data: json!({"invoice": {"number": "D-001"}, "buyer": {"name": "Shared customer"}}), created_by: None,
+        }).await.unwrap();
+        let finalize = FinalizeDocumentInput {
+            profile_name: profile.clone(), document_run_id: generated.snapshot.document_run_id, expected_version_number: 1,
+            rendered_output: if format == DocumentFormat::Typst { b"%PDF-1.7\nfixture".to_vec() } else { vec![] },
+            renderer_version: if format == DocumentFormat::Typst { template.renderer_version.clone() } else { String::new() },
+            finalized_by: None,
+        };
+        if format == DocumentFormat::Typst {
+            assert!(finalize_document(&pool, FinalizeDocumentInput { renderer_version: "wrong compiler".into(), ..finalize.clone() }).await.is_err());
+        }
+        let (archive_id, _) = finalize_document(&pool, finalize).await.unwrap();
+        let copied = unique_profile_name();
+        copy_profile(&pool, CopyProfileRequest {
+            source_profile_name: profile.clone(), target_profile_name: copied.clone(), table_names: vec![],
+        }).await.unwrap();
+        let exported = export_profile_blueprint(&pool, ExportProfileBlueprintRequest {
+            profile_name: profile.clone(), table_names: vec![],
+        }).await.unwrap();
+        assert_eq!(exported.templates, 1);
+        let contract: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+        assert_eq!(contract["modules"], json!([format.module_id()]));
+        let imported = unique_profile_name();
+        let plan = plan_profile_blueprint_import(&pool, PlanProfileBlueprintImportRequest {
+            target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json.clone(),
+        }).await.unwrap();
+        assert!(plan.can_import, "{:?}", plan.actions);
+        let result = import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
+            target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json,
+            expected_plan_sha256: plan.plan_sha256,
+        }).await.unwrap();
+        assert_eq!(result.templates_reused, 1);
+        for target in [copied, imported] {
+            let enabled = list_enabled_document_templates(&pool, &target).await.unwrap();
+            assert_eq!(enabled.len(), 1);
+            assert_eq!(enabled[0].id, template.id);
+            assert_eq!(enabled[0].format, format);
+            let bindings = server::documents::list_document_template_field_bindings(&pool, &target, template.id).await.unwrap();
+            assert_eq!(bindings[1].source_table_definition_id, Some(shared.table_def_id));
+            assert_eq!(bindings[1].source_profile_name, "global");
+            assert!(server::documents::list_documents(&pool, &target, None, None, None, 10).await.unwrap().is_empty());
+            assert!(get_archived_document(&pool, &target, archive_id).await.unwrap().is_none());
+            let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
+            let error = service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
+                scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(target)) }), enabled_modules: vec![],
+            })).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        }
+    }
+}
 
-    assert!(
-        sqlx::query(
-            "UPDATE document_data_snapshots SET data = '{\"number\":\"changed\"}'::jsonb WHERE id = $1",
-        )
-        .bind(saved.snapshot.id)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
-    assert!(
-        sqlx::query(
-            "UPDATE document_data_snapshots SET version_number = version_number + 1 WHERE id = $1",
-        )
-        .bind(saved.snapshot.id)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
-    assert!(
-        sqlx::query(
-            "UPDATE document_data_snapshots SET created_at = created_at + INTERVAL '1 second' WHERE id = $1",
-        )
-        .bind(saved.snapshot.id)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
-    assert!(
-        sqlx::query(
-            "UPDATE typst_template_versions SET source_code = '#let changed = true' WHERE id = $1",
-        )
-        .bind(first.id)
-        .execute(&pool)
-        .await
-        .is_err()
-    );
+async fn insert_source_row(
+    pool: &server::db::DatabaseContext,
+    profile: &str,
+    table: &str,
+    values: &[(&str, &str)],
+) -> common::proto::komp_ac::document_data::SourceRecord {
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let inserted = server::tables_data::post_table_data(pool, common::proto::komp_ac::tables_data::PostTableDataRequest {
+        profile_name: profile.into(), table_name: table.into(),
+        data: values.iter().map(|(name, value)| ((*name).into(), prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue((*value).into())),
+        })).collect(),
+    }, &indexer).await.unwrap();
+    let table_def_id = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",
+    ).bind(profile).bind(table).fetch_one(pool).await.unwrap();
+    common::proto::komp_ac::document_data::SourceRecord {
+        profile_name: profile.into(), table_name: table.into(), table_def_id, record_id: inserted.inserted_id,
+    }
 }
 
 #[tokio::test]
 async fn admin_applies_typed_template_tables_and_order_independent_accounting_bindings() {
-    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
-    server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
-    dotenvy::from_filename(".env_test").ok();
-    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
-    let pool = PgPoolOptions::new()
-        .max_connections(5)
-        .connect(&database_url)
-        .await
-        .expect("Failed to connect to the test database");
-    sqlx::migrate!()
-        .run(&pool)
-        .await
-        .expect("Migrations failed in the test database");
-    let pool = server::db::DatabaseContext::uncached(pool);
+    let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name();
-    crate::test_support::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    crate::test_support::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates", "documents_typst"]).await;
     let template_name = format!("xaa_{}", uuid::Uuid::new_v4().simple());
     post_table_definition(
         &pool,
@@ -161,9 +275,10 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     )
     .await
     .unwrap();
-    let template = register_typst_template_version(
+    let template = register_document_template_version(
         &pool,
-        TypstTemplateVersionInput {
+        DocumentTemplateVersionInput {
+            format: DocumentFormat::Typst,
             template_name: template_name.clone(),
             input_table_name: "sales_invoice".to_string(),
             source_code: r#"#let komp_ac_fields = (
@@ -176,7 +291,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
                 "summary.debit",
             )"#
             .to_string(),
-            typst_compiler_version: "typst 0.13.1".to_string(),
+            renderer_version: "typst 0.13.1".to_string(),
             created_by: None,
         },
     )
@@ -279,23 +394,24 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     assert_eq!(response.template_version_id, template.id);
     assert_eq!(response.tables.len(), 2);
 
-    let visible = list_enabled_typst_templates(&pool, &profile_name)
+    let visible = list_enabled_document_templates(&pool, &profile_name)
         .await
         .unwrap();
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].template_name, template_name);
     assert_eq!(visible[0].id, template.id);
 
+    let binding_table = format!("\"{}\".document_template_bindings", profile_name.replace('"', "\"\""));
     let bindings = sqlx::query_as::<_, (String, String, String, Option<String>)>(
-        r#"SELECT binding.field_path, definition.table_name,
+        sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, definition.table_name,
                   column_mapping.display_name, binding.accounting_role
-           FROM invoice_template_field_bindings binding
+           FROM {binding_table} binding
            JOIN table_definitions definition ON definition.id = binding.table_definition_id
            JOIN table_definition_columns column_mapping
              ON column_mapping.id = binding.column_definition_id
            JOIN schemas profile ON profile.id = binding.schema_id
            WHERE profile.name = $1 AND binding.template_version_id = $2
-           ORDER BY binding.ordinal"#,
+           ORDER BY binding.ordinal"#)),
     )
     .bind(&profile_name)
     .bind(template.id)
@@ -309,12 +425,12 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     assert_eq!(bindings[4], ("summary.debit".into(), "sales_invoice".into(), "debit_total".into(), Some("debit".into())));
 
     let types = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT binding.field_path, column_mapping.field_type
-           FROM invoice_template_field_bindings binding
+        sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, column_mapping.field_type
+           FROM {binding_table} binding
            JOIN table_definition_columns column_mapping
              ON column_mapping.id = binding.column_definition_id
            WHERE binding.template_version_id = $1
-           ORDER BY binding.field_path"#,
+           ORDER BY binding.field_path"#)),
     )
     .bind(template.id)
     .fetch_all(&pool)
@@ -350,14 +466,15 @@ fn accounting_binding(
     }
 }
 
-fn template_input(source_code: &str, compiler: &str) -> TypstTemplateVersionInput {
-    TypstTemplateVersionInput {
+fn template_input(source_code: &str, compiler: &str) -> DocumentTemplateVersionInput {
+    DocumentTemplateVersionInput {
+        format: DocumentFormat::Typst,
         template_name: "invoice.typ".to_string(),
         input_table_name: "sales_invoice".to_string(),
         source_code: format!(
             "#let komp_ac_fields = (\"invoice.number\",)\n{source_code}"
         ),
-        typst_compiler_version: compiler.to_string(),
+        renderer_version: compiler.to_string(),
         created_by: None,
     }
 }

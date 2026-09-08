@@ -155,6 +155,7 @@ impl ProfileBlueprint for AccountingBlueprint {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
+        _table_ids: &[i64],
     ) -> Result<BlueprintSettings, Status> {
         let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
             "SELECT accounting_currency
@@ -214,8 +215,8 @@ impl ProfileBlueprint for AccountingBlueprint {
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<BlueprintTableIds, Status> {
-        apply(tx, phase, context, settings).await
+    ) -> Result<crate::capabilities::BlueprintApplyResult, Status> {
+        apply(tx, phase, context, settings).await.map(|table_ids| crate::capabilities::BlueprintApplyResult { table_ids, ..Default::default() })
     }
 }
 
@@ -272,8 +273,10 @@ async fn plan(
                 .iter()
                 .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
     });
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('profile_account_definitions') IS NOT NULL")
+        .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect accounting storage"))?;
     let existing_catalog = match context.target_schema_id {
-        Some(schema_id) => sqlx::query_scalar::<_, bool>(
+        Some(schema_id) if installed => sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (
                 SELECT 1
                 FROM profile_account_definitions account_catalog
@@ -287,7 +290,7 @@ async fn plan(
         .fetch_one(&mut **tx)
         .await
         .map_err(internal("Failed to inspect destination account catalogue"))?,
-        None => false,
+        _ => false,
     };
     if !dependents.is_empty() && !imports_catalog && !existing_catalog {
         actions.push(action("conflict", format!("profile/{}/account-catalogue", context.target_profile_name), format!(

@@ -1,15 +1,16 @@
+use super::format::AccountingBindingRole;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
     CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable,
-    InvoiceTemplateAccountingRole, InvoiceTemplateFieldBinding,
+    InvoiceTemplateFieldBinding,
     InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use super::post_table_definition::{execute_table_definition, prepare_table_definition};
+use crate::table_definition::operations::post_table_definition::{execute_table_definition, prepare_table_definition};
 
 pub async fn create_invoice_template_table(
     _db_pool: &DatabaseContext,
@@ -30,7 +31,7 @@ pub async fn apply_invoice_template_table(
     }
     if request.template_version_id <= 0 {
         return Err(Status::invalid_argument(
-            "A positive Typst template version ID is required",
+            "A positive document template version ID is required",
         ));
     }
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
@@ -38,20 +39,25 @@ pub async fn apply_invoice_template_table(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let profile_name = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.profile_name)?;
+    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
+    let format = modules.document_format()?.ok_or_else(|| Status::failed_precondition("No document module is enabled for this profile"))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
         .bind(selected_template_name)
         .execute(&mut *tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock Typst template: {error}")))?;
+        .map_err(|error| crate::error::internal(format!("Failed to lock document template: {error}")))?;
     let template = load_global_template(
         &mut tx,
         selected_template_name,
         request.template_version_id,
     )
     .await?;
-    let profile_name = request.profile_name.trim().to_string();
     let root_table_name = template.input_table_name.clone();
-    let contract = parse_contract(&template.source_code)?;
+    if template.format != format {
+        return Err(Status::failed_precondition("Template format does not match the profile's document module"));
+    }
+    let contract = format.fields(&template.source_code)?;
     let approved = validate_admin_bundle(
         &profile_name,
         &template.input_table_name,
@@ -59,7 +65,6 @@ pub async fn apply_invoice_template_table(
         request.tables,
         request.field_bindings,
     )?;
-    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
     let mut prepared = approved
         .tables
         .into_iter()
@@ -144,7 +149,7 @@ pub async fn apply_invoice_template_table(
     .await?;
     let enabled_table = qualified(
         &profile_name,
-        crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
+        crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
     );
     let enable_sql = format!(
         "INSERT INTO {enabled_table} \
@@ -192,7 +197,7 @@ struct ApprovedBinding {
     field_path: String,
     collection_path: Option<String>,
     column_name: Option<String>,
-    accounting_role: Option<&'static str>,
+    accounting_role: Option<AccountingBindingRole>,
     source_table_name: Option<String>,
     source_column_name: Option<String>,
     ordinal: i32,
@@ -333,9 +338,7 @@ fn validate_admin_bundle(
             )));
         }
         let definition = definitions_by_scope.get(&collection_path).expect("validated scope");
-        let role = InvoiceTemplateAccountingRole::try_from(binding.accounting_role)
-            .map_err(|_| Status::invalid_argument("Unknown accounting role"))?;
-        let accounting_role = accounting_role_name(role);
+        let accounting_role = AccountingBindingRole::from_proto(binding.accounting_role)?;
         let column_name = binding.column_name.trim();
         let source_table_name = binding.source_table_name.trim();
         let source_column_name = binding.source_column_name.trim();
@@ -359,7 +362,7 @@ fn validate_admin_bundle(
                         binding.field_path
                     )));
                 }
-                let role_definition = crate::capabilities::registry().column_role(role)?;
+                let role_definition = crate::capabilities::registry().column_role(role.as_str())?;
                 if !definition.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(role_definition.field_type)) {
                     return Err(Status::invalid_argument(format!(
                         "Table '{}' does not define an {} column", definition.table_name, role_definition.field_type.to_ascii_uppercase()
@@ -441,19 +444,6 @@ fn scope_depth(scope: &Option<String>) -> usize {
     scope.as_deref().map_or(0, |scope| scope.matches("[]").count())
 }
 
-fn accounting_role_name(role: InvoiceTemplateAccountingRole) -> Option<&'static str> {
-    match role {
-        InvoiceTemplateAccountingRole::Unspecified => None,
-        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName => Some("name"),
-        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate => {
-            Some("tax_point_date")
-        }
-        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount => Some("account"),
-        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit => Some("debit"),
-        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit => Some("credit"),
-    }
-}
-
 async fn persist_approved_bindings(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     schema_id: i64,
@@ -484,7 +474,7 @@ async fn persist_approved_bindings(
             ))
         })?;
         let (column_definition_id, accounting_role) = if let Some(role) = binding.accounting_role {
-            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role).await?;
+            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role.as_str()).await?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND physical_name = $2"#,
@@ -495,7 +485,7 @@ async fn persist_approved_bindings(
             .await
             .map_err(|error| {
                 crate::error::internal(format!(
-                    "Failed to resolve ACCOUNTING role '{role}' for '{table_name}': {error}"
+                    "Failed to resolve ACCOUNTING role '{role:?}' for '{table_name}': {error}"
                 ))
             })?;
             (column_id, Some(role))
@@ -538,7 +528,7 @@ async fn persist_approved_bindings(
                        JOIN schemas profile ON profile.id = source_table.schema_id
                        JOIN table_definition_columns source_column
                          ON source_column.table_definition_id = source_table.id
-                       WHERE profile.name = $1
+                       WHERE (profile.name = $1 OR source_table.is_global = TRUE)
                          AND source_table.canonical_table_name = lower($2)
                          AND source_table.deleted = FALSE
                          AND source_column.canonical_display_name = $3"#,
@@ -555,13 +545,14 @@ async fn persist_approved_bindings(
             (None, None) => (None, None),
             _ => return Err(crate::error::internal("Validated source mapping is incomplete")),
         };
-        sqlx::query(
-            r#"INSERT INTO invoice_template_field_bindings
+        let bindings_table = qualified(profile_name, "document_template_bindings");
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {bindings_table}
                    (schema_id, template_version_id, field_path, ordinal,
                     table_definition_id, column_definition_id, accounting_role,
                     source_table_definition_id, source_column_definition_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-        )
+        )))
         .bind(schema_id)
         .bind(template_version_id)
         .bind(&binding.field_path)
@@ -589,6 +580,7 @@ struct GlobalTemplateVersion {
     template_name: String,
     input_table_name: String,
     source_code: String,
+    format: super::DocumentFormat,
 }
 
 async fn load_global_template(
@@ -596,11 +588,11 @@ async fn load_global_template(
     template_name: &str,
     template_version_id: i64,
 ) -> Result<GlobalTemplateVersion, Status> {
-    sqlx::query_as::<_, (i64, i64, String, String, String)>(
+    sqlx::query_as::<_, (i64, i64, String, String, String, super::DocumentFormat)>(
         r#"SELECT template.id, version_row.id, template.template_name,
-                  template.input_table_name, version_row.source_code
-           FROM typst_templates template
-           JOIN typst_template_versions version_row
+                  template.input_table_name, version_row.source_code, template.format
+           FROM document_templates template
+           JOIN document_template_versions version_row
              ON version_row.template_id = template.id
            WHERE template.canonical_template_name = lower(btrim($1))
              AND version_row.id = $2"#,
@@ -609,17 +601,18 @@ async fn load_global_template(
     .bind(template_version_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load Typst template: {error}")))?
+    .map_err(|error| crate::error::internal(format!("Failed to load document template: {error}")))?
     .map(|row| GlobalTemplateVersion {
         template_id: row.0,
         version_id: row.1,
         template_name: row.2,
         input_table_name: row.3,
         source_code: row.4,
+        format: row.5,
     })
     .ok_or_else(|| {
         Status::not_found(format!(
-            "Typst template '{template_name}' version {template_version_id} was not found"
+            "Document template '{template_name}' version {template_version_id} was not found"
         ))
     })
 }
@@ -725,15 +718,9 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
         .map_err(|error| Status::invalid_argument(error.to_string()))
 }
 
-pub(crate) fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
-    common::typst_contract::parse(source)
-        .map(|contract| contract.field_paths)
-        .map_err(|error| Status::invalid_argument(error.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::validate_admin_bundle;
+    use super::{AccountingBindingRole, validate_admin_bundle};
     use common::proto::komp_ac::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateAccountingRole,
         InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, MoneyRounding,
@@ -859,8 +846,8 @@ mod tests {
 
         assert_eq!(result.bindings.len(), contract.len());
         assert_eq!(result.tables[0].definition.columns[0].field_type, "bigint");
-        assert_eq!(result.bindings[0].accounting_role, Some("account"));
-        assert_eq!(result.bindings[1].accounting_role, Some("credit"));
+        assert_eq!(result.bindings[0].accounting_role, Some(AccountingBindingRole::Account));
+        assert_eq!(result.bindings[1].accounting_role, Some(AccountingBindingRole::Credit));
         assert_eq!(result.bindings[2].column_name.as_deref(), Some("invoice_number"));
     }
 

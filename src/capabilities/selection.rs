@@ -323,7 +323,10 @@ pub(crate) async fn set_configuration(
     request: SetModuleConfigurationRequest,
 ) -> Result<ModuleConfiguration, Status> {
     let scope = ModuleScope::from_proto(request.scope)?;
-    registry().selected(&request.enabled_modules)?;
+    let selected = registry().selected(&request.enabled_modules)?;
+    if matches!(scope, ModuleScope::Global) && selected.document_format()?.is_some() {
+        return Err(Status::invalid_argument("Document modules must be selected for a profile, not globally"));
+    }
     crate::db::migrate_modules(db.pool(), &request.enabled_modules).await
         .map_err(|error| crate::error::internal(format!("Failed to migrate selected modules: {error}")))?;
     let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
@@ -595,6 +598,40 @@ mod tests {
             target: Some(module_scope::Target::ProfileName("global".into())),
         });
         assert!(ModuleScope::from_proto(invalid).is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(pool: sqlx::PgPool) {
+        setup(&pool).await;
+        let db = DatabaseContext::uncached(pool.clone());
+        let absent: bool = sqlx::query_scalar("SELECT to_regclass('document_templates') IS NULL AND to_regclass('first.document_runs') IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(absent);
+        assert!(crate::documents::list_enabled_document_templates(&pool, "first").await.is_err());
+        assert!(set_configuration(&db, request("global", &["documents_typst"])).await.is_err());
+        assert!(set_configuration(&db, request("first", &["documents_typst", "documents_text"])).await.is_err());
+        set_configuration(&db, request("first", &["documents_typst"])).await.unwrap();
+        let second_absent: bool = sqlx::query_scalar("SELECT to_regclass('second.document_runs') IS NULL")
+            .fetch_one(&pool).await.unwrap();
+        assert!(second_absent);
+        set_configuration(&db, request("second", &["documents_text"])).await.unwrap();
+        crate::db::migrate(&pool).await.unwrap();
+        let shared: bool = sqlx::query_scalar(
+            "SELECT to_regclass('public._sqlx_migrations_documents') IS NOT NULL
+                AND to_regclass('public._sqlx_migrations_documents_typst') IS NULL
+                AND to_regclass('public._sqlx_migrations_documents_text') IS NULL
+                AND to_regclass('first.document_runs') IS NOT NULL
+                AND to_regclass('second.document_runs') IS NOT NULL",
+        ).fetch_one(&pool).await.unwrap();
+        assert!(shared);
+        set_configuration(&db, request("first", &[])).await.unwrap();
+        assert!(crate::documents::list_enabled_document_templates(&pool, "first").await.is_err());
+        set_configuration(&db, request("first", &["documents_text"])).await.unwrap();
+        sqlx::query("INSERT INTO first.document_runs DEFAULT VALUES").execute(&pool).await.unwrap();
+        let error = set_configuration(&db, request("first", &[])).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(set_configuration(&db, request("first", &["documents_typst"])).await.is_err());
+        assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["documents_text"]);
     }
 
     #[sqlx::test(migrations = false)]
