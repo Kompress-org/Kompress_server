@@ -112,7 +112,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .iter()
         .filter(|table| table.name != "customers")
         .collect::<Vec<_>>();
-    assert_eq!(managed_tables.len(), 2);
+    assert_eq!(managed_tables.len(), 1);
     assert!(managed_tables.iter().all(|table| {
         table.table_kind == common::proto::komp_ac::table_definition::ManagedTableKind::System as i32
             && table
@@ -285,7 +285,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 3);
+    assert_eq!(response.tables.len(), 2);
 
     let table = response
         .tables

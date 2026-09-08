@@ -599,18 +599,23 @@ pub async fn ensure_account(
         )));
     }
 
+    let mut data = HashMap::from([(
+        "account".to_string(),
+        Value { kind: Some(Kind::StringValue(request.account.clone())) },
+    )]);
+    if denomination_currency != profile_currency {
+        data.insert(
+            "Account currency".to_string(),
+            Value { kind: Some(Kind::StringValue(denomination_currency.clone())) },
+        );
+    }
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     server::tables_data::post_table_data(
         pool,
         PostTableDataRequest {
             profile_name: request.profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
-            data: HashMap::from([(
-                "account".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue(request.account.clone())),
-                },
-            )]),
+            data,
         },
         &indexer_tx,
     )
@@ -620,23 +625,9 @@ pub async fn ensure_account(
         pool,
         &request.profile_name,
         &request.account,
-        &profile_currency,
+        &denomination_currency,
     )
     .await?;
-    if denomination_currency != profile_currency {
-        let ledger = format!(
-            "\"{}\".ledger_accounts",
-            request.profile_name.replace('"', "\"\"")
-        );
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {ledger} SET denomination_currency = $1 WHERE id = $2"
-        )))
-        .bind(&denomination_currency)
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(|error| tonic::Status::internal(error.to_string()))?;
-    }
     load_test_account(pool, &request.profile_name, id, &request.account).await
 }
 
