@@ -3,7 +3,7 @@ use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::table_definition::managed_table::ManagedTableKind;
 use super::*;
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_column_alias;
 use common::proto::komp_ac::table_definition::{
     ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
@@ -109,7 +109,7 @@ pub async fn import_profile_blueprint(
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
     crate::db::migrate_modules(db.pool(), &blueprint.modules).await.map_err(|error| crate::error::internal(error.to_string()))?;
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(internal("Failed to start blueprint import"))?;
     crate::capabilities::selection::lock_configuration(&mut tx).await?;
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -650,7 +650,7 @@ async fn plan_in_tx(
     }
 
     for table in &blueprint.tables {
-        let scope_name = if table.global { crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
+        let scope_name = if table.global { crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
         let modules = if table.global {
             crate::capabilities::for_profile_on(&mut **tx, scope_name).await?
         } else { crate::capabilities::registry().selected(&module_ids)? };

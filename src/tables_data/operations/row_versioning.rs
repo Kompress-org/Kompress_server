@@ -11,7 +11,7 @@ use tonic::Status;
 use uuid::Uuid;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
-use crate::catalog::table_resolution::{
+use crate::catalog::shared::table_resolution::{
     GLOBAL_SCHEMA_NAME, ResolvedTable, require_data_scope, resolve_visible_table,
 };
 
@@ -44,9 +44,9 @@ pub async fn archive_table_data(
         .map_err(internal("isolate archive transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
-    let source = crate::catalog::table_source::load(&mut *tx, target.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
     if source.storage.is_some() {
-        if source.history() != crate::catalog::table_spec::HistoryPolicy::ManagedVersions {
+        if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
             return Err(Status::failed_precondition("Managed versioning is not enabled for this table"));
         }
         if let Some(message) = crate::capabilities::registry().system_table_policy(&target.table_name)
@@ -54,7 +54,7 @@ pub async fn archive_table_data(
             return Err(Status::failed_precondition(message));
         }
     } else {
-        crate::catalog::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
+        crate::catalog::shared::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
     }
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
@@ -313,7 +313,7 @@ async fn current_version(
     target: &ResolvedTable,
     row_id: i64,
 ) -> Result<i64, Status> {
-    let source = crate::catalog::table_source::load(&mut **tx, target.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?;
     let sql = format!(
         "SELECT version FROM {} current_source WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
         source.read_sql(),

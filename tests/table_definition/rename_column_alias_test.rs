@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, SetColumnPresentationRequest,
 };
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use server::catalog::object_naming::MAX_TABLE_NAME_LENGTH;
+use server::catalog::shared::object_naming::MAX_TABLE_NAME_LENGTH;
 use server::table_definition::delete_table;
 use server::table_definition::set_column_presentation;
 use server::table_definition::{add_table_columns, post_table_definition};

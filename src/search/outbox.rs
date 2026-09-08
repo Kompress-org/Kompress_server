@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use std::future::Future;
 
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i16)]
@@ -172,7 +172,7 @@ pub async fn enqueue_table_search_reindex(
     profile_name: &str,
     table_name: &str,
 ) -> Result<(), sqlx::Error> {
-    let qualified = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+    let qualified = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
         &mut **tx, profile_name, table_name,
     ).await.map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let row_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(

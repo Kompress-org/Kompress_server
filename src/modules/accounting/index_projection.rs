@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 
 use crate::capabilities::IndexProjection;
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 
 pub(crate) struct AccountIndexProjection {
     column: String,

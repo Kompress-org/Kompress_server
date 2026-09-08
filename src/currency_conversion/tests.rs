@@ -225,7 +225,7 @@ async fn alternative_provider_records_its_own_evidence_atomically(pool: sqlx::Pg
     );
     assert!(row.try_get::<jiff_sqlx::Timestamp, _>("created_at").is_ok());
     assert_eq!(
-        crate::catalog::system_table::reject_system_table_rows_by_name(&pool, 2, "treasury_conversions")
+        crate::catalog::shared::system_table::reject_system_table_rows_by_name(&pool, 2, "treasury_conversions")
             .await.unwrap_err().code(),
         tonic::Code::FailedPrecondition,
     );

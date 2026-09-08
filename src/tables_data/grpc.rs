@@ -56,7 +56,7 @@ pub(crate) async fn read_authorized_table_data(
     request: Request<GetTableDataRequest>,
 ) -> Result<Response<GetTableDataResponse>, Status> {
     let role = rbac::role_of(db_pool, &request).await?;
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
     let resolved = rbac::guard::authorize_table_read_for_role(
         db_pool,
         &role,
@@ -71,7 +71,7 @@ pub(crate) async fn read_authorized_table_data(
     )
     .await?;
     let preferences = load_user_table_preferences(db_pool, rbac::guard::claims(&request)?.sub).await?;
-    crate::catalog::table_resolution::require_data_scope(
+    crate::catalog::shared::table_resolution::require_data_scope(
         db_pool, &request.get_ref().profile_name,
     ).await?;
     let request = request.into_inner();
@@ -579,7 +579,7 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataVersionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
@@ -594,7 +594,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
-        crate::catalog::table_resolution::require_data_scope(
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
         let request = request.into_inner();
@@ -617,14 +617,14 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataCountRequest>,
     ) -> Result<Response<CountResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let _read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let _read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
         ).await?;
-        crate::catalog::table_resolution::require_data_scope(
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
         let response = get_table_data_count_with_resolved(&self.db_pool, &resolved).await?;
@@ -636,7 +636,7 @@ impl TablesData for TablesDataService {
         request: Request<GetLastTableDataRequest>,
     ) -> Result<Response<GetLastTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
@@ -653,7 +653,7 @@ impl TablesData for TablesDataService {
         let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         common::proto::komp_ac::tables_data::RowNavigationMode::try_from(request.get_ref().navigation_mode)
             .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
-        crate::catalog::table_resolution::require_data_scope(
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
         let response = get_last_table_data_with_resolved(
@@ -673,7 +673,7 @@ impl TablesData for TablesDataService {
         request: Request<GetAdjacentTableDataRequest>,
     ) -> Result<Response<GetAdjacentTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
@@ -689,7 +689,7 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         crate::tables_data::operations::get_last_table_data::validate_adjacent_request(request.get_ref())?;
-        crate::catalog::table_resolution::require_data_scope(
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
         let response = get_adjacent_table_data_with_resolved(
@@ -709,7 +709,7 @@ impl TablesData for TablesDataService {
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
-        let read_plans = crate::catalog::read_plan_cache::read(&self.db_pool).await;
+        let read_plans = crate::catalog::shared::read_plan_cache::read(&self.db_pool).await;
         let resolved = rbac::guard::authorize_table_read_for_role(
             &self.db_pool,
             &role,
@@ -725,7 +725,7 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         crate::tables_data::operations::get_table_data_by_position::validate_position_request(request.get_ref())?;
-        crate::catalog::table_resolution::require_data_scope(
+        crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
         let request = request.into_inner();

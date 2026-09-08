@@ -1,5 +1,5 @@
 use common::money::MoneyRounding;
-use crate::catalog::object_naming::foreign_key_physical_column;
+use crate::catalog::shared::object_naming::foreign_key_physical_column;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
 use sqlx::{PgExecutor, Row};
@@ -264,7 +264,7 @@ const FOREIGN_KEY_VIOLATION: &str = "23503";
 /// A link is stored as a foreign key, so the database is what discovers a
 /// dangling reference -- and it reports the constraint, which is named after
 /// the physical column. Recovering the alias from it is the whole reason
-/// foreign keys are named by [`crate::catalog::object_naming`] instead of by
+/// foreign keys are named by [`crate::catalog::shared::object_naming`] instead of by
 /// Postgres: without it the caller would be handed an ordinal, and with it the
 /// caller is handed the column they wrote.
 ///

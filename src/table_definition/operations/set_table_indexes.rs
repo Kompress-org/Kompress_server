@@ -2,7 +2,7 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use crate::db::DatabaseContext;
 use std::collections::{HashMap, HashSet};
 
-use crate::catalog::object_naming::column_index_name;
+use crate::catalog::shared::object_naming::column_index_name;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope,
@@ -59,12 +59,12 @@ pub async fn set_table_indexes(
         requested_indexes.push(index);
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         &profile_name,
         &table_name,

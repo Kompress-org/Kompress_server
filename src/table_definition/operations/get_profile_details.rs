@@ -9,8 +9,8 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
-use crate::catalog::system_table::is_user_maintained_system_table;
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::system_table::is_user_maintained_system_table;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use crate::table_definition::models::column_semantics;
 
@@ -97,7 +97,7 @@ pub async fn get_profile_details(
     let visible_table_ids = table_records.iter().map(|record| record.id).collect::<Vec<_>>();
     let mut has_data_by_table = HashMap::with_capacity(table_records.len());
     for record in &table_records {
-        let has_data = crate::catalog::table_data_state::table_has_rows(
+        let has_data = crate::catalog::shared::table_data_state::table_has_rows(
             db_pool,
             &record.owner_profile,
             &record.table_name,
@@ -190,7 +190,7 @@ pub async fn get_profile_details(
     // created -- the only thing that still knows, now that a companion need not
     // be named after its parent.
     let generated_from_by_table =
-        crate::catalog::column_mapping::load_generated_from_by_table(db_pool, &visible_table_ids)
+        crate::catalog::shared::column_mapping::load_generated_from_by_table(db_pool, &visible_table_ids)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to load generated column provenance: {error}"))
@@ -264,7 +264,7 @@ pub async fn get_profile_details(
         let config: Option<serde_json::Value> = row
             .try_get("config")
             .map_err(|error| crate::error::internal(format!("Invalid option validation: {error}")))?;
-        if let Some(vocabulary) = crate::catalog::option_aliases::option_vocabulary(
+        if let Some(vocabulary) = crate::catalog::shared::option_aliases::option_vocabulary(
             &field_type,
             &physical_name,
             config,
@@ -393,7 +393,7 @@ pub async fn get_profile_details(
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {
-                                    crate::catalog::option_aliases::public_aliases(
+                                    crate::catalog::shared::option_aliases::public_aliases(
                                         &values,
                                         &option_alias_overrides_by_column
                                             .remove(&column_id)

@@ -9,14 +9,14 @@ use common::system_column::is_system_column;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
-use crate::catalog::column_mapping::load_table_column_mappings;
+use crate::catalog::shared::column_mapping::load_table_column_mappings;
 
 pub async fn get_table_import_descriptor(
     db_pool: &PgPool,
     request: GetTableImportDescriptorRequest,
 ) -> Result<GetTableImportDescriptorResponse, Status> {
     let requested_profile_name = request.profile_name;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &requested_profile_name,
         &request.table_name,

@@ -7,7 +7,7 @@ use common::proto::komp_ac::{
     },
 };
 use crate::auth::rbac;
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::get_table_catalog::{CatalogTable, order_tables};
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};

@@ -4,8 +4,8 @@ use common::proto::komp_ac::{
 use data::tables_data_server::TablesData;
 use search2::search2_server::Search2;
 use server::auth::{jwt::Claims, rbac};
-use server::catalog::{registration, table_spec::*};
-use server::catalog::exposure::ExposedTable;
+use server::catalog::module_tables::{registration, table_spec::*};
+use server::catalog::module_tables::exposure::ExposedTable;
 use server::db::DatabaseContext;
 use server::table_definition::grpc::TableDefinitionService;
 use server::tables_data::grpc::TablesDataService;
@@ -637,7 +637,7 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
     tx.rollback().await.unwrap();
     set_modules(&db, admin, "first", &[]).await.unwrap();
     assert!(
-        server::catalog::table_source::load(&pool, id)
+        server::catalog::shared::table_source::load(&pool, id)
             .await
             .is_err()
     );
@@ -668,7 +668,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     let exposure = ExposedTable::profile("exposed_reports")
         .alias("title", "Report title").display_by("title");
     let id = attach_exposed(&db, "first", &exposure).await;
-    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
     let storage = source.storage.as_ref().unwrap();
     assert_eq!(storage.columns.iter().map(|column| {
         (column.physical_name.as_str(), column.column_type, column.required)
@@ -695,7 +695,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     sqlx::query("ALTER TABLE first.exposed_reports ADD COLUMN note TEXT")
         .execute(&pool).await.unwrap();
     assert_eq!(attach_exposed(&db, "first", &exposure).await, id);
-    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
     assert_eq!(source.storage.as_ref().unwrap().columns.last().unwrap().physical_name, "note");
     let retained_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
@@ -719,13 +719,13 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert!(error.message().contains("bytea"));
     tx.rollback().await.unwrap();
     assert_eq!(attach_exposed(&db, "first", &exposure.columns(["title", "year"])).await, id);
-    let source = server::catalog::table_source::load(&pool, id).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
     assert_eq!(source.storage.unwrap().columns.len(), 2);
 
     let document_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_runs' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
-    let document = server::catalog::table_source::load(&pool, document_id).await.unwrap();
+    let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();
     let columns = document.storage.unwrap().columns;
     assert!(columns.iter().find(|column| column.physical_name == "updated_at").unwrap().required);
     assert!(!columns.iter().find(|column| column.physical_name == "created_by").unwrap().required);
@@ -735,12 +735,12 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     sqlx::query("ALTER TABLE first.document_snapshots ADD COLUMN private_note TEXT")
         .execute(&pool).await.unwrap();
     server::db::migrate(&pool).await.unwrap();
-    let document = server::catalog::table_source::load(&pool, document_id).await.unwrap();
+    let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();
     assert!(document.storage.unwrap().columns.iter().any(|column| column.physical_name == "public_note"));
     let snapshot_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_snapshots' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
-    let snapshots = server::catalog::table_source::load(&pool, snapshot_id).await.unwrap();
+    let snapshots = server::catalog::shared::table_source::load(&pool, snapshot_id).await.unwrap();
     assert!(snapshots.storage.unwrap().columns.iter().all(|column| {
         !["data", "source_records", "private_note"].contains(&column.physical_name.as_str())
     }));

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::catalog::column_mapping::{
+use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, load_table_column_mappings,
 };
 use crate::column_types::credit_card::validate_credit_card_values;
@@ -24,7 +24,7 @@ use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
 use crate::column_types::phone_number::enrich_phone_values;
-use crate::catalog::system_table::{
+use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
 use crate::column_types::temporal::{
@@ -186,8 +186,8 @@ async fn put_table_data_attempt(
     }
 
     // Fetch schema and table metadata
-    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,
         &table_name,
@@ -215,9 +215,9 @@ async fn put_table_data_attempt(
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
     let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
-    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&column_mappings)?;
+    let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
-    let mut data = crate::catalog::row_data::PhysicalRow::from_public(
+    let mut data = crate::catalog::shared::row_data::PhysicalRow::from_public(
         std::mem::take(&mut request.data), &column_names, &["deleted"],
     )?;
     validate_user_maintained_system_table_write(
@@ -225,7 +225,7 @@ async fn put_table_data_attempt(
         data.keys().map(String::as_str),
         false,
     )?;
-    let stored_columns = crate::catalog::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
+    let stored_columns = crate::catalog::shared::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
     let accepted_link_versions = super::link_projections::extract_accepted_versions(
         &mut data,
         &stored_columns,
@@ -269,7 +269,7 @@ async fn put_table_data_attempt(
     validate_credit_card_values(&mut data, &logical_types)?;
     validate_email_address_values(&mut data, &logical_types)?;
     validate_gtin_values(&mut data, &logical_types)?;
-    crate::catalog::option_aliases::resolve_option_alias_inputs(
+    crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
         db_pool,
         table_def.id,
         &mut data,
@@ -280,7 +280,7 @@ async fn put_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+    let qualified_table = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
         &table_name,
@@ -476,7 +476,7 @@ async fn put_table_data_attempt(
         }
     }
 
-    let mut current_row_data = crate::catalog::row_data::PhysicalRow::from_storage(HashMap::new());
+    let mut current_row_data = crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
     for col_name in &required_columns {
         let value = if logical_types
             .get(col_name)

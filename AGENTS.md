@@ -1,6 +1,6 @@
 # Managed table column names
 
-- Incoming API column names are aliases. Resolve them with `catalog::row_data::ColumnNames` and construct a `PhysicalRow` before processing table data.
+- Incoming API column names are aliases. Resolve them with `catalog::shared::row_data::ColumnNames` and construct a `PhysicalRow` before processing table data.
 - Validation lookup keys, enrichment keys, script inputs, links, projections, ledger inputs, and persisted import rows use physical column names. Never use `display_name` to index or mutate an internal row.
 - Script, projection, and ledger entry points accept `PhysicalRow`, not an unlabelled row map. `PhysicalRow::from_storage` is only for server-created or decoded storage rows whose keys are already physical; it must never wrap a public request.
 - Resolve public input once. Internal calls and staged imports pass the physical row through without converting it back to aliases or feeding it through public-name resolution again.

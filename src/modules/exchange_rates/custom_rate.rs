@@ -3,7 +3,7 @@ use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
-use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use tonic::Status;
 
 use super::{

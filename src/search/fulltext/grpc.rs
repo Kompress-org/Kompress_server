@@ -69,13 +69,13 @@ async fn expose_option_aliases(
     let mut bindings_by_table = HashMap::new();
     for hit in &mut response.hits {
         if !aliases_by_table.contains_key(&hit.table_name) {
-            let resolved = crate::catalog::table_resolution::resolve_visible_table(
+            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
                 db_pool,
                 profile_name,
                 &hit.table_name,
             )
             .await?;
-            let aliases = crate::catalog::option_aliases::load_output_aliases(
+            let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
                 db_pool,
                 resolved.table_definition_id,
             )
@@ -98,7 +98,7 @@ async fn expose_option_aliases(
         let Some(object) = content.as_object_mut() else {
             return Err(crate::error::internal("Indexed row data is not an object"));
         };
-        crate::catalog::option_aliases::expose_json_output_aliases(object, aliases);
+        crate::catalog::shared::option_aliases::expose_json_output_aliases(object, aliases);
         if let Some(bindings) = bindings_by_table.get(&hit.table_name) {
             let fallback = bindings.expose_search_output(db_pool, profile_name, object).await?;
             for display_column in &mut hit.row_display_columns {
@@ -140,19 +140,19 @@ async fn resolve_option_alias_constraints(
     let Some(table_name) = request.table_name.as_deref() else {
         return Ok(());
     };
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         table_name,
     )
     .await?;
-    let aliases = crate::catalog::option_aliases::load_output_aliases(
+    let aliases = crate::catalog::shared::option_aliases::load_output_aliases(
         db_pool,
         resolved.table_definition_id,
     )
     .await?;
     for constraint in &mut request.must {
-        constraint.query = crate::catalog::option_aliases::resolve_public_output_alias(
+        constraint.query = crate::catalog::shared::option_aliases::resolve_public_output_alias(
             &constraint.column,
             &constraint.query,
             &aliases,

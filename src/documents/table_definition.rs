@@ -34,7 +34,7 @@ pub async fn apply_invoice_template_table(
             "A positive document template version ID is required",
         ));
     }
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await

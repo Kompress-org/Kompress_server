@@ -68,7 +68,7 @@ Trace logs report cache hits/misses; debug logs report plan build duration and
 schema invalidation. These allow comparison of metadata query activity and warm
 navigation latency without caching user data.
 
-The new unit tests are in `catalog::read_plan_cache::tests`. Database regression
+The new unit tests are in `catalog::shared::read_plan_cache::tests`. Database regression
 coverage was added to:
 
 - `changes_row_display_columns_after_rows_have_been_stored`: warm reads,

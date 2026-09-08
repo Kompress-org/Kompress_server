@@ -1,10 +1,10 @@
 use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data.rs
 
-use crate::catalog::column_mapping::{load_table_column_mappings, ordered_display_names};
-use crate::catalog::table_spec::HistoryPolicy;
-use crate::catalog::table_resolution::ResolvedTable;
-use crate::catalog::column_mapping::TableColumnMapping;
+use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
+use crate::catalog::module_tables::table_spec::HistoryPolicy;
+use crate::catalog::shared::table_resolution::ResolvedTable;
+use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::column_types::temporal::{
     TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
@@ -91,9 +91,9 @@ async fn load_table_data_version_for_timezone(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
-    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,
         &table_name,
@@ -112,7 +112,7 @@ async fn load_table_data_version_for_timezone(
 
 pub(crate) async fn load_table_data_version_with_resolved(
     db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
     profile_name: String,
     resolved: ResolvedTable,
     record_id: i64,
@@ -264,7 +264,7 @@ pub(crate) struct TableReadPlan {
     link_columns: Vec<LinkColumnPlan>,
     value_bindings: ValueBindings,
     column_visibility: crate::capabilities::ColumnVisibility,
-    option_aliases: crate::catalog::option_aliases::OutputAliases,
+    option_aliases: crate::catalog::shared::option_aliases::OutputAliases,
 }
 
 struct LoadedRowPayload {
@@ -348,12 +348,12 @@ async fn load_table_read_plan(
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;
-    let source = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?;
     let qualified_table = source.read_sql();
     // The binding is table metadata, not row data. Resolving it with the rest of
     // the plan avoids adding a binding metadata query per row.
     let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, resolved.table_definition_id).await?;
-    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+    let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
         db_pool,
         resolved.table_definition_id,
     )
@@ -507,7 +507,7 @@ async fn load_link_rows_batch(
             user_timezone,
         )?;
         plan.value_bindings.expose_output(db_pool, profile_name, id, &mut saved_data).await?;
-        crate::catalog::option_aliases::expose_output_aliases(
+        crate::catalog::shared::option_aliases::expose_output_aliases(
             &mut saved_data,
             &plan.option_aliases,
         );
@@ -534,7 +534,7 @@ async fn load_link_rows_batch(
                 user_timezone,
             )?;
             plan.value_bindings.expose_output(db_pool, profile_name, id, &mut current_data).await?;
-            crate::catalog::option_aliases::expose_output_aliases(
+            crate::catalog::shared::option_aliases::expose_output_aliases(
                 &mut current_data,
                 &plan.option_aliases,
             );
@@ -828,7 +828,7 @@ async fn load_table_data_payload_with_plan(
         }
     }
     plan.value_bindings.expose_output(db_pool, profile_name, record_id, &mut data).await?;
-    crate::catalog::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
+    crate::catalog::shared::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
     data.retain(|name, _| plan.column_visibility.is_visible(name));
     links.retain(|link| plan.column_visibility.is_visible(&link.display_name));
     let row_display_columns = public_row_display_columns(plan);

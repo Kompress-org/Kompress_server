@@ -32,11 +32,11 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         ));
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start transaction: {error}"))
     })?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         &profile_name,
         &table_name,
@@ -85,7 +85,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let config: Option<serde_json::Value> = column
         .try_get("config")
         .map_err(|error| crate::error::internal(format!("Invalid column validation: {error}")))?;
-    let vocabulary = crate::catalog::option_aliases::option_vocabulary(
+    let vocabulary = crate::catalog::shared::option_aliases::option_vocabulary(
         &field_type,
         &physical_name,
         config,
@@ -146,7 +146,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
                 "Option value '{value}' appears more than once"
             )));
         }
-        let alias = crate::catalog::aliasing::validate_visible_alias(
+        let alias = crate::catalog::shared::aliasing::validate_visible_alias(
             &requested.alias,
             "Option alias",
         )?;
@@ -192,17 +192,17 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let overrides = aliases.iter()
         .map(|alias| (alias.value.clone(), alias.alias.clone()))
         .collect::<HashMap<_, _>>();
-    let old_effective = crate::catalog::option_aliases::effective_aliases(
+    let old_effective = crate::catalog::shared::option_aliases::effective_aliases(
         &vocabulary.values,
         &old_overrides,
     );
-    let effective_aliases = crate::catalog::option_aliases::effective_aliases(
+    let effective_aliases = crate::catalog::shared::option_aliases::effective_aliases(
         &vocabulary.values,
         &overrides,
     );
     let changes = old_effective.iter().zip(&effective_aliases).map(|(old, new)| {
-        crate::catalog::alias_history::AliasChange {
-            kind: crate::catalog::alias_history::AliasKind::Option,
+        crate::catalog::shared::alias_history::AliasChange {
+            kind: crate::catalog::shared::alias_history::AliasKind::Option,
             column_id: request.column_id,
             column_name: column_name.clone(),
             option_value: Some(new.value.clone()),
@@ -210,9 +210,9 @@ pub(crate) async fn set_column_option_aliases_for_actor(
             new_alias: Some(new.alias.clone()),
         }
     });
-    crate::catalog::alias_history::record_alias_changes(
+    crate::catalog::shared::alias_history::record_alias_changes(
         &mut tx,
-        crate::catalog::alias_history::AliasChangeContext {
+        crate::catalog::shared::alias_history::AliasChangeContext {
             profile_name: &resolved.schema_name,
             table_definition_id: resolved.table_definition_id,
             table_name: &resolved.table_name,
@@ -237,7 +237,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         success: true,
         message: format!("Updated option aliases for {profile_name}.{table_name}"),
         column_id: request.column_id,
-        aliases: crate::catalog::option_aliases::public_aliases(
+        aliases: crate::catalog::shared::option_aliases::public_aliases(
             &vocabulary.values,
             &overrides,
         ),

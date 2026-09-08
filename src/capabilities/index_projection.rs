@@ -1,7 +1,7 @@
 use serde_json::Value;
 use tonic::Status;
 
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 
 /// Prepared once per indexing batch, using the batch's database connection.
 /// Values may change, but keys remain physical column identities. The same

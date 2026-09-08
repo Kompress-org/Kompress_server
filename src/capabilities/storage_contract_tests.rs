@@ -43,7 +43,7 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
     .await
     .unwrap();
     for (id, name) in &tables {
-        let source = crate::catalog::table_source::load(pool, *id)
+        let source = crate::catalog::shared::table_source::load(pool, *id)
             .await
             .unwrap_or_else(|error| panic!("{module_id}: cannot load {profile}/{name}: {error:?}"));
         sqlx::query(sqlx::AssertSqlSafe(format!(

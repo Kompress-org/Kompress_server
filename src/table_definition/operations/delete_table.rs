@@ -1,7 +1,7 @@
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use crate::db::DatabaseContext;
 // src/table_definition/operations/delete_table.rs
-use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
+use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
@@ -24,13 +24,13 @@ pub async fn delete_table(
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool
         .begin()
         .await
         .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
 
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *transaction,
         &profile_name,
         &table_name,

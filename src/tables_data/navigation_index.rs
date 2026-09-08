@@ -4,8 +4,8 @@ use tonic::Status;
 pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
 
 async fn direct_source(pool: &PgPool, table_id: i64) -> Result<Option<String>, Status> {
-    let source = crate::catalog::table_source::load(pool, table_id).await?;
-    Ok((source.navigation() == crate::catalog::table_spec::NavigationPolicy::Direct).then(|| source.read_sql()))
+    let source = crate::catalog::shared::table_source::load(pool, table_id).await?;
+    Ok((source.navigation() == crate::catalog::module_tables::table_spec::NavigationPolicy::Direct).then(|| source.read_sql()))
 }
 
 pub async fn visible_total(

@@ -13,7 +13,7 @@ pub async fn get_table_scripts(
     db_pool: &PgPool,
     request: GetTableScriptsRequest,
 ) -> Result<GetTableScriptsResponse, Status> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,

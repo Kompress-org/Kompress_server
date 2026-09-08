@@ -1,8 +1,8 @@
 use crate::db::DatabaseContext;
 // src/table_definition/operations/post_table_definition.rs
 
-use crate::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::money::normalize_currency_code;
 use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::table_definition::managed_table::{
@@ -148,7 +148,7 @@ pub(crate) fn validate_profile_scope(s: &str) -> Result<String, Status> {
 /// (`source_period_id`, `target_period_id`) are protected by the duplicate
 /// column-name check and by `UNIQUE (table_definition_id, canonical_display_name)`.
 pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
-    let alias = crate::catalog::aliasing::validate_visible_alias(alias, "Column alias")?;
+    let alias = crate::catalog::shared::aliasing::validate_visible_alias(alias, "Column alias")?;
     let canonical = canonical_alias(&alias);
     if canonical.is_empty() {
         return Err(Status::invalid_argument(
@@ -474,7 +474,7 @@ async fn save_table_definition(
     db_pool: &DatabaseContext,
     prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await

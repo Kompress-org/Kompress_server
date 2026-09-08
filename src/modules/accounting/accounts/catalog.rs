@@ -125,7 +125,7 @@ pub(crate) async fn resolve_account_definition_input(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_definition_id: i64,
-    data: &mut crate::catalog::row_data::PhysicalRow<Value>,
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<Option<String>, Status> {
     let metadata = sqlx::query(
         r#"SELECT column_definition.physical_name, profile.accounting_currency

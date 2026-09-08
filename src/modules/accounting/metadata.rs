@@ -116,7 +116,7 @@ mod tests {
     }
     #[test]
     fn registered_system_table_policy_preserves_account_and_revaluation_write_rules() {
-        use crate::catalog::system_table::{
+        use crate::catalog::shared::system_table::{
             is_user_maintained_system_table, validate_user_maintained_system_table_write,
         };
 

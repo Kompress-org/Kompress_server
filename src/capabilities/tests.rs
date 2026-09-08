@@ -146,7 +146,7 @@ fn manual_index_policy_preserves_existing_indexes_without_permitting_new_ones() 
 #[test]
 fn prepared_index_projections_stop_at_the_first_error() {
     use std::sync::{Arc, Mutex};
-    use crate::catalog::row_data::PhysicalRow;
+    use crate::catalog::shared::row_data::PhysicalRow;
     struct Projection(Arc<Mutex<Vec<i64>>>, bool);
     impl super::IndexProjection for Projection {
         fn apply(&self, row_id: i64, _row: &mut PhysicalRow<serde_json::Value>) -> Result<(), tonic::Status> {
@@ -275,7 +275,7 @@ fn prepared_definitions_preserve_order_and_route_column_policies() {
 #[test]
 fn narrowing_row_options_preserves_physical_data_and_mutations() {
     use std::collections::HashMap;
-    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
     use prost_types::{Value, value::Kind};
 
     let mut names = ColumnNames::default();

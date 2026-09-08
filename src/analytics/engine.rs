@@ -324,7 +324,7 @@ fn alias_view(
             .map_err(map_catalog_error)?;
     }
     if let Some(source) = &table.source {
-        if let Some(crate::catalog::table_spec::StorageSpec { row_scope: crate::catalog::table_spec::RowScope::Profile { column }, .. }) = &source.storage {
+        if let Some(crate::catalog::module_tables::table_spec::StorageSpec { row_scope: crate::catalog::module_tables::table_spec::RowScope::Profile { column }, .. }) = &source.storage {
             dataframe = dataframe.filter(col(column).eq(lit(source.schema_id))).map_err(map_catalog_error)?;
         }
     }
@@ -494,8 +494,8 @@ mod tests {
 
     #[tokio::test]
     async fn registered_analytics_view_enforces_profile_scope_and_column_allowlist() {
-        use crate::catalog::table_source::TableSource;
-        use crate::catalog::table_spec::*;
+        use crate::catalog::shared::table_source::TableSource;
+        use crate::catalog::module_tables::table_spec::*;
         let schema = Arc::new(Schema::new(vec![
             Field::new("id", DataType::Int64, false),
             Field::new("schema_id", DataType::Int64, false),

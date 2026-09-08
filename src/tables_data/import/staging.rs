@@ -11,7 +11,7 @@ pub(crate) async fn begin(
     actor_id: Uuid,
     profile_name: &str,
 ) -> Result<Uuid, Status> {
-    crate::catalog::table_resolution::require_data_scope(pool, profile_name).await?;
+    crate::catalog::shared::table_resolution::require_data_scope(pool, profile_name).await?;
     let import_id = Uuid::new_v4();
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!(
@@ -107,7 +107,7 @@ pub(crate) async fn stage(
         return Err(Status::not_found("Import session not found"));
     }
 
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *transaction,
         &profile_name,
         table_name,
@@ -162,16 +162,16 @@ pub(crate) async fn stage(
         .map_err(|error| crate::error::internal(format!("Failed to snapshot import table definition: {error}")))?;
     }
 
-    let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *transaction, resolved.table_definition_id, &[],
     ).await.map_err(|error| crate::error::internal(format!("Failed to load import column names: {error}")))?;
-    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
+    let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
     crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
         .add_input_names(&mut column_names)?;
     let rows = rows.into_iter().map(|mut row| {
-        row.data = crate::catalog::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
+        row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
         let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();
-        row.link_display_columns = crate::catalog::row_data::PhysicalRow::from_public(
+        row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
             display_columns, &column_names, &[],
         )?.into_inner().into_keys().collect();
         Ok(row)

@@ -791,12 +791,12 @@ fn transfer_row_values(
     definition: &AccountingTransferDefinition,
     source_period_id: i64,
     row: &TransferRow,
-) -> Result<crate::catalog::row_data::PhysicalRow<String>, Status> {
+) -> Result<crate::catalog::shared::row_data::PhysicalRow<String>, Status> {
     let source_account = serde_json::to_string(&row.account_segments)
         .map_err(|error| crate::error::internal(format!("Failed to serialize source account: {error}")))?;
     let target_account = serde_json::to_string(&row.target_account_segments)
         .map_err(|error| crate::error::internal(format!("Failed to serialize target account: {error}")))?;
-    Ok(crate::catalog::row_data::PhysicalRow::from_storage(HashMap::from([
+    Ok(crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::from([
         (definition.source_period_physical_column.clone(), source_period_id.to_string()),
         (definition.source_account_physical_column.clone(), source_account),
         (

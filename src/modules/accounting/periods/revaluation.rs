@@ -15,7 +15,7 @@ use crate::modules::accounting::accounts::tracking::{
     load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::relations::AccountingRelations;
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::money::{
     IsoMoney, add_money, money_from_decimal, subtract_money,
 };

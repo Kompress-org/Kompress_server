@@ -1,8 +1,8 @@
 use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
-use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use crate::catalog::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use common::system_column::{is_internal_column, is_system_column};
-use crate::catalog::system_table::is_user_maintained_system_table;
+use crate::catalog::shared::system_table::is_user_maintained_system_table;
 use crate::table_definition::models::{column_semantics};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
@@ -68,10 +68,10 @@ pub async fn get_table_structure(
     validate_table_names(&requested_table_names)?;
     let table_schemas = vec![
         profile_name.clone(),
-        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
+        crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
     ];
 
-    let schema_id = crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
 
     let requested_canonical_names = requested_table_names
         .iter()
@@ -135,7 +135,7 @@ pub async fn get_table_structure(
         .iter()
         .filter_map(|row| row.try_get::<i64, _>("id").ok())
         .collect::<Vec<_>>();
-    let generated_from_by_table = crate::catalog::column_mapping::load_generated_from_by_table(
+    let generated_from_by_table = crate::catalog::shared::column_mapping::load_generated_from_by_table(
         db_pool,
         &table_definition_ids,
     )
@@ -158,7 +158,7 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
-        if let Some(storage) = crate::catalog::table_source::load(db_pool, table_definition_id).await?.storage {
+        if let Some(storage) = crate::catalog::shared::table_source::load(db_pool, table_definition_id).await?.storage {
             declared_storage.insert(table_name.clone(), storage);
         }
         let table_kind: ManagedTableKind = row

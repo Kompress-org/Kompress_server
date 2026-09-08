@@ -28,7 +28,7 @@ pub struct AnalyticsTableMetadata {
     pub id: i64,
     pub table_name: String,
     pub physical_schema: String,
-    pub(crate) source: Option<crate::catalog::table_source::TableSource>,
+    pub(crate) source: Option<crate::catalog::shared::table_source::TableSource>,
     pub columns: Vec<AnalyticsColumnMetadata>,
     pub links: Vec<AnalyticsLinkMetadata>,
 }
@@ -187,7 +187,7 @@ pub async fn load_profile_catalog(
 
     let mut tables = Vec::with_capacity(table_rows.len());
     for row in table_rows {
-        let source = crate::catalog::table_source::load(db_pool, row.id).await
+        let source = crate::catalog::shared::table_source::load(db_pool, row.id).await
             .map_err(|error| AnalyticsError::Internal(error.to_string()))?;
         tables.push(AnalyticsTableMetadata {
             id: row.id,

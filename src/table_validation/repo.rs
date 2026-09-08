@@ -59,7 +59,7 @@ pub struct ValidationSetRow {
 }
 
 pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64> {
-    Ok(crate::catalog::table_resolution::resolve_visible_table(db, profile_name, table_name)
+    Ok(crate::catalog::shared::table_resolution::resolve_visible_table(db, profile_name, table_name)
         .await
         .map_err(anyhow::Error::new)?
         .table_definition_id)

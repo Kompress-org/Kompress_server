@@ -8,7 +8,7 @@ use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::{CapabilityRegistry, ModuleContext, registry};
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::db::DatabaseContext;
 
 const SELECTION_LOCK: i64 = 20_260_907_001;
@@ -315,7 +315,7 @@ async fn validate_deactivation(
             )));
         }
     }
-    crate::catalog::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;
+    crate::catalog::module_tables::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;
     module.validate_deactivation(tx, context).await
 }
 
@@ -330,7 +330,7 @@ pub(crate) async fn set_configuration(
     }
     crate::db::migrate_modules(db.pool(), &request.enabled_modules).await
         .map_err(|error| crate::error::internal(format!("Failed to migrate selected modules: {error}")))?;
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(|error| {
         crate::error::internal(format!(
             "Failed to start module configuration transaction: {error}"
@@ -407,7 +407,7 @@ pub(crate) async fn set_configuration(
         for module in &previous.entries {
             if !current.contains(module.id()) {
                 validate_deactivation(&mut tx, module, context).await?;
-                crate::catalog::registration::deactivate(&mut tx, schema_id, module.id()).await?;
+                crate::catalog::module_tables::registration::deactivate(&mut tx, schema_id, module.id()).await?;
             }
         }
         for module in &current.entries {

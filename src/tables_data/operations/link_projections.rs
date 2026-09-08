@@ -1,4 +1,4 @@
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::HashMap;
@@ -154,8 +154,8 @@ pub(crate) async fn resolve_writes_with_versions(
 
         let target_version = match target_row_id {
             Some(row_id) => {
-                let source = crate::catalog::table_source::load(&mut **tx, link.target_table_id).await?;
-                let history = source.history() == crate::catalog::table_spec::HistoryPolicy::ManagedVersions;
+                let source = crate::catalog::shared::table_source::load(&mut **tx, link.target_table_id).await?;
+                let history = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
                 if !history && inherited.is_some_and(|version| version != 1) {
                     return Err(Status::not_found("Linked row version is unavailable"));

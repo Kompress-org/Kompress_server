@@ -5,7 +5,7 @@ use common::proto::komp_ac::tables_data::{PostTableDataResponse, PutTableDataRes
 use prost_types::Value;
 use uuid::Uuid;
 
-use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
 /// Immutable options can be shared across transaction retries. The fingerprint
 /// participates in the record operation's idempotency hash.

@@ -13,7 +13,7 @@ pub async fn record(
     row_id: i64,
     change: RowChange,
 ) -> Result<(), Status> {
-    let table = crate::catalog::table_resolution::resolve_visible_table(
+    let table = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         profile_name,
         table_name,
@@ -21,7 +21,7 @@ pub async fn record(
     .await?;
     if change == RowChange::Upsert {
         let source =
-            crate::catalog::table_source::load(&mut **tx, table.table_definition_id).await?;
+            crate::catalog::shared::table_source::load(&mut **tx, table.table_definition_id).await?;
         let visible: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} changed_row WHERE id = $1)",
             source.read_sql(),

@@ -2,7 +2,7 @@
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::catalog::system_table::reject_system_table_rows_by_id;
+use crate::catalog::shared::system_table::reject_system_table_rows_by_id;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::{PgPool, Row};
 use tokio::sync::mpsc;
@@ -50,8 +50,8 @@ async fn delete_table_data_attempt(
             "Expected row revision must be positive",
         ));
     }
-    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
@@ -69,11 +69,11 @@ async fn delete_table_data_attempt(
         })?;
     // Verify table exists in profile
     reject_system_table_rows_by_id(&mut *tx, resolved.table_definition_id).await?;
-    let source = crate::catalog::table_source::load(&mut *tx, resolved.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *tx, resolved.table_definition_id).await?;
     // Qualify table name with schema
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
-    let version = if source.history() == crate::catalog::table_spec::HistoryPolicy::CurrentOnly {
+    let version = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::CurrentOnly {
         "1::BIGINT AS version"
     } else { "version" };
     let context_query = format!(

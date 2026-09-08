@@ -9,7 +9,7 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, Postgres, Transaction};
 use tonic::Status;
 
-use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
+use crate::catalog::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::operations::add_table_columns::{
     execute_add_columns, prepare_add_columns,
 };
@@ -127,7 +127,7 @@ pub async fn put_table_definition(
         }
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -159,7 +159,7 @@ async fn execute_put(
     remove_column_ids: Vec<i64>,
     prepared_additions: Option<PreparedPutAdditions>,
 ) -> Result<PutTableDefinitionResponse, Status> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         profile_name,
         table_name,
@@ -265,7 +265,7 @@ async fn execute_put(
 /// metadata for copying and inspection.
 async fn rename_table(
     tx: &mut Transaction<'_, Postgres>,
-    resolved: &crate::catalog::table_resolution::ResolvedTable,
+    resolved: &crate::catalog::shared::table_resolution::ResolvedTable,
     table: &StoredTable,
     old_name: &str,
     new_name: &str,

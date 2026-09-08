@@ -1,4 +1,4 @@
-use crate::catalog::read_plan_cache::DatabaseReadPlans;
+use crate::catalog::shared::read_plan_cache::DatabaseReadPlans;
 use futures::{future::BoxFuture, stream::BoxStream};
 use sqlx::{Describe, Either, Error, Execute, Executor, PgPool, Postgres, SqlStr};
 use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo};

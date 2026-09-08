@@ -2,7 +2,7 @@ use crate::table_definition::operations::post_table_definition::TableIdentifierK
 use crate::db::DatabaseContext;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::column_types::money::normalize_currency_code;
-use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
+use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_column_alias, validate_profile_scope, validate_table_identifier,
 };
@@ -83,7 +83,7 @@ async fn save_added_columns(
     db_pool: &DatabaseContext,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -224,7 +224,7 @@ pub(crate) async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         &prepared.profile_name,
         &prepared.table_name,

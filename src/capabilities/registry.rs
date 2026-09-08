@@ -27,7 +27,7 @@ pub(crate) trait Capability {
     type RowOptions;
 
     fn id(&self) -> &'static str;
-    fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> { Vec::new() }
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         None
@@ -579,7 +579,7 @@ impl CapabilityRegistry {
     pub(crate) fn column_visibility(
         &self,
         table_name: &str,
-        mappings: &[crate::catalog::column_mapping::TableColumnMapping],
+        mappings: &[crate::catalog::shared::column_mapping::TableColumnMapping],
     ) -> Result<super::ColumnVisibility, Status> {
         self.validate()?;
         let mut visibility = super::ColumnVisibility::default();
@@ -602,7 +602,7 @@ impl CapabilityRegistry {
         table_definition_id: i64,
         table_name: &str,
     ) -> Result<super::ColumnVisibility, Status> {
-        let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+        let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
             pool, table_definition_id, &[],
         ).await.map_err(|error| crate::error::internal(format!("Failed to load column visibility: {error}")))?;
         self.column_visibility(table_name, &mappings)
@@ -907,7 +907,7 @@ impl CapabilityRegistry {
             let context = super::ModuleContext {
                 schema_id,
                 profile_name: &profile_name,
-                global: profile_name == crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME,
+                global: profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME,
             };
             for entry in &selected.entries {
                 entry.bootstrap(tx, context).await?;

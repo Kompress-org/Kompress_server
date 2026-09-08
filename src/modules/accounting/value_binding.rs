@@ -40,7 +40,7 @@ impl AccountBinding {
         Ok(self.public_name.clone())
     }
 
-    pub(crate) fn add_input_name(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
+    pub(crate) fn add_input_name(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         names.insert(&self.public_name, &self.physical_name)
     }
 
@@ -102,7 +102,7 @@ pub(crate) async fn resolve_account_input(
     table_definition_id: i64,
     binding: Option<&AccountBinding>,
     account_required: bool,
-    data: &mut crate::catalog::row_data::PhysicalRow<Value>,
+    data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
     let Some(binding) = binding else {
         return Ok(());
@@ -193,7 +193,7 @@ pub(crate) async fn expose_account_output(
 }
 
 impl crate::capabilities::ValueBinding for AccountBinding {
-    fn add_input_names(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
+    fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         self.add_input_name(names)
     }
 
@@ -239,7 +239,7 @@ impl crate::capabilities::ValueBinding for AccountBinding {
 mod tests {
     use super::*;
     use crate::capabilities::ValueBindings;
-    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
         ValueBindings::new(vec![crate::capabilities::module::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
@@ -355,7 +355,7 @@ pub(crate) enum AccountValueBinding {
 }
 
 impl crate::capabilities::ValueBinding for AccountValueBinding {
-    fn add_input_names(&self, names: &mut crate::catalog::row_data::ColumnNames) -> Result<(), Status> {
+    fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         use crate::capabilities::ValueBinding;
         match self {
             Self::Account(binding) => ValueBinding::add_input_names(binding, names),

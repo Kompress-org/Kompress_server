@@ -4,7 +4,7 @@ use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
+use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::models::{LINK_SQL_TYPE, map_field_type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -213,8 +213,8 @@ pub(crate) async fn create_managed_table(
     let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
     modules.validate_field_types(definition.columns.iter().map(|column| column.field_type.as_str()))?;
     let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
-    let table_definition_id = crate::catalog::registration::create_catalog_entry(
-        tx, definition, crate::catalog::registration::ValidationPolicy::Defaults,
+    let table_definition_id = crate::catalog::shared::entries::create_catalog_entry(
+        tx, definition, crate::catalog::shared::entries::ValidationPolicy::Defaults,
     ).await?;
 
     let create_schema_sql = format!(
@@ -393,7 +393,7 @@ async fn get_table_by_id(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<LinkedTable, Status> {
-    let source = crate::catalog::table_source::load(&mut **tx, table_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
     let (schema_name, table_name) = match source.storage {
         Some(storage) => (storage.schema, storage.relation),
         None => (source.schema, source.relation),

@@ -1,4 +1,4 @@
-use crate::catalog::object_naming::column_index_name;
+use crate::catalog::shared::object_naming::column_index_name;
 use std::collections::HashSet;
 
 use common::alias::canonical_table_name;

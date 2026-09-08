@@ -1,12 +1,12 @@
 // src/search/structured/grpc.rs
-use crate::catalog::column_mapping::{
+use crate::catalog::shared::column_mapping::{
     TableColumnMapping, display_to_physical_map, load_internal_column_names,
     load_table_column_mappings, physical_to_display_map,
     remap_row_json_to_display_names,
 };
 use common::system_column::{is_internal_column, is_system_column};
 use common::alias::canonical_alias;
-use crate::catalog::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::models::map_field_type;
 use common::proto::komp_ac::search2::{
@@ -108,7 +108,7 @@ async fn build_search_query(
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
         .map_err(|e| format!("Invalid table name: {}", e))?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         profile_name,
         &request.table_name,
@@ -155,7 +155,7 @@ async fn build_search_query(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
-    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+    let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
         db_pool,
         table_definition_id,
     )
@@ -167,14 +167,14 @@ async fn build_search_query(
 
     for filter in &request.column_filters {
         let mut filter = filter.clone();
-        filter.value = crate::catalog::option_aliases::resolve_public_output_alias(
+        filter.value = crate::catalog::shared::option_aliases::resolve_public_output_alias(
             &filter.column_name,
             &filter.value,
             &option_aliases,
         )
         .map_err(|error| error.message().to_string())?;
         if let Some(value) = filter.value2.as_mut() {
-            *value = crate::catalog::option_aliases::resolve_public_output_alias(
+            *value = crate::catalog::shared::option_aliases::resolve_public_output_alias(
                 &filter.column_name,
                 value,
                 &option_aliases,
@@ -358,7 +358,7 @@ fn resolve_public_column(
     display_to_physical: &std::collections::HashMap<String, String>,
 ) -> Result<String, String> {
     let canonical = canonical_alias(public_name);
-    let mut names = crate::catalog::row_data::ColumnNames::default();
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
     for (alias, physical) in display_to_physical {
         names.insert(alias, physical).map_err(|error| error.to_string())?;
     }
@@ -395,13 +395,13 @@ async fn execute_query(
             physical_to_display: &physical_to_display,
         },
     ).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         pool,
         profile_name,
         table_name,
     )
     .await?;
-    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+    let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
         pool,
         resolved.table_definition_id,
     )
@@ -465,7 +465,7 @@ async fn execute_query(
             })?;
             projections.apply(id, &mut remapped_json)?;
             if let Some(object) = remapped_json.as_object_mut() {
-                crate::catalog::option_aliases::expose_json_output_aliases(
+                crate::catalog::shared::option_aliases::expose_json_output_aliases(
                     object,
                     &option_aliases,
                 );

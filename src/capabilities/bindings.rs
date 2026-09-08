@@ -5,7 +5,7 @@ use common::proto::komp_ac::tables_data::GetTableDataResponse;
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::catalog::row_data::ColumnNames;
+use crate::catalog::shared::row_data::ColumnNames;
 
 /// A module-owned value adapter loaded with a table's metadata. Input aliases
 /// are registered before constructing PhysicalRow; output hooks receive public

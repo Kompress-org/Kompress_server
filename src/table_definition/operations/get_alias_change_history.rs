@@ -5,7 +5,7 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, PgPool};
 use tonic::Status;
 use uuid::Uuid;
-use crate::catalog::alias_history::AliasKind;
+use crate::catalog::shared::alias_history::AliasKind;
 
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 

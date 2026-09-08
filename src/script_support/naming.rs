@@ -28,7 +28,7 @@ use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
-use crate::catalog::row_data::ColumnNames;
+use crate::catalog::shared::row_data::ColumnNames;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;

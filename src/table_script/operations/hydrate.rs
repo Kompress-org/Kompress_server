@@ -1,4 +1,4 @@
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
     AggregateOperation, DependencyKind, RelationshipHop, ScriptDependencyContext,
@@ -49,17 +49,17 @@ pub async fn hydrate_script_dependencies(
         .map_err(|error| {
             crate::error::internal(format!("Failed to configure hydration snapshot: {}", error))
         })?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *transaction,
         &request.profile_name,
         &request.table_name,
     )
     .await?;
     let schema_id = resolved.schema_id;
-    let mappings = crate::catalog::column_mapping::load_table_column_mappings(
+    let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
         &mut *transaction, resolved.table_definition_id, &[],
     ).await.map_err(|error| crate::error::internal(format!("Failed to load column names: {error}")))?;
-    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&mappings)?;
+    let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
     crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
         .add_input_names(&mut column_names)?;
     let row_data = PhysicalRow::from_public(
@@ -302,7 +302,7 @@ async fn hydrate_column_values(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let source = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+        let source = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
             &mut **transaction, &request.profile_name, &target_table,
         ).await?;
         let sql = format!(

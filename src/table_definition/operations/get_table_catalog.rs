@@ -1,5 +1,5 @@
 use crate::auth::rbac;
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use common::proto::komp_ac::table_definition::{

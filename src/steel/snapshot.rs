@@ -7,7 +7,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::stored_money::read_optional_money;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::dependencies::{
@@ -190,7 +190,7 @@ pub async fn prepare_script_context(
                         ensure_identifier(&dependency_schema, "schema")?;
                         ensure_table_identifier(&table)?;
                         ensure_identifier(&physical_column, "physical column")?;
-                        let source = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+                        let source = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
                             &mut **tx, &dependency_schema, &table,
                         ).await?;
                         if field_type
@@ -448,7 +448,7 @@ pub(crate) async fn aggregate_dependency_value(
     let mut sources = HashMap::new();
     for table in std::iter::once(start_table).chain(query_path.iter().map(|hop| hop.to_table.as_str())) {
         if !sources.contains_key(table) {
-            sources.insert(table.to_string(), crate::catalog::schema_qualifier::qualify_table_name_for_data(
+            sources.insert(table.to_string(), crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
                 &mut **tx, schema_name, table,
             ).await?);
         }
@@ -797,7 +797,7 @@ mod tests {
     #[test]
     fn script_snapshot_sql_accepts_supported_table_names() {
         for table_name in ["Invoices", "2026_Invoices", "Invoice-Lines", "sales_2026"] {
-            let source = crate::catalog::schema_qualifier::qualified_table_name("finance", table_name);
+            let source = crate::catalog::shared::schema_qualifier::qualified_table_name("finance", table_name);
             let sql = dependency_column_sql(&source, "1", false, false)
                 .expect("supported table name must remain usable by Steel");
 

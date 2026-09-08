@@ -29,9 +29,9 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
     validate_position_request(&request)?;
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
-    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
@@ -68,8 +68,8 @@ pub(crate) fn validate_position_request(
 
 pub(crate) async fn get_table_data_by_position_with_resolved(
     db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
-    resolved: crate::catalog::table_resolution::ResolvedTable,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    resolved: crate::catalog::shared::table_resolution::ResolvedTable,
     request: GetTableDataByPositionRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
@@ -79,7 +79,7 @@ pub(crate) async fn get_table_data_by_position_with_resolved(
     let requested_id = request.record_id;
     let profile_name = request.profile_name;
 
-    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
 
     let (id, current, total) = if requested_position > 0 {
         let position = u64::try_from(requested_position)

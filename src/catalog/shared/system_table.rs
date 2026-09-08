@@ -105,8 +105,8 @@ pub async fn reject_system_table_rows_by_id(
         return Err(Status::failed_precondition(message));
     }
     if let Some(storage) = table.2 {
-        let storage: super::table_spec::StorageSpec = serde_json::from_value(storage).map_err(crate::error::internal)?;
-        return if storage.deletion == super::table_spec::DeletionPolicy::ManagedSoftDelete {
+        let storage: crate::catalog::module_tables::table_spec::StorageSpec = serde_json::from_value(storage).map_err(crate::error::internal)?;
+        return if storage.deletion == crate::catalog::module_tables::table_spec::DeletionPolicy::ManagedSoftDelete {
             Ok(())
         } else { Err(system_table_write_error()) };
     }

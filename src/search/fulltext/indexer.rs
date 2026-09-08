@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::search::outbox::SearchIndexOperation;
-use crate::catalog::column_mapping::load_internal_column_names;
-use crate::catalog::schema_qualifier::qualify_table_name_for_data;
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::column_mapping::load_internal_column_names;
+use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
@@ -113,7 +113,7 @@ async fn initialize_search_indexes_with_writer(pool: &PgPool, writers: &mut Writ
             )))
             .fetch_all(&mut *connection)
             .await?;
-            let resolved = crate::catalog::table_resolution::resolve_visible_table(
+            let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
                 &mut *connection,
                 &profile_name,
                 &table_name,
@@ -378,7 +378,7 @@ fn project_indexed_storage_row(
     let Value::Object(object) = raw_json else {
         return Err(anyhow::anyhow!("Indexed storage row is not an object"));
     };
-    let mut row = crate::catalog::row_data::PhysicalRow::from_storage(object.into_iter().collect());
+    let mut row = crate::catalog::shared::row_data::PhysicalRow::from_storage(object.into_iter().collect());
     projections.apply(row_id, &mut row)?;
     Ok(Value::Object(row.into_inner().into_iter().collect()))
 }
@@ -581,14 +581,14 @@ async fn lock_data_table(
     profile_name: &str,
     table_name: &str,
 ) -> anyhow::Result<(String, i64, String)> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         profile_name,
         table_name,
     )
     .await
     .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-    let source = crate::catalog::table_source::load(&mut **tx, resolved.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, resolved.table_definition_id).await?;
     let qualified = source.physical_relation();
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "LOCK TABLE {qualified} IN SHARE MODE"
@@ -690,7 +690,7 @@ async fn rebuild_table(
 ) -> anyhow::Result<RebuildResult> {
     let mut tx = pool.begin().await?;
     lock_rebuild_catalog(&mut tx).await?;
-    let resolved_table_name = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved_table_name = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         profile_name,
         table_name,
@@ -768,7 +768,7 @@ async fn rebuild_profile(
 ) -> anyhow::Result<RebuildResult> {
     let mut tx = pool.begin().await?;
     lock_rebuild_catalog(&mut tx).await?;
-    let profile_id = crate::catalog::table_resolution::require_data_scope(
+    let profile_id = crate::catalog::shared::table_resolution::require_data_scope(
         &mut *tx,
         profile_name,
     )
@@ -1185,13 +1185,13 @@ async fn prepare_index_batch(
     data: BulkIndexCommandData,
 ) -> anyhow::Result<PreparedIndexBatch> {
     let started = Instant::now();
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *connection,
         &data.profile_name,
         &data.table_name,
     )
     .await?;
-    let source = crate::catalog::table_source::load(&mut *connection, resolved.table_definition_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut *connection, resolved.table_definition_id).await?;
     let qualified_table = source.read_sql();
     let temporal_columns =
         load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
@@ -1225,7 +1225,7 @@ async fn prepare_index_batch(
     let archive_row_ids = if source.storage.is_some() {
         prepared_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>()
     } else { data.row_ids.clone() };
-    let archives = if source.history() == crate::catalog::table_spec::HistoryPolicy::ManagedVersions { load_archived_rows(
+    let archives = if source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions { load_archived_rows(
         &mut *connection,
         resolved.table_definition_id,
         &archive_row_ids,
@@ -1501,7 +1501,7 @@ mod tests {
     fn index_projection_boundary_decodes_storage_and_preserves_physical_keys() {
         struct Projection;
         impl crate::capabilities::IndexProjection for Projection {
-            fn apply(&self, row_id: i64, row: &mut crate::catalog::row_data::PhysicalRow<Value>) -> Result<(), tonic::Status> {
+            fn apply(&self, row_id: i64, row: &mut crate::catalog::shared::row_data::PhysicalRow<Value>) -> Result<(), tonic::Status> {
                 row.insert("7".to_string(), json!(row_id));
                 Ok(())
             }

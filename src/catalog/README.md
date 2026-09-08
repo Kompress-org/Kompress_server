@@ -1,5 +1,28 @@
 # Registering module storage
 
+The catalog is organized into two directories:
+
+```text
+catalog/
+├── shared/          Catalog entries, column mappings, row names, aliases,
+│                    table lookup, read sources, caching, and table policies
+├── module_tables/   Exposure declarations, storage contracts, and registration
+├── mod.rs
+└── README.md
+```
+
+For a module declaration, start with `module_tables/exposure.rs`. Its resolved
+types and policies are in `module_tables/table_spec.rs`; PostgreSQL validation
+and lifecycle provisioning are in `module_tables/storage_contract.rs`.
+`module_tables/registration.rs` attaches that storage to the catalog.
+
+Both API-created tables and registered module tables create metadata through
+`shared/entries.rs`. Shared reads use `shared/table_resolution.rs` to find a
+visible table and `shared/table_source.rs` to select its physical storage and
+profile filter. `shared/column_mapping.rs` and `shared/row_data.rs` handle the
+physical/public column-name boundary. API table-creation handlers remain in
+`src/table_definition/`.
+
 The catalog supports two creation paths. `CreateTable` creates managed storage
 and its catalog metadata. A module can instead create storage through its SQL
 migrations and expose it through `Capability::tables`. Both paths use
@@ -15,7 +38,7 @@ exposure is the default; PostgreSQL supplies column types, nullability, and
 physical column order after the module's migrations and provisioning have run:
 
 ```rust
-use crate::catalog::exposure::ExposedTable;
+use crate::catalog::module_tables::exposure::ExposedTable;
 
 // In the module's Capability implementation:
 fn tables(&self) -> Vec<ExposedTable> {
@@ -66,7 +89,7 @@ contract validates system columns and policy combinations.
 
 Internally, discovery produces `TableSpec` and passes it through the same catalog
 registration engine. For an explicit call outside the module hooks, use
-`catalog::registration::register_exposed(tx, module_id, schema_id, profile_name, &table)`
+`catalog::module_tables::registration::register_exposed(tx, module_id, schema_id, profile_name, &table)`
 inside the existing schema-change guard and commit through that guard.
 
 Registration discovers exposed physical column types and nullability, and
@@ -204,7 +227,7 @@ archive/delete permissions, stale revisions, and scoped archive/delete operation
 document metadata exposure, and archive links during copy/import. Also run
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`
 and the SQL-generation tests in `steel::snapshot::tests`. The unit tests in
-`catalog::exposure::tests` cover type inference, explicit selections, unsupported
+`catalog::module_tables::exposure::tests` cover type inference, explicit selections, unsupported
 types, system policies, and physical/public alias boundaries.
 
 The core migration `20260908071000_create_table_storage_bindings.sql` must be

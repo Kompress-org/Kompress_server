@@ -75,7 +75,7 @@ impl TableValidationService for TableValidationSvc {
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to fetch rules: {}", e)))?;
-        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
             &self.db,
             table_def_id,
         )
@@ -92,7 +92,7 @@ impl TableValidationService for TableValidationSvc {
                 Ok(mut fv) => {
                     fv.data_key = alias;
                     fv.locked = r.locked;
-                    crate::catalog::option_aliases::expose_validation_aliases(
+                    crate::catalog::shared::option_aliases::expose_validation_aliases(
                         &mut fv,
                         &option_aliases,
                     );
@@ -124,17 +124,17 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
-        crate::catalog::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         if let Some(mut validation) = req.validation {
             validation.data_key = req.data_key.clone();
-            let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+            let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
                 &self.db,
                 table_def_id,
             )
             .await?;
-            crate::catalog::option_aliases::resolve_validation_alias_inputs(
+            crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(
                 &mut validation,
                 &option_aliases,
             )?;
@@ -231,7 +231,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
-        crate::catalog::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
 
         if repo::has_locked_field_validations(&self.db, table_def_id)
             .await
@@ -264,14 +264,14 @@ impl TableValidationService for TableValidationSvc {
         validate_field_keys_exist(&self.db, table_def_id, keys).await?;
 
         let mut normalized_fields = Vec::with_capacity(req.fields.len());
-        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
             &self.db,
             table_def_id,
         )
         .await?;
         for mut field in req.fields {
             let data_key = field.data_key.clone();
-            crate::catalog::option_aliases::resolve_validation_alias_inputs(
+            crate::catalog::shared::option_aliases::resolve_validation_alias_inputs(
                 &mut field,
                 &option_aliases,
             )?;
@@ -484,7 +484,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
-        crate::catalog::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
@@ -537,13 +537,13 @@ impl TableValidationService for TableValidationSvc {
         .await
         .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
 
-        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
             &self.db,
             table_def_id,
         )
         .await?;
         let mut public_validation = validation;
-        crate::catalog::option_aliases::expose_validation_aliases(
+        crate::catalog::shared::option_aliases::expose_validation_aliases(
             &mut public_validation,
             &option_aliases,
         );
@@ -567,7 +567,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
-        crate::catalog::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;

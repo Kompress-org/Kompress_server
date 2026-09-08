@@ -1,4 +1,4 @@
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{BooleanLedgerOperator, ColumnDefinition};

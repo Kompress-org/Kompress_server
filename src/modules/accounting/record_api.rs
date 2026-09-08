@@ -69,7 +69,7 @@ mod tests {
     use super::*;
     use prost::Message;
     use crate::capabilities::{registry, RowContext, RowInput, RowMutation, RowPhase, TableContext};
-    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
+    use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 
     #[test]
     fn posting_options_require_accounting_after_cloning() {

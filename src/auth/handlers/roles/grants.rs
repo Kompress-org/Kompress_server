@@ -4,7 +4,7 @@
 
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
-use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use common::proto::komp_ac::auth::{
     GrantPermissionRequest, GrantableObject, ListGrantableObjectsRequest,
     ListGrantableObjectsResponse, ListRolePermissionsRequest, Permission, RevokePermissionRequest,

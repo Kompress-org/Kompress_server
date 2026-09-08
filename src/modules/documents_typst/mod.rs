@@ -21,7 +21,7 @@ impl Capability for TypstCapability {
     fn id(&self) -> &'static str {
         DocumentFormat::Typst.module_id()
     }
-    fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> { tables::declarations() }
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { tables::declarations() }
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/documents"))
     }

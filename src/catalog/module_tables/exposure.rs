@@ -239,8 +239,8 @@ impl ExposedTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::row_data::{ColumnNames, PhysicalRow};
-    use crate::catalog::storage_contract::StorageColumn;
+    use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+    use crate::catalog::module_tables::storage_contract::StorageColumn;
     use std::collections::HashMap;
 
     fn stored(columns: &[(&str, &str, bool)]) -> Vec<StorageColumn> {

@@ -109,7 +109,7 @@ async fn commit_attempt(
         let expected_revision: i64 = staged_definition
             .try_get("import_revision")
             .map_err(|error| crate::error::internal(format!("Invalid staged table revision: {error}")))?;
-        let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             &mut *transaction,
             &profile_name,
             &table_name,
@@ -242,11 +242,11 @@ async fn apply_rows_in_transaction(
     let mut table_definition_ids = HashMap::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let mut data = crate::catalog::row_data::PhysicalRow::from_storage(row.data.clone());
+        let mut data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
         let table_definition_id = match table_definition_ids.get(table_name) {
             Some(id) => *id,
             None => {
-                let id = crate::catalog::table_resolution::resolve_visible_table(
+                let id = crate::catalog::shared::table_resolution::resolve_visible_table(
                     &mut **transaction,
                     profile_name,
                     table_name,

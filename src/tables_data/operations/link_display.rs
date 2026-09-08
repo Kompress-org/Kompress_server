@@ -25,7 +25,7 @@ use sqlx::{PgPool, Row};
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
-use crate::catalog::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::PhysicalRow;
 use crate::table_definition::models::link_target;
 
 use super::link_projections::quote;
@@ -318,7 +318,7 @@ async fn load_link_targets(
             display_name: row.try_get("display_name").map_err(row_error)?,
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
-            read_source: crate::catalog::table_source::load(db_pool, target_id).await?.read_sql(),
+            read_source: crate::catalog::shared::table_source::load(db_pool, target_id).await?.read_sql(),
             display_physical_names: display_physical_names(
                 db_pool,
                 target_id,

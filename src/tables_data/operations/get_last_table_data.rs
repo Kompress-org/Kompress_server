@@ -29,9 +29,9 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
 ) -> Result<GetLastTableDataResponse, Status> {
     RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
-    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
@@ -48,8 +48,8 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
 
 pub(crate) async fn get_last_table_data_with_resolved(
     db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
-    resolved: crate::catalog::table_resolution::ResolvedTable,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    resolved: crate::catalog::shared::table_resolution::ResolvedTable,
     request: GetLastTableDataRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
@@ -58,7 +58,7 @@ pub(crate) async fn get_last_table_data_with_resolved(
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
 
     let profile_name = request.profile_name;
-    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
 
     let (last_id, visible_count) = crate::tables_data::navigation_index::last_id_and_total(
         db_pool,
@@ -121,9 +121,9 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetAdjacentTableDataResponse, Status> {
     validate_adjacent_request(&request)?;
-    let read_plans = crate::catalog::read_plan_cache::read(db_pool).await;
-    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
         &request.table_name,
@@ -151,8 +151,8 @@ pub(crate) fn validate_adjacent_request(
 
 pub(crate) async fn get_adjacent_table_data_with_resolved(
     db_pool: &DatabaseContext,
-    read_plans: &crate::catalog::read_plan_cache::ReadPlans,
-    resolved: crate::catalog::table_resolution::ResolvedTable,
+    read_plans: &crate::catalog::shared::read_plan_cache::ReadPlans,
+    resolved: crate::catalog::shared::table_resolution::ResolvedTable,
     request: GetAdjacentTableDataRequest,
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
@@ -160,7 +160,7 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let direction = validate_adjacent_request(&request)?;
 
     let profile_name = request.profile_name;
-    let qualified_table = crate::catalog::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
+    let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
         .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
     let next = direction == RowIdDirection::Next;

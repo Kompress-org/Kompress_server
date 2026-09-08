@@ -14,7 +14,7 @@ pub(crate) async fn load_columns(
     schema: &str,
     table: &str,
 ) -> Result<Vec<StorageColumn>, Status> {
-    let relation = super::schema_qualifier::qualified_table_name(schema, table);
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(schema, table);
     let columns = sqlx::query(
         "SELECT attribute.attname, kind.typname, attribute.attnotnull
          FROM pg_attribute attribute
@@ -38,7 +38,7 @@ pub(crate) async fn validate(
 ) -> Result<(), Status> {
     spec.validate()?;
     let relation =
-        super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+        crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
     let columns = load_columns(connection, &spec.storage.schema, &spec.storage.relation).await?;
     let require = |name: &str, kind: &str, required: bool| -> Result<(), Status> {
         let column = columns
@@ -119,7 +119,7 @@ pub(crate) async fn validate_navigation(
         return Ok(());
     }
     let relation =
-        super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+        crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
     let tracked: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass($1)
          AND tgname = 'track_table_navigation_visibility' AND tgenabled <> 'D'
@@ -143,7 +143,7 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
     if !versioned && spec.storage.deletion != DeletionPolicy::ManagedSoftDelete {
         return Ok(());
     }
-    let relation = super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
     let columns = load_columns(&mut *connection, &spec.storage.schema, &spec.storage.relation).await?;
     if columns.is_empty() {
         return Err(Status::failed_precondition(format!("Storage table '{relation}' is missing")));

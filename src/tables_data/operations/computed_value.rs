@@ -1,6 +1,6 @@
 use tonic::Status;
 
-use crate::catalog::column_mapping::TableColumnMapping;
+use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::column_types::money::{
     money_from_decimal, parse_decimal_exact, round_money,
 };

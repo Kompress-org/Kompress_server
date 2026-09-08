@@ -35,7 +35,7 @@ impl SearchAdminService {
     }
 
     fn require_search_profile(profile_name: &str) -> Result<(), Status> {
-        if profile_name == crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME {
+        if profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
             Err(Status::invalid_argument(
                 "Global tables must be reindexed through a concrete profile",
             ))
@@ -84,7 +84,7 @@ impl SearchAdmin for SearchAdminService {
         request.row_ids.sort_unstable();
         request.row_ids.dedup();
 
-        let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
             &self.db_pool,
             &request.profile_name,
             &request.table_name,

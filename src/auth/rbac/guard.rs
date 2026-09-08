@@ -247,8 +247,8 @@ pub(crate) async fn authorize_table_read_for_role(
     role: &str,
     profile: &str,
     table: &str,
-) -> Result<crate::catalog::table_resolution::ResolvedTable, Status> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(pool, profile, table)
+) -> Result<crate::catalog::shared::table_resolution::ResolvedTable, Status> {
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile, table)
         .await
         .map_err(|error| {
             if error.code() == tonic::Code::NotFound {

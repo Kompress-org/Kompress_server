@@ -18,10 +18,10 @@ use uuid::Uuid;
 use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::catalog::column_mapping::{
+use crate::catalog::shared::column_mapping::{
     CompanionColumns, dangling_link_status, load_table_column_mappings,
 };
-use crate::catalog::system_table::{
+use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
 use crate::column_types::credit_card::validate_credit_card_values;
@@ -230,7 +230,7 @@ fn post_request_hash(
 
 enum IncomingRow {
     Public(HashMap<String, prost_types::Value>),
-    Physical(crate::catalog::row_data::PhysicalRow<prost_types::Value>),
+    Physical(crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>),
 }
 
 async fn post_table_data_with_script_engine(
@@ -285,7 +285,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
-    data: crate::catalog::row_data::PhysicalRow<prost_types::Value>,
+    data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     user_timezone: &str,
@@ -331,8 +331,8 @@ async fn post_table_data_attempt(
     let request_started = Instant::now();
 
     // Fetch schema and table metadata
-    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,
         &table_name,
@@ -360,11 +360,11 @@ async fn post_table_data_attempt(
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
     let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
-    let mut column_names = crate::catalog::row_data::ColumnNames::from_mappings(&column_mappings)?;
+    let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut data = match input {
         IncomingRow::Physical(data) => data,
-        IncomingRow::Public(data) => crate::catalog::row_data::PhysicalRow::from_public(
+        IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
             data, &column_names, &["deleted"],
         )?,
     };
@@ -373,7 +373,7 @@ async fn post_table_data_attempt(
         data.keys().map(String::as_str),
         true,
     )?;
-    let stored_columns = crate::catalog::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
+    let stored_columns = crate::catalog::shared::row_data::physical_column_definitions(&stored_columns, &column_mappings)?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
@@ -427,7 +427,7 @@ async fn post_table_data_attempt(
     validate_credit_card_values(&mut data, &logical_types)?;
     validate_email_address_values(&mut data, &logical_types)?;
     validate_gtin_values(&mut data, &logical_types)?;
-    crate::catalog::option_aliases::resolve_option_alias_inputs(
+    crate::catalog::shared::option_aliases::resolve_option_alias_inputs(
         db_pool,
         table_def.id,
         &mut data,
@@ -437,7 +437,7 @@ async fn post_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
+    let qualified_table = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
         &table_name,
@@ -489,7 +489,7 @@ async fn post_table_data_attempt(
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
 
-    let mut string_data_for_scripts = crate::catalog::row_data::PhysicalRow::from_storage(HashMap::new());
+    let mut string_data_for_scripts = crate::catalog::shared::row_data::PhysicalRow::from_storage(HashMap::new());
     for (key, proto_value) in data.iter() {
         let str_val = match &proto_value.kind {
             Some(Kind::StringValue(s)) => s.to_string(),

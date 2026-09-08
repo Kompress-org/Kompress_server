@@ -6,7 +6,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use super::*;
-use crate::catalog::row_data::ColumnNames;
+use crate::catalog::shared::row_data::ColumnNames;
 use crate::column_types::registry::ColumnTypeSpec;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
@@ -25,7 +25,7 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    pub(crate) fn tables(&self) -> Vec<crate::catalog::exposure::ExposedTable> {
+    pub(crate) fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
         match self {
             Self::Accounting(module) => Capability::tables(module),
             Self::ExchangeRates(module) => Capability::tables(module),
@@ -47,7 +47,7 @@ impl Module {
             }
         }
         for table in &tables {
-            crate::catalog::registration::register_exposed(
+            crate::catalog::module_tables::registration::register_exposed(
                 tx, self.id(), context.schema_id, context.profile_name, table,
             ).await?;
         }
@@ -1245,7 +1245,7 @@ impl IndexProjection for ModuleIndexProjection {
     fn apply(
         &self,
         row_id: i64,
-        row: &mut crate::catalog::row_data::PhysicalRow<serde_json::Value>,
+        row: &mut crate::catalog::shared::row_data::PhysicalRow<serde_json::Value>,
     ) -> Result<(), Status> {
         match self {
             Self::Accounting(module) => module.apply(row_id, row),

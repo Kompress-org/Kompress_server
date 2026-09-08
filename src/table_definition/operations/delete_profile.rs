@@ -1,6 +1,6 @@
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
-use crate::catalog::table_data_state::table_has_rows_in_tx;
+use crate::catalog::shared::table_data_state::table_has_rows_in_tx;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
@@ -23,14 +23,14 @@ pub async fn delete_profile(
 ) -> Result<DeleteProfileResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name)
-        || profile_name.eq_ignore_ascii_case(crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME)
+        || profile_name.eq_ignore_ascii_case(crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
     {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be deleted",
         ));
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut transaction = db_pool
         .begin()
         .await

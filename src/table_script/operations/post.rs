@@ -9,7 +9,7 @@ use tonic::Status;
 
 use crate::script_support::link_resolution::LinkResolver;
 use crate::script_support::naming::ScriptNaming;
-use crate::catalog::table_data_state::table_column_has_data_in_tx;
+use crate::catalog::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::sandbox::safety::validate_script_is_read_only;
 use crate::steel::sandbox::whitelist::validate_script_before_storage;
 use crate::table_script::dependencies::DependencyAnalyzer;
@@ -25,7 +25,7 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     mut request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
-    crate::catalog::system_table::reject_system_table_by_id(db_pool, request.table_definition_id)
+    crate::catalog::shared::system_table::reject_system_table_by_id(db_pool, request.table_definition_id)
         .await?;
 
     // Basic script validation first

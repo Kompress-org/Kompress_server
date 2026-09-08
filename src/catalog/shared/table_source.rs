@@ -2,7 +2,7 @@ use sqlx::{PgExecutor, Row};
 use tonic::Status;
 
 use super::schema_qualifier::qualified_table_name;
-use super::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, StorageSpec};
+use crate::catalog::module_tables::table_spec::{DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, StorageSpec};
 
 #[derive(Clone, Debug)]
 pub struct TableSource {

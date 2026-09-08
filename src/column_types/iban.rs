@@ -3,7 +3,7 @@ use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
-use crate::catalog::column_mapping::CompanionColumns;
+use crate::catalog::shared::column_mapping::CompanionColumns;
 use crate::table_definition::models::companion_role;
 
 pub struct NormalizedIban {
@@ -147,7 +147,7 @@ mod tests {
     use super::{enrich_iban_values, normalize_iban};
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
-    use crate::catalog::column_mapping::{CompanionColumns, TableColumnMapping};
+    use crate::catalog::shared::column_mapping::{CompanionColumns, TableColumnMapping};
 
     /// Builds the recorded companion relationships a table would carry, so the
     /// enrichment can be tested under names of the caller's choosing.

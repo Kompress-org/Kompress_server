@@ -1,4 +1,4 @@
-use crate::catalog::exposure::ExposedTable;
+use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     vec![

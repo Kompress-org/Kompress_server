@@ -5,7 +5,7 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
+use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::managed_table::{
     link_version_column_name, managed_system_ddl,
 };
@@ -97,7 +97,7 @@ pub async fn copy_profile(
         ));
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -834,8 +834,8 @@ async fn add_foreign_key(
     link: &Link,
 ) -> Result<(), Status> {
     let fk_name = foreign_key_name(&link.physical_name);
-    let target = crate::catalog::table_resolution::resolve_visible_table(&mut **tx, profile_name, &link.linked_table_name).await?;
-    let target = crate::catalog::table_source::load(&mut **tx, target.table_definition_id).await?.physical_relation();
+    let target = crate::catalog::shared::table_resolution::resolve_visible_table(&mut **tx, profile_name, &link.linked_table_name).await?;
+    let target = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?.physical_relation();
     let alter_sql = format!(
         r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES {}(id)"#,
         profile_name,

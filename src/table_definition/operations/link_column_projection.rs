@@ -86,7 +86,7 @@ pub(crate) async fn post_table_definition(
         .columns
         .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -107,7 +107,7 @@ pub(crate) async fn post_table_definition(
     }
 
     let profile_name = if definition.global {
-        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string()
+        crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME.to_string()
     } else {
         definition.profile_name.clone()
     };
@@ -115,7 +115,7 @@ pub(crate) async fn post_table_definition(
     let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
     let prepared = prepare_table_definition(definition, &modules)?;
     let response = execute_table_definition(&mut tx, prepared).await?;
-    let source_table = crate::catalog::table_resolution::resolve_visible_table(
+    let source_table = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut *tx,
         &profile_name,
         &table_name,
@@ -134,7 +134,7 @@ pub(crate) async fn add_table_columns(
     db_pool: &DatabaseContext,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -154,7 +154,7 @@ pub(crate) async fn execute_add_table_columns_with_projections(
         .columns
         .extract_if(.., |column| has_linked_value(column))
         .collect::<Vec<_>>();
-    let source = crate::catalog::table_resolution::resolve_visible_table(
+    let source = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         &request.profile_name,
         &request.table_name,
@@ -217,7 +217,7 @@ async fn resolve_for_new_table(
         projection.name, projection.link_column
     )))?;
     let profile_name = if request.global {
-        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME
+        crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME
     } else {
         request.profile_name.as_str()
     };

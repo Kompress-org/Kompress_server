@@ -626,7 +626,7 @@ async fn test_long_identifier_length(#[future] pool: DatabaseContext) {
 #[tokio::test]
 #[parallel(db)]
 async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: DatabaseContext) {
-    use server::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
+    use server::catalog::shared::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 
     let pool = pool.await;
     let profile_name = test_profile_name(&pool).await;

@@ -350,7 +350,7 @@ async fn validate_sources(tx: &mut Transaction<'_, Postgres>, context: &ProfileC
         ).bind(source.table_def_id).bind(&source.table_name).bind(&source.profile_name).bind(context.schema_id)
             .fetch_optional(&mut **tx).await?;
         owner.ok_or_else(|| Status::invalid_argument("Document sources must belong to the document profile or a shared table"))?;
-        let qualified = crate::catalog::table_source::load(&mut **tx, source.table_def_id).await?.read_sql();
+        let qualified = crate::catalog::shared::table_source::load(&mut **tx, source.table_def_id).await?.read_sql();
         let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT id FROM {qualified} source_row WHERE id = $1 AND deleted = FALSE FOR SHARE")))
             .bind(source.record_id).fetch_optional(&mut **tx).await?.is_some();
         if !exists { return Err(Status::invalid_argument("A document source record does not exist").into()); }

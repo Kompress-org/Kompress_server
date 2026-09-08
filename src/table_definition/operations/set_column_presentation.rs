@@ -54,7 +54,7 @@ pub(crate) async fn set_column_presentation_for_actor(
         ));
     }
 
-    let schema_change = crate::catalog::read_plan_cache::begin_schema_change(db_pool).await;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
         .begin()
         .await
@@ -82,7 +82,7 @@ async fn execute_set_column_presentation(
     requested: Vec<ColumnPresentation>,
     actor_id: Option<Uuid>,
 ) -> Result<SetColumnPresentationResponse, Status> {
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+    let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
         profile_name,
         table_name,
@@ -266,8 +266,8 @@ async fn execute_set_column_presentation(
 
     let changes = normalized.iter().map(|column| {
         let old_name = &stored_by_id[&column.column_id].display_name;
-        crate::catalog::alias_history::AliasChange {
-            kind: crate::catalog::alias_history::AliasKind::Column,
+        crate::catalog::shared::alias_history::AliasChange {
+            kind: crate::catalog::shared::alias_history::AliasKind::Column,
             column_id: column.column_id,
             column_name: column.alias.clone(),
             option_value: None,
@@ -275,9 +275,9 @@ async fn execute_set_column_presentation(
             new_alias: Some(column.alias.clone()),
         }
     });
-    crate::catalog::alias_history::record_alias_changes(
+    crate::catalog::shared::alias_history::record_alias_changes(
         tx,
-        crate::catalog::alias_history::AliasChangeContext {
+        crate::catalog::shared::alias_history::AliasChangeContext {
             profile_name: &resolved.schema_name,
             table_definition_id: table.id,
             table_name,
