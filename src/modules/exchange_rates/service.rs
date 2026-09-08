@@ -6,6 +6,7 @@ use crate::currency_conversion::{
     ConversionDetails, ConversionQuote, ConversionRequest, CurrencyConversion, ConversionContext, ConversionResult, ConversionRecord,
 };
 
+#[tonic::async_trait]
 impl CurrencyConversion for ExchangeRatesCapability {
     async fn record(
         &self,

@@ -63,30 +63,31 @@ pub struct ConversionQuote {
     pub details: ConversionDetails,
 }
 
+#[tonic::async_trait]
 pub(crate) trait CurrencyConversion: Sync {
-    fn record(
+    async fn record(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         request: &ConversionRequest,
         context: &ConversionContext,
         result: &ConversionResult,
-    ) -> impl std::future::Future<Output = Result<ConversionRecord, Status>> + Send;
-    fn quote(
+    ) -> Result<ConversionRecord, Status>;
+    async fn quote(
         &self,
         connection: &mut PgConnection,
         request: &ConversionRequest,
-    ) -> impl std::future::Future<Output = Result<ConversionQuote, Status>> + Send;
-    fn validate_currency(
+    ) -> Result<ConversionQuote, Status>;
+    async fn validate_currency(
         &self,
         connection: &mut PgConnection,
         profile_name: &str,
         currency: &'static iso::Currency,
         require_coverage: bool,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send;
-    fn validate_source(
+    ) -> Result<(), Status>;
+    async fn validate_source(
         &self,
         source_id: &str,
-    ) -> impl std::future::Future<Output = Result<(), Status>> + Send;
+    ) -> Result<(), Status>;
 }
 
 #[derive(Clone, Debug)]
