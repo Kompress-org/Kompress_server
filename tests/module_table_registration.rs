@@ -821,3 +821,172 @@ async fn exposed_search_tracks_profile_tables_and_respects_registration_lifecycl
     assert!(jobs.iter().any(|(profile, _, _, _)| profile == "second"));
     assert!(jobs.iter().all(|(profile, _, _, _)| profile != "global"));
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delete_apis(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE public.lifecycle_records (id BIGINT PRIMARY KEY, owner_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, details JSONB, private_data BYTEA)")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO public.lifecycle_records SELECT sample.id, profile.id, sample.title, 7, '{\"status\":\"original\"}'::JSONB, decode('abcdef', 'hex') FROM (VALUES (1::BIGINT, 'first', 'Original'), (2, 'second', 'Private')) sample(id, profile, title) JOIN schemas profile ON profile.name = sample.profile")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("lifecycle_records").named("reports")
+        .scope_by_profile("owner_id").columns(["title", "number", "details"])
+        .alias("title", "number").alias("number", "Report number").display_by("title")
+        .soft_delete().versioned();
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    attach_exposed(&db, "second", &exposure).await;
+    assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
+    let lifecycle: (bool, i64, i64, bool) = sqlx::query_as("SELECT deleted, row_revision, version, created_at IS NOT NULL FROM public.lifecycle_records WHERE id = 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(lifecycle, (false, 1, 1, true));
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    let archive = |profile: &str, id, revision| data::ArchiveTableDataRequest {
+        profile_name: profile.into(), table_name: "reports".into(), id, expected_revision: revision,
+    };
+    let delete = |profile: &str, id, revision| data::DeleteTableDataRequest {
+        profile_name: profile.into(), table_name: "reports".into(), record_id: id, expected_revision: revision,
+    };
+    assert_eq!(rows.archive_table_data(request(admin, archive("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(rows.delete_table_data(request(admin, delete("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "report_links".into(),
+        columns: vec![td::ColumnDefinition { name: "Report".into(), field_type: "link(reports)".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let linked = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "report_links".into(),
+        data: HashMap::from([("Report".into(), text("Original"))]),
+    }, &rows.indexer_tx).await.unwrap();
+    assert_eq!(rows.delete_table_data(request(admin, delete("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
+    let result = rows.archive_table_data(request(admin, archive("first", 1, 1))).await.unwrap().into_inner();
+    assert_eq!((result.archived_version, result.current_version, result.row_revision), (1, 2, 2));
+    assert_eq!(rows.archive_table_data(request(admin, archive("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
+    let (snapshot, actor): (serde_json::Value, Uuid) = sqlx::query_as("SELECT snapshot, archived_by FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = 1")
+        .bind(table_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(actor, admin);
+    assert_eq!(snapshot["title"], "Original");
+    assert_eq!(snapshot["number"], 7);
+    assert_eq!(snapshot["details"]["status"], "original");
+    assert!(snapshot.get("private_data").is_none());
+    assert!(snapshot.get("Report number").is_none());
+
+    sqlx::query("UPDATE public.lifecycle_records SET title = 'Updated', details = '{\"status\":\"updated\"}' WHERE id = 1")
+        .execute(&pool).await.unwrap();
+    let current = rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "reports".into(), id: 1,
+    })).await.unwrap().into_inner();
+    assert_eq!(current.data["number"], "Updated");
+    assert_eq!(current.data["row_revision"], "3");
+    assert_eq!(current.row_version, 2);
+    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
+        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
+    })).await.unwrap().into_inner();
+    assert_eq!(saved.data["number"], "Original");
+    assert_eq!(saved.data["Report number"], "7");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&saved.data["details"]).unwrap()["status"], "original");
+    assert_eq!(rows.delete_table_data(request(admin, delete("first", 1, 2))).await.unwrap_err().code(), Code::FailedPrecondition);
+    rows.delete_table_data(request(admin, delete("first", 1, 3))).await.unwrap();
+    assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "reports".into(), id: 1,
+    })).await.unwrap_err().code(), Code::NotFound);
+    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
+        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
+    })).await.unwrap().into_inner();
+    assert_eq!(saved.data["number"], "Original");
+    let lifecycle: (bool, i64, i64) = sqlx::query_as("SELECT deleted, row_revision, version FROM public.lifecycle_records WHERE id = 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(lifecycle, (true, 4, 2));
+    let operation: String = sqlx::query_scalar("SELECT operation FROM search_index_outbox WHERE profile_name = 'first' AND table_name = 'reports' AND row_id = 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(operation, "upsert");
+    let blocked = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "reports".into(), ..Default::default()
+    }, &rows.indexer_tx).await.unwrap_err();
+    assert_eq!(blocked.code(), Code::FailedPrecondition);
+    assert!(blocked.message().contains("dedicated backend APIs"));
+    let linked = rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "report_links".into(), id: linked.inserted_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(linked.resolved_links["Report"].saved.as_ref().unwrap().data["number"], "Original");
+    let renamed = ExposedTable::shared("lifecycle_records").named("reports")
+        .scope_by_profile("owner_id").columns(["title", "number", "details"])
+        .alias("title", "Renamed label").alias("number", "Report number").display_by("title")
+        .soft_delete().versioned();
+    assert_eq!(attach_exposed(&db, "first", &renamed).await, table_id);
+    let saved = rows.get_table_data_version(request(admin, data::GetTableDataVersionRequest {
+        profile_name: "first".into(), table_name: "reports".into(), id: 1, version: 1,
+    })).await.unwrap().into_inner();
+    assert_eq!(saved.data["Renamed label"], "Original");
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permissions(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    for name in ["plain", "soft", "history"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE TABLE first.{name} (id BIGINT PRIMARY KEY, title TEXT, deleted BOOLEAN NOT NULL DEFAULT FALSE)")))
+            .execute(&pool).await.unwrap();
+        let table = ExposedTable::profile(name);
+        let table = match name { "soft" => table.soft_delete(), "history" => table.versioned(), _ => table };
+        attach_exposed(&db, "first", &table).await;
+        sqlx::query(sqlx::AssertSqlSafe(format!("INSERT INTO first.{name} (id, title) VALUES (1, 'example')")))
+            .execute(&pool).await.unwrap();
+    }
+    let reader: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('lifecycle_reader', 'accountant', 'SK') RETURNING id")
+        .fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/soft', 'read'), ('accountant', 'data:first/history', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    let delete = |name: &str| data::DeleteTableDataRequest {
+        profile_name: "first".into(), table_name: name.into(), record_id: 1, expected_revision: 1,
+    };
+    let archive = |name: &str| data::ArchiveTableDataRequest {
+        profile_name: "first".into(), table_name: name.into(), id: 1, expected_revision: 1,
+    };
+    assert_eq!(rows.delete_table_data(request(admin, delete("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.archive_table_data(request(admin, archive("plain"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.archive_table_data(request(admin, archive("soft"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.delete_table_data(request(admin, delete("history"))).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(rows.delete_table_data(request(reader, delete("soft"))).await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(rows.archive_table_data(request(reader, archive("history"))).await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/soft', 'delete'), ('accountant', 'data:first/history', 'update')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    rows.delete_table_data(request(reader, delete("soft"))).await.unwrap();
+    let deleted: (bool, i64) = sqlx::query_as("SELECT deleted, row_revision FROM first.soft WHERE id = 1").fetch_one(&pool).await.unwrap();
+    assert_eq!(deleted, (true, 2));
+    rows.archive_table_data(request(reader, archive("history"))).await.unwrap();
+    let stored_actor: Uuid = sqlx::query_scalar("SELECT archived_by FROM table_row_archives LIMIT 1").fetch_one(&pool).await.unwrap();
+    assert_eq!(stored_actor, reader);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisioning(pool: PgPool) {
+    let (db, _) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.invalid_lifecycle (id BIGINT PRIMARY KEY, title TEXT, row_revision TEXT)").execute(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &ExposedTable::profile("invalid_lifecycle").soft_delete().versioned())
+        .await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("row_revision"));
+    tx.rollback().await.unwrap();
+    let added: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'first' AND table_name = 'invalid_lifecycle' AND column_name IN ('deleted', 'version', 'created_at'))")
+        .fetch_one(&pool).await.unwrap();
+    assert!(!added);
+    sqlx::query("ALTER TABLE first.invalid_lifecycle DROP COLUMN row_revision").execute(&pool).await.unwrap();
+    sqlx::query("ALTER TABLE first.invalid_lifecycle ADD COLUMN row_revision BIGINT NOT NULL DEFAULT 1").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER bump_row_revision AFTER UPDATE ON first.invalid_lifecycle FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()")
+        .execute(&pool).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &ExposedTable::profile("invalid_lifecycle").soft_delete())
+        .await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("conflicts with managed revision tracking"));
+    tx.rollback().await.unwrap();
+}

@@ -1487,7 +1487,6 @@ mod tests {
         });
         let blueprint = blueprint(vec![source]);
         assert!(validate_contract(&blueprint).is_ok());
-        assert!(blueprint_requires_accounts_system_table(&blueprint));
     }
 
     #[test]

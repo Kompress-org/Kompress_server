@@ -5,7 +5,8 @@ and its catalog metadata. A module can instead create storage through its SQL
 migrations and expose it through `Capability::tables`. Both paths use
 the same catalog entries, column mappings, table grants, links, and read APIs.
 Registration writes metadata and installs search-outbox triggers on exposed storage.
-It does not create or alter storage columns or indexes.
+Lifecycle opt-ins can also provision their standard system columns and revision trigger.
+Business columns and indexes remain owned by the migration.
 
 ## Declare and register
 
@@ -87,16 +88,18 @@ those dependencies before changing the declaration.
 `read_sql()` supplies a SELECT source; callers add their own relation alias.
 Profile filtering and the column projection are inside that source, so joins,
 filters, and `OR` conditions cannot bypass them. Use `physical_relation()` only
-for storage operations such as table locks or foreign keys.
+for storage operations such as table locks or foreign keys. Mutation handlers
+combine it with `scope_predicate()` to enforce profile ownership.
 
 | Policy | Behavior |
 | --- | --- |
 | `RowScope::All` | All rows belong to the catalog entry. Suitable for a profile's own physical table. |
 | `RowScope::Profile` | A required `BIGINT` ownership column must equal the catalog's profile ID on every read. |
 | `DeletionPolicy::None` | The public read source supplies `deleted = false`. |
-| `DeletionPolicy::SoftDelete` | Storage must supply a non-null `BOOLEAN deleted`. |
+| `DeletionPolicy::SoftDelete` | Reads respect a non-null `BOOLEAN deleted`; the shared delete API stays disabled. |
+| `DeletionPolicy::ManagedSoftDelete` | Enables the shared delete API and provisions `deleted`, `row_revision`, and revision tracking. |
 | `HistoryPolicy::CurrentOnly` | Generic row/link version is always 1; other versions are unavailable. No managed archive lookup occurs. |
-| `HistoryPolicy::ManagedVersions` | Reuses `table_row_archives`; requires standard `version`, `row_revision`, `deleted`, and `created_at` storage. |
+| `HistoryPolicy::ManagedVersions` | Enables the shared archive API, reuses `table_row_archives`, and provisions standard lifecycle columns and revision tracking. |
 | `NavigationPolicy::Direct` | Counts and positions are calculated from the scoped read source. |
 | `NavigationPolicy::Tracked` | Reuses navigation counters and requires the existing trigger bound to this catalog ID and soft-delete storage. Profile-filtered shared relations use direct navigation. |
 
@@ -108,10 +111,49 @@ are distinct from generic managed row versions.
 Registered tables use `System` table policy. Ordinary grants such as
 `data:billing/reports` with action `read` enable their catalog and data access;
 table registration does not add grants or require superadmin reads. Generic
-mutations and structural edits remain blocked by system-table policy. Dedicated
+inserts, updates, and structural edits remain blocked by system-table policy.
+The lifecycle opt-ins below allow the shared archive and delete operations. Dedicated
 module APIs enforce their own authorization and invariants. Scripts and link
 projections on dynamic tables can read declared columns through existing links;
 registration does not install scripts, validations, projections, or ledgers.
+
+## Optional managed lifecycle
+
+Enable soft deletion and/or versioning in the declaration:
+
+```rust
+ExposedTable::profile("reports")
+    .soft_delete()
+    .versioned()
+```
+
+The migration only needs its normal unique, non-null `BIGINT id` and business
+columns. Registration adds missing lifecycle columns, configures their defaults,
+and installs the existing `public.bump_row_revision()` trigger. Existing columns
+must have compatible types and nullability; invalid revisions or conflicting
+revision triggers fail registration. All provisioning uses the registration
+transaction. Newly added revisions and versions start at 1; a newly added
+`created_at` uses the registration transaction timestamp for existing rows.
+The settings work with profile tables and profile-filtered shared
+storage, including catalog names that differ from physical table names.
+
+| Opt-in | Provisioned storage | Shared operation |
+| --- | --- | --- |
+| `.soft_delete()` | `deleted BOOLEAN NOT NULL DEFAULT FALSE`, `row_revision BIGINT NOT NULL DEFAULT 1`, revision trigger | `DeleteTableData` checks the revision and incoming references, then soft-deletes the row. Requires the ordinary `delete` grant. |
+| `.versioned()` | The above storage plus `version BIGINT NOT NULL DEFAULT 1` and `created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP` | `ArchiveTableData` snapshots the current version and actor into `table_row_archives`, advances the version, and returns the new revision. Requires the ordinary `update` grant. |
+
+Versioning includes archiving; soft-delete API access is a separate opt-in.
+A plain physical `deleted` column enables read filtering without enabling client
+deletion. Ordinary SQL updates increment `row_revision`; snapshots and version
+advancement happen when the archive operation is requested. SQL `DELETE` remains
+a physical delete; use the shared API for soft deletion. Modules can call these
+shared Rust operations from dedicated APIs without implementing their mechanics.
+
+Archived snapshots preserve exposed values using physical keys and native storage
+types, so aliases can change without changing saved data. Private columns are not
+copied into managed snapshots. Archived versions remain readable after a managed
+soft deletion. Incoming links to the current version must be archived before
+that row can be deleted. Search updates use the automatic tracking triggers.
 
 ## Dedicated writes and lifecycle
 
@@ -145,7 +187,8 @@ Run `tests/module_table_registration.rs` and `tests/document_data_lifecycle.rs`
 with a disposable PostgreSQL database and the existing cached test configuration.
 They cover full-table discovery, schema evolution at startup, ordinary grants,
 profile isolation, navigation, structured search, aliases, script/link reads,
-registration reconciliation, rejected dependencies,
+registration reconciliation, rejected dependencies, optional lifecycle provisioning,
+archive/delete permissions, stale revisions, and scoped archive/delete operations,
 document metadata exposure, and archive links during copy/import. Also run
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`
 and the SQL-generation tests in `steel::snapshot::tests`. The unit tests in

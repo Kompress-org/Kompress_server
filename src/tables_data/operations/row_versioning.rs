@@ -44,11 +44,23 @@ pub async fn archive_table_data(
         .map_err(internal("isolate archive transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
-    let qualified_table = qualified(&target.schema_name, &target.table_name);
-    crate::catalog::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
+    let source = crate::catalog::table_source::load(&mut *tx, target.table_definition_id).await?;
+    if source.storage.is_some() {
+        if source.history() != crate::catalog::table_spec::HistoryPolicy::ManagedVersions {
+            return Err(Status::failed_precondition("Managed versioning is not enabled for this table"));
+        }
+        if let Some(message) = crate::capabilities::registry().system_table_policy(&target.table_name)
+            .and_then(|policy| policy.write_error) {
+            return Err(Status::failed_precondition(message));
+        }
+    } else {
+        crate::catalog::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
+    }
+    let qualified_table = source.physical_relation();
+    let scope = source.scope_predicate();
     let snapshot_sql = format!(
         "SELECT to_jsonb(current_row) AS snapshot, row_revision, version FROM {qualified_table} current_row \
-         WHERE id = $1 AND deleted = FALSE FOR UPDATE"
+         WHERE id = $1 AND deleted = FALSE AND {scope} FOR UPDATE"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(snapshot_sql))
         .bind(request.id)
@@ -64,7 +76,14 @@ pub async fn archive_table_data(
         )));
     }
     let version: i64 = row.try_get("version").map_err(row_error)?;
-    let snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
+    let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
+    if let Some(storage) = &source.storage {
+        let values = snapshot.as_object_mut().ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+        values.retain(|physical, _| {
+            matches!(physical.as_str(), "id" | "deleted" | "row_revision" | "version" | "created_at")
+                || storage.columns.iter().any(|column| column.physical_name == *physical)
+        });
+    }
     let archive = sqlx::query(
         r#"INSERT INTO table_row_archives
                (table_definition_id, source_row_id, version_number, source_row_revision, snapshot, archived_by)
@@ -86,7 +105,7 @@ pub async fn archive_table_data(
     let archived_at: time::OffsetDateTime = archive.try_get("archived_at").map_err(row_error)?;
     let affected_profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     let advance_sql = format!(
-        "UPDATE {qualified_table} SET version = version + 1 WHERE id = $1 RETURNING version, row_revision"
+        "UPDATE {qualified_table} SET version = version + 1 WHERE id = $1 AND {scope} RETURNING version, row_revision"
     );
     let advanced = sqlx::query(sqlx::AssertSqlSafe(advance_sql))
         .bind(request.id)
@@ -95,15 +114,17 @@ pub async fn archive_table_data(
         .map_err(internal("advance row version"))?;
     let current_version: i64 = advanced.try_get("version").map_err(row_error)?;
     let new_revision: i64 = advanced.try_get("row_revision").map_err(row_error)?;
-    enqueue_search_index_job(
-        &mut tx,
-        &target.schema_name,
-        &target.table_name,
-        request.id,
-        SearchIndexOperation::Upsert,
-    )
-    .await
-    .map_err(internal("enqueue archived row for search indexing"))?;
+    if source.storage.is_none() {
+        enqueue_search_index_job(
+            &mut tx,
+            &target.schema_name,
+            &target.table_name,
+            request.id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(internal("enqueue archived row for search indexing"))?;
+    }
     tx.commit().await.map_err(internal("commit row archive"))?;
     Ok(ArchiveTableDataResponse {
         success: true,

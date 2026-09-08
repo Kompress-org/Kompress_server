@@ -1,5 +1,5 @@
 use crate::table_definition::managed_table::ManagedTableKind;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
@@ -85,14 +85,16 @@ pub async fn reject_system_table_rows_by_name(
 }
 
 pub async fn reject_system_table_rows_by_id(
-    db_pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<(), Status> {
-    let table = sqlx::query_as::<_, (ManagedTableKind, String)>(
-        "SELECT table_kind, table_name FROM table_definitions WHERE id = $1",
+    let table = sqlx::query_as::<_, (ManagedTableKind, String, Option<serde_json::Value>)>(
+        "SELECT definition.table_kind, definition.table_name, binding.storage
+         FROM table_definitions definition LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.id = $1 AND definition.deleted = FALSE",
     )
     .bind(table_definition_id)
-    .fetch_optional(db_pool)
+    .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
@@ -102,9 +104,12 @@ pub async fn reject_system_table_rows_by_id(
     {
         return Err(Status::failed_precondition(message));
     }
-    let registered: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_storage_bindings WHERE table_definition_id = $1)")
-        .bind(table_definition_id).fetch_one(db_pool).await.map_err(crate::error::internal)?;
-    if registered { return Err(system_table_write_error()); }
+    if let Some(storage) = table.2 {
+        let storage: super::table_spec::StorageSpec = serde_json::from_value(storage).map_err(crate::error::internal)?;
+        return if storage.deletion == super::table_spec::DeletionPolicy::ManagedSoftDelete {
+            Ok(())
+        } else { Err(system_table_write_error()) };
+    }
     if table.0 == ManagedTableKind::System && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());
     }

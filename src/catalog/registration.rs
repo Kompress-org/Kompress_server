@@ -177,7 +177,7 @@ pub async fn register(
     profile_name: &str,
     spec: &TableSpec,
 ) -> Result<i64, Status> {
-    super::storage_contract::validate(&mut **tx, spec).await?;
+    spec.validate()?;
     let owner: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1 FOR UPDATE")
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -194,6 +194,8 @@ pub async fn register(
             "The table's module is not enabled",
         ));
     }
+    super::storage_contract::provision_lifecycle(&mut **tx, spec).await?;
+    super::storage_contract::validate(&mut **tx, spec).await?;
     let installed_search_tracking = install_search_tracking(tx, schema_id, spec).await?;
     let columns = spec
         .storage

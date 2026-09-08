@@ -2,7 +2,6 @@
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::catalog::system_table::reject_system_table_rows_by_id;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::{PgPool, Row};
@@ -59,12 +58,6 @@ async fn delete_table_data_attempt(
     )
     .await?;
 
-    // Verify table exists in profile
-    reject_system_table_rows_by_id(db_pool, resolved.table_definition_id).await?;
-    // Qualify table name with schema
-    let qualified_table =
-        qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
-
     let mut tx = db_pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start delete transaction: {}", error))
     })?;
@@ -74,8 +67,17 @@ async fn delete_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
+    // Verify table exists in profile
+    reject_system_table_rows_by_id(&mut *tx, resolved.table_definition_id).await?;
+    let source = crate::catalog::table_source::load(&mut *tx, resolved.table_definition_id).await?;
+    // Qualify table name with schema
+    let qualified_table = source.physical_relation();
+    let scope = source.scope_predicate();
+    let version = if source.history() == crate::catalog::table_spec::HistoryPolicy::CurrentOnly {
+        "1::BIGINT AS version"
+    } else { "version" };
     let context_query = format!(
-        "SELECT id, deleted, row_revision, version FROM {} WHERE id = $1 FOR UPDATE",
+        "SELECT id, deleted, row_revision, {version} FROM {} WHERE id = $1 AND {scope} FOR UPDATE",
         qualified_table,
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
@@ -175,7 +177,7 @@ async fn delete_table_data_attempt(
     let query = format!(
         "UPDATE {}
         SET deleted = true
-        WHERE id = $1 AND deleted = false",
+        WHERE id = $1 AND deleted = false AND {scope}",
         qualified_table
     );
 
@@ -207,7 +209,7 @@ async fn delete_table_data_attempt(
             &mut tx, crate::capabilities::RowPhase::AfterWrite, &capability_context,
         ).await?;
     }
-    if success {
+    if success && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
             &request.profile_name,

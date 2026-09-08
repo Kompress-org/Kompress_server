@@ -59,6 +59,13 @@ impl TableSource {
         }
     }
 
+    pub(crate) fn scope_predicate(&self) -> String {
+        match self.storage.as_ref().map(|storage| &storage.row_scope) {
+            Some(RowScope::Profile { column }) => format!("{} = {}", quote(column), self.schema_id),
+            _ => "TRUE".into(),
+        }
+    }
+
     pub fn history(&self) -> HistoryPolicy {
         self.storage
             .as_ref()
@@ -88,12 +95,14 @@ impl TableSource {
         }));
         columns.push(match storage.deletion {
             DeletionPolicy::None => "FALSE AS deleted".into(),
-            DeletionPolicy::SoftDelete => "deleted".into(),
+            DeletionPolicy::SoftDelete | DeletionPolicy::ManagedSoftDelete => "deleted".into(),
         });
         match storage.history {
             HistoryPolicy::CurrentOnly => columns.extend([
                 "1::BIGINT AS version".into(),
-                "1::BIGINT AS row_revision".into(),
+                if storage.deletion == DeletionPolicy::ManagedSoftDelete {
+                    "row_revision".into()
+                } else { "1::BIGINT AS row_revision".into() },
             ]),
             HistoryPolicy::ManagedVersions => {
                 columns.extend(["version".into(), "row_revision".into()])

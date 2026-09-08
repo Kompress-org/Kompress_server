@@ -115,7 +115,7 @@ mod tests {
                 .await
                 .unwrap();
         let migrator = exchange_rates_migrator();
-        migrator.run_to(&pool, 20250301142238).await.unwrap();
+        migrator.run_to(20250301142238, &pool).await.unwrap();
         let modules = ["exchange_rates".into()];
         tokio::try_join!(
             migrate_modules(&pool, &modules),

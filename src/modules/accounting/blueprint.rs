@@ -623,8 +623,10 @@ mod tests {
             target_table: "LEDGER_ACCOUNTS".into(),
         });
         assert!(table_requires_account_catalog(&source).unwrap());
+        assert!(blueprint_requires_accounts_system_table(std::slice::from_ref(&source)));
         source.links[0].target_global = true;
         assert!(!table_requires_account_catalog(&source).unwrap());
+        assert!(!blueprint_requires_accounts_system_table(std::slice::from_ref(&source)));
     }
 
     #[test]

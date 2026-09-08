@@ -82,11 +82,13 @@ pub(crate) async fn validate(
     if let Some(column) = &spec.storage.created_at {
         require(column, "timestamptz", false)?;
     }
-    if spec.storage.deletion == DeletionPolicy::SoftDelete {
+    if spec.storage.deletion.is_soft_delete() {
         require("deleted", "bool", true)?;
     }
     if spec.storage.history == HistoryPolicy::ManagedVersions {
         require("version", "int8", true)?;
+    }
+    if spec.storage.history == HistoryPolicy::ManagedVersions || spec.storage.deletion == DeletionPolicy::ManagedSoftDelete {
         require("row_revision", "int8", true)?;
     }
     if spec.storage.navigation == NavigationPolicy::Tracked {
@@ -132,6 +134,68 @@ pub(crate) async fn validate_navigation(
         return Err(Status::failed_precondition(
             "Navigation trigger belongs to a different catalog table",
         ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &TableSpec) -> Result<(), Status> {
+    let versioned = spec.storage.history == HistoryPolicy::ManagedVersions;
+    if !versioned && spec.storage.deletion != DeletionPolicy::ManagedSoftDelete {
+        return Ok(());
+    }
+    let relation = super::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
+    let columns = load_columns(&mut *connection, &spec.storage.schema, &spec.storage.relation).await?;
+    if columns.is_empty() {
+        return Err(Status::failed_precondition(format!("Storage table '{relation}' is missing")));
+    }
+    let mut definitions = vec![
+        ("deleted", "BOOLEAN NOT NULL DEFAULT FALSE", "FALSE"),
+        ("row_revision", "BIGINT NOT NULL DEFAULT 1", "1"),
+    ];
+    if versioned {
+        definitions.extend([
+            ("version", "BIGINT NOT NULL DEFAULT 1", "1"),
+            ("created_at", "TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP", "CURRENT_TIMESTAMP"),
+        ]);
+    }
+    for (name, definition, _) in &definitions {
+        if !columns.iter().any(|column| column.name == *name) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} ADD COLUMN {name} {definition}")))
+                .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        }
+    }
+    validate(&mut *connection, spec).await?;
+    let invalid = if versioned { "row_revision < 1 OR version < 1" } else { "row_revision < 1" };
+    let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 FROM {relation} WHERE {invalid})")))
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if invalid {
+        return Err(Status::failed_precondition(format!("Managed lifecycle requires positive revisions and versions in '{relation}'")));
+    }
+    for (name, _, default) in definitions {
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT pg_get_expr(stored_default.adbin, stored_default.adrelid)
+             FROM pg_attribute column_meta LEFT JOIN pg_attrdef stored_default
+               ON stored_default.adrelid = column_meta.attrelid AND stored_default.adnum = column_meta.attnum
+             WHERE column_meta.attrelid = to_regclass($1) AND column_meta.attname = $2 AND NOT column_meta.attisdropped",
+        ).bind(&relation).bind(name).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if !existing.is_some_and(|existing| existing.eq_ignore_ascii_case(default)) {
+            sqlx::query(sqlx::AssertSqlSafe(format!("ALTER TABLE {relation} ALTER COLUMN {name} SET DEFAULT {default}")))
+                .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        }
+    }
+    let trigger: Option<bool> = sqlx::query_scalar(
+        "SELECT tgfoid = 'public.bump_row_revision'::regproc AND tgtype = 19 AND tgenabled = 'O'
+                AND tgnargs = 0 AND tgqual IS NULL AND tgattr = ''::int2vector
+         FROM pg_trigger WHERE tgrelid = to_regclass($1) AND tgname = 'bump_row_revision'",
+    ).bind(&relation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    match trigger {
+        Some(true) => {}
+        Some(false) => return Err(Status::failed_precondition(format!("Storage trigger '{relation}.bump_row_revision' conflicts with managed revision tracking"))),
+        None => {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"
+            ))).execute(&mut *connection).await.map_err(crate::error::internal)?;
+        }
     }
     Ok(())
 }

@@ -105,6 +105,19 @@ impl ExposedTable {
         self
     }
 
+    /// Enables the shared soft-delete API and provisions its lifecycle storage.
+    pub fn soft_delete(mut self) -> Self {
+        self.deletion = Some(DeletionPolicy::ManagedSoftDelete);
+        self
+    }
+
+    /// Enables managed versions and the shared archive API.
+    pub fn versioned(mut self) -> Self {
+        self.history = HistoryPolicy::ManagedVersions;
+        self.created_at = CreatedAt::Column("created_at".into());
+        self
+    }
+
     pub fn deletion(mut self, policy: DeletionPolicy) -> Self {
         self.deletion = Some(policy);
         self
@@ -193,12 +206,12 @@ impl ExposedTable {
                 .ok_or_else(|| Status::invalid_argument(format!("Row display column '{physical}' is not an exposed physical column")))
         }).collect::<Result<Vec<_>, _>>()?;
         let created_at = match &self.created_at {
-            CreatedAt::Auto => stored.iter().any(|column| column.name == "created_at").then(|| "created_at".into()),
+            CreatedAt::Auto => (self.history == HistoryPolicy::ManagedVersions || stored.iter().any(|column| column.name == "created_at")).then(|| "created_at".into()),
             CreatedAt::Column(column) => Some(column.clone()),
             CreatedAt::None => None,
         };
         let deletion = self.deletion.unwrap_or_else(|| {
-            if stored.iter().any(|column| column.name == "deleted") {
+            if self.history == HistoryPolicy::ManagedVersions || stored.iter().any(|column| column.name == "deleted") {
                 DeletionPolicy::SoftDelete
             } else {
                 DeletionPolicy::None
@@ -278,6 +291,30 @@ mod tests {
         assert_eq!(spec.storage.columns.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(), ["number", "title"]);
         assert_eq!(spec.storage.created_at, None);
         assert_eq!(spec.storage.deletion, DeletionPolicy::None);
+    }
+
+    #[test]
+    fn lifecycle_features_are_explicit_and_can_be_enabled_independently() {
+        let columns = stored(&[("id", "int8", true), ("title", "text", true)]);
+        let plain = ExposedTable::profile("reports").resolve_columns("billing", &columns).unwrap();
+        assert_eq!(plain.storage.deletion, DeletionPolicy::None);
+        assert_eq!(plain.storage.history, HistoryPolicy::CurrentOnly);
+        let deleted = ExposedTable::profile("reports").soft_delete().resolve_columns("billing", &columns).unwrap();
+        assert_eq!(deleted.storage.deletion, DeletionPolicy::ManagedSoftDelete);
+        assert_eq!(deleted.storage.history, HistoryPolicy::CurrentOnly);
+        let versioned = ExposedTable::profile("reports").versioned().resolve_columns("billing", &columns).unwrap();
+        assert_eq!(versioned.storage.history, HistoryPolicy::ManagedVersions);
+        assert_eq!(versioned.storage.deletion, DeletionPolicy::SoftDelete);
+        assert_eq!(versioned.storage.created_at.as_deref(), Some("created_at"));
+        for table in [
+            ExposedTable::profile("reports").soft_delete().versioned(),
+            ExposedTable::profile("reports").versioned().soft_delete(),
+        ] {
+            let spec = table.resolve_columns("billing", &columns).unwrap();
+            assert_eq!(spec.storage.history, HistoryPolicy::ManagedVersions);
+            assert_eq!(spec.storage.deletion, DeletionPolicy::ManagedSoftDelete);
+            assert_eq!(spec.storage.columns.len(), 1);
+        }
     }
 
     #[test]

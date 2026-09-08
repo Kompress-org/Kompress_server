@@ -80,6 +80,13 @@ impl ColumnSpec {
 pub enum DeletionPolicy {
     None,
     SoftDelete,
+    ManagedSoftDelete,
+}
+
+impl DeletionPolicy {
+    pub fn is_soft_delete(self) -> bool {
+        matches!(self, Self::SoftDelete | Self::ManagedSoftDelete)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,14 +188,14 @@ impl TableSpec {
             identifier(column)?;
         }
         if self.storage.navigation == NavigationPolicy::Tracked
-            && self.storage.deletion != DeletionPolicy::SoftDelete
+            && !self.storage.deletion.is_soft_delete()
         {
             return Err(Status::invalid_argument(
                 "Tracked navigation requires soft-delete storage",
             ));
         }
         if self.storage.history == HistoryPolicy::ManagedVersions
-            && (self.storage.deletion != DeletionPolicy::SoftDelete
+            && (!self.storage.deletion.is_soft_delete()
                 || self.storage.created_at.as_deref() != Some("created_at"))
         {
             return Err(Status::invalid_argument(

@@ -318,7 +318,7 @@ fn alias_view(
     }
 
     let mut dataframe = context.read_table(provider).map_err(map_catalog_error)?;
-    if storage.map_or_else(|| provider_names.contains("deleted"), |storage| storage.deletion == crate::catalog::table_spec::DeletionPolicy::SoftDelete) {
+    if storage.map_or_else(|| provider_names.contains("deleted"), |storage| storage.deletion.is_soft_delete()) {
         dataframe = dataframe
             .filter(col("deleted").eq(lit(false)))
             .map_err(map_catalog_error)?;
