@@ -35,7 +35,7 @@ async fn resolve_data_key(
 ) -> Result<String, Status> {
     repo::resolve_column_alias(db, table_def_id, alias)
         .await
-        .map_err(|e| crate::error::internal(format!("Column mapping lookup failed: {e}")))?
+        .map_err(|e| crate::error::internal(format!("Column mapping lookup failed: {e:#}")))?
         .ok_or_else(|| {
             Status::invalid_argument(format!(
                 "Validation can only target user-defined column aliases. Column '{}' was not found",
@@ -69,12 +69,11 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await
-            .map_err(|_| Status::not_found("Table definition not found"))?;
+            .await?;
 
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch rules: {}", e)))?;
+            .map_err(|e| crate::error::internal(format!("Failed to fetch rules: {:#}", e)))?;
         let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
             &self.db,
             table_def_id,
@@ -122,8 +121,7 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await
-            .map_err(|_| Status::not_found("Table definition not found"))?;
+            .await?;
         crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
@@ -140,7 +138,7 @@ impl TableValidationService for TableValidationSvc {
             )?;
             if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
                 .await
-                .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
+                .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
             {
                 return Err(Status::failed_precondition(format!(
                     "Validation for column '{}' is locked and cannot be changed",
@@ -159,16 +157,16 @@ impl TableValidationService for TableValidationSvc {
                 .bind(&stored_data_key)
                 .fetch_optional(&self.db)
                 .await
-                .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
+                .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
                 .map(|row| row.try_get::<serde_json::Value, _>("config"))
                 .transpose()
-                .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e}")))?;
+                .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e:#}")))?;
                 let current = match current_config {
                     Some(config) => deserialize_field_validation(
                         stored_data_key.clone(),
                         config,
                     )
-                    .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e}")))?,
+                    .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e:#}")))?,
                     None => empty_field_validation(stored_data_key.clone()),
                 };
                 apply_field_validation_patch(current, validation, &update_mask.paths)?
@@ -207,7 +205,7 @@ impl TableValidationService for TableValidationSvc {
             .bind(validation.locked)
             .execute(&self.db)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
             Ok(Response::new(UpdateFieldValidationResponse {
                 success: true,
@@ -229,13 +227,12 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await
-            .map_err(|_| Status::not_found("Table definition not found"))?;
+            .await?;
         crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
 
         if repo::has_locked_field_validations(&self.db, table_def_id)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
             return Err(Status::failed_precondition(
                 "Table validation contains locked fields and cannot be replaced",
@@ -291,7 +288,7 @@ impl TableValidationService for TableValidationSvc {
             .db
             .begin()
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         sqlx::query!(
             "DELETE FROM table_validation_rules WHERE table_def_id = $1",
@@ -299,7 +296,7 @@ impl TableValidationService for TableValidationSvc {
         )
         .execute(&mut *tx)
         .await
-        .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+        .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         for (stored_data_key, field) in &normalized_fields {
             let json_value = serialize_field_validation(field)?;
@@ -318,12 +315,12 @@ impl TableValidationService for TableValidationSvc {
             .bind(field.locked)
             .execute(&mut *tx)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
         }
 
         tx.commit()
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(ReplaceTableValidationResponse {
             success: true,
@@ -352,7 +349,7 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_reusable_rule(&self.db, &name, rule.description.as_deref(), json_value)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(UpsertValidationRuleResponse {
             success: true,
@@ -369,7 +366,7 @@ impl TableValidationService for TableValidationSvc {
 
         let rows = repo::list_reusable_rules(&self.db)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {e:#}")))?;
 
         let mut rules = Vec::with_capacity(rows.len());
         for row in rows {
@@ -394,7 +391,7 @@ impl TableValidationService for TableValidationSvc {
 
         let deleted = repo::delete_reusable_rule(&self.db, &name)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(DeleteValidationRuleResponse {
             success: deleted > 0,
@@ -425,7 +422,7 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_validation_set(&self.db, &name, set.description.as_deref(), &items)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(UpsertValidationSetResponse {
             success: true,
@@ -442,7 +439,7 @@ impl TableValidationService for TableValidationSvc {
 
         let rows = repo::list_validation_sets(&self.db)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch validation sets: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("Failed to fetch validation sets: {e:#}")))?;
 
         let mut sets = Vec::with_capacity(rows.len());
         for row in rows {
@@ -462,7 +459,7 @@ impl TableValidationService for TableValidationSvc {
 
         let deleted = repo::delete_validation_set(&self.db, &name)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(DeleteValidationSetResponse {
             success: deleted > 0,
@@ -482,15 +479,14 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await
-            .map_err(|_| Status::not_found("Table definition not found"))?;
+            .await?;
         crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
             return Err(Status::failed_precondition(format!(
                 "Validation for column '{}' is locked and cannot be changed",
@@ -500,7 +496,7 @@ impl TableValidationService for TableValidationSvc {
 
         let set = repo::get_validation_set(&self.db, &set_name)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to fetch validation set: {e}")))?
+            .map_err(|e| crate::error::internal(format!("Failed to fetch validation set: {e:#}")))?
             .ok_or_else(|| Status::not_found("Validation set not found"))?;
 
         let validation = merge_reusable_validations(
@@ -535,7 +531,7 @@ impl TableValidationService for TableValidationSvc {
         .bind(json_value)
         .execute(&self.db)
         .await
-        .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+        .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
             &self.db,
@@ -565,8 +561,7 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await
-            .map_err(|_| Status::not_found("Table definition not found"))?;
+            .await?;
         crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
@@ -586,7 +581,7 @@ impl TableValidationService for TableValidationSvc {
 
         repo::lock_field_validation(&self.db, table_def_id, &stored_data_key, json_value)
             .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
+            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
 
         Ok(Response::new(LockFieldValidationResponse {
             success: true,
@@ -729,7 +724,7 @@ enum ValidationSetItemDraft {
 async fn load_rule_maps(db: &PgPool) -> Result<RuleMaps, Status> {
     let rows = repo::list_reusable_rules(db)
         .await
-        .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {e}")))?;
+        .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {e:#}")))?;
 
     let mut by_name = HashMap::with_capacity(rows.len());
     let mut by_id = HashMap::with_capacity(rows.len());

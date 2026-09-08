@@ -586,7 +586,7 @@ async fn post_account_change(
     currency: &str,
 ) -> Result<(), Status> {
     if amount.currency().iso_alpha_code != currency {
-        return Err(Status::data_loss("Account update currency mismatch"));
+        return Err(crate::error::data_loss("Account update currency mismatch"));
     }
     if amount.is_zero() {
         return Ok(());

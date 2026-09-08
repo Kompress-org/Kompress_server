@@ -51,7 +51,7 @@ impl AuthorizedSearchService {
         if self.search_ready.load(Ordering::Acquire) {
             Ok(())
         } else {
-            Err(Status::unavailable(
+            Err(crate::error::unavailable(
                 "Full-text search index is still initializing",
             ))
         }
@@ -186,13 +186,13 @@ impl Searcher for AuthorizedSearchService {
             if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
                 self.require_ready()?;
             }
-            let mut response = self.inner.search(request).await?;
+            let mut response = self.inner.search(request).await.map_err(|error| crate::error::from_error(&error))?;
             expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
             return Ok(response);
         }
 
         self.require_ready()?;
-        let mut response = self.inner.search(request).await?;
+        let mut response = self.inner.search(request).await.map_err(|error| crate::error::from_error(&error))?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
         let mut visible = Vec::with_capacity(response.get_ref().hits.len());
@@ -309,6 +309,6 @@ impl Searcher for AuthorizedSearchService {
         .await?;
         resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
-        self.inner.count(request).await
+        self.inner.count(request).await.map_err(|error| crate::error::from_error(&error))
     }
 }

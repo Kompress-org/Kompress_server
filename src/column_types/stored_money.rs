@@ -26,7 +26,7 @@ pub(crate) fn read_money_in_currency(
     let money = read_money_pair(row, amount_column, currency_column)?;
     let expected = require_iso_currency_code(expected_currency).map_err(crate::error::internal)?;
     if money.currency() != expected {
-        return Err(Status::data_loss(format!(
+        return Err(crate::error::data_loss(format!(
             "Stored money uses {}, but expected {}",
             money.currency().iso_alpha_code, expected.iso_alpha_code
         )));
@@ -52,7 +52,7 @@ fn optional_pair(amount: Option<Decimal>, currency: Option<&str>) -> Result<Opti
     match (amount, currency) {
         (None, None) => Ok(None),
         (Some(amount), Some(currency)) => money_from_decimal(amount, currency).map(Some).map_err(crate::error::internal),
-        _ => Err(Status::data_loss("Stored money has an incomplete amount/currency pair")),
+        _ => Err(crate::error::data_loss("Stored money has an incomplete amount/currency pair")),
     }
 }
 

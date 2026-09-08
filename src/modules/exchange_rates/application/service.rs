@@ -131,6 +131,7 @@ fn error(error: super::ExchangeRateError) -> Status {
             Status::failed_precondition(error.to_string())
         }
         ExchangeRateError::Arithmetic(_) => Status::out_of_range(error.to_string()),
-        _ => crate::error::internal(error.to_string()),
+        ExchangeRateError::Internal(status) => status,
+        _ => crate::error::from_error(&error),
     }
 }

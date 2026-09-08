@@ -3,7 +3,8 @@ use super::ExchangeRateError;
 pub(in crate::modules::exchange_rates) async fn require_enabled_anywhere(pool: &sqlx::PgPool) -> Result<(), tonic::Status> {
     require_operation_enabled(pool).await.map_err(|error| match error {
         ExchangeRateError::ModuleDisabled => tonic::Status::failed_precondition(error.to_string()),
-        _ => crate::error::internal(error.to_string()),
+        ExchangeRateError::Internal(status) => status,
+        _ => crate::error::from_error(&error),
     })
 }
 

@@ -76,7 +76,7 @@ pub async fn post_table_script(
         .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
     let parsed_script = crate::steel::decimal_transform::transform(&request.script)
         .map_err(Status::invalid_argument)?;
-    validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
+    validate_script_before_storage(&parsed_script)?;
 
     // Validate the target column and get its type (includes prohibited type check)
     let column_type = validate_target_column(

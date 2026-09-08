@@ -243,7 +243,7 @@ pub async fn get_archived_document(db: &PgPool, profile: &str, id: i64) -> Resul
         .bind(id).bind(context.schema_id).fetch_optional(&mut *tx).await?;
     let Some(row) = row else { return Ok(None); };
     let template_id: i64 = row.try_get("template_version_id")?;
-    let mut template = templates::get_on(&mut tx, template_id).await?.ok_or_else(|| Status::data_loss("Archived template version is missing"))?;
+    let mut template = templates::get_on(&mut tx, template_id).await?.ok_or_else(|| crate::error::data_loss("Archived template version is missing"))?;
     ensure_format(&context, &template)?;
     template.source_code = row.try_get("template_source")?;
     template.source_sha256 = row.try_get("template_source_sha256")?;
@@ -383,5 +383,5 @@ fn validate_field(data: &Value, path: &str) -> Result<()> {
 pub(crate) fn sha256_bytes(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 
 pub(crate) fn status(error: anyhow::Error) -> Status {
-    error.downcast_ref::<Status>().cloned().unwrap_or_else(|| crate::error::internal(error.to_string()))
+    crate::error::from_error(error.as_ref())
 }

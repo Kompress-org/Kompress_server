@@ -1,5 +1,5 @@
 use std::fmt::Display;
-use tonic::Status;
+use tonic::{Code, Status};
 use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
@@ -19,22 +19,85 @@ pub fn internal_with_details(detail: impl Display, reveal_detail: bool) -> Statu
     internal_with_visibility(detail, reveal_detail)
 }
 
+pub fn data_loss(detail: impl Display) -> Status {
+    server_failure(Code::DataLoss, "Stored server data is inconsistent", detail)
+}
+
+pub fn unavailable(detail: impl Display) -> Status {
+    server_failure(Code::Unavailable, "Server temporarily unavailable", detail)
+}
+
+pub fn deadline_exceeded(detail: impl Display) -> Status {
+    server_failure(Code::DeadlineExceeded, "Server operation timed out", detail)
+}
+
+fn server_failure(code: Code, label: &str, detail: impl Display) -> Status {
+    recorded_status(code, label, detail.to_string(), crate::diagnostics::may_reveal_internal_error_details())
+}
+
+pub fn from_error(error: &(dyn std::error::Error + 'static)) -> Status {
+    let mut detail = error.to_string();
+    let mut source = Some(error);
+    while let Some(cause) = source {
+        if let Some(status) = cause.downcast_ref::<Status>() {
+            let recorded = std::error::Error::source(status)
+                .is_some_and(|source| source.is::<InternalErrorDetail>());
+            if recorded || !matches!(status.code(), Code::Internal | Code::Unknown | Code::DataLoss | Code::Unavailable | Code::DeadlineExceeded) {
+                return status.clone();
+            }
+            let mut detail = status.message().to_string();
+            let mut source = std::error::Error::source(status);
+            while let Some(cause) = source {
+                detail.push_str(": ");
+                detail.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            return match status.code() {
+                Code::DataLoss => data_loss(detail),
+                Code::Unavailable => unavailable(detail),
+                Code::DeadlineExceeded => deadline_exceeded(detail),
+                Code::Unknown => server_failure(Code::Unknown, "Unknown server error", detail),
+                _ => internal(detail),
+            };
+        }
+        source = cause.source();
+        if let Some(cause) = source {
+            detail.push_str(": ");
+            detail.push_str(&cause.to_string());
+        }
+    }
+    internal(detail)
+}
+
+pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        message
+    } else {
+        "panic with a non-string payload"
+    }
+}
+
 fn internal_with_visibility(detail: impl Display, reveal_detail: bool) -> Status {
-    let error_id = Uuid::new_v4();
     let detail = detail.to_string();
+    if is_retryable_transaction_detail(&detail) {
+        recorded_status(Code::Aborted, "Concurrent database transaction conflict", detail, false)
+    } else {
+        recorded_status(Code::Internal, "Internal server error", detail, reveal_detail)
+    }
+}
+
+fn recorded_status(code: Code, label: &str, detail: String, reveal_detail: bool) -> Status {
+    let error_id = Uuid::new_v4();
     tracing::error!(%error_id, error = %detail, "request failed internally");
     crate::diagnostics::record_internal_error(error_id, detail.clone());
-    let mut status = if is_retryable_transaction_detail(&detail) {
-        Status::aborted(format!(
-            "Concurrent database transaction conflict (reference: {error_id})"
-        ))
-    } else if reveal_detail {
-        Status::internal(format!(
-            "Internal server error: {detail} (reference: {error_id})"
-        ))
+    let message = if reveal_detail {
+        format!("{label}: {detail} (reference: {error_id})")
     } else {
-        Status::internal(format!("Internal server error (reference: {error_id})"))
+        format!("{label} (reference: {error_id})")
     };
+    let mut status = Status::new(code, message);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
 }
@@ -57,6 +120,56 @@ fn database_message_starts_with(detail: &str, expected: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wrapped_status_keeps_its_reference_and_original_cause() {
+        let original = super::internal_with_details("database connection refused", false);
+        let message = original.message().to_string();
+        let wrapped = anyhow::Error::new(original).context("Loading validation rules failed");
+        let returned = super::from_error(wrapped.as_ref());
+
+        assert_eq!(returned.message(), message);
+        assert_eq!(std::error::Error::source(&returned).unwrap().to_string(), "database connection refused");
+        assert!(!returned.message().contains("connection refused"));
+    }
+
+    #[test]
+    fn error_chain_is_retained_in_the_diagnostic() {
+        let error = anyhow::anyhow!("database connection refused")
+            .context("Loading document failed");
+        let status = super::from_error(error.as_ref());
+        let diagnostic = std::error::Error::source(&status).unwrap().to_string();
+
+        assert_eq!(diagnostic, "Loading document failed: database connection refused");
+        assert!(!status.message().contains("connection refused"));
+    }
+
+    #[test]
+    fn expected_status_is_not_reclassified_as_internal() {
+        let error = anyhow::Error::new(tonic::Status::not_found("Table not found"));
+        assert_eq!(super::from_error(error.as_ref()).code(), tonic::Code::NotFound);
+    }
+
+    #[test]
+    fn server_failure_codes_have_references_and_private_causes() {
+        for code in [tonic::Code::Internal, tonic::Code::Unknown, tonic::Code::DataLoss, tonic::Code::Unavailable, tonic::Code::DeadlineExceeded] {
+            let raw = tonic::Status::new(code, "backend secret failure");
+            let status = super::from_error(&raw);
+            assert_eq!(status.code(), code);
+            let reference = status.message().split("reference: ").nth(1).unwrap().trim_end_matches(')');
+            uuid::Uuid::parse_str(reference).unwrap();
+            assert!(!status.message().contains("secret"));
+            assert_eq!(std::error::Error::source(&status).unwrap().to_string(), "backend secret failure");
+            assert_eq!(super::from_error(&status).message(), status.message());
+        }
+    }
+
+    #[test]
+    fn panic_messages_are_preserved() {
+        assert_eq!(super::panic_detail(&"engine initialization failed"), "engine initialization failed");
+        assert_eq!(super::panic_detail(&String::from("engine clone failed")), "engine clone failed");
+        assert_eq!(super::panic_detail(&42_u32), "panic with a non-string payload");
+    }
+
     #[test]
     fn internal_causes_survive_in_process_without_leaking_into_grpc_responses() {
         for (detail, code) in [

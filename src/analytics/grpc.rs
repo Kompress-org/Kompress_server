@@ -143,8 +143,8 @@ fn analytics_status(error: AnalyticsError) -> Status {
         AnalyticsError::PermissionDenied(_) => Status::permission_denied(message),
         AnalyticsError::NotFound(_) => Status::not_found(message),
         AnalyticsError::FailedPrecondition(_) => Status::failed_precondition(message),
-        AnalyticsError::Unavailable(_) => Status::unavailable(message),
-        AnalyticsError::DeadlineExceeded(_) => Status::deadline_exceeded(message),
+        AnalyticsError::Unavailable(_) => crate::error::unavailable(message),
+        AnalyticsError::DeadlineExceeded(_) => crate::error::deadline_exceeded(message),
         AnalyticsError::Internal(_) => crate::error::internal(message),
     }
 }

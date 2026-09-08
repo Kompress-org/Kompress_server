@@ -52,10 +52,10 @@ impl SearchAdminService {
         self.indexer_tx
             .send(command(completion_tx))
             .await
-            .map_err(|_| Status::unavailable("Search indexer is not running"))?;
+            .map_err(|_| crate::error::unavailable("Search indexer is not running"))?;
         completion_rx
             .await
-            .map_err(|_| Status::unavailable("Search indexer stopped during rebuild"))?
+            .map_err(|_| crate::error::unavailable("Search indexer stopped during rebuild"))?
             .map_err(|error| crate::error::internal(format!("Search rebuild failed: {error}")))
     }
 }

@@ -55,9 +55,9 @@ impl crate::capabilities::contracts::PublicProjection for AccountPathProjection 
                     serde_json::Value::String(value) => value.parse().ok(),
                     _ => None,
                 }
-                .ok_or_else(|| Status::internal("Stored account reference is invalid"))?;
+                .ok_or_else(|| crate::error::internal("Stored account reference is invalid"))?;
                 let path = self.paths.get(&account_id).ok_or_else(|| {
-                    Status::internal(format!("Account {account_id} was not found"))
+                    crate::error::internal(format!("Account {account_id} was not found"))
                 })?;
                 object.insert(column.clone(), serde_json::Value::String(path.clone()));
             }
@@ -66,7 +66,7 @@ impl crate::capabilities::contracts::PublicProjection for AccountPathProjection 
             let path = self
                 .paths
                 .get(&row_id)
-                .ok_or_else(|| Status::internal(format!("Account {row_id} was not found")))?;
+                .ok_or_else(|| crate::error::internal(format!("Account {row_id} was not found")))?;
             object.insert(
                 ACCOUNT_API_COLUMN.to_string(),
                 serde_json::Value::String(path.clone()),

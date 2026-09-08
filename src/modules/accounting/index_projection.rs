@@ -46,7 +46,7 @@ impl IndexProjection for AccountIndexProjection {
             .as_i64()
             .or_else(|| stored.as_str().and_then(|value| value.parse().ok()))
             .ok_or_else(|| {
-                Status::internal(format!(
+                crate::error::internal(format!(
                     "Stored account reference in '{}' is invalid",
                     self.column
                 ))
@@ -54,7 +54,7 @@ impl IndexProjection for AccountIndexProjection {
         let path = self
             .paths
             .get(&account_id)
-            .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?;
+            .ok_or_else(|| crate::error::internal(format!("Account {account_id} was not found")))?;
         row.insert(self.column.clone(), Value::String(path.clone()));
         Ok(())
     }
@@ -70,7 +70,7 @@ pub(crate) fn project_account_path(
         return Ok(raw_json);
     };
     let Value::Object(object) = raw_json else {
-        return Err(Status::internal("Indexed storage row is not an object"));
+        return Err(crate::error::internal("Indexed storage row is not an object"));
     };
     let mut row = PhysicalRow::from_storage(object.into_iter().collect());
     let projections =

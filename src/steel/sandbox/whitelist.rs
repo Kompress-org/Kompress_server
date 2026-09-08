@@ -313,11 +313,11 @@ fn validate_script_against_whitelist(engine: &mut Engine, script: &str) -> Resul
 ///
 /// Runtime execution trusts scripts loaded from `table_scripts`, avoiding an
 /// extra parse, expansion and validation on every table-data write.
-pub(crate) fn validate_script_before_storage(script: &str) -> Result<(), String> {
+pub(crate) fn validate_script_before_storage(script: &str) -> Result<(), tonic::Status> {
     let mut engine = catch_unwind(AssertUnwindSafe(Engine::new))
-        .map_err(|_| "Failed to initialize Steel validation engine".to_string())?;
+        .map_err(|payload| crate::error::internal(format!("Failed to initialize Steel validation engine: {}", crate::error::panic_detail(payload.as_ref()))))?;
     validate_script_against_whitelist(&mut engine, script)
-        .map_err(|error| format!("Unsafe Steel script rejected: {error}"))
+        .map_err(|error| tonic::Status::invalid_argument(format!("Unsafe Steel script rejected: {error}")))
 }
 
 fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {

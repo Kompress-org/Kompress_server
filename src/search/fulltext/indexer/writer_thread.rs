@@ -30,7 +30,7 @@ impl WriterThread {
                 let finish_result = writers.finish();
                 let result = match result {
                     Ok(()) => finish_result,
-                    Err(_) => Err(anyhow::anyhow!("Tantivy writer thread panicked")),
+                    Err(payload) => Err(anyhow::anyhow!("Tantivy writer thread panicked: {}", crate::error::panic_detail(payload.as_ref()))),
                 };
                 if let Err(error) = &result {
                     tracing::error!(%error, "Tantivy writer thread stopped with an error");

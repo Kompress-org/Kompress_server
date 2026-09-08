@@ -398,7 +398,7 @@ fn ensure_account_denomination(
     if account_currency == activity_currency {
         Ok(())
     } else {
-        Err(Status::data_loss(format!(
+        Err(crate::error::data_loss(format!(
             "Account {account_id} is denominated in {account_currency}, but contains journal activity in {activity_currency}"
         )))
     }

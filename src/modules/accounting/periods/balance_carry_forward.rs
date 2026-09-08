@@ -522,7 +522,7 @@ async fn load_transfer_rows(
             .insert(segments.clone(), (currency, quantity))
             .is_some()
         {
-            return Err(Status::data_loss(format!(
+            return Err(crate::error::data_loss(format!(
                 "Source period {} contains multiple denomination rows for account {:?}",
                 source.id, segments
             )));
@@ -1346,7 +1346,7 @@ fn add_denomination_balance(
     amount: IsoMoney,
 ) -> Result<(), Status> {
     require_iso_currency_code(&key.1).map_err(crate::error::internal)?;
-    if amount.currency().iso_alpha_code != key.1 { return Err(Status::data_loss("Denomination key does not match money currency")); }
+    if amount.currency().iso_alpha_code != key.1 { return Err(crate::error::data_loss("Denomination key does not match money currency")); }
     let current = balances.entry(key.clone()).or_insert(IsoMoney::from_decimal(Decimal::ZERO, amount.currency()));
     *current = add_money(*current, amount).map_err(crate::error::internal)?;
     Ok(())
@@ -1522,7 +1522,7 @@ fn ensure_closed_balance_currency(
     if let Some(row) = rows.iter().find(|row| row.balance.currency() != expected) {
         let segments = &row.account_segments;
         let stored_currency = row.balance.currency().iso_alpha_code;
-        return Err(Status::data_loss(format!(
+        return Err(crate::error::data_loss(format!(
             "Accounting period {period_id} contains balance {:?} in {stored_currency}, but its profile book currency is {expected_currency}",
             segments
         )));
@@ -2013,7 +2013,7 @@ async fn load_materialized_transfer_openings(
 
     for row in rows {
         if row.target_period_id != Some(target.id) {
-            return Err(Status::data_loss(format!(
+            return Err(crate::error::data_loss(format!(
                 "ACCOUNTING_TRANSFER table '{}.{}' contains a row with the wrong target period",
                 definition.profile_name, definition.table_name
             )));
@@ -2093,12 +2093,12 @@ async fn load_materialized_transfer_openings(
         ];
         if source_fields_present.iter().any(|present| *present) {
             if source_fields_present.iter().any(|present| !*present) {
-                return Err(Status::data_loss(
+                return Err(crate::error::data_loss(
                     "Accounting transfer row contains an incomplete automatic source",
                 ));
             }
             if row.source_period_id != Some(source.id) {
-                return Err(Status::data_loss(
+                return Err(crate::error::data_loss(
                     "Accounting transfer automatic source period was modified",
                 ));
             }
@@ -2107,13 +2107,13 @@ async fn load_materialized_transfer_openings(
                 "source_account_segments",
             )?;
             if !seen_sources.insert(source_segments.clone()) {
-                return Err(Status::data_loss(format!(
+                return Err(crate::error::data_loss(format!(
                     "Accounting transfer contains source account {:?} more than once",
                     source_segments
                 )));
             }
             let expected_row = expected.get(&source_segments).ok_or_else(|| {
-                Status::data_loss(format!(
+                crate::error::data_loss(format!(
                     "Accounting transfer contains unexpected source account {:?}",
                     source_segments
                 ))
@@ -2126,7 +2126,7 @@ async fn load_materialized_transfer_openings(
                 || row.source_denomination_currency
                     != expected_row.source_denomination_currency
             {
-                return Err(Status::data_loss(format!(
+                return Err(crate::error::data_loss(format!(
                     "Accounting transfer automatic source values for {:?} were modified",
                     source_segments
                 )));
@@ -2144,7 +2144,7 @@ async fn load_materialized_transfer_openings(
         } else if row.source_denomination_quantity.is_some()
             || row.source_denomination_currency.is_some()
         {
-            return Err(Status::data_loss(
+            return Err(crate::error::data_loss(
                 "Accounting transfer adjustment row contains a partial automatic source",
             ));
         }
@@ -2290,7 +2290,7 @@ fn parse_transfer_account(value: Option<&str>, field: &str) -> Result<Vec<String
         Status::failed_precondition(format!("Accounting transfer row has no {field}"))
     })?;
     let segments = serde_json::from_str::<Vec<String>>(value).map_err(|error| {
-        Status::data_loss(format!(
+        crate::error::data_loss(format!(
             "Accounting transfer {field} is not a valid account path: {error}"
         ))
     })?;
@@ -2614,7 +2614,7 @@ async fn period_activity(
     .map_err(|error| crate::error::internal(format!("Failed to calculate account activity: {error}")))?;
     let currencies = row.try_get::<Option<Vec<String>>, _>("currencies").map_err(row_error)?.unwrap_or_default();
     if currencies.iter().any(|currency| currency != &period.currency) {
-        return Err(Status::data_loss("Account activity uses a different book currency"));
+        return Err(crate::error::data_loss("Account activity uses a different book currency"));
     }
     Ok((
         crate::column_types::stored_money::read_money(&row, "debit", &period.currency)?,
@@ -2667,7 +2667,7 @@ async fn period_denomination_activity(
         .iter()
         .find(|currency| currency.as_str() != denomination_currency)
     {
-        return Err(Status::data_loss(format!(
+        return Err(crate::error::data_loss(format!(
             "Account {:?} is denominated in {denomination_currency}, but contains journal activity in {currency}",
             account_segments
         )));

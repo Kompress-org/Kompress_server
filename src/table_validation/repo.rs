@@ -58,10 +58,9 @@ pub struct ValidationSetRow {
     pub items: Vec<ValidationSetItemRow>,
 }
 
-pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64> {
+pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64, tonic::Status> {
     Ok(crate::catalog::shared::table_resolution::resolve_visible_table(db, profile_name, table_name)
-        .await
-        .map_err(anyhow::Error::new)?
+        .await?
         .table_definition_id)
 }
 
@@ -501,4 +500,22 @@ fn validation_set_rows_from_flat_rows(
     }
 
     Ok(sets)
+}
+
+#[cfg(test)]
+mod error_propagation_tests {
+    #[tokio::test]
+    async fn table_lookup_preserves_database_failure() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        pool.close().await;
+
+        let status = super::get_table_def_id(&pool, "profile", "table").await.unwrap_err();
+        assert_eq!(status.code(), tonic::Code::Internal);
+        assert!(status.message().contains("reference: "));
+        let detail = std::error::Error::source(&status).unwrap().to_string();
+        assert!(detail.contains(&sqlx::Error::PoolClosed.to_string()));
+        assert!(!status.message().contains(&sqlx::Error::PoolClosed.to_string()));
+    }
 }

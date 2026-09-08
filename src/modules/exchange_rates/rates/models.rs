@@ -158,6 +158,8 @@ impl DirectConversion {
 
 #[derive(Debug, Error)]
 pub enum ExchangeRateError {
+    #[error(transparent)]
+    Internal(#[from] tonic::Status),
     #[error("The exchange_rates module is not enabled")]
     ModuleDisabled,
     #[error("Invalid exchange-rate configuration: {0}")]

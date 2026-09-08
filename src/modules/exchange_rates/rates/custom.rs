@@ -71,11 +71,7 @@ async fn custom_rate_on_connection(
     let definition_id = definition_id(connection, profile_name).await?;
     let columns = physical_columns(&mut *connection, definition_id)
         .await
-        .map_err(|status| ExchangeRateError::InvalidCustomRate {
-            currency: foreign_currency.code().to_string(),
-            date: rate_date,
-            reason: status.message().to_string(),
-        })?;
+        .map_err(ExchangeRateError::Internal)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id, row_revision, {accounting_units} AS accounting_units,
                   {foreign_units} AS foreign_units, COALESCE({note}, '') AS note

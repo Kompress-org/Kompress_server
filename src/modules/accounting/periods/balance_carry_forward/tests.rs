@@ -180,9 +180,11 @@ fn closed_balances_reject_currency_outside_the_profiles_book_currency() {
     let error = ensure_closed_balance_currency(42, "EUR", &rows).unwrap_err();
 
     assert_eq!(error.code(), tonic::Code::DataLoss);
-    assert!(error.message().contains("period 42"));
-    assert!(error.message().contains("USD"));
-    assert!(error.message().contains("EUR"));
+    let detail = std::error::Error::source(&error).unwrap().to_string();
+    assert!(error.message().contains("reference: "));
+    assert!(detail.contains("period 42"));
+    assert!(detail.contains("USD"));
+    assert!(detail.contains("EUR"));
 }
 
 #[test]

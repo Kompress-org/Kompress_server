@@ -24,7 +24,7 @@ fn build_script_engine() -> Engine {
 /// if a script ever mutates its engine despite validation.
 pub(crate) fn get_fresh_engine() -> Result<Engine, RuntimeError> {
     catch_unwind(AssertUnwindSafe(build_script_engine))
-        .map_err(|_| RuntimeError("Failed to initialize Steel engine".to_string()))
+        .map_err(|payload| RuntimeError(format!("Failed to initialize Steel engine: {}", crate::error::panic_detail(payload.as_ref()))))
 }
 
 /// Disposable engine cache for one trusted batch/chunk.
@@ -43,7 +43,7 @@ impl ScriptEngineCache {
 
     pub(crate) fn clone_engine(&self) -> Result<Engine, RuntimeError> {
         catch_unwind(AssertUnwindSafe(|| self.base.clone()))
-            .map_err(|_| RuntimeError("Failed to clone Steel engine".to_string()))
+            .map_err(|payload| RuntimeError(format!("Failed to clone Steel engine: {}", crate::error::panic_detail(payload.as_ref()))))
     }
 }
 
