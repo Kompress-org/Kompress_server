@@ -184,29 +184,18 @@ pub(super) async fn activate(
     context: crate::capabilities::contracts::ModuleContext<'_>,
 ) -> Result<(), Status> {
     crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, context.profile_name, "accounting").await?;
-    let profile = sqlx::query_as::<_, (Option<String>, bool)>(
-        r#"SELECT profile.accounting_currency,
-                  EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = profile.id AND table_name = 'ledger_accounts' AND table_kind = 'system' AND deleted = FALSE)
-           FROM schemas profile
-           WHERE profile.id = $1 AND profile.name = $2
-           FOR UPDATE OF profile"#,
-    )
-    .bind(context.schema_id)
-    .bind(context.profile_name)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::invalid_argument("Accounting profile does not match its schema"))?;
-    if context.global || !profile.1 {
+    if context.global {
         return Ok(());
     }
-    let currency = profile.0.ok_or_else(|| Status::failed_precondition(format!(
-        "Profile '{}' has accounting storage but no accounting currency",
-        context.profile_name,
-    )))?;
-    super::provision_journal_system_table(tx, context.schema_id, context.profile_name, Some(&currency)).await?;
-    super::provision_accounts_system_table(tx, context.schema_id, context.profile_name).await?;
-    super::periods::revaluation_setup::provision_currency(tx, context.schema_id, context.profile_name).await
+    super::tables::register(tx, context.schema_id, context.profile_name).await?;
+    let has_accounts: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
+    ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if has_accounts {
+        super::periods::revaluation_setup::provision(tx, context.schema_id, context.profile_name).await?;
+        super::periods::revaluation_setup::provision_currency(tx, context.schema_id, context.profile_name).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {

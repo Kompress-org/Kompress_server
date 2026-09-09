@@ -131,10 +131,11 @@ async fn post_journal_with_actor(
             ensure_accounting_date_mutable(&mut tx, relations.schema_id(), create_accounting_date)
                 .await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
-                   VALUES ($1, $2, $3, $4)
+                r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
+                   VALUES ({profile_id}, $1, $2, $3, $4)
                    RETURNING id"#,
-                relations.general_ledger()
+                relations.general_ledger_storage(),
+                profile_id = relations.schema_id()
             )))
             .bind(&journal_name)
             .bind(&accounting_currency)
@@ -208,10 +209,11 @@ async fn post_journal_with_actor(
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
-               (id, journal_entry_id, line_number, account_id, side, amount, description,
+               (schema_id, id, journal_entry_id, line_number, account_ref, side, amount, description,
                 original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
-            relations.journal_lines()
+               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+            relations.journal_lines_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(line_id)
         .bind(journal_id)
@@ -315,9 +317,10 @@ pub(crate) async fn close_journal_in_transaction(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
                SET closed_at = CURRENT_TIMESTAMP,
-                   closed_by_user_id = $2
-               WHERE id = $1"#,
-            relations.general_ledger()
+                   closed_by = $2
+               WHERE schema_id = {profile_id} AND id = $1"#,
+            relations.general_ledger_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(request.journal_id)
         .bind(closed_by_user_id)
@@ -385,9 +388,10 @@ pub(crate) async fn reopen_journal_in_transaction(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
                SET closed_at = NULL,
-                   closed_by_user_id = NULL
-               WHERE id = $1"#,
-            relations.general_ledger()
+                   closed_by = NULL
+               WHERE schema_id = {profile_id} AND id = $1"#,
+            relations.general_ledger_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(request.journal_id)
         .execute(&mut **tx)
@@ -653,9 +657,10 @@ pub async fn soft_delete_journal_line(
         r#"UPDATE {}
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
-           WHERE id = $1 AND journal_entry_id = $2 AND deleted = FALSE
+           WHERE schema_id = {profile_id} AND id = $1 AND journal_entry_id = $2 AND deleted = FALSE
            RETURNING id"#,
-        relations.journal_lines()
+        relations.journal_lines_storage(),
+        profile_id = relations.schema_id()
     )))
     .bind(request.journal_line_id)
     .bind(request.journal_id)
@@ -789,9 +794,10 @@ pub async fn correct_journal(
     if was_closed {
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
-               SET closed_at = NULL, closed_by_user_id = NULL
-               WHERE id = $1"#,
-            relations.general_ledger()
+               SET closed_at = NULL, closed_by = NULL
+               WHERE schema_id = {profile_id} AND id = $1"#,
+            relations.general_ledger_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(journal_id)
         .execute(&mut *tx)
@@ -870,8 +876,9 @@ pub async fn correct_journal(
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
                SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP
-               WHERE id = $1"#,
-            relations.journal_lines()
+               WHERE schema_id = {profile_id} AND id = $1"#,
+            relations.journal_lines_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(original_line_id)
         .execute(&mut *tx)
@@ -879,10 +886,11 @@ pub async fn correct_journal(
         .map_err(|error| journal_mutation_error("supersede journal line", error))?;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
-               (id, journal_entry_id, line_number, account_id, side, amount, description,
+               (schema_id, id, journal_entry_id, line_number, account_ref, side, amount, description,
                 original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
-            relations.journal_lines()
+               VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)"#,
+            relations.journal_lines_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(replacement_line_id)
         .bind(journal_id)
@@ -950,9 +958,10 @@ pub async fn correct_journal(
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
-               SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2
-               WHERE id = $1"#,
-            relations.general_ledger()
+               SET closed_at = CURRENT_TIMESTAMP, closed_by = $2
+               WHERE schema_id = {profile_id} AND id = $1"#,
+            relations.general_ledger_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(journal_id)
         .bind(corrected_by_user_id)
@@ -1059,8 +1068,9 @@ pub async fn soft_delete_source_lines(
             r#"UPDATE {}
                SET deleted = TRUE,
                    deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
-               WHERE id = ANY($1)"#,
-            relations.journal_lines()
+               WHERE schema_id = {profile_id} AND id = ANY($1)"#,
+            relations.journal_lines_storage(),
+            profile_id = relations.schema_id()
         )))
         .bind(&removed_line_ids)
         .execute(&mut **tx)
@@ -1139,8 +1149,9 @@ pub(crate) async fn refresh_journal_totals(
            SET total_debit = $2,
                total_credit = $3,
                active_line_count = $4
-           WHERE journal.id = $1"#,
-        relations.general_ledger()
+           WHERE journal.schema_id = {profile_id} AND journal.id = $1"#,
+        relations.general_ledger_storage(),
+        profile_id = relations.schema_id()
     )))
     .bind(journal_id)
     .bind(*total_debit.amount())
@@ -1298,7 +1309,7 @@ async fn load_journal(
                   journal.balance,
                   journal.closed_at IS NOT NULL AS closed,
                   journal.closed_at,
-                  COALESCE(journal.closed_by_user_id::TEXT, '') AS closed_by_user_id
+                  COALESCE(journal.closed_by::TEXT, '') AS closed_by_user_id
            FROM {} journal
            WHERE journal.id = $1"#,
         relations.general_ledger()
@@ -1309,6 +1320,7 @@ async fn load_journal(
     .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let currency: String = header.try_get("currency").map_err(row_error)?;
+    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.id, line.line_number, line.side, account.id AS account_id,
@@ -1323,7 +1335,7 @@ async fn load_journal(
                   correction.reason AS correction_reason,
                   correction.corrected_by_user_id::TEXT AS corrected_by_user_id
            FROM {} line
-           JOIN {} account ON account.id = line.account_id
+           JOIN {} account ON account.id = line.account_ref
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
            LEFT JOIN journal_line_corrections correction
@@ -1333,11 +1345,7 @@ async fn load_journal(
              AND ($2 OR line.deleted = FALSE)
            ORDER BY line.line_number"#,
         relations.journal_lines(),
-        format!(
-            "{}.{}",
-            quote_identifier(profile_name),
-            quote_identifier(crate::modules::accounting::accounts::tracking::LEDGER_ACCOUNTS_TABLE_NAME)
-        )
+        accounts.table()
     )))
     .bind(journal_id)
     .bind(include_deleted)
@@ -1346,7 +1354,6 @@ async fn load_journal(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
 
-    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
     let account_paths = load_account_full_paths(db_pool, &accounts).await?;
 
     let mut lines = Vec::with_capacity(rows.len());
@@ -1579,10 +1586,6 @@ fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read journal: {}", error))
 }
 
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
 pub(super) async fn prepare_journal_amount(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -1647,7 +1650,7 @@ pub(super) async fn reserve_journal_line_id(
 ) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT nextval(pg_get_serial_sequence('{}', 'id'))",
-        relations.journal_lines().replace('\'', "''")
+        relations.journal_lines_storage().replace('\'', "''")
     )))
     .fetch_one(&mut **tx)
     .await
@@ -1760,7 +1763,7 @@ mod tests {
         }, actor).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert!(error.message().contains("No currency-conversion module"));
-        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM company.general_ledger")
+        let journals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = 'company')")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(journals, 1);
         let rate_storage: bool = sqlx::query_scalar(

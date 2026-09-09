@@ -6,6 +6,9 @@ use tonic::Status;
 pub enum ColumnType {
     BigInt,
     Integer,
+    Numeric,
+    Date,
+    TextArray,
     Boolean,
     Text,
     Uuid,
@@ -18,6 +21,9 @@ impl ColumnType {
         match kind {
             "int8" => Some(Self::BigInt),
             "int4" => Some(Self::Integer),
+            "numeric" => Some(Self::Numeric),
+            "date" => Some(Self::Date),
+            "_text" => Some(Self::TextArray),
             "bool" => Some(Self::Boolean),
             "text" => Some(Self::Text),
             "uuid" => Some(Self::Uuid),
@@ -28,13 +34,16 @@ impl ColumnType {
     }
 
     pub(crate) fn text_representation(self) -> bool {
-        matches!(self, Self::Uuid | Self::Json)
+        matches!(self, Self::Uuid | Self::Json | Self::TextArray)
     }
 
     pub fn field_type(self) -> &'static str {
         match self {
             Self::BigInt => "BIGINT",
             Self::Integer => "INT",
+            Self::Numeric => "NUMERIC",
+            Self::Date => "DATE",
+            Self::TextArray => "TEXT",
             Self::Boolean => "BOOLEAN",
             Self::Text => "TEXT",
             Self::Uuid => "TEXT",
@@ -47,6 +56,9 @@ impl ColumnType {
         match self {
             Self::BigInt => "int8",
             Self::Integer => "int4",
+            Self::Numeric => "numeric",
+            Self::Date => "date",
+            Self::TextArray => "_text",
             Self::Boolean => "bool",
             Self::Text => "text",
             Self::Uuid => "uuid",
@@ -246,6 +258,11 @@ impl TableSpec {
                     "Row display column is not declared",
                 ));
             }
+        }
+        if self.storage.catalog_managed()
+            && self.storage.columns.iter().any(|column| column.column_type == ColumnType::TextArray)
+        {
+            return Err(Status::invalid_argument("Array storage columns can only be exposed read-only"));
         }
         if self.storage.catalog_managed()
             && (self.storage.history != HistoryPolicy::ManagedVersions

@@ -83,6 +83,10 @@ impl ExposedTable {
         table
     }
 
+    pub(crate) fn profile_scoped(&self) -> bool {
+        matches!(&self.row_scope, RowScope::Profile { .. })
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -313,6 +317,25 @@ mod tests {
         assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
         assert!(spec.row_display_columns.is_empty());
+    }
+
+    #[test]
+    fn accounting_storage_types_preserve_precision_and_profile_scope() {
+        let columns = stored(&[
+            ("id", "int8", true), ("schema_id", "int8", true),
+            ("balance", "numeric", true), ("period_start", "date", true),
+            ("account_segments", "_text", true),
+        ]);
+        let spec = ExposedTable::shared("balances").resolve_columns("public", &columns).unwrap();
+        assert_eq!(spec.storage.row_scope, RowScope::Profile { column: "schema_id".into() });
+        assert_eq!(spec.storage.columns.iter().map(|column| {
+            (column.physical_name.as_str(), column.column_type, column.column_type.field_type())
+        }).collect::<Vec<_>>(), vec![
+            ("balance", ColumnType::Numeric, "NUMERIC"),
+            ("period_start", ColumnType::Date, "DATE"),
+            ("account_segments", ColumnType::TextArray, "TEXT"),
+        ]);
+        assert!(spec.storage.columns[2].column_type.text_representation());
     }
 
     #[test]

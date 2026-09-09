@@ -114,10 +114,12 @@ async fn validate_deactivation(
         FROM table_definitions definition
         LEFT JOIN table_definition_columns column_definition
             ON column_definition.table_definition_id = definition.id
-        WHERE definition.schema_id = $1
+        LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+        WHERE definition.schema_id = $1 AND binding.owner_module IS DISTINCT FROM $2
         "#,
     )
     .bind(context.schema_id)
+    .bind(module.id())
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {

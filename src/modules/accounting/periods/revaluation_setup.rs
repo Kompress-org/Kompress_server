@@ -115,7 +115,6 @@ pub(crate) async fn provision(
     .await?;
     Ok(())
 }
-
 pub(crate) async fn provision_currency(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -169,14 +168,18 @@ pub(crate) async fn provision_currency(
         .fetch_one(&mut **tx)
         .await
         .map_err(crate::error::internal)?;
+        let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+            &mut **tx, profile,
+        ).await?;
         let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {profile}.{table} account_catalogue
                SET {currency_column} = ledger.denomination_currency
-               FROM {profile}.ledger_accounts ledger
+               FROM {ledger} ledger
                WHERE ledger.id = account_catalogue.{account_column}
                  AND account_catalogue.deleted = FALSE"#,
             profile = quote(profile),
+            ledger = tracking.table(),
             table = quote(&table_name),
             currency_column = quote(&currency_column),
             account_column = quote(&account_column),

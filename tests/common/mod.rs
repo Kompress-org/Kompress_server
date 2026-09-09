@@ -671,11 +671,12 @@ async fn load_test_account(
     id: i64,
     account: &str,
 ) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
-    let ledger = format!("\"{}\".ledger_accounts", profile_name.replace('"', "\"\""));
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT parent_account_id, segment, denomination_currency FROM {ledger} WHERE id = $1"
-    )))
+    let row = sqlx::query(
+        "SELECT parent_account_id, segment, denomination_currency FROM ledger_accounts
+         WHERE id = $1 AND schema_id = (SELECT id FROM schemas WHERE name = $2)",
+    )
     .bind(id)
+    .bind(profile_name)
     .fetch_one(pool)
     .await
     .map_err(|error| tonic::Status::internal(error.to_string()))?;

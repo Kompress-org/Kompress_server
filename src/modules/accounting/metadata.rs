@@ -8,9 +8,9 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
         blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
-        user_maintained: true,
+        user_maintained: false,
         write_error: Some(
-            "Accounts can only be created from parsed segments through the accounting API",
+            "Accounts are generated from saved ACCOUNT table rows",
         ),
         delete_error: Some("Account rows cannot be deleted"),
     },
@@ -25,6 +25,8 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
 
 pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> ColumnPresentation {
     let text = context.physical_name == common::system_column::ACCOUNT_REFERENCE_COLUMN
+        || (context.table_name == super::JOURNAL_LINES_TABLE_NAME
+            && context.physical_name == super::relations::JOURNAL_ACCOUNT_COLUMN)
         || context.logical_type.is_some_and(|field_type| {
             field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_FIELD_TYPE)
         });
@@ -43,8 +45,7 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
     ColumnPresentation {
         required_capability: requires_conversion.then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
-        read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
-            && context.public_name != common::system_column::ACCOUNT_API_COLUMN,
+        read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME,
     }
 }
 
@@ -120,7 +121,7 @@ mod tests {
             is_user_maintained_system_table, validate_user_maintained_system_table_write,
         };
 
-        assert!(is_user_maintained_system_table("LEDGER_ACCOUNTS"));
+        assert!(!is_user_maintained_system_table("LEDGER_ACCOUNTS"));
         let error = validate_user_maintained_system_table_write(
             "ledger_accounts",
             std::iter::empty(),
@@ -130,7 +131,7 @@ mod tests {
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
         assert_eq!(
             error.message(),
-            "Accounts can only be created from parsed segments through the accounting API"
+            "Accounts are generated from saved ACCOUNT table rows"
         );
         assert!(is_user_maintained_system_table(
             super::super::periods::revaluation_setup::TABLE
@@ -156,7 +157,7 @@ mod tests {
     #[test]
     fn account_hierarchy_fields_are_read_only_in_registered_metadata() {
         for (public_name, expected) in [
-            ("account", false),
+            ("account", true),
             ("parent", true),
             ("Renamed Parent", true),
         ] {

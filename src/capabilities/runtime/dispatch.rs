@@ -53,6 +53,9 @@ impl Module {
             }
         }
         for table in &tables {
+            if context.global && table.profile_scoped() {
+                continue;
+            }
             crate::catalog::module_tables::registration::register_exposed(
                 tx, self.id(), context.schema_id, context.profile_name, table,
             ).await?;

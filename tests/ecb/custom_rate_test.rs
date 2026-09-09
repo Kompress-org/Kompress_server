@@ -101,7 +101,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     assert!(unresolved.message().contains("bank-czk"));
     assert!(unresolved.message().contains("funding-czk"));
     let accounts: Vec<(String, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT segment, id FROM \"{}\".ledger_accounts", profile_name,
+        "SELECT segment, id FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))", profile_name,
     ))).fetch_all(&pool).await.unwrap();
     let account_id = |name: &str| accounts.iter().find(|(segment, _)| segment == name).unwrap().1.to_string();
     let automatic = HashMap::from([
@@ -1050,7 +1050,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
 async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64) -> (Decimal, String) {
     let line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT amount, original_amount, original_currency, conversion_evidence_id
-           FROM "{profile_name}".journal_lines
+           FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE journal_entry_id = $1"#
     )))
     .bind(journal_id)
@@ -1161,7 +1161,7 @@ async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() 
     assert!(error.message().contains("No custom USD rate"));
     let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)
-           FROM "{}".general_ledger
+           FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
            WHERE journal_name = $1"#,
         profile_name.replace('"', "\"\""),
     )))

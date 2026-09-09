@@ -54,9 +54,9 @@ pub async fn register_accounting_definition(
 
     sqlx::query(
         r#"INSERT INTO table_accounting_definitions (
-               table_definition_id, name_physical_column, account_physical_column,
+               schema_id, table_definition_id, name_physical_column, account_physical_column,
                tax_point_date_physical_column, debit_physical_column, credit_physical_column
-           ) VALUES ($1, $2, $3, $4, $5, $6)"#,
+           ) VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6)"#,
     )
     .bind(table_definition_id)
     .bind(name_physical_column)
@@ -134,10 +134,10 @@ pub async fn clone_accounting_definitions(
         })?;
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
-                   table_definition_id, name_physical_column, account_physical_column,
+                   schema_id, table_definition_id, name_physical_column, account_physical_column,
                    tax_point_date_physical_column, debit_physical_column, credit_physical_column
                )
-               VALUES ($1, $2, $3, $4, $5, $6)"#,
+               VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6)"#,
         )
         .bind(*target_id)
         .bind(name_physical_column)

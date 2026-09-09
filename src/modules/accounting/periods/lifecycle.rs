@@ -286,7 +286,7 @@ pub async fn close_accounting_period(
         r#"UPDATE accounting_periods
            SET status = 'closed',
                closed_at = CURRENT_TIMESTAMP,
-               closed_by_user_id = $2,
+               closed_by = $2,
                denomination_balances_frozen = TRUE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
@@ -387,7 +387,7 @@ pub async fn reopen_accounting_period(
         r#"UPDATE accounting_periods
            SET status = 'open',
                closed_at = NULL,
-               closed_by_user_id = NULL,
+               closed_by = NULL,
                denomination_balances_frozen = FALSE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
@@ -556,7 +556,7 @@ pub async fn list_accounting_periods(
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   period.closed_at,
-                  period.closed_by_user_id
+                  period.closed_by AS closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1
@@ -868,7 +868,7 @@ pub(crate) async fn load_period<'e>(
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   period.closed_at,
-                  period.closed_by_user_id
+                  period.closed_by AS closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,

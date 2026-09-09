@@ -33,6 +33,10 @@ impl Capability for AccountingCapability {
         "accounting"
     }
 
+    fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        super::tables::declarations()
+    }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         Some(sqlx::migrate!("./migrations/modules/accounting"))
     }
@@ -181,7 +185,7 @@ impl Capability for AccountingCapability {
     }
 
     fn reserved_tables(&self) -> &'static [&'static str] {
-        &[super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME, super::LEDGER_ACCOUNTS_TABLE_NAME]
+        super::tables::CATALOG_TABLES
     }
 
     fn indexes(&self, context: &crate::capabilities::contracts::IndexContext<'_>) -> Result<Vec<String>, Status> {

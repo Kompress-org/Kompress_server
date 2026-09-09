@@ -70,8 +70,8 @@ pub(super) async fn create_period_balance_snapshot(
         currency,
     )
     .await?;
-    insert_snapshot_rows(tx, period_id, &calculated.balances).await?;
-    insert_denomination_snapshot_rows(tx, period_id, &calculated.denomination_balances).await
+    insert_snapshot_rows(tx, schema_id, period_id, &calculated.balances).await?;
+    insert_denomination_snapshot_rows(tx, schema_id, period_id, &calculated.denomination_balances).await
 }
 
 /// Calculates the same balances used by period closing without persisting them.
@@ -298,7 +298,7 @@ async fn load_activity(
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id, journal.currency,
+        r#"SELECT line.account_ref AS account_id, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
@@ -306,7 +306,7 @@ async fn load_activity(
            WHERE journal.accounting_date {predicate}
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
-           GROUP BY line.account_id, journal.currency"#,
+           GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
         relations.general_ledger(),
     )));
@@ -349,7 +349,7 @@ async fn load_denomination_activity(
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id,
+        r#"SELECT line.account_ref AS account_id,
                   COALESCE(line.original_currency, journal.currency) AS currency,
                   COALESCE(SUM(COALESCE(line.original_amount, line.amount))
                       FILTER (WHERE line.side = 'debit'), 0) AS debit,
@@ -360,7 +360,7 @@ async fn load_denomination_activity(
            WHERE journal.accounting_date {predicate}
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
-           GROUP BY line.account_id,
+           GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
         relations.journal_lines(),
         relations.general_ledger(),
@@ -509,18 +509,20 @@ fn ensure_same_currency(left: &IsoMoney, right: &IsoMoney) -> Result<(), Status>
 
 async fn insert_snapshot_rows(
     tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
     period_id: i64,
     rows: &[CalculatedAccountBalance],
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO accounting_period_balances (
-                   period_id, account_segments, currency,
+                   schema_id, period_id, account_segments, currency,
                    opening_balance, period_debit, period_credit, closing_balance
                ) "#,
         );
         query.push_values(chunk, |mut values, row| {
             values
+                .push_bind(schema_id)
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
                 .push_bind(row.opening.currency().iso_alpha_code)
@@ -538,19 +540,21 @@ async fn insert_snapshot_rows(
 
 async fn insert_denomination_snapshot_rows(
     tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
     period_id: i64,
     rows: &[CalculatedDenominationBalance],
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO accounting_period_denomination_balances (
-                   period_id, account_segments, denomination_currency,
+                   schema_id, period_id, account_segments, denomination_currency,
                    opening_quantity, period_debit_quantity,
                    period_credit_quantity, closing_quantity
                ) "#,
         );
         query.push_values(chunk, |mut values, row| {
             values
+                .push_bind(schema_id)
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
                 .push_bind(&row.denomination_currency)

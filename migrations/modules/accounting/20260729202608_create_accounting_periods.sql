@@ -8,8 +8,9 @@ CREATE TABLE accounting_periods (
     period_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
     previous_period_id BIGINT REFERENCES accounting_periods(id),
+    UNIQUE (schema_id, id),
     closed_at TIMESTAMPTZ,
-    closed_by_user_id UUID REFERENCES users(id),
+    closed_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Denominated (foreign-currency) totals for a closed period are frozen once
@@ -22,8 +23,8 @@ CREATE TABLE accounting_periods (
     CONSTRAINT accounting_periods_status
         CHECK (status IN ('open', 'closed')),
     CONSTRAINT accounting_periods_close_record CHECK (
-        (status = 'open' AND closed_at IS NULL AND closed_by_user_id IS NULL)
-        OR (status = 'closed' AND closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL)
+        (status = 'open' AND closed_at IS NULL AND closed_by IS NULL)
+        OR (status = 'closed' AND closed_at IS NOT NULL AND closed_by IS NOT NULL)
     ),
     CONSTRAINT accounting_periods_no_overlap EXCLUDE USING gist (
         schema_id WITH =,
@@ -42,12 +43,13 @@ CREATE UNIQUE INDEX accounting_periods_one_successor
     ON accounting_periods (previous_period_id)
     WHERE previous_period_id IS NOT NULL;
 
--- Frozen per-account totals for a closed period. Accounts live in per-profile
--- schemas, so this global table cannot reference them by id; it stores the
--- account's root-to-leaf path instead, which also keeps a closed period's
--- numbers stable if the live account hierarchy is later restructured.
+-- Frozen per-account totals retain the root-to-leaf path so a closed period's
+-- numbers stay stable if the live account hierarchy is later restructured.
 CREATE TABLE accounting_period_balances (
-    period_id BIGINT NOT NULL REFERENCES accounting_periods(id) ON DELETE CASCADE,
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    period_id BIGINT NOT NULL,
+    FOREIGN KEY (schema_id, period_id) REFERENCES accounting_periods(schema_id, id) ON DELETE CASCADE,
     account_segments TEXT[] NOT NULL,
     currency TEXT NOT NULL,
     opening_balance NUMERIC NOT NULL,
@@ -57,10 +59,12 @@ CREATE TABLE accounting_period_balances (
     period_credit NUMERIC NOT NULL,
     closing_balance NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (period_id, account_segments, currency),
+    UNIQUE (period_id, account_segments, currency),
     CHECK (cardinality(account_segments) > 0),
     CHECK (currency ~ '^[A-Z]{3}$')
 );
 
 CREATE INDEX accounting_period_balances_account_idx
     ON accounting_period_balances (account_segments, currency);
+
+CREATE INDEX accounting_period_balances_profile ON accounting_period_balances (schema_id, id);

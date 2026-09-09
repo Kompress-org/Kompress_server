@@ -298,3 +298,30 @@ in the control schema. Providers sharing a migration identity share the same
 library declarations and registration owner. These declarations must be read-only;
 ordinary `data:global/<table>` grants control reads. Profile activation continues
 to register `Capability::tables()` separately.
+
+### Accounting storage
+
+Accounting keeps generated records in shared control-schema tables. Every record
+belongs to a profile through `schema_id`; enabling accounting registers nine
+read-only catalog tables for each enabled profile: `ledger_accounts`,
+`general_ledger`, `journal_lines`, `accounting_periods`,
+`accounting_period_balances`, `accounting_period_denomination_balances`,
+`accounting_profile_approvals`, `journal_line_corrections`, and
+`accounting_revaluation_runs`. The global module selection is inherited by
+profiles and does not expose their combined accounting records in the global catalog.
+
+Saving ACCOUNT and ACCOUNTING business rows still creates accounts and journal
+entries through the accounting module. Those editable business tables, custom
+exchange rates, revaluation rules, and balance-transfer tables remain ordinary
+table definitions. Internal definition and mapping records remain shared,
+profile-owned storage without catalog exposure.
+
+Ordinary `data:<profile>/<table>` read grants apply to generated accounting
+records, including account search. Generic row writes are rejected; accounting
+operations own posting, corrections, closing, and snapshots. Numeric values retain
+unconstrained precision, dates retain DATE metadata, and account-segment arrays
+are exposed as PostgreSQL array text. Journal account references use the physical
+key `account_ref` and the public label `Account path`.
+
+This layout changes the original accounting migrations directly and provides no
+upgrade or compatibility layer for existing per-profile accounting storage.

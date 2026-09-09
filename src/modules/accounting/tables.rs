@@ -1,0 +1,67 @@
+use crate::catalog::module_tables::exposure::ExposedTable;
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+pub(crate) const CATALOG_TABLES: &[&str] = &[
+    "ledger_accounts", "general_ledger", "journal_lines", "accounting_periods",
+    "accounting_period_balances", "accounting_period_denomination_balances",
+    "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
+];
+
+pub(crate) fn declarations() -> Vec<ExposedTable> {
+    vec![
+        ExposedTable::shared("ledger_accounts").columns([
+            "segment", "full_path", "parent_account_id", "denomination_currency",
+            "debit", "credit", "subaccount_debit", "subaccount_credit",
+            "closed", "open", "total", "denomination_balance",
+        ]).display_by("full_path"),
+        ExposedTable::shared("general_ledger").columns([
+            "journal_name", "currency", "description", "accounting_date",
+            "total_debit", "total_credit", "active_line_count", "balance",
+            "closed", "closed_at", "closed_by",
+        ]).display_by("journal_name"),
+        ExposedTable::shared("journal_lines").columns([
+            "journal_entry_id", "line_number", "source_table_definition_id",
+            "source_record_id", "source_row_revision", "account_ref", "side",
+            "amount", "description", "deleted_at", "original_amount",
+            "original_currency", "conversion_evidence_id", "conversion_table_definition_id",
+        ]).alias("account_ref", "Account path").display_columns(["journal_entry_id", "line_number"]),
+        ExposedTable::shared("accounting_periods").columns([
+            "period_start", "period_end", "period_type", "status", "previous_period_id",
+            "closed_at", "closed_by", "updated_at",
+        ]).display_columns(["period_start", "period_end"]),
+        ExposedTable::shared("accounting_period_balances").columns([
+            "period_id", "account_segments", "currency", "opening_balance",
+            "period_debit", "period_credit", "closing_balance",
+        ]).display_columns(["period_id", "account_segments"]),
+        ExposedTable::shared("accounting_period_denomination_balances").columns([
+            "period_id", "account_segments", "denomination_currency", "opening_quantity",
+            "period_debit_quantity", "period_credit_quantity", "closing_quantity",
+        ]).display_columns(["period_id", "account_segments"]),
+        ExposedTable::shared("accounting_profile_approvals")
+            .columns(["approved_at", "approved_by_user_id"]).created_at("approved_at"),
+        ExposedTable::shared("journal_line_corrections").columns([
+            "journal_id", "original_line_id", "replacement_line_id", "reason", "corrected_by_user_id",
+        ]).display_columns(["journal_id", "original_line_id"]),
+        ExposedTable::shared("accounting_revaluation_runs").columns([
+            "period_id", "journal_id", "reversal_journal_id", "evidence",
+            "created_by", "reversed_at", "reversed_by",
+        ]).display_by("period_id"),
+    ]
+}
+
+pub(super) async fn register(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile: &str,
+) -> Result<(), Status> {
+    if profile == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
+        return Ok(());
+    }
+    for table in declarations() {
+        crate::catalog::module_tables::registration::register_exposed(
+            tx, "accounting", schema_id, profile, &table,
+        ).await?;
+    }
+    Ok(())
+}

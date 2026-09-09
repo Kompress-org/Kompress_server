@@ -99,7 +99,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .fetch_one(&pool)
     .await
     .expect("copied account reference must have a foreign key");
-    assert_eq!(account_foreign_key_target.get::<String, _>("table_schema"), target_profile);
+    assert_eq!(account_foreign_key_target.get::<String, _>("table_schema"), "public");
     assert_eq!(account_foreign_key_target.get::<String, _>("table_name"), "ledger_accounts");
 
     let account_index_exists = sqlx::query_scalar::<_, bool>(

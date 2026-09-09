@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN};
+use common::system_column::ACCOUNT_API_COLUMN;
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -19,7 +19,7 @@ impl AccountPathProjection {
         table_name: &str,
         physical_to_display: &HashMap<String, String>,
     ) -> Result<Self, Status> {
-        let account_column = physical_to_display.get(ACCOUNT_REFERENCE_COLUMN).cloned();
+        let account_column = physical_to_display.get(super::relations::JOURNAL_ACCOUNT_COLUMN).cloned();
         let accounts_table = table_name == LEDGER_ACCOUNTS_TABLE_NAME;
         if account_column.is_none() && !accounts_table {
             return Ok(Self {

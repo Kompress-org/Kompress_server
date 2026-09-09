@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::modules::accounting::accounts::tracking::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::modules::accounting::relations::{AccountingRelations, resolve_accounting_relations_for_schema_id};
 use crate::modules::accounting::AccountPath;
 use crate::column_types::money::{parse_decimal_exact, require_iso_currency_code};
@@ -148,7 +147,7 @@ pub async fn register_accounting_transfer_definition(
     }
     sqlx::query(
         r#"INSERT INTO table_accounting_transfer_definitions (
-               table_definition_id,
+               schema_id, table_definition_id,
                source_period_physical_column, source_account_physical_column,
                source_book_balance_physical_column, source_book_currency_physical_column,
                source_denomination_quantity_physical_column,
@@ -157,7 +156,7 @@ pub async fn register_accounting_transfer_definition(
                target_book_balance_physical_column, target_book_currency_physical_column,
                target_denomination_quantity_physical_column,
                target_denomination_currency_physical_column
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+           ) VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1), $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
     )
     .bind(table_definition_id)
     .bind(&physical_columns[0])
@@ -313,13 +312,14 @@ pub async fn map_opening_balance_account(
     sqlx::query(
         r#"INSERT INTO accounting_period_account_mappings (
                target_period_id, source_account_segments, target_account_segments,
-               created_by_user_id
-           ) VALUES ($1, $2, $3, $4)"#,
+               created_by_user_id, schema_id
+           ) VALUES ($1, $2, $3, $4, $5)"#,
     )
     .bind(target.id)
     .bind(&source_segments)
     .bind(&target_segments)
     .bind(created_by_user_id)
+    .bind(target.schema_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to create account mapping: {error}")))?;
@@ -1247,7 +1247,7 @@ async fn calculate_open_period_denomination_balances(
     }
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id,
+        r#"SELECT line.account_ref AS account_id,
                   COALESCE(line.original_currency, journal.currency) AS currency,
                   COALESCE(SUM(CASE line.side
                       WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
@@ -1258,7 +1258,7 @@ async fn calculate_open_period_denomination_balances(
            WHERE journal.accounting_date BETWEEN $1 AND $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
-           GROUP BY line.account_id,
+           GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
         relations.journal_lines(),
         relations.general_ledger(),
@@ -1293,7 +1293,7 @@ async fn calculate_open_period_denomination_balances(
     }
     if root_period {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.account_id,
+            r#"SELECT line.account_ref AS account_id,
                       COALESCE(line.original_currency, journal.currency) AS currency,
                       COALESCE(SUM(CASE line.side
                           WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
@@ -1304,7 +1304,7 @@ async fn calculate_open_period_denomination_balances(
                WHERE journal.accounting_date < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
-               GROUP BY line.account_id,
+               GROUP BY line.account_ref,
                         COALESCE(line.original_currency, journal.currency)"#,
             relations.journal_lines(),
             relations.general_ledger(),
@@ -1568,7 +1568,7 @@ async fn calculate_open_period_balances(
     let root_period = matches!(&carry, OpeningCarry::None);
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id, journal.currency,
+        r#"SELECT line.account_ref AS account_id, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                   - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
            FROM {} line
@@ -1576,7 +1576,7 @@ async fn calculate_open_period_balances(
            WHERE journal.accounting_date BETWEEN $1 AND $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
-           GROUP BY line.account_id, journal.currency"#,
+           GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
         relations.general_ledger(),
     )))
@@ -1599,7 +1599,7 @@ async fn calculate_open_period_balances(
     }
     if root_period {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.account_id, journal.currency,
+            r#"SELECT line.account_ref AS account_id, journal.currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
                       - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
                FROM {} line
@@ -1607,7 +1607,7 @@ async fn calculate_open_period_balances(
                WHERE journal.accounting_date < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
-               GROUP BY line.account_id, journal.currency"#,
+               GROUP BY line.account_ref, journal.currency"#,
             relations.journal_lines(),
             relations.general_ledger(),
         )))
@@ -2302,7 +2302,7 @@ async fn load_account_denomination_currencies(
     period: &PeriodContext,
 ) -> Result<BTreeMap<Vec<String>, String>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
-    let table = accounts_table(relations.profile_name());
+    let table = accounts_table(tx, relations.profile_name()).await?;
     sqlx::query_as::<_, (Vec<String>, String)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT string_to_array(full_path, '/'), denomination_currency
            FROM {table}
@@ -2582,7 +2582,7 @@ async fn period_activity(
 ) -> Result<(IsoMoney, IsoMoney), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let account_id = account_id_for_path(tx, &relations, account_segments).await?;
-    let accounts = accounts_table(&period.profile_name);
+    let accounts = accounts_table(tx, &period.profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"WITH RECURSIVE descendants AS (
                SELECT id FROM {accounts} WHERE id = $1 AND deleted = FALSE
@@ -2597,7 +2597,7 @@ async fn period_activity(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {lines} line
            JOIN {ledger} journal ON journal.id = line.journal_entry_id
-           WHERE line.account_id IN (SELECT id FROM descendants)
+           WHERE line.account_ref IN (SELECT id FROM descendants)
              AND line.deleted = FALSE
              AND journal.accounting_date BETWEEN $2 AND $3
              AND (NOT $4 OR journal.closed_at IS NOT NULL)"#,
@@ -2641,7 +2641,7 @@ async fn period_denomination_activity(
                       AS currencies
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE line.account_id = $1
+           WHERE line.account_ref = $1
              AND line.deleted = FALSE
              AND journal.accounting_date BETWEEN $2 AND $3
              AND (NOT $4 OR journal.closed_at IS NOT NULL)"#,
@@ -2695,7 +2695,7 @@ async fn account_denomination_currency(
     segments: &[String],
 ) -> Result<String, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
-    let table = accounts_table(relations.profile_name());
+    let table = accounts_table(tx, relations.profile_name()).await?;
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT denomination_currency
            FROM {table}
@@ -2736,7 +2736,7 @@ async fn account_id_for_path(
     relations: &AccountingRelations,
     segments: &[String],
 ) -> Result<i64, Status> {
-    let table = accounts_table(relations.profile_name());
+    let table = accounts_table(tx, relations.profile_name()).await?;
     sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT id
            FROM {table}
@@ -2855,12 +2855,14 @@ fn validate_period_id(period_id: i64) -> Result<(), Status> {
     }
 }
 
-fn accounts_table(profile_name: &str) -> String {
-    format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME)
-    )
+async fn accounts_table(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<String, Status> {
+    let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+        &mut **tx, profile_name,
+    ).await?;
+    Ok(accounts.table().to_string())
 }
 
 fn quote_identifier(identifier: &str) -> String {

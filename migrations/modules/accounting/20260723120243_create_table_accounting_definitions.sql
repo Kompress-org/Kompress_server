@@ -1,5 +1,7 @@
 -- Add migration script here
 CREATE TABLE table_accounting_definitions (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    FOREIGN KEY (table_definition_id, schema_id) REFERENCES table_definitions(id, schema_id) ON DELETE CASCADE,
     table_definition_id BIGINT PRIMARY KEY REFERENCES table_definitions(id) ON DELETE CASCADE,
     name_physical_column TEXT NOT NULL,
     account_physical_column TEXT NOT NULL,

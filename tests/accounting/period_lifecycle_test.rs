@@ -902,7 +902,7 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
     sqlx::query(
         r#"UPDATE accounting_periods
            SET status = 'closed', closed_at = CURRENT_TIMESTAMP,
-               closed_by_user_id = $2, updated_at = CURRENT_TIMESTAMP
+               closed_by = $2, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
     .bind(period.id)
@@ -995,7 +995,7 @@ async fn posting_waits_for_concurrent_period_reopen_and_observes_open_state() {
 
     sqlx::query(
         r#"UPDATE accounting_periods
-           SET status = 'open', closed_at = NULL, closed_by_user_id = NULL,
+           SET status = 'open', closed_at = NULL, closed_by = NULL,
                denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )

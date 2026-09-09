@@ -1,4 +1,6 @@
 CREATE TABLE table_accounting_transfer_definitions (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    FOREIGN KEY (table_definition_id, schema_id) REFERENCES table_definitions(id, schema_id) ON DELETE CASCADE,
     table_definition_id BIGINT PRIMARY KEY
         REFERENCES table_definitions(id) ON DELETE CASCADE,
     source_period_physical_column TEXT NOT NULL,

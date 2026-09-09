@@ -25,7 +25,7 @@ impl AccountBinding {
         profile_name: &str,
         content: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, Status> {
-        if self.physical_name != common::system_column::ACCOUNT_REFERENCE_COLUMN {
+        if self.physical_name != super::relations::JOURNAL_ACCOUNT_COLUMN {
             let stored = match content.get(&self.mapped_name) {
                 Some(serde_json::Value::Number(value)) => value.to_string(),
                 Some(serde_json::Value::String(value)) => value.clone(),
@@ -65,11 +65,11 @@ pub(crate) async fn load_account_binding(
             AND column_definition.physical_name = accounting.account_physical_column
            WHERE accounting.table_definition_id = $1
            UNION ALL
-           SELECT 'account', column_definition.display_name, column_definition.physical_name, FALSE
+           SELECT column_definition.display_name, column_definition.display_name, column_definition.physical_name, FALSE
            FROM table_definitions definition
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = definition.id
-            AND column_definition.physical_name = 'account_id'
+            AND column_definition.physical_name = 'account_ref'
            WHERE definition.id = $1
              AND definition.table_kind = 'system'
              AND definition.table_name = $2

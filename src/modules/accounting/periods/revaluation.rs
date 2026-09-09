@@ -473,13 +473,14 @@ pub(crate) async fn validate_catalogue(
              ON account_column.id = account_catalogue.account_column_id
            WHERE account_catalogue.table_definition_id = $1"#,
     ).bind(table_id).fetch_one(&mut **tx).await.map_err(db)?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT to_jsonb(source) AS settings, ledger.denomination_currency
            FROM {}.{} source
-           JOIN {}.ledger_accounts ledger
+           JOIN {} ledger
              ON ledger.id = source.{}
            WHERE source.deleted = FALSE"#,
-        quote(profile), quote(&metadata.0), quote(profile), quote(&metadata.1),
+        quote(profile), quote(&metadata.0), tracking.table(), quote(&metadata.1),
     ))).fetch_all(&mut **tx).await.map_err(db)?;
     for row in rows {
         let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
@@ -984,8 +985,9 @@ async fn post_adjustments(
         &Uuid::new_v4().simple().to_string()[..9]
     );
     let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (journal_name, currency, description, accounting_date) VALUES ($1, $2, $3, $4) RETURNING id",
-        relations.general_ledger(),
+        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
+        relations.general_ledger_storage(),
+        profile_id = relations.schema_id(),
     )))
     .bind(journal_name)
     .bind(currency)
@@ -1002,8 +1004,9 @@ async fn post_adjustments(
         let line_number = i32::try_from(index + 1)
             .map_err(|_| Status::out_of_range("Too many revaluation lines"))?;
         let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {} (journal_entry_id, line_number, account_id, side, amount, description) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
-            relations.journal_lines(),
+            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6) RETURNING id",
+            relations.journal_lines_storage(),
+            profile_id = relations.schema_id(),
         )))
         .bind(journal)
         .bind(line_number)
@@ -1019,8 +1022,9 @@ async fn post_adjustments(
     crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
     crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(tx, relations, &ids).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2 WHERE id = $1",
-        relations.general_ledger()
+        "UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE schema_id = {profile_id} AND id = $1",
+        relations.general_ledger_storage(),
+        profile_id = relations.schema_id()
     )))
     .bind(journal)
     .bind(actor)

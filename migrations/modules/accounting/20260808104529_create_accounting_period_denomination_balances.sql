@@ -2,7 +2,10 @@
 -- profile's book-currency carrying amounts. They remain attached to the exact
 -- denominated account and are never rolled up through the account hierarchy.
 CREATE TABLE accounting_period_denomination_balances (
-    period_id BIGINT NOT NULL REFERENCES accounting_periods(id) ON DELETE CASCADE,
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    period_id BIGINT NOT NULL,
+    FOREIGN KEY (schema_id, period_id) REFERENCES accounting_periods(schema_id, id) ON DELETE CASCADE,
     account_segments TEXT[] NOT NULL,
     denomination_currency TEXT NOT NULL,
     opening_quantity NUMERIC NOT NULL,
@@ -12,7 +15,7 @@ CREATE TABLE accounting_period_denomination_balances (
     period_credit_quantity NUMERIC NOT NULL,
     closing_quantity NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (period_id, account_segments, denomination_currency),
+    UNIQUE (period_id, account_segments, denomination_currency),
     CHECK (cardinality(account_segments) > 0),
     CHECK (denomination_currency ~ '^[A-Z]{3}$')
 );
@@ -21,3 +24,5 @@ CREATE INDEX accounting_period_denomination_balances_account_idx
     ON accounting_period_denomination_balances (
         account_segments, denomination_currency
     );
+
+CREATE INDEX accounting_period_denomination_balances_profile ON accounting_period_denomination_balances (schema_id, id);

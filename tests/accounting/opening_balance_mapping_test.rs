@@ -98,7 +98,7 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
     for account in accounts {
         let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             r#"SELECT id
-               FROM "{}".ledger_accounts
+               FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
                WHERE full_path = $1"#,
             profile_name.replace('"', "\"\""),
         )))

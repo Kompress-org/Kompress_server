@@ -113,12 +113,13 @@ pub(crate) async fn ensure_account_path(
         };
         let (account_id, stored_currency) = sqlx::query_as::<_, (i64, String)>(
             sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (segment, parent_account_id, denomination_currency, full_path)
-                   VALUES ($1, $2, $3, $4)
+                r#"INSERT INTO {} (schema_id, segment, parent_account_id, denomination_currency, full_path)
+                   VALUES ({profile_id}, $1, $2, $3, $4)
                    ON CONFLICT ON CONSTRAINT ledger_accounts_sibling_unique DO UPDATE
                    SET segment = EXCLUDED.segment
                    RETURNING id, denomination_currency"#,
-                accounts.table()
+                accounts.storage(),
+                profile_id = accounts.schema_id()
             )),
         )
         .bind(segment)
@@ -333,7 +334,7 @@ async fn apply_journal_lines(
         return Ok(());
     }
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id, line.side, line.amount,
+        r#"SELECT line.account_ref AS account_id, line.side, line.amount,
                   line.original_amount, line.original_currency,
                   journal.currency AS journal_currency,
                   journal.closed_at IS NOT NULL AS closed
@@ -452,7 +453,7 @@ async fn transfer_journal_state(
     from: JournalState,
 ) -> Result<(), Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id, line.side, line.amount, journal.currency AS journal_currency
+        r#"SELECT line.account_ref AS account_id, line.side, line.amount, journal.currency AS journal_currency
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE line.journal_entry_id = $1 AND line.deleted = FALSE
@@ -608,16 +609,20 @@ async fn post_account_change(
     )
     .await?
     .balance;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE {} SET {} = $2 WHERE id = $1",
-        accounts.table(),
-        quote_identifier(column)
+    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {} SET {} = $2 WHERE schema_id = {profile_id} AND id = $1",
+        accounts.storage(),
+        quote_identifier(column),
+        profile_id = accounts.schema_id()
     )))
     .bind(account_id)
     .bind(balance)
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update account {column}: {error}")))?;
+    if updated.rows_affected() != 1 {
+        return Err(Status::not_found("Account was not found in this profile"));
+    }
     Ok(())
 }
 

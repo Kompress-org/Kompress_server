@@ -244,7 +244,7 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
 }
 
 #[sqlx::test(migrations = false)]
-async fn accounting_activation_leaves_unused_profiles_unprovisioned(pool: sqlx::PgPool) {
+async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sqlx::PgPool) {
     setup(&pool).await;
     sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = 'first'")
         .execute(&pool).await.unwrap();
@@ -255,7 +255,7 @@ async fn accounting_activation_leaves_unused_profiles_unprovisioned(pool: sqlx::
     crate::db::migrate(&pool).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(count, 18);
     for profile in ["first", "second"] {
         set_configuration(&db, request(profile, &[])).await.unwrap();
         assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());
@@ -269,7 +269,7 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
     set_configuration(&db, request("global", &["accounting"])).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 0);
+    assert_eq!(count, 18);
     let mut table = common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
         profile_name: "future".into(), table_name: "notes".into(),
         columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
@@ -299,8 +299,10 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
     crate::table_definition::post_table_definition(&db, table).await.unwrap();
     let installed: bool = sqlx::query_scalar(
         "SELECT accounting_currency = 'EUR'
-            AND to_regclass('future.general_ledger') IS NOT NULL
-            AND to_regclass('future.ledger_accounts') IS NOT NULL
+            AND to_regclass('public.general_ledger') IS NOT NULL
+            AND to_regclass('future.general_ledger') IS NULL
+            AND to_regclass('public.ledger_accounts') IS NOT NULL
+            AND to_regclass('future.ledger_accounts') IS NULL
             AND to_regclass('first.general_ledger') IS NULL
             AND to_regclass('second.general_ledger') IS NULL
             AND to_regclass('global.general_ledger') IS NULL
@@ -324,18 +326,9 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
     sqlx::query("INSERT INTO table_definitions (id, schema_id, table_name, table_kind, columns, indexes, deleted) VALUES (10, 2, 'ledger_accounts', 'system', '[]', '[]', TRUE)")
         .execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
-    set_configuration(&db, request("first", &["accounting"])).await.unwrap();
-    let error = crate::table_definition::post_table_definition(&db,
-        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
-            profile_name: "first".into(), table_name: "accounts".into(), accounting_currency: "EUR".into(),
-            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
-                name: "code".into(), field_type: "ACCOUNT".into(), ..Default::default()
-            }],
-            row_display_columns: vec!["code".into()], ..Default::default()
-        },
-    ).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert_eq!(for_profile(&pool, "first").await.unwrap().ids(), ["accounting"]);
+    let error = set_configuration(&db, request("first", &["accounting"])).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
+    assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     let state: bool = sqlx::query_scalar(
         "SELECT accounting_currency IS NULL
             AND to_regclass('first.general_ledger') IS NULL

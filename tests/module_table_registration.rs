@@ -1491,3 +1491,193 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     assert_eq!(rows.get_table_data(request(reader, read("global", "document_templates", template_id)))
         .await.unwrap_err().code(), Code::PermissionDenied);
 }
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPool) {
+    use common::proto::komp_ac::accounting::{
+        AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
+        ConfigureAccountingPeriodRequest,
+    };
+    let (db, admin) = setup(&pool).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(128);
+    let mut journals = Vec::new();
+    let mut first_entries = Vec::new();
+    for (profile, amount) in [("first", "12.50"), ("second", "31.25")] {
+        set_modules(&db, admin, profile, &["documents_text", "accounting"]).await.unwrap();
+        server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: profile.into(), table_name: "chart".into(), accounting_currency: "EUR".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Code".into(), field_type: "ACCOUNT".into(), ..Default::default()
+            }],
+            row_display_columns: vec!["Code".into()], ..Default::default()
+        }).await.unwrap();
+        for code in ["311", "604"] {
+            server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+                profile_name: profile.into(), table_name: "chart".into(),
+                data: HashMap::from([("Code".into(), text(code))]),
+            }, &indexer).await.unwrap();
+        }
+        server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+            profile_name: profile.into(), table_name: "entries".into(), accounting_currency: "EUR".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "accounting".into(), field_type: "ACCOUNTING".into(), currency: "EUR".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["name".into()], ..Default::default()
+        }).await.unwrap();
+        for (account, side) in [("311", "debit"), ("604", "credit")] {
+            let inserted = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+                profile_name: profile.into(), table_name: "entries".into(),
+                data: HashMap::from([
+                    ("name".into(), text("SAME")),
+                    ("tax_point_date".into(), text("2026-08-12")),
+                    ("account".into(), text(account)),
+                    (side.into(), text(amount)),
+                ]),
+            }, &indexer).await.unwrap();
+            if profile == "first" {
+                first_entries.push((inserted.inserted_id, inserted.row_revision, side));
+            }
+        }
+        let journal: (i64, String, String) = sqlx::query_as(
+            "SELECT journal.id, journal.total_debit::TEXT, journal.total_credit::TEXT
+             FROM general_ledger journal JOIN schemas profile ON profile.id = journal.schema_id
+             WHERE profile.name = $1 AND journal.journal_name = 'SAME'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(journal.1.parse::<rust_decimal::Decimal>().unwrap(), amount.parse::<rust_decimal::Decimal>().unwrap());
+        assert_eq!(journal.1, journal.2);
+        journals.push(journal.0);
+        let account_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM ledger_accounts account
+             JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(account_count, 2);
+        let registered: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT definition.id, definition.table_name FROM table_definitions definition
+             JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE",
+        ).bind(profile).fetch_all(&pool).await.unwrap();
+        assert_eq!(registered.len(), 9);
+        for (id, table) in registered {
+            let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+            let storage = source.storage.unwrap();
+            assert_eq!(storage.schema, "public");
+            assert_eq!(storage.relation, table);
+            assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
+            assert_eq!(storage.row_writes, RowWritePolicy::Module);
+        }
+        let user_tables: Vec<String> = sqlx::query_scalar(
+            "SELECT definition.table_name FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             WHERE profile.name = $1 AND definition.table_name IN ('chart', 'entries', 'currency_revaluation_rules')
+               AND binding.table_definition_id IS NULL ORDER BY definition.table_name",
+        ).bind(profile).fetch_all(&pool).await.unwrap();
+        assert_eq!(user_tables, vec!["chart", "currency_revaluation_rules", "entries"]);
+        let no_profile_storage: bool = sqlx::query_scalar(
+            "SELECT to_regclass(quote_ident($1) || '.general_ledger') IS NULL
+                AND to_regclass(quote_ident($1) || '.journal_lines') IS NULL
+                AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(no_profile_storage);
+    }
+    assert_ne!(journals[0], journals[1]);
+    for (id, revision, side) in first_entries {
+        server::tables_data::put_table_data(&db, data::PutTableDataRequest {
+            profile_name: "first".into(), table_name: "entries".into(), id,
+            expected_revision: revision, data: HashMap::from([(side.into(), text("15.00"))]),
+        }, &indexer).await.unwrap();
+    }
+    let totals: Vec<(String, rust_decimal::Decimal, rust_decimal::Decimal)> = sqlx::query_as(
+        "SELECT profile.name, journal.total_debit, journal.total_credit FROM general_ledger journal
+         JOIN schemas profile ON profile.id = journal.schema_id ORDER BY profile.name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(totals, vec![
+        ("first".into(), rust_decimal::Decimal::new(1500, 2), rust_decimal::Decimal::new(1500, 2)),
+        ("second".into(), rust_decimal::Decimal::new(3125, 2), rust_decimal::Decimal::new(3125, 2)),
+    ]);
+    let same_account_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE full_path = '311' ORDER BY id",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(same_account_ids.len(), 2);
+    assert_ne!(same_account_ids[0], same_account_ids[1]);
+    let reader: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('book_reader', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/general_ledger', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/entries', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let search = server::search::structured::grpc::Search2Service { db_pool: pool.clone() };
+    let account_search = |profile: &str| search2::Search2Request {
+        profile_name: profile.into(), table_name: "ledger_accounts".into(), ..Default::default()
+    };
+    assert_eq!(search.search_table(request(reader, account_search("first")))
+        .await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/ledger_accounts', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    assert_eq!(search.search_table(request(reader, account_search("first")))
+        .await.unwrap().into_inner().total_count, 2);
+    assert_eq!(search.search_table(request(reader, account_search("second")))
+        .await.unwrap_err().code(), Code::PermissionDenied);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let read = |profile: &str, id| data::GetTableDataRequest {
+        profile_name: profile.into(), table_name: "general_ledger".into(), id,
+    };
+    assert_eq!(rows.get_table_data(request(reader, read("first", journals[0])))
+        .await.unwrap().into_inner().data["journal_name"], "SAME");
+    assert_eq!(rows.get_table_data(request(reader, read("second", journals[1])))
+        .await.unwrap_err().code(), Code::PermissionDenied);
+    assert_eq!(rows.get_table_data(request(admin, read("first", journals[1])))
+        .await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(server::modules::accounting::close_journal(&db, CloseJournalRequest {
+        profile_name: "first".into(), journal_id: journals[1],
+    }, admin).await.unwrap_err().code(), Code::NotFound);
+    let still_open: bool = sqlx::query_scalar("SELECT closed_at IS NULL FROM general_ledger WHERE id = $1")
+        .bind(journals[1]).fetch_one(&pool).await.unwrap();
+    assert!(still_open);
+    for (profile, journal) in ["first", "second"].into_iter().zip(journals) {
+        server::modules::accounting::close_journal(&db, CloseJournalRequest {
+            profile_name: profile.into(), journal_id: journal,
+        }, admin).await.unwrap();
+        let period = server::modules::accounting::configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
+            profile_name: profile.into(), period_start: "2026-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
+            period_end: String::new(),
+        }).await.unwrap();
+        server::modules::accounting::close_accounting_period(&db, CloseAccountingPeriodRequest {
+            period_id: period.id, ..Default::default()
+        }, admin).await.unwrap();
+        let snapshot: (i64, i64) = sqlx::query_as(
+            "SELECT id, schema_id FROM accounting_period_balances WHERE period_id = $1 ORDER BY id LIMIT 1",
+        ).bind(period.id).fetch_one(&pool).await.unwrap();
+        let owner: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(snapshot.1, owner);
+        let read_snapshot = |profile: &str| data::GetTableDataRequest {
+            profile_name: profile.into(), table_name: "accounting_period_balances".into(), id: snapshot.0,
+        };
+        let balance = rows.get_table_data(request(admin, read_snapshot(profile))).await.unwrap().into_inner();
+        assert!(balance.data.contains_key("account_segments"));
+        assert!(balance.data.contains_key("closing_balance"));
+        assert!(!balance.data.contains_key("schema_id"));
+        let other = if profile == "first" { "second" } else { "first" };
+        assert_eq!(rows.get_table_data(request(admin, read_snapshot(other))).await.unwrap_err().code(), Code::NotFound);
+    }
+    for table in ["ledger_accounts", "general_ledger", "journal_lines", "accounting_period_balances"] {
+        assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: table.into(), data: HashMap::new(),
+        }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+    }
+    let internal_catalogs: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM table_definitions WHERE table_name IN
+         ('profile_account_definitions', 'table_accounting_definitions',
+          'table_accounting_transfer_definitions', 'accounting_period_account_mappings')",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(internal_catalogs, 0);
+}

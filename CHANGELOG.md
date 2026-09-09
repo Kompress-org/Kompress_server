@@ -12,108 +12,200 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Built-in capability modules** — a typed module framework now controls the
-  built-in accounting, exchange-rate, and document capabilities. Modules can be
-  selected per global or profile scope, configured through
-  `GetModuleConfiguration` and `SetModuleConfiguration`, and document
-  generation is split into text and Typst providers with a shared currency
-  conversion contract.
-- **Catalog-managed tables and profile migrations** — module-owned tables can
-  be registered in the catalog with managed soft deletion, archiving, and row
-  versioning. Table-definition migrations can run capability-owned hooks and
-  update search indexes, while SQLx migrations can run in profile-scoped
-  schemas and migration tables.
-- **Search health and administration** — search indexing is resilient to
-  pending writes, and the server exposes health plus chunk, table, and profile
-  reindex operations. Strict matching, linked-value and alias updates, and
-  batched filtered navigation and count operations are supported.
-- **Profile and table lifecycle APIs** — administrators can delete tables and
-  empty profiles, copy profiles across servers, export and import portable
-  profile blueprints, and choose whether imported references use source row
-  indexes or numbers. Global schema handling and foreign-key linked-value
-  projections were expanded accordingly.
-- **Persisted internal diagnostics** — internal failures are stored with UUIDs,
+- **Persisted internal diagnostics** — internal failures now receive UUIDs,
   ordinary gRPC errors return a reference, and authorized callers can retrieve
-  an error or list errors through administration APIs. Roles can control
-  whether detailed error text is readable.
-- **Accounting currency and revaluation behavior** — account shapes and full
-  paths are available to search, account currencies stay synchronized, and
-  closing and revaluation handle automatic differences between currencies.
-- **Controlled benchmark suite** — benchmark runners now share reproducible
-  fixtures and produce controlled and heavy reports through gRPC endpoints.
-
-- **Closed-period trial balance (`predvaha`)** — `Accounting.GetTrialBalance`
-  presents frozen account snapshots as hierarchical opening, turnover, and
-  closing debit/credit rows, with root-only totals that avoid counting
-  consolidated descendants twice.
+  or list the underlying errors through administration APIs.
+- **Profile-scoped migrations** — profile migrations can run in a profile's
+  schema and migration table, while global module tables are scoped to the
+  profile they serve.
 
 ### Changed
 
-- **Alias and table-definition behavior** — alias and history resolution now
-  share one source of truth, display names can be optional, display columns can
-  move independently, and required-column enforcement covers normal writes,
-  imports, and archived rows. Physical names remain internal while public
-  operations use aliases, including APVN and accounting-group support.
-- **Typed domain boundaries** — state, operation, and policy values are parsed
-  into typed enums at the gRPC and protobuf boundaries instead of being carried
-  as internal strings.
-- **Exchange-rate loading** — currency conversion no longer performs one
-  database query per currency and now reuses the available rates in a single
-  lookup.
+- **Configurable error visibility** — administrators can restrict which roles
+  may read the detailed text behind an internal-error reference.
 
-- **Provisional trial balance for open periods** —
-  `Accounting.GetTrialBalance` now calculates a repeatable-read live view from
-  closed journals while a period is open. Closing persists the same shared
-  calculation, while closed-period reports continue reading the immutable
-  frozen snapshot.
+## [v0.8.56] — 2026-09-08
+
+### Added
+
+- **Catalog-backed document providers** — document generation is now a module
+  with separate text and Typst providers, shared document storage, and
+  catalog-managed tables.
+- **Capability-owned table migrations** — table-definition migrations can run
+  module hooks and update the search index, and catalog-managed tables support
+  soft deletion, archiving, and row versioning.
+
+### Changed
+
+- **Exchange-rate loading** — currency conversion now reuses the available
+  rates in a single lookup instead of performing one database query per
+  currency.
+
+## [v0.8.55] — 2026-09-07
+
+### Added
+
+- **Built-in capability framework** — accounting and exchange rates are typed
+  modules selectable by global or profile scope, with module configuration
+  exposed through `GetModuleConfiguration` and `SetModuleConfiguration`.
+- **Accounting currency and account-path support** — account shapes and full
+  paths are searchable, account currencies stay synchronized, and closing and
+  revaluation handle automatic differences between currencies.
+
+### Changed
+
+- **Typed domain boundaries** — state, operation, and policy values are parsed
+  into typed enums at the gRPC and protobuf boundaries rather than carried as
+  internal strings.
+- **Capability-dependent metadata** — exchange-rate columns and currency
+  requirements are exposed only when the corresponding module is active.
+
+## [v0.8.54] — 2026-09-06
+
+### Changed
+
+- **Accounting money handling** — posting and balance calculations now preserve
+  the denomination and amount semantics used by the accounting module.
+- **Search request processing** — cached server resources, batched filtered
+  navigation, batched counts, and removal of duplicate table resolution reduce
+  repeated work in read requests.
+- **Controlled benchmark suite** — benchmark runners share reproducible
+  fixtures and produce controlled and heavy reports through gRPC endpoints.
+
+## [v0.8.53] — 2026-09-05
+
+### Added
+
+- **Search health and administration** — indexing is kept active while writes
+  are pending, with health and chunk, table, and profile reindex operations.
+  Strict matching and alias and linked-value updates are supported.
+- **Profile and table lifecycle APIs** — administrators can delete tables and
+  empty profiles, copy profiles across servers, export and import portable
+  profile blueprints, and choose source row indexes or numbers for imported
+  references.
+- **Linked-value projections** — linked values can reference fields through
+  other linked tables, and foreign-key targets project their identifying
+  columns onto the linking table.
+
+### Changed
+
+- **Table-definition presentation and validation** — display names can be
+  optional, display columns can move independently, and required-column
+  enforcement covers writes, imports, and archived rows.
+- **Alias resolution** — public operations use aliases while internal
+  operations use physical names, including APVN and accounting-group options.
+
+## [v0.8.51] — 2026-09-01
+
+### Added
+
+- **Trial balance for open and closed periods (`predvaha`)** —
+  `Accounting.GetTrialBalance` provides a live repeatable-read view for open
+  periods and immutable frozen snapshots for closed periods, with hierarchical
+  opening, turnover, and closing debit/credit rows.
+- **Server administration** — verified database dump and restore commands,
+  backend health checks, and superadmin backend management are available.
+- **Alias history and option groups** — option values retain their aliases and
+  table-definition group and type metadata is available to clients.
+
+## [v0.8.50] — 2026-08-30
+
+### Added
+
+- **ERP simulation** — reproducible fixtures and scripted activity provide an
+  accounting and analytics demonstration environment.
+- **Database-backed document templates** — Typst files and template mappings
+  are stored in the database, can vary by profile, and expose only the columns
+  an invoice needs. The legacy JSON path is deprecated.
+
+### Changed
+
+- **Ledger support** — boolean and quantity-ledger setup is created and
+  maintained consistently with the profile.
+
+## [v0.8.49] — 2026-08-29
+
+### Added
+
+- **Position and revision metadata for large tables** — data can be addressed
+  by position, and import and write operations carry the table revision.
+- **Import descriptors** — the server exposes the information needed to build
+  an import against the current table definition.
+
+### Changed
+
+- **Decimal and script surfaces** — decimal precision configuration was
+  constrained, and the Steel SQL access surface was removed.
+- **Migration layout** — generated table migrations now use the `gen` schema
+  directly, without the former compatibility migration path.
+
+## [v0.8.48b] — 2026-08-24
+
+### Added
+
+- **Atomic empty-table definition updates** —
+  `TableDefinition.PutTableDefinition` can remove columns by stable identity
+  and append new columns in one transaction while a dynamic table is empty. It
+  keeps physical DDL, metadata, validation, indexes, links, projections, and
+  search reindexing consistent.
+- **Compiled rate-source discovery** — `ExchangeRateService.ListRateSources`
+  returns the direct-rate providers registered by the server.
+- **Empty-profile deletion** — administrators can remove a profile after its
+  data has been cleared.
+
+## [v0.8.48] — 2026-08-22
+
+### Added
+
+- **Bulk import** — the server accepts large imports in chunks and reports
+  progress and failures without losing the import context.
+- **Row lookup by id** — form navigation can request a row directly by its
+  stored identifier.
+
+### Changed
+
+- **Runtime feature separation** — Tantivy, DataFusion, and embedded
+  PostgreSQL can be enabled independently, and decimal values are interpreted
+  consistently at the API boundary.
+
+## [v0.8.47] — 2026-08-19
+
+### Added
+
+- **Profile and authentication context** — table requests carry the profile
+  name, global profile scope comes from the server, and role changes and
+  revocations take effect for existing sessions.
+- **Permission-aware imports** — foreign-key imports check the required table
+  definition and report propagation and retry failures clearly.
+- **System accounting tables** — ledger accounts are provisioned lazily, and
+  custom ECB rates are stored as a dynamic table rather than a fixed system
+  table.
+- **Quantity-ledger defaults** — quantity-ledger tables are created with the
+  profile and accept valid zero-value postings.
 
 ## [v0.8.46] — 2026-08-16
 
 ### Added
 
-- **Compiled rate-source discovery** — `ExchangeRateService.ListRateSources`
-  returns the stable IDs of the direct-rate providers registered by this
-  server instance, allowing clients to offer only providers that are present.
-- **Atomic empty-table definition updates** — `TableDefinition.PutTableDefinition`
-  can remove columns by stable identity and append new columns in one
-  transaction while a dynamic table has no physical rows. It uses optimistic
-  definition revisions, locks out concurrent inserts, and keeps physical DDL,
-  column metadata, validation rules, indexes, display columns, links,
-  projections, and search reindexing consistent.
 - **`server dump` / `server restore` command-line administration** — the binary
-  now parses its arguments with clap and exposes `server server`, `server
-  migrate`, `server psql`, `server dump`, `server restore`, `server sync-ecb`
-  and `server backfill-ecb`. `server dump` writes a verified custom-format dump
-  of the database selected by `RUST_DB_NAME` into `PG_DUMP_DIR`; `server
-  restore` verifies the archive first and restores it into the configured
-  database, refusing a target that already holds data.
-- **Import and export are distinct grant actions** — the policy now models
-  `import` and `export` as their own actions instead of folding them into
-  `insert` and `read`. A data role can be granted either; a structural role may
-  be handed `read` or `export` but never `import`. The one carve-out is
-  superadmin `insert`: a deployment is filled by CSV import before any data
-  role exists, and the role that can take a backup out already holds every
-  row — rewriting data that is already there stays off the structural plane.
-- **Table-script operations enforce their own checks** — posting and reading
-  table scripts now run through the structural policy instead of relying on
-  the caller's role name.
+  exposes verified database dump and restore commands alongside migration,
+  psql, and ECB maintenance commands.
+- **Import and export are distinct grant actions** — data roles can be granted
+  import or export independently, while structural roles cannot import data.
+- **Table-script authorization** — posting and reading table scripts run
+  through the structural policy instead of relying on the caller's role name.
 
 ### Changed
 
-- **Aliasing can also move column position** — `SetColumnPresentation` now
-  applies alias renames and column reordering as one operation, and the
-  presentation order is applied everywhere a table's columns are listed.
-  Search results consume the same alias mapping as the rest of the server; the
-  redundant second mapping pass over full-text hits was removed.
-- **Column behavior is computed in one place** — the rules that describe a
-  column to clients (generated, read-only, renameable, provenance) moved into a
-  single `column_semantics` computation keyed by field type and provenance,
-  removing a client-visible `column_id` placeholder that could drift from the
-  stored identity.
-- **Inputs are no longer trimmed** — a whitespace-only value in a typed column
-  (credit card, email address, GTIN, phone number, and link projections) is now
-  rejected as invalid rather than silently rewritten to `NULL`; only a
-  genuinely empty value becomes `NULL`.
+- **Aliasing can also move column position** — `SetColumnPresentation` applies
+  alias renames and column reordering together, and the same presentation order
+  is used when columns are listed or searched.
+- **Column behavior is computed in one place** — generated, read-only,
+  renameable, and provenance metadata now comes from one column-semantics
+  computation.
+- **Inputs are no longer trimmed** — whitespace-only typed values are rejected
+  instead of silently rewritten to `NULL`; only genuinely empty values become
+  `NULL`.
 
 ## [v0.8.43] — 2026-08-14
 

@@ -364,9 +364,9 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
 
     let posted = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.segment, line.side, line.amount
-           FROM "{profile_name}".journal_lines line
-           JOIN "{profile_name}".ledger_accounts account ON account.id = line.account_id
-           JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
+           FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
+           JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) account ON account.id = line.account_ref
+           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
            WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE"#
     )))
     .fetch_one(&pool)
@@ -410,7 +410,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT segment, denomination_currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
-           FROM "{}".ledger_accounts
+           FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))
            WHERE segment = '311' AND parent_account_id IS NULL"#,
         profile_name
     )))
@@ -466,8 +466,8 @@ async fn an_account_path_cannot_be_recreated_in_another_currency() {
 
     let leaf_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)
-           FROM "{}".ledger_accounts leaf
-           JOIN "{}".ledger_accounts parent ON parent.id = leaf.parent_account_id
+           FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) leaf
+           JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) parent ON parent.id = leaf.parent_account_id
            WHERE parent.segment = '311' AND leaf.segment = '1'"#,
         profile_name, profile_name
     )))
@@ -532,7 +532,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     );
 
     let accidentally_created = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM "{}".ledger_accounts WHERE segment IN ('30', '01')"#,
+        r#"SELECT COUNT(*) FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE segment IN ('30', '01')"#,
         profile_name,
     )))
     .fetch_one(&pool)
@@ -750,8 +750,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                   line.original_currency, metadata.basis_date::TEXT AS conversion_basis_date,
                   metadata.rate_date::TEXT, metadata.source_units AS foreign_units,
                   history_table.table_name AS conversion_table
-           FROM "{profile_name}".journal_lines line
-           JOIN "{profile_name}".general_ledger journal
+           FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
+           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
              ON journal.id = line.journal_entry_id
            JOIN "{profile_name}".currency_conversions evidence
              ON evidence.id = line.conversion_evidence_id
@@ -811,7 +811,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT segment, denomination_currency, debit, subaccount_debit,
                   denomination_balance
-           FROM "{profile_name}".ledger_accounts
+           FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE segment IN ('221', 'CZK')
            ORDER BY parent_account_id NULLS FIRST"#
     )))
@@ -932,7 +932,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
         sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
             r#"SELECT line.amount, metadata.method,
                       metadata.reason, evidence.selected_by_user_id::UUID
-               FROM "{profile_name}".journal_lines line
+               FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
                JOIN "{profile_name}".currency_conversions evidence
                  ON evidence.id = line.conversion_evidence_id
                JOIN "{profile_name}".currency_conversion_metadata metadata
@@ -1025,7 +1025,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     .await
     .expect("credit source row must post");
     let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM "{profile_name}".general_ledger WHERE journal_name = 'CLOSEDROW'"#
+        r#"SELECT id FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE journal_name = 'CLOSEDROW'"#
     )))
     .fetch_one(&pool)
     .await
@@ -1077,7 +1077,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     assert_eq!(stored.data["debit"], "10");
     assert_eq!(stored.data["row_revision"], debit.row_revision.to_string());
     let remains_closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT closed_at IS NOT NULL FROM "{profile_name}".general_ledger WHERE id = $1"#
+        r#"SELECT closed_at IS NOT NULL FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#
     )))
     .bind(journal_id)
     .fetch_one(&pool)
@@ -1238,9 +1238,9 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
 
     let posted_line = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.segment, journal.accounting_date::TEXT
-               FROM "{}".journal_lines line
-               JOIN "{}".ledger_accounts account ON account.id = line.account_id
-               JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
+               FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
+               JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
+               JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_entry_id
                WHERE journal.journal_name = 'OPENING'"#,
         profile_name, profile_name, profile_name
     )))
@@ -1315,7 +1315,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
 
     let (journal_id, accounting_date) =
         sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT id, accounting_date::TEXT FROM "{}".general_ledger WHERE journal_name = $1"#,
+            r#"SELECT id, accounting_date::TEXT FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE journal_name = $1"#,
             profile_name
         )))
         .bind("INV2026001")
@@ -1382,7 +1382,7 @@ async fn accounting_money_columns_are_unconstrained_numeric() {
              )
            ORDER BY table_name, column_name"#,
     )
-    .bind(&profile_name)
+    .bind("public")
     .fetch_all(&pool)
     .await
     .expect("accounting money column types must be inspectable");
@@ -1458,6 +1458,9 @@ async fn postgres_numeric_outside_decimal_domain_fails_decoding() {
 }
 
 fn profile_table(profile_name: &str, table_name: &str) -> String {
+    if matches!(table_name, "general_ledger" | "journal_lines" | "ledger_accounts") {
+        return format!(r#"public."{table_name}""#);
+    }
     format!(r#""{profile_name}"."{table_name}""#)
 }
 
@@ -1521,14 +1524,14 @@ async fn journals_are_registered_read_only_system_tables() {
     )
     .await
     .expect("journal line must be readable through the generic table API");
-    assert_eq!(line.row_display_columns, ["account"]);
-    assert_eq!(line.data["account"], "311");
+    assert_eq!(line.row_display_columns, ["journal_entry_id", "line_number"]);
+    assert_eq!(line.data["Account path"], "311");
     assert!(!line.data.contains_key("account_id"));
 
     let stored_account = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id, account.segment
-           FROM "{}".journal_lines line
-           JOIN "{}".ledger_accounts account ON account.id = line.account_id
+        r#"SELECT line.account_ref AS account_id, account.segment
+           FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
+           JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
            WHERE line.id = $1"#,
         test_profile_name(&pool).await,
         test_profile_name(&pool).await,
@@ -2584,7 +2587,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 24);
+    assert_eq!(column_count, 25);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -2597,7 +2600,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .fetch_one(&pool)
     .await
     .expect("managed accounting validation defaults must be readable");
-    assert_eq!(validation_count, 24);
+    assert_eq!(validation_count, 0);
 
     let revision_trigger_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -2606,10 +2609,10 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
              AND relation.relname IN ('general_ledger', 'journal_lines')
-             AND trigger_meta.tgname = 'bump_row_revision'
+             AND trigger_meta.tgname IN ('general_ledger_bump_revision', 'journal_lines_bump_revision')
              AND NOT trigger_meta.tgisinternal"#,
     )
-    .bind(&profile_name)
+    .bind("public")
     .fetch_one(&pool)
     .await
     .expect("managed accounting revision triggers must be inspectable");
@@ -3117,15 +3120,15 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
 
     assert_eq!(failure.code(), Code::Internal);
     let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT FROM "{profile_name}".general_ledger
+        r#"SELECT COUNT(*)::BIGINT FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
            WHERE journal_name = 'OUTBOXFAIL'"#
     )))
     .fetch_one(&pool)
     .await
     .expect("rolled-back journals must be countable");
     let line_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT FROM "{profile_name}".journal_lines line
-           JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
+        r#"SELECT COUNT(*)::BIGINT FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
+           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
            WHERE journal.journal_name = 'OUTBOXFAIL'"#
     )))
     .fetch_one(&pool)

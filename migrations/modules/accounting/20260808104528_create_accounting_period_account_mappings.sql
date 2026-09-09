@@ -1,4 +1,6 @@
 CREATE TABLE accounting_period_account_mappings (
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
+    FOREIGN KEY (schema_id, target_period_id) REFERENCES accounting_periods(schema_id, id) ON DELETE CASCADE,
     target_period_id BIGINT NOT NULL
         REFERENCES accounting_periods(id) ON DELETE CASCADE,
     source_account_segments TEXT[] NOT NULL,

@@ -200,11 +200,8 @@ async fn load_source_posting(
     currency: &str,
     definition: &AccountingDefinition,
 ) -> Result<(String, Date, i64, ValidatedPosting), Status> {
-    let account_table = format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(crate::modules::accounting::LEDGER_ACCOUNTS_TABLE_NAME)
-    );
+    let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let account_table = accounts.table();
     let account_join = format!(
         "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
         quote_identifier(&definition.account_physical_column)
@@ -324,11 +321,12 @@ async fn resolve_mutable_journal(
     tax_point_date: Date,
 ) -> Result<i64, Status> {
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
-           VALUES ($1, $2, '', $3)
-           ON CONFLICT (journal_name) DO NOTHING
+        r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
+           VALUES ({profile_id}, $1, $2, '', $3)
+           ON CONFLICT (schema_id, journal_name) DO NOTHING
            RETURNING id"#,
-        relations.general_ledger()
+        relations.general_ledger_storage(),
+        profile_id = relations.schema_id()
     )))
     .bind(journal_name)
     .bind(accounting_currency)
@@ -423,11 +421,12 @@ async fn persist_posting(
     .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {}
-           (id, journal_entry_id, line_number, source_table_definition_id,
-            source_record_id, source_row_revision, account_id, side, amount, description,
+           (schema_id, id, journal_entry_id, line_number, source_table_definition_id,
+            source_record_id, source_row_revision, account_ref, side, amount, description,
             original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
-        relations.journal_lines()
+           VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+        relations.journal_lines_storage(),
+        profile_id = relations.schema_id()
     )))
     .bind(line_id)
     .bind(journal_id)

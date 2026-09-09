@@ -3,7 +3,6 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::modules::accounting::accounts::AccountPath;
-use super::LEDGER_ACCOUNTS_TABLE_NAME;
 
 fn quote(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
@@ -74,11 +73,8 @@ pub(crate) async fn register_account_catalog(
     })?;
 
     let account_table = format!("{}.{}", quote(profile_name), quote(table_name));
-    let ledger_table = format!(
-        "{}.{}",
-        quote(profile_name),
-        quote(LEDGER_ACCOUNTS_TABLE_NAME)
-    );
+    let tracking = super::tracking::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let ledger_table = tracking.storage();
     let account_constraints_ddl = format!(
         "ALTER TABLE {account_table} ALTER COLUMN {column} SET NOT NULL, \
          ADD CONSTRAINT account_catalog_ledger_account_fk \
@@ -263,11 +259,13 @@ pub(crate) async fn remove_account_row(
         .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
     .ok_or_else(|| Status::not_found("Account source row was not found"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
-    let ledger = format!("{}.{}", quote(profile_name), quote(LEDGER_ACCOUNTS_TABLE_NAME));
+    let tracking = super::tracking::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let accounting = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile_name).await?;
+    let ledger = tracking.table();
     let sql = format!(
         "SELECT NOT EXISTS (SELECT 1 FROM {ledger} child WHERE child.parent_account_id = $1) \
-                AND NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_id = $1)",
-        journal_lines = format!("{}.{}", quote(profile_name), quote(crate::modules::accounting::JOURNAL_LINES_TABLE_NAME)),
+                AND NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_ref = $1)",
+        journal_lines = accounting.journal_lines(),
     );
     let removable = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
         .bind(account_id)

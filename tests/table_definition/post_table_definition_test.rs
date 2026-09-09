@@ -759,7 +759,7 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
+async fn accounting_system_tables_are_registered_on_activation(
     #[future] pool: DatabaseContext,
 ) {
     let pool = pool.await;
@@ -793,7 +793,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     .await
     .unwrap();
 
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 0);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
     assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
     let accounting_error = post_table_definition(
@@ -813,7 +813,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     .await
     .unwrap_err();
     assert_eq!(accounting_error.code(), Code::FailedPrecondition);
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 0);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
 
     post_table_definition(
         &pool,

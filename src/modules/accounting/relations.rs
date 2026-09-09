@@ -5,6 +5,7 @@ use tonic::Status;
 
 pub const GENERAL_LEDGER_TABLE_NAME: &str = "general_ledger";
 pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
+pub(crate) const JOURNAL_ACCOUNT_COLUMN: &str = "account_ref";
 
 /// Hand-entered exchange rates that take precedence over the official observation for the
 /// same publication date. Users maintain it through the ordinary data API, which is why
@@ -16,17 +17,31 @@ pub(crate) struct AccountingRelations {
     profile_name: String,
     general_ledger: String,
     journal_lines: String,
+    general_ledger_storage: String,
+    journal_lines_storage: String,
 }
 
 impl AccountingRelations {
-    fn new(schema_id: i64, profile_name: String) -> Self {
-        let schema = quote_identifier(&profile_name);
+    fn new(schema_id: i64, profile_name: String, control_schema: String) -> Self {
+        let schema = quote_identifier(&control_schema);
+        let general_ledger_storage = format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
+        let journal_lines_storage = format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
         Self {
             schema_id,
             profile_name,
-            general_ledger: format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME)),
-            journal_lines: format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME)),
+            general_ledger: format!("(SELECT * FROM {general_ledger_storage} WHERE schema_id = {schema_id})"),
+            journal_lines: format!("(SELECT * FROM {journal_lines_storage} WHERE schema_id = {schema_id})"),
+            general_ledger_storage,
+            journal_lines_storage,
         }
+    }
+
+    pub(crate) fn general_ledger_storage(&self) -> &str {
+        &self.general_ledger_storage
+    }
+
+    pub(crate) fn journal_lines_storage(&self) -> &str {
+        &self.journal_lines_storage
     }
 
     pub(crate) fn schema_id(&self) -> i64 {
@@ -100,15 +115,17 @@ pub(super) async fn resolve_accounting_relations(
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
     crate::capabilities::runtime::selection::require_enabled(pool, profile_name, "accounting").await?;
-    let profile = sqlx::query_as::<_, (i64, String)>(
-        r#"SELECT schema_meta.id, schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
+           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system'
-           GROUP BY schema_meta.id, schema_meta.name
+             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(profile_name)
@@ -122,7 +139,7 @@ pub(super) async fn resolve_accounting_relations(
             "Accounting is not enabled for profile '{profile_name}'"
         ))
     })?;
-    Ok(AccountingRelations::new(profile.0, profile.1))
+    Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }
 
 pub(crate) async fn resolve_accounting_relations_in_transaction(
@@ -145,15 +162,17 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     if !crate::capabilities::for_profile_on(&mut **tx, profile_name).await?.contains("accounting") {
         return Ok(None);
     }
-    let profile = sqlx::query_as::<_, (i64, String)>(
-        r#"SELECT schema_meta.id, schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
+           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.name = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system'
-           GROUP BY schema_meta.id, schema_meta.name
+             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(profile_name)
@@ -162,8 +181,8 @@ pub(crate) async fn find_accounting_relations_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?;
-    Ok(profile.map(|(schema_id, profile_name)| {
-        AccountingRelations::new(schema_id, profile_name)
+    Ok(profile.map(|(schema_id, profile_name, control_schema)| {
+        AccountingRelations::new(schema_id, profile_name, control_schema)
     }))
 }
 
@@ -171,15 +190,17 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile = sqlx::query_as::<_, (i64, String)>(
-        r#"SELECT schema_meta.id, schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name, namespace.nspname
            FROM schemas schema_meta
+           JOIN pg_class relation ON relation.oid = schema_meta.tableoid
+           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
            WHERE schema_meta.id = $1
              AND definition.table_name IN ($2, $3)
-             AND definition.table_kind = 'system'
-           GROUP BY schema_meta.id, schema_meta.name
+             AND definition.table_kind = 'system' AND definition.deleted = FALSE
+           GROUP BY schema_meta.id, schema_meta.name, namespace.nspname
            HAVING COUNT(DISTINCT definition.table_name) = 2"#,
     )
     .bind(schema_id)
@@ -190,7 +211,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
     crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile.1, "accounting").await?;
-    Ok(AccountingRelations::new(profile.0, profile.1))
+    Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }
 
 fn quote_identifier(identifier: &str) -> String {

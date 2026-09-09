@@ -77,7 +77,7 @@ impl ProfileBlueprint for AccountingBlueprint {
         &["accounting", "accounting_transfer"]
     }
     fn provisioned_local_tables(&self) -> &'static [&'static str] {
-        &[super::LEDGER_ACCOUNTS_TABLE_NAME]
+        super::tables::CATALOG_TABLES
     }
 
     fn validate(&self, settings: &BlueprintSettings) -> Result<(), Status> {
@@ -530,13 +530,13 @@ async fn insert_accounting_contracts(
         }
         sqlx::query(
             r#"INSERT INTO table_accounting_transfer_definitions
-               (table_definition_id, source_period_physical_column, source_account_physical_column,
+               (schema_id, table_definition_id, source_period_physical_column, source_account_physical_column,
                 source_book_balance_physical_column, source_book_currency_physical_column,
                 source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
                 target_period_physical_column, target_account_physical_column,
                 target_book_balance_physical_column, target_book_currency_physical_column,
                 target_denomination_quantity_physical_column, target_denomination_currency_physical_column)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
+               VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
         ).bind(table_id).bind(&transfer.columns[0]).bind(&transfer.columns[1]).bind(&transfer.columns[2])
             .bind(&transfer.columns[3]).bind(&transfer.columns[4]).bind(&transfer.columns[5])
             .bind(&transfer.columns[6]).bind(&transfer.columns[7]).bind(&transfer.columns[8])
