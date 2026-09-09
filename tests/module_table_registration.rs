@@ -109,6 +109,9 @@ fn declaration() -> TableSpec {
             row_scope: RowScope::Profile {
                 column: "schema_id".into(),
             },
+            row_writes: RowWritePolicy::Module,
+            links: Vec::new(),
+            projections: Vec::new(),
             deletion: DeletionPolicy::None,
             history: HistoryPolicy::CurrentOnly,
             navigation: NavigationPolicy::Direct,
@@ -1012,4 +1015,359 @@ async fn migrated_lifecycle_rejects_incompatible_storage_without_partial_provisi
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(error.message().contains("conflicts with managed revision tracking"));
     tx.rollback().await.unwrap();
+}
+
+async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
+    sqlx::raw_sql(
+        "CREATE TABLE public.catalog_targets (id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL, label TEXT NOT NULL);
+         CREATE TABLE public.catalog_entries (
+             id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL, input TEXT NOT NULL,
+             computed TEXT NOT NULL, target_id BIGINT NOT NULL, target_version BIGINT NOT NULL,
+             projected TEXT NOT NULL, details JSONB, token UUID
+         )",
+    ).execute(db.pool()).await.unwrap();
+    let target = ExposedTable::shared("catalog_targets").scope_by_profile("profile_id")
+        .named("targets").catalog_managed().alias("label", "Target label").display_by("label");
+    let entries = managed_entries_exposure("computed");
+    attach_exposed(db, "first", &target).await;
+    attach_exposed(db, "second", &target).await;
+    let first = attach_exposed(db, "first", &entries).await;
+    let second = attach_exposed(db, "second", &entries).await;
+    assert_eq!(attach_exposed(db, "first", &entries).await, first);
+    (first, second)
+}
+
+fn managed_entries_exposure(input_alias: &str) -> ExposedTable {
+    ExposedTable::shared("catalog_entries").scope_by_profile("profile_id")
+        .named("entries").catalog_managed()
+        .alias("input", input_alias).alias("computed", "Result")
+        .alias("target_id", "Reference").alias("projected", "Linked label")
+        .alias("details", "Payload").alias("token", "Token")
+        .link("target_id", "targets", "target_version")
+        .projection("projected", "target_id", "label").display_by("input")
+}
+
+fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Value> {
+    HashMap::from([
+        ("computed".into(), text("Input")),
+        ("Result".into(), text(result)),
+        ("Reference".into(), text(&reference.to_string())),
+    ])
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgPool) {
+    use common::proto::komp_ac::table_validation::{
+        FieldValidation, UpdateFieldValidationRequest,
+        table_validation_service_server::TableValidationService,
+    };
+    let (db, admin) = setup(&pool).await;
+    let (first_table, second_table) = managed_shared_catalog(&db).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let mut targets = Vec::new();
+    for profile in ["first", "second"] {
+        targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: profile.into(), table_name: "targets".into(),
+            data: HashMap::from([("Target label".into(), text("Same label"))]),
+        }, &indexer).await.unwrap().inserted_id);
+    }
+    let mut inserted = Vec::new();
+    for (profile, table_id, target) in [("first", first_table, targets[0]), ("second", second_table, targets[1])] {
+        server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+            table_definition_id: table_id, target_column: "Result".into(),
+            script: format!("\"{profile}\""), ..Default::default()
+        }).await.unwrap();
+        let mut values = managed_row(profile, target);
+        values.insert("Payload".into(), text(r#"{"profile":"value"}"#));
+        values.insert("Token".into(), text("0d4b862c-2fe4-4273-a252-b76198de7515"));
+        inserted.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: profile.into(), table_name: "entries".into(), data: values,
+        }, &indexer).await.unwrap());
+    }
+    let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(
+        "SELECT profile.name, entry.input, entry.computed, entry.target_id, entry.projected, entry.details, entry.token
+         FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id ORDER BY profile.name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(stored.len(), 2);
+    for (index, profile) in ["first", "second"].iter().enumerate() {
+        assert_eq!(stored[index].0, *profile);
+        assert_eq!(stored[index].1, "Input");
+        assert_eq!(stored[index].2, *profile);
+        assert_eq!(stored[index].3, targets[index]);
+        assert_eq!(stored[index].4, "Same label");
+        assert_eq!(stored[index].5, serde_json::json!({"profile": "value"}));
+    }
+    let descriptor = server::table_structure::get_table_import_descriptor(&pool, table_structure::GetTableImportDescriptorRequest {
+        profile_name: "first".into(), table_name: "entries".into(),
+    }).await.unwrap();
+    assert!(descriptor.fields.iter().any(|field| field.name == "computed" && field.writable));
+    assert!(descriptor.fields.iter().any(|field| field.name == "Linked label" && !field.writable));
+    assert!(!descriptor.fields.iter().any(|field| matches!(field.name.as_str(), "profile_id" | "target_version" | "input")));
+    server::table_validation::grpc::TableValidationSvc { db: pool.clone() }
+        .update_field_validation(request(admin, UpdateFieldValidationRequest {
+            profile_name: "second".into(), table_name: "entries".into(), data_key: "Token".into(),
+            validation: Some(FieldValidation { required: true, ..Default::default() }), update_mask: None,
+        })).await.unwrap();
+    let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "second".into(), table_name: "entries".into(), data: managed_row("second", targets[1]),
+    }, &indexer).await.unwrap_err();
+    assert_eq!(invalid.code(), Code::InvalidArgument);
+    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[0]),
+    }, &indexer).await.unwrap();
+    for extra in ["profile_id", "input", "unknown", "target_version", "Linked label"] {
+        let mut values = managed_row("first", targets[0]);
+        values.insert(extra.into(), text("123"));
+        assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "entries".into(), data: values,
+        }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    for (column, value) in [("Payload", "not-json"), ("Token", "not-a-uuid")] {
+        let mut values = managed_row("first", targets[0]);
+        values.insert(column.into(), text(value));
+        assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "entries".into(), data: values,
+        }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+    }
+    let mut duplicate = managed_row("first", targets[0]);
+    duplicate.insert("COMPUTED".into(), text("duplicate"));
+    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), data: duplicate,
+    }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+    assert!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("second", targets[0]),
+    }, &indexer).await.is_err());
+    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[1]),
+    }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
+        expected_revision: inserted[1].row_revision, data: HashMap::from([("computed".into(), text("foreign"))]),
+    }, &indexer).await.unwrap_err().code(), Code::NotFound);
+    let updated = server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
+        expected_revision: inserted[0].row_revision,
+        data: HashMap::from([
+            ("computed".into(), text("Changed")),
+            ("Payload".into(), text(r#"{"updated":true}"#)),
+            ("Token".into(), prost_types::Value { kind: Some(prost_types::value::Kind::NullValue(0)) }),
+        ]),
+    }, &indexer).await.unwrap();
+    let first_values: (String, String, serde_json::Value, Option<Uuid>) = sqlx::query_as(
+        "SELECT input, computed, details, token FROM public.catalog_entries WHERE id = $1",
+    ).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(first_values, ("Changed".into(), "first".into(), serde_json::json!({"updated": true}), None));
+    assert!(updated.row_revision > inserted[0].row_revision);
+    assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
+    })).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(rows.delete_table_data(request(admin, data::DeleteTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[1].inserted_id,
+        expected_revision: inserted[1].row_revision,
+    })).await.unwrap_err().code(), Code::NotFound);
+    assert_eq!(rows.archive_table_data(request(admin, data::ArchiveTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
+        expected_revision: inserted[1].row_revision,
+    })).await.unwrap_err().code(), Code::NotFound);
+    let archive = rows.archive_table_data(request(admin, data::ArchiveTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
+        expected_revision: updated.row_revision,
+    })).await.unwrap().into_inner();
+    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT snapshot FROM table_row_archives WHERE table_definition_id = $1 AND source_row_id = $2")
+        .bind(first_table).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(snapshot["target_version"], 1);
+    assert!(snapshot.get("profile_id").is_none());
+    rows.delete_table_data(request(admin, data::DeleteTableDataRequest {
+        profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[0].inserted_id,
+        expected_revision: archive.row_revision,
+    })).await.unwrap();
+    let second_state: (String, i64, bool) = sqlx::query_as("SELECT input, row_revision, deleted FROM public.catalog_entries WHERE id = $1")
+        .bind(inserted[1].inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(second_state, ("Input".into(), 1, false));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_destination_profile(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    let (first_table, _) = managed_shared_catalog(&db).await;
+    assert_eq!(attach_exposed(&db, "first", &managed_entries_exposure("Renamed input")).await, first_table);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let mut targets = Vec::new();
+    for profile in ["first", "second"] {
+        targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: profile.into(), table_name: "targets".into(),
+            data: HashMap::from([("Target label".into(), text(profile))]),
+        }, &indexer).await.unwrap());
+    }
+    server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+        table_definition_id: first_table, target_column: "Result".into(),
+        script: r#"(steel_get_column "Reference" "Target label")"#.into(), ..Default::default()
+    }).await.unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(&pool, table_structure::GetTableImportDescriptorRequest {
+        profile_name: "first".into(), table_name: "entries".into(),
+    }).await.unwrap();
+    let imported = |reference: i64| data::TableDataImportRow {
+        data: HashMap::from([
+            ("Renamed input".into(), text("Imported")),
+            ("Result".into(), text("first")),
+            ("Reference".into(), text(&reference.to_string())),
+        ]), link_display_columns: Vec::new(),
+    };
+    let invalid_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner().import_id;
+    rows.stage_table_data_import(request(admin, data::StageTableDataImportRequest {
+        import_id: invalid_id.clone(), table_name: "entries".into(), expected_table_revision: descriptor.table_revision,
+        rows: vec![imported(targets[0].inserted_id), imported(targets[1].inserted_id)],
+    })).await.unwrap();
+    assert!(rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
+        import_id: invalid_id,
+    })).await.is_err());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.catalog_entries").fetch_one(&pool).await.unwrap(), 0);
+    let import_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner().import_id;
+    rows.stage_table_data_import(request(admin, data::StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: "entries".into(), expected_table_revision: descriptor.table_revision,
+        rows: vec![imported(targets[0].inserted_id)],
+    })).await.unwrap();
+    let payload: Vec<u8> = sqlx::query_scalar("SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1")
+        .bind(Uuid::parse_str(&import_id).unwrap()).fetch_one(&pool).await.unwrap();
+    let staged = <data::TableDataImportRow as prost::Message>::decode(payload.strip_prefix(b"physical-columns-v1\0").unwrap()).unwrap();
+    assert_eq!(staged.data["input"], text("Imported"));
+    assert_eq!(staged.data["computed"], text("first"));
+    assert!(!staged.data.contains_key("Renamed input"));
+    assert!(!staged.data.contains_key("profile_id"));
+    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id })).await.unwrap();
+    let stored: (i64, String, String, String, String, i64) = sqlx::query_as(
+        "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
+         FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored.1, "first");
+    assert_eq!(stored.2, "Imported");
+    assert_eq!(stored.3, "first");
+    assert_eq!(stored.4, "first");
+    assert_eq!(stored.5, 1);
+    let impact = rows.get_table_update_impact(request(admin, data::TableUpdateImpactRequest {
+        profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(impact.affected_profiles, ["first"]);
+    assert!(rows.get_table_update_impact(request(admin, data::TableUpdateImpactRequest {
+        profile_name: "second".into(), table_name: "targets".into(), id: targets[1].inserted_id,
+    })).await.unwrap().into_inner().affected_profiles.is_empty());
+    assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
+        expected_revision: targets[0].row_revision,
+        data: HashMap::from([("Target label".into(), text("Changed"))]),
+    }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert!(rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "second".into(), table_name: "entries".into(), id: stored.0,
+    })).await.is_err());
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "entry_references".into(),
+        columns: vec![td::ColumnDefinition { name: "Reference".into(), field_type: "link(targets)".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let reference = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "entry_references".into(),
+        data: HashMap::from([("Reference".into(), text(&targets[0].inserted_id.to_string()))]),
+    }, &indexer).await.unwrap();
+    server::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
+        profile_name: "first".into(), table_name: "entry_references".into(),
+        columns: vec![td::ColumnDefinition {
+            name: "Stored label".into(),
+            linked_value: Some(td::LinkedValueDefinition { link_column: "Reference".into(), source_column: "Target label".into() }),
+            ..Default::default()
+        }], ..Default::default()
+    }).await.unwrap();
+    let backfilled = rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: "entry_references".into(), id: reference.inserted_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(backfilled.data["Stored label"], "first");
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT profile_name FROM search_index_outbox WHERE table_name = 'entries' AND row_id = $1",
+    ).bind(stored.0).fetch_all(&pool).await.unwrap();
+    assert_eq!(queued, ["first"]);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_data_checks(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    let (first_table, second_table) = managed_shared_catalog(&db).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let target = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "second".into(), table_name: "targets".into(),
+        data: HashMap::from([("Target label".into(), text("Second"))]),
+    }, &indexer).await.unwrap();
+    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "second".into(), table_name: "entries".into(), data: managed_row("no script", target.inserted_id),
+    }, &indexer).await.unwrap();
+    for (profile, populated) in [("first", false), ("second", true)] {
+        let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
+            profile_name: profile.into(),
+        })).await.unwrap().into_inner();
+        assert_eq!(details.tables.iter().find(|table| table.name == "entries").unwrap().has_data, populated);
+    }
+    let columns: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    ).bind(first_table).fetch_all(&pool).await.unwrap();
+    let token_id = columns.iter().find(|(_, physical, _)| physical == "token").unwrap().0;
+    let payload_id = columns.iter().find(|(_, physical, _)| physical == "details").unwrap().0;
+    let revision: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(first_table).fetch_one(&pool).await.unwrap();
+    let required = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: "entries".into(), column_id: token_id,
+        required: true, expected_row_version: revision,
+    }).await.unwrap();
+    let hidden = server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
+        profile_name: "first".into(), table_name: "entries".into(), column_id: payload_id,
+        hidden_from_forms: true, expected_row_version: required.row_version,
+    }).await.unwrap();
+    let display = server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
+        profile_name: "first".into(), table_name: "entries".into(), row_display_columns: vec!["Result".into()],
+        expected_row_version: hidden.row_version,
+    }).await.unwrap();
+    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: "entries".into(), expected_row_version: display.row_version,
+        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
+            column_id: *id, alias: if physical == "input" { "Custom input".into() } else { alias.clone() },
+        }).collect(),
+    }).await.unwrap();
+    assert_eq!(attach_exposed(&db, "first", &managed_entries_exposure("computed")).await, first_table);
+    let first = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner();
+    let first = first.tables.iter().find(|table| table.name == "entries").unwrap();
+    assert_eq!(first.row_display_columns, ["Result"]);
+    assert!(first.columns.iter().any(|column| column.name == "Token" && column.required));
+    assert!(first.columns.iter().any(|column| column.name == "Custom input"));
+    let hidden: bool = sqlx::query_scalar("SELECT hidden_from_forms FROM table_definition_columns WHERE id = $1")
+        .bind(payload_id).fetch_one(&pool).await.unwrap();
+    assert!(hidden);
+    let second_required: serde_json::Value = sqlx::query_scalar("SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'token'")
+        .bind(second_table).fetch_one(&pool).await.unwrap();
+    assert_eq!(second_required["required"], false);
+    let second_schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'second'").fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(registration::register_exposed(&mut tx, "documents_text", second_schema, "second",
+        &ExposedTable::shared("catalog_entries").scope_by_profile("profile_id").named("entries").catalog_managed(),
+    ).await.unwrap_err().code(), Code::FailedPrecondition);
+    tx.rollback().await.unwrap();
+    let retained: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definition_links WHERE source_table_id = $1")
+        .bind(second_table).fetch_one(&pool).await.unwrap();
+    assert_eq!(retained, 1);
+    let second_token: (i64, i64) = sqlx::query_as(
+        "SELECT column_meta.id, definition.row_revision FROM table_definition_columns column_meta
+         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+         WHERE definition.id = $1 AND column_meta.physical_name = 'token'",
+    ).bind(second_table).fetch_one(&pool).await.unwrap();
+    assert_eq!(server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "second".into(), table_name: "entries".into(), column_id: second_token.0,
+        required: true, expected_row_version: second_token.1,
+    }).await.unwrap_err().code(), Code::FailedPrecondition);
 }

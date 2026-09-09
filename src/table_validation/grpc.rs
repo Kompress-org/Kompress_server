@@ -122,7 +122,7 @@ impl TableValidationService for TableValidationSvc {
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         if let Some(mut validation) = req.validation {
@@ -228,7 +228,7 @@ impl TableValidationService for TableValidationSvc {
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
 
         if repo::has_locked_field_validations(&self.db, table_def_id)
             .await
@@ -480,7 +480,7 @@ impl TableValidationService for TableValidationSvc {
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
@@ -562,7 +562,7 @@ impl TableValidationService for TableValidationSvc {
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;

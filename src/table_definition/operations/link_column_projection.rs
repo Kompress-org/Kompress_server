@@ -16,8 +16,6 @@ use super::post_table_definition::{execute_table_definition, prepare_table_defin
 struct ResolvedProjection {
     definition: ProjectionDefinition,
     source_table_id: i64,
-    source_table: String,
-    source_schema: String,
     source_column_id: i64,
     source_physical_name: String,
     column: ColumnDefinition,
@@ -313,7 +311,7 @@ async fn resolve_source_column(
     mut projection: ProjectionDefinition,
     target_table_id: i64,
     source_table: String,
-    source_schema: String,
+    _source_schema: String,
 ) -> Result<ResolvedProjection, Status> {
     projection.source_column = resolve_stored_display_name(
         tx,
@@ -353,8 +351,6 @@ async fn resolve_source_column(
     Ok(ResolvedProjection {
         definition: projection.clone(),
         source_table_id: target_table_id,
-        source_table,
-        source_schema,
         source_column_id: row.try_get("id").map_err(row_error)?,
         source_physical_name: row.try_get("physical_name").map_err(row_error)?,
         column: ColumnDefinition {
@@ -516,7 +512,9 @@ async fn backfill_projection(
     let link: String = metadata.try_get("link_physical").map_err(row_error)?;
     let version: String = metadata.try_get("version_column_name").map_err(row_error)?;
     let source_qualified = qualified(source_schema, source_table);
-    let target_qualified = qualified(&projection.source_schema, &projection.source_table);
+    let target_source = crate::catalog::shared::table_source::load(&mut **tx, projection.source_table_id).await?;
+    let target_qualified = target_source.read_sql();
+    let target_physical = target_source.physical_relation();
     let unresolved_sql = format!(
         "SELECT COUNT(*) FROM {source_qualified} owner \
          WHERE owner.{link} IS NOT NULL AND NOT EXISTS (\
@@ -544,15 +542,25 @@ async fn backfill_projection(
     }
     let output_link_version: Option<String> = metadata.try_get("output_link_version").map_err(row_error)?;
     let source_link_version: Option<String> = metadata.try_get("source_link_version").map_err(row_error)?;
+    let source_column = quote(&projection.source_physical_name);
+    let archived_column = if target_source.storage.as_ref().is_some_and(|storage| {
+        storage.columns.iter().any(|column| column.physical_name == projection.source_physical_name && column.column_type.text_representation())
+    }) {
+        format!("archived_row.{source_column}::TEXT")
+    } else {
+        format!("archived_row.{source_column}")
+    };
+    let selected_value = format!(
+        "CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE {archived_column} END",
+        version = quote(&version),
+    );
     let (outputs, source_selection) = match (output_link_version, source_link_version) {
         (Some(output_version), Some(source_version)) => (
             format!("({}, {})", quote(&output), quote(&output_version)),
-            format!("CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE archived_row.{source_column} END, CASE WHEN owner.{version} = current_row.version THEN current_row.{source_version} ELSE archived_row.{source_version} END",
-                version = quote(&version), source_column = quote(&projection.source_physical_name), source_version = quote(&source_version)),
+            format!("{selected_value}, CASE WHEN owner.{version} = current_row.version THEN current_row.{source_version} ELSE archived_row.{source_version} END",
+                version = quote(&version), source_version = quote(&source_version)),
         ),
-        (None, None) => (quote(&output), format!(
-            "CASE WHEN owner.{version} = current_row.version THEN current_row.{source_column} ELSE archived_row.{source_column} END",
-            version = quote(&version), source_column = quote(&projection.source_physical_name))),
+        (None, None) => (quote(&output), selected_value),
         _ => return Err(crate::error::internal("Linked projection has inconsistent FK metadata")),
     };
     let sql = format!(
@@ -563,7 +571,7 @@ async fn backfill_projection(
              ON archive_row.table_definition_id = {target_table_id} \
             AND archive_row.source_row_id = current_row.id \
             AND archive_row.version_number = owner.{version} \
-           LEFT JOIN LATERAL jsonb_populate_record(NULL::{target_qualified}, archive_row.snapshot) archived_row \
+           LEFT JOIN LATERAL jsonb_populate_record(NULL::{target_physical}, archive_row.snapshot) archived_row \
              ON archive_row.id IS NOT NULL \
            WHERE current_row.id = owner.{link}\
          ) WHERE owner.{link} IS NOT NULL",

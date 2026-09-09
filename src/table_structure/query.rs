@@ -166,7 +166,9 @@ pub async fn get_table_structure(
             .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
-        if table_kind == ManagedTableKind::System && !is_user_maintained_system_table(&table_name) {
+        if table_kind == ManagedTableKind::System
+            && !declared_storage.get(&table_name).is_some_and(|storage| storage.catalog_managed())
+            && !is_user_maintained_system_table(&table_name) {
             system_tables.insert(table_name.clone());
         }
         let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(

@@ -82,6 +82,7 @@ pub async fn archive_table_data(
         values.retain(|physical, _| {
             matches!(physical.as_str(), "id" | "deleted" | "row_revision" | "version" | "created_at")
                 || storage.columns.iter().any(|column| column.physical_name == *physical)
+                || storage.links.iter().any(|link| link.version_column == *physical)
         });
     }
     let archive = sqlx::query(
@@ -178,7 +179,7 @@ async fn profiles_using_version(
 
 struct IncomingLink {
     schema: String,
-    table: String,
+    read_source: String,
     source_is_global: bool,
     link_column: String,
     version_column: String,
@@ -203,8 +204,8 @@ pub(crate) async fn require_archive_for_linked_table(
     let links = load_incoming_links(tx, table_definition_id).await?;
     for link in links.into_iter().filter(|link| link.has_linked_values) {
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2)",
-            qualified(&link.schema, &link.table),
+            "SELECT EXISTS (SELECT 1 FROM {} referencing_rows WHERE {} = $1 AND {} = $2)",
+            link.read_source,
             quote(&link.link_column),
             quote(&link.version_column),
         );
@@ -228,13 +229,14 @@ async fn load_incoming_links(
     target_table_id: i64,
 ) -> Result<Vec<IncomingLink>, Status> {
     let rows = sqlx::query(
-        r#"SELECT source_schema.name AS schema_name, source.table_name,
+        r#"SELECT source_schema.name AS schema_name, source.table_name, source.schema_id, binding.storage,
                   source.is_global, source_column.physical_name, link.version_column_name,
                   EXISTS (SELECT 1 FROM table_definition_link_projections projection
                           WHERE projection.link_column_id = link.column_id) AS has_linked_values
            FROM table_definition_links link
            JOIN table_definitions source ON source.id = link.source_table_id
            JOIN schemas source_schema ON source_schema.id = source.schema_id
+           LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = source.id
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            WHERE link.linked_table_id = $1"#,
     )
@@ -244,7 +246,12 @@ async fn load_incoming_links(
     .map_err(internal("load incoming links"))?;
     rows.into_iter().map(|row| Ok(IncomingLink {
         schema: row.try_get("schema_name").map_err(row_error)?,
-        table: row.try_get("table_name").map_err(row_error)?,
+        read_source: crate::catalog::shared::table_source::from_metadata(
+            row.try_get("schema_id").map_err(row_error)?,
+            row.try_get("schema_name").map_err(row_error)?,
+            row.try_get("table_name").map_err(row_error)?,
+            row.try_get("storage").map_err(row_error)?,
+        )?.read_sql(),
         source_is_global: row.try_get("is_global").map_err(row_error)?,
         link_column: row.try_get("physical_name").map_err(row_error)?,
         version_column: row.try_get("version_column_name").map_err(row_error)?,
@@ -278,8 +285,8 @@ async fn profiles_using_incoming_links(
     let mut next_parameter = if has_global_source { 4 } else { 3 };
     for link in links {
         let reference_exists = format!(
-            "EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
-            qualified(&link.schema, &link.table),
+            "EXISTS (SELECT 1 FROM {} referencing_rows WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
+            link.read_source,
             quote(&link.link_column),
             quote(&link.version_column),
         );
@@ -324,10 +331,6 @@ async fn current_version(
         .await
         .map_err(internal("load row version"))?
         .ok_or_else(|| Status::not_found("Row not found"))
-}
-
-fn qualified(schema: &str, table: &str) -> String {
-    format!("{}.{}", quote(schema), quote(table))
 }
 
 fn quote(identifier: &str) -> String {

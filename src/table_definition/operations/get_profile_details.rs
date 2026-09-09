@@ -26,6 +26,7 @@ struct TableRecord {
     schema_id: i64,
     is_global: bool,
     owner_profile: String,
+    catalog_managed: bool,
 }
 
 pub async fn get_profile_details(
@@ -57,9 +58,11 @@ pub async fn get_profile_details(
                definition.indexes,
                definition.row_display_columns, definition.table_kind,
                definition.schema_id, definition.is_global,
-               owner_schema.name AS owner_profile
+               owner_schema.name AS owner_profile,
+               COALESCE(binding.storage->>'row_writes' = 'catalog', FALSE) AS catalog_managed
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
+        LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
         WHERE definition.schema_id = $1
            OR ($2 <> $3 AND definition.is_global = TRUE)
         ORDER BY definition.table_name
@@ -357,7 +360,7 @@ pub async fn get_profile_details(
             }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
-            if rec.table_kind == ManagedTableKind::System && !is_user_maintained_system_table(&table_name) {
+            if rec.table_kind == ManagedTableKind::System && !rec.catalog_managed && !is_user_maintained_system_table(&table_name) {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }

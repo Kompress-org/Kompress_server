@@ -280,12 +280,10 @@ async fn put_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let qualified_table = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+    let source = crate::catalog::shared::table_source::load(db_pool, table_def.id).await?;
+    source.validate_input(&data, &column_names)?;
+    let qualified_table = source.read_sql();
+    let physical_table = source.physical_relation();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
@@ -440,7 +438,7 @@ async fn put_table_data_attempt(
         .join(", ");
 
     let select_sql = format!(
-        "SELECT {}, version AS __row_version FROM {} WHERE id = $1 FOR UPDATE",
+        "SELECT {}, version AS __row_version FROM {} current_source WHERE id = $1 FOR UPDATE",
         columns_clause, qualified_table
     );
 
@@ -800,7 +798,7 @@ async fn put_table_data_attempt(
                 set_clauses.push(format!(
                     "\"{}\" = {}",
                     sql_column_name,
-                    format!("${}", param_idx)
+                    source.write_parameter(sql_column_name, param_idx)
                 ));
                 if is_temporal_sql_type(sql_type) {
                     raw_temporal_updates.push((sql_column_name.to_string(), None, None));
@@ -997,7 +995,7 @@ async fn put_table_data_attempt(
         set_clauses.push(format!(
             "\"{}\" = {}",
             sql_column_name,
-            format!("${}", param_idx)
+            source.write_parameter(sql_column_name, param_idx)
         ));
         param_idx += 1;
     }
@@ -1007,10 +1005,9 @@ async fn put_table_data_attempt(
             crate::error::internal(format!("Failed to bind projection value: {error}"))
         })?;
         set_clauses.push(format!(
-            "{} = (${}::TEXT)::{}",
+            "{} = {}",
             super::link_projections::quote(&projection.output_physical_name),
-            param_idx,
-            projection.sql_type,
+            source.projection_parameter(&projection.output_physical_name, param_idx, &projection.sql_type),
         ));
         param_idx += 1;
     }
@@ -1042,8 +1039,8 @@ async fn put_table_data_attempt(
     // Execute the UPDATE query
     let set_clause = set_clauses.join(", ");
     let sql = format!(
-        "UPDATE {} SET {} WHERE id = ${} RETURNING id",
-        qualified_table, set_clause, param_idx
+        "UPDATE {} SET {} WHERE id = ${} AND ({}) RETURNING id",
+        physical_table, set_clause, param_idx, source.scope_predicate()
     );
 
     params
@@ -1137,7 +1134,7 @@ async fn put_table_data_attempt(
         }
     }
 
-    let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
+    let revision_sql = format!("SELECT row_revision FROM {} current_source WHERE id = $1", qualified_table);
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
         .fetch_one(&mut *tx)

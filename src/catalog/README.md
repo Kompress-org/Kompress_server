@@ -133,12 +133,60 @@ are distinct from generic managed row versions.
 
 Registered tables use `System` table policy. Ordinary grants such as
 `data:billing/reports` with action `read` enable their catalog and data access;
-table registration does not add grants or require superadmin reads. Generic
-inserts, updates, and structural edits remain blocked by system-table policy.
-The lifecycle opt-ins below allow the shared archive and delete operations. Dedicated
-module APIs enforce their own authorization and invariants. Scripts and link
-projections on dynamic tables can read declared columns through existing links;
-registration does not install scripts, validations, projections, or ledgers.
+table registration does not add grants or require superadmin reads. Structural
+edits remain migration-owned. `RowWritePolicy::Module` keeps inserts and updates
+in the module's dedicated APIs; `RowWritePolicy::Catalog` enables the ordinary
+catalog data APIs and profile-specific processing. The lifecycle opt-ins below
+also allow shared archive and delete operations independently of inserts and
+updates. Scripts and link projections can read declared columns through links.
+
+## Catalog-managed rows
+
+Opt a migrated table into catalog writes when its rows should use the owning
+profile's scripts, validations, links, and stored projections:
+
+```rust
+ExposedTable::shared("shared_orders")
+    .named("orders")
+    .catalog_managed()
+    .alias("note", "Note")
+    .link("customer_id", "customers", "customer_version")
+    .projection("customer_name", "customer_id", "name")
+```
+
+The migration creates `shared_orders` with a generated unique `BIGINT id`, a
+required `BIGINT schema_id`, and its business columns. In this example those
+include `customer_id BIGINT`, `customer_version BIGINT`, `customer_name TEXT`,
+and `note TEXT`. `.catalog_managed()` enables managed soft deletion and versions,
+including their standard lifecycle columns and revision tracking. Unexposed
+required columns must have defaults. Generated business columns must be omitted
+from writable exposure.
+
+Register the same declaration separately for each profile. `.scope_by_profile("profile_id")`
+selects a different physical ownership column. Inserts supply that profile's ID;
+updates and deletes include the ownership predicate. The ownership column and
+link-version columns are internal and cannot be exposed as writable inputs.
+Public row names still resolve once through `ColumnNames` into `PhysicalRow`,
+including staged imports. UUID and JSONB columns accept their public text forms.
+
+Link declarations name physical source and version columns; the target table
+name resolves through the registration's own profile catalog. Register targets
+first, except for self-links. Projection declarations name physical output,
+link, and target-source columns. Their output storage must already exist and
+match the source type. Projections are read-only to row callers. Link selection,
+projection values, script lookups, incoming-reference checks, and archives use
+the scoped catalog sources. An optional link needs a nullable version column.
+
+Registration installs default field validations and the declared link/projection
+metadata. Scripts and validation rules are configured through their existing
+APIs using the profile's catalog entry. Required fields, form visibility, row
+labels, and column aliases are profile-specific; re-registration preserves those
+settings when the corresponding declaration has not changed. Link or projection
+changes require that profile to have no rows, archives, or script dependencies.
+
+Use catalog data writes or staged imports to execute this processing. Direct SQL
+writes do not execute catalog scripts or validations. Physical table structure
+continues to belong to migrations.
 
 ## Optional managed lifecycle
 
@@ -229,6 +277,12 @@ document metadata exposure, and archive links during copy/import. Also run
 and the SQL-generation tests in `steel::snapshot::tests`. The unit tests in
 `catalog::module_tables::exposure::tests` cover type inference, explicit selections, unsupported
 types, system policies, and physical/public alias boundaries.
+
+The `shared_catalog_` tests in `tests/module_table_registration.rs` exercise
+catalog-managed inserts, updates, profile-specific scripts and validations,
+outgoing links and projections, atomic imports, internal ownership columns,
+UUID/JSON values, scoped history and deletion, and persistent profile settings.
+The exposure tests also reject invalid catalog-write declarations.
 
 The core migration `20260908071000_create_table_storage_bindings.sql` must be
 applied by normal server startup before registration.

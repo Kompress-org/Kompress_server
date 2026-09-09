@@ -110,6 +110,29 @@ pub enum RowScope {
     Profile { column: String },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowWritePolicy {
+    Module,
+    Catalog,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkSpec {
+    pub column: String,
+    pub target_table: String,
+    pub version_column: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectionSpec {
+    pub output_column: String,
+    pub link_column: String,
+    pub source_column: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageSpec {
@@ -117,10 +140,19 @@ pub struct StorageSpec {
     pub relation: String,
     pub columns: Vec<ColumnSpec>,
     pub row_scope: RowScope,
+    pub row_writes: RowWritePolicy,
+    pub links: Vec<LinkSpec>,
+    pub projections: Vec<ProjectionSpec>,
     pub deletion: DeletionPolicy,
     pub history: HistoryPolicy,
     pub navigation: NavigationPolicy,
     pub created_at: Option<String>,
+}
+
+impl StorageSpec {
+    pub fn catalog_managed(&self) -> bool {
+        self.row_writes == RowWritePolicy::Catalog
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -163,6 +195,45 @@ impl TableSpec {
                 ));
             }
         }
+        let mut link_columns = HashSet::new();
+        let mut version_columns = HashSet::new();
+        for link in &self.storage.links {
+            identifier(&link.version_column)?;
+            if !self.storage.catalog_managed()
+                || !link_columns.insert(&link.column)
+                || !version_columns.insert(&link.version_column)
+                || physical.contains(&link.version_column)
+                || common::system_column::is_system_column(&link.version_column)
+                || matches!(&self.storage.row_scope, RowScope::Profile { column } if column == &link.version_column)
+                || !self.storage.columns.iter().any(|column| column.physical_name == link.column && column.column_type == ColumnType::BigInt)
+            {
+                return Err(Status::invalid_argument("Invalid catalog link declaration"));
+            }
+            crate::table_definition::operations::post_table_definition::validate_table_identifier(
+                &link.target_table, crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Link target" },
+            )?;
+        }
+        let mut outputs = HashSet::new();
+        for projection in &self.storage.projections {
+            identifier(&projection.source_column)?;
+            if !self.storage.catalog_managed()
+                || !outputs.insert(&projection.output_column)
+                || !physical.contains(&projection.output_column)
+                || !link_columns.contains(&projection.link_column)
+            {
+                return Err(Status::invalid_argument("Invalid catalog projection declaration"));
+            }
+        }
+        for output in &outputs {
+            let mut visited = HashSet::new();
+            let mut current = output.as_str();
+            while let Some(projection) = self.storage.projections.iter().find(|projection| projection.output_column == current) {
+                if !visited.insert(current) {
+                    return Err(Status::invalid_argument("Catalog projections contain a cycle"));
+                }
+                current = &projection.link_column;
+            }
+        }
         for name in &self.row_display_columns {
             if name != "id"
                 && !self
@@ -176,7 +247,19 @@ impl TableSpec {
                 ));
             }
         }
+        if self.storage.catalog_managed()
+            && (self.storage.history != HistoryPolicy::ManagedVersions
+                || self.storage.deletion != DeletionPolicy::ManagedSoftDelete)
+        {
+            return Err(Status::invalid_argument("Catalog-managed storage requires managed versions and soft deletion"));
+        }
         if let RowScope::Profile { column } = &self.storage.row_scope {
+            if self.storage.catalog_managed()
+                && (common::system_column::is_system_column(column)
+                    || self.storage.columns.iter().any(|exposed| &exposed.physical_name == column))
+            {
+                return Err(Status::invalid_argument("Catalog-managed profile ownership requires an unexposed, non-system column"));
+            }
             identifier(column)?;
             if self.storage.navigation == NavigationPolicy::Tracked {
                 return Err(Status::invalid_argument(

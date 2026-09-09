@@ -35,6 +35,8 @@ pub async fn register(
     spec: &TableSpec,
 ) -> Result<i64, Status> {
     spec.validate()?;
+    let (spec, link_targets) = super::processing::resolve(tx, profile_name, spec).await?;
+    let spec = &spec;
     let owner: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1 FOR UPDATE")
         .bind(schema_id)
         .fetch_one(&mut **tx)
@@ -51,20 +53,15 @@ pub async fn register(
             "The table's module is not enabled",
         ));
     }
+    if spec.storage.catalog_managed()
+        && spec.storage.schema != profile_name
+        && matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
+    {
+        return Err(Status::invalid_argument("Catalog-managed shared storage requires a profile ownership column"));
+    }
     super::storage_contract::provision_lifecycle(&mut **tx, spec).await?;
     super::storage_contract::validate(&mut **tx, spec).await?;
     let installed_search_tracking = install_search_tracking(tx, schema_id, spec).await?;
-    let columns = spec
-        .storage
-        .columns
-        .iter()
-        .map(|column| ColumnDefinition {
-            name: column.display_name.clone(),
-            field_type: column.column_type.field_type().into(),
-            required: column.required,
-            ..Default::default()
-        })
-        .collect::<Vec<_>>();
     let existing = sqlx::query(
         "SELECT definition.id, definition.deleted, binding.owner_module, binding.storage,
                 definition.columns, definition.row_display_columns
@@ -78,6 +75,33 @@ pub async fn register(
     .await
     .map_err(crate::error::internal)?;
     let storage_json = serde_json::to_value(&spec.storage).map_err(crate::error::internal)?;
+    let mut catalog_spec = (*spec).clone();
+    if let Some(row) = &existing {
+        let previous: Option<serde_json::Value> = row.try_get("storage").map_err(crate::error::internal)?;
+        let module: Option<String> = row.try_get("owner_module").map_err(crate::error::internal)?;
+        if spec.storage.catalog_managed() && module.as_deref() == Some(owner_module) {
+            if let Some(previous) = previous {
+                let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
+                catalog_spec = super::processing::preserve_configuration(
+                    tx, row.try_get("id").map_err(crate::error::internal)?, spec, &previous,
+                    row.try_get("columns").map_err(crate::error::internal)?,
+                    row.try_get("row_display_columns").map_err(crate::error::internal)?,
+                ).await?;
+            }
+        }
+    }
+    let spec = &catalog_spec;
+    let columns = spec
+        .storage
+        .columns
+        .iter()
+        .map(|column| ColumnDefinition {
+            name: column.display_name.clone(),
+            field_type: super::processing::field_type(spec, column),
+            required: column.required,
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
     let columns_json = serde_json::to_value(&columns).map_err(crate::error::internal)?;
     if let Some(row) = &existing {
         let deleted: bool = row.try_get("deleted").map_err(crate::error::internal)?;
@@ -103,6 +127,7 @@ pub async fn register(
                 crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
                     .await.map_err(crate::error::internal)?;
             }
+            super::processing::register(tx, id, spec, &link_targets).await?;
             return Ok(id);
         }
     }
@@ -130,6 +155,10 @@ pub async fn register(
             ));
         }
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
+        if let Some(previous) = existing.try_get::<Option<serde_json::Value>, _>("storage").map_err(crate::error::internal)? {
+            let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
+            super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
+        }
         validate_column_changes(tx, id, spec).await?;
         sqlx::query("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1")
             .bind(id).bind(columns_json)
@@ -153,7 +182,7 @@ pub async fn register(
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
                 .bind(&column.physical_name).bind(&column.display_name)
-                .bind(common::alias::canonical_alias(&column.display_name)).bind(column.column_type.field_type())
+                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, column))
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         id
@@ -173,7 +202,7 @@ pub async fn register(
                     ordinal: (index + 1) as i32,
                     display_name: column.display_name.clone(),
                     physical_name: column.physical_name.clone(),
-                    field_type: column.column_type.field_type().into(),
+                    field_type: super::processing::field_type(spec, column),
                     rounding: MoneyRounding::None,
                     currency: None,
                     required: column.required,
@@ -188,13 +217,14 @@ pub async fn register(
             row_display_columns: spec.row_display_columns.clone(),
             table_kind: ManagedTableKind::System,
         };
-        create_catalog_entry(tx, &definition, ValidationPolicy::None).await?
+        create_catalog_entry(tx, &definition, if spec.storage.catalog_managed() { ValidationPolicy::Defaults } else { ValidationPolicy::None }).await?
     };
     sqlx::query(
         "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage) VALUES ($1, $2, $3)
          ON CONFLICT (table_definition_id) DO UPDATE SET owner_module = EXCLUDED.owner_module, storage = EXCLUDED.storage",
     ).bind(table_id).bind(owner_module).bind(storage_json)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    super::processing::register(tx, table_id, spec, &link_targets).await?;
     super::storage_contract::validate_navigation(&mut **tx, spec, table_id).await?;
     crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
         .await
@@ -251,7 +281,7 @@ async fn validate_column_changes(
         .filter(|(_, physical, field_type)| {
             !spec.storage.columns.iter().any(|column| {
                 column.physical_name == *physical
-                    && column.column_type.field_type() == field_type.as_str()
+                    && super::processing::field_type(spec, column) == *field_type
             })
         })
         .map(|(id, _, _)| *id)

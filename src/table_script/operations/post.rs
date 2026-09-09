@@ -25,7 +25,7 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     mut request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
-    crate::catalog::shared::system_table::reject_system_table_by_id(db_pool, request.table_definition_id)
+    crate::catalog::shared::system_table::require_catalog_processing(db_pool, request.table_definition_id)
         .await?;
 
     // Basic script validation first

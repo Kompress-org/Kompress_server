@@ -80,7 +80,8 @@ pub async fn set_column_required(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table.table_kind != ManagedTableKind::Dynamic {
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
+    if table.table_kind != ManagedTableKind::Dynamic && !source.catalog_managed() {
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));
@@ -111,6 +112,12 @@ pub async fn set_column_required(
             request.column_id, table_name
         ))
     })?;
+
+    if !request.required && source.storage.as_ref().is_some_and(|storage| {
+        storage.columns.iter().any(|stored| stored.physical_name == column.physical_name && stored.required)
+    }) {
+        return Err(Status::failed_precondition("The storage column is required and cannot be made optional in this profile"));
+    }
 
     let mut definitions = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns)
         .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?;
@@ -193,9 +200,8 @@ pub async fn set_column_required(
 
     if request.required {
         let lock_sql = format!(
-            "LOCK TABLE {}.{} IN SHARE MODE",
-            quote_identifier(&resolved.schema_name),
-            quote_identifier(&resolved.table_name),
+            "LOCK TABLE {} IN SHARE MODE",
+            source.physical_relation(),
         );
         sqlx::query(sqlx::AssertSqlSafe(lock_sql))
             .execute(&mut *tx)
@@ -205,8 +211,7 @@ pub async fn set_column_required(
             })?;
         reject_if_active_row_is_empty(
             &mut tx,
-            &resolved.schema_name,
-            &resolved.table_name,
+            &source,
             &column,
         )
         .await?;
@@ -264,8 +269,7 @@ pub async fn set_column_required(
 
 async fn reject_if_active_row_is_empty(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    schema_name: &str,
-    table_name: &str,
+    source: &crate::catalog::shared::table_source::TableSource,
     column: &RequiredColumn,
 ) -> Result<(), Status> {
     let text_empty = if map_field_type(&column.field_type)? == "TEXT" {
@@ -274,9 +278,8 @@ async fn reject_if_active_row_is_empty(
         String::new()
     };
     let sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM {}.{} WHERE deleted = FALSE AND ({} IS NULL{}))",
-        quote_identifier(schema_name),
-        quote_identifier(table_name),
+        "SELECT EXISTS (SELECT 1 FROM {} catalog_rows WHERE deleted = FALSE AND ({} IS NULL{}))",
+        source.read_sql(),
         quote_identifier(&column.physical_name),
         text_empty,
     );

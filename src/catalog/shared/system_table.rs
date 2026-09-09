@@ -65,6 +65,17 @@ pub async fn reject_system_table_by_id(
     Ok(())
 }
 
+pub async fn require_catalog_processing(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    let source = super::table_source::load(db_pool, table_definition_id).await?;
+    if source.catalog_managed() {
+        return Ok(());
+    }
+    reject_system_table_by_id(db_pool, table_definition_id).await
+}
+
 /// Guard for the row-level data API. It differs from the structural guards above by
 /// letting a profile write the system tables it is meant to maintain itself.
 pub async fn reject_system_table_rows_by_name(
@@ -72,16 +83,21 @@ pub async fn reject_system_table_rows_by_name(
     schema_id: i64,
     table_name: &str,
 ) -> Result<(), Status> {
-    if is_user_maintained_system_table(table_name) {
-        let registered: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_storage_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id
-             WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2)",
-        ).bind(schema_id).bind(common::alias::canonical_table_name(table_name))
-            .fetch_one(db_pool).await.map_err(crate::error::internal)?;
-        if registered { return Err(system_table_write_error()); }
-        return Ok(());
+    let (kind, storage) = sqlx::query_as::<_, (ManagedTableKind, Option<serde_json::Value>)>(
+        "SELECT definition.table_kind, binding.storage FROM table_definitions definition
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2 AND definition.deleted = FALSE",
+    ).bind(schema_id).bind(common::alias::canonical_table_name(table_name))
+        .fetch_optional(db_pool).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::not_found("Table not found"))?;
+    if let Some(storage) = storage {
+        let storage: crate::catalog::module_tables::table_spec::StorageSpec = serde_json::from_value(storage).map_err(crate::error::internal)?;
+        return if storage.catalog_managed() { Ok(()) } else { Err(system_table_write_error()) };
     }
-    reject_system_table_by_name(db_pool, schema_id, table_name).await
+    if kind == ManagedTableKind::System && !is_user_maintained_system_table(table_name) {
+        return Err(system_table_write_error());
+    }
+    Ok(())
 }
 
 pub async fn reject_system_table_rows_by_id(

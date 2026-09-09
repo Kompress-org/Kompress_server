@@ -62,7 +62,8 @@ pub async fn set_column_form_visibility(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table.table_kind == ManagedTableKind::System {
+    let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
+    if table.table_kind == ManagedTableKind::System && !source.catalog_managed() {
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));

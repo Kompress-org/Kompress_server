@@ -69,12 +69,60 @@ pub(crate) async fn validate(
             "Registered storage requires a unique BIGINT id",
         ));
     }
+    if spec.storage.catalog_managed() {
+        let writable: bool = sqlx::query_scalar(
+            "SELECT relkind IN ('r', 'p') FROM pg_class WHERE oid = to_regclass($1)",
+        ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if !writable {
+            return Err(Status::failed_precondition("Catalog-managed storage must be a writable table"));
+        }
+        let generated_id: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute column_meta
+             LEFT JOIN pg_attrdef stored_default ON stored_default.adrelid = column_meta.attrelid AND stored_default.adnum = column_meta.attnum
+             WHERE column_meta.attrelid = to_regclass($1) AND column_meta.attname = 'id'
+               AND (column_meta.attidentity <> '' OR stored_default.oid IS NOT NULL))",
+        ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if !generated_id {
+            return Err(Status::failed_precondition("Catalog-managed storage requires a generated id"));
+        }
+        let mut supplied = spec.storage.columns.iter().map(|column| column.physical_name.clone()).collect::<Vec<_>>();
+        supplied.extend(spec.storage.links.iter().map(|link| link.version_column.clone()));
+        if let RowScope::Profile { column } = &spec.storage.row_scope {
+            supplied.push(column.clone());
+        }
+        let generated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1)
+             AND attname = ANY($2) AND (attgenerated <> '' OR attidentity <> ''))",
+        ).bind(&relation).bind(&supplied).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if generated {
+            return Err(Status::failed_precondition("Catalog-managed input, ownership, and link-version columns cannot be generated storage columns"));
+        }
+        supplied.extend(["deleted", "row_revision", "version", "created_at"].map(str::to_string));
+        let missing: Option<String> = sqlx::query_scalar(
+            "SELECT column_meta.attname FROM pg_attribute column_meta
+             LEFT JOIN pg_attrdef stored_default ON stored_default.adrelid = column_meta.attrelid AND stored_default.adnum = column_meta.attnum
+             WHERE column_meta.attrelid = to_regclass($1) AND column_meta.attnum > 0 AND NOT column_meta.attisdropped
+               AND column_meta.attnotnull AND column_meta.attgenerated = '' AND column_meta.attidentity = ''
+               AND stored_default.oid IS NULL AND NOT (column_meta.attname = ANY($2)) LIMIT 1",
+        ).bind(&relation).bind(&supplied).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+        if let Some(column) = missing {
+            return Err(Status::failed_precondition(format!("Unexposed required storage column '{column}' needs a default for catalog writes")));
+        }
+    }
     for column in &spec.storage.columns {
         require(
             &column.physical_name,
             column.column_type.postgres_type(),
             column.required,
         )?;
+    }
+    for link in &spec.storage.links {
+        require(&link.version_column, "int8", false)?;
+        let optional_link = columns.iter().any(|column| column.name == link.column && !column.required);
+        let required_version = columns.iter().any(|column| column.name == link.version_column && column.required);
+        if optional_link && required_version {
+            return Err(Status::failed_precondition("An optional catalog link requires a nullable version column"));
+        }
     }
     if let RowScope::Profile { column } = &spec.storage.row_scope {
         require(column, "int8", true)?;

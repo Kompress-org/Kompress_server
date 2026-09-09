@@ -437,12 +437,10 @@ async fn post_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
-    let qualified_table = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+    let source = crate::catalog::shared::table_source::load(db_pool, table_def.id).await?;
+    source.validate_input(&data, &column_names)?;
+    let qualified_table = source.read_sql();
+    let physical_table = source.physical_relation();
     let capability_values = capability_options.as_ref().map(|options| options.values());
     let capability_table = crate::capabilities::TableContext {
         schema_id,
@@ -794,7 +792,7 @@ async fn post_table_data_attempt(
                 })?;
 
                 columns_list.push(format!("\"{}\"", sql_column_name));
-                placeholders.push(format!("${}", param_idx));
+                placeholders.push(source.write_parameter(sql_column_name, param_idx));
                 param_idx += 1;
                 continue;
             }
@@ -998,7 +996,7 @@ async fn post_table_data_attempt(
         }
 
         columns_list.push(format!("\"{}\"", sql_column_name));
-        placeholders.push(format!("${}", param_idx));
+        placeholders.push(source.write_parameter(sql_column_name, param_idx));
         param_idx += 1;
     }
 
@@ -1009,7 +1007,7 @@ async fn post_table_data_attempt(
         columns_list.push(super::link_projections::quote(
             &projection.output_physical_name,
         ));
-        placeholders.push(format!("(${}::TEXT)::{}", param_idx, projection.sql_type,));
+        placeholders.push(source.projection_parameter(&projection.output_physical_name, param_idx, &projection.sql_type));
         param_idx += 1;
     }
 
@@ -1022,6 +1020,12 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
+    if let Some(owner) = source.owner_column() {
+        params.add(schema_id).map_err(crate::error::internal)?;
+        columns_list.push(super::link_projections::quote(owner));
+        placeholders.push(format!("${param_idx}"));
+    }
+
     if columns_list.is_empty() {
         return Err(Status::invalid_argument("No valid columns to insert"));
     }
@@ -1029,7 +1033,7 @@ async fn post_table_data_attempt(
     // SQL INJECTION chatgpt said its safe I didnt verify
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
-        qualified_table,
+        physical_table,
         columns_list.join(", "),
         placeholders.join(", ")
     );
@@ -1130,7 +1134,7 @@ async fn post_table_data_attempt(
         })?;
     }
 
-    let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
+    let revision_sql = format!("SELECT row_revision FROM {} current_source WHERE id = $1", qualified_table);
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
         .fetch_one(&mut **tx)

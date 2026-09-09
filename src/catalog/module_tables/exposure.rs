@@ -31,6 +31,9 @@ pub struct ExposedTable {
     aliases: Vec<(String, String)>,
     display_columns: Vec<String>,
     row_scope: RowScope,
+    row_writes: super::table_spec::RowWritePolicy,
+    links: Vec<super::table_spec::LinkSpec>,
+    projections: Vec<super::table_spec::ProjectionSpec>,
     deletion: Option<DeletionPolicy>,
     history: HistoryPolicy,
     navigation: NavigationPolicy,
@@ -49,6 +52,9 @@ impl ExposedTable {
             aliases: Vec::new(),
             display_columns: Vec::new(),
             row_scope: RowScope::All,
+            row_writes: super::table_spec::RowWritePolicy::Module,
+            links: Vec::new(),
+            projections: Vec::new(),
             deletion: None,
             history: HistoryPolicy::CurrentOnly,
             navigation: NavigationPolicy::Direct,
@@ -118,6 +124,28 @@ impl ExposedTable {
         self
     }
 
+    /// Enables catalog row writes and profile-specific processing on migrated storage.
+    pub fn catalog_managed(mut self) -> Self {
+        self.row_writes = super::table_spec::RowWritePolicy::Catalog;
+        self.soft_delete().versioned()
+    }
+
+    /// Declares a link using physical source and version columns already in storage.
+    pub fn link(mut self, column: impl Into<String>, target_table: impl Into<String>, version_column: impl Into<String>) -> Self {
+        self.links.push(super::table_spec::LinkSpec {
+            column: column.into(), target_table: target_table.into(), version_column: version_column.into(),
+        });
+        self
+    }
+
+    /// Stores a linked value in an existing physical output column.
+    pub fn projection(mut self, output_column: impl Into<String>, link_column: impl Into<String>, source_column: impl Into<String>) -> Self {
+        self.projections.push(super::table_spec::ProjectionSpec {
+            output_column: output_column.into(), link_column: link_column.into(), source_column: source_column.into(),
+        });
+        self
+    }
+
     pub fn deletion(mut self, policy: DeletionPolicy) -> Self {
         self.deletion = Some(policy);
         self
@@ -167,6 +195,7 @@ impl ExposedTable {
             Some(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
             None => stored.iter().filter(|column| {
                 !common::system_column::is_system_column(&column.name)
+                    && !self.links.iter().any(|link| link.version_column == column.name)
                     && !matches!(&self.row_scope, RowScope::Profile { column: owner } if owner == &column.name)
             }).map(|column| column.name.as_str()).collect(),
         };
@@ -224,6 +253,9 @@ impl ExposedTable {
                 relation: self.relation.clone(),
                 columns,
                 row_scope: self.row_scope.clone(),
+                row_writes: self.row_writes,
+                links: self.links.clone(),
+                projections: self.projections.clone(),
                 deletion,
                 history: self.history,
                 navigation: self.navigation,
@@ -379,4 +411,33 @@ mod tests {
             assert!(invalid.resolve_columns("billing", &columns).is_err());
         }
     }
+
+    #[test]
+    fn catalog_writes_require_managed_lifecycle_and_keep_ownership_and_link_versions_internal() {
+        let columns = stored(&[
+            ("id", "int8", true), ("schema_id", "int8", true), ("title", "text", true),
+            ("reference_id", "int8", false), ("reference_version", "int8", false),
+            ("copied", "text", false),
+        ]);
+        let table = ExposedTable::shared("reports").catalog_managed()
+            .link("reference_id", "targets", "reference_version")
+            .projection("copied", "reference_id", "title");
+        let spec = table.resolve_columns("public", &columns).unwrap();
+        assert!(spec.storage.catalog_managed());
+        assert_eq!(spec.storage.history, HistoryPolicy::ManagedVersions);
+        assert_eq!(spec.storage.deletion, DeletionPolicy::ManagedSoftDelete);
+        assert_eq!(spec.storage.columns.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(), ["title", "reference_id", "copied"]);
+        for invalid in [
+            table.clone().columns(["schema_id", "title", "reference_id", "copied"]),
+            table.clone().columns(["title", "reference_id", "reference_version", "copied"]),
+            table.clone().history(HistoryPolicy::CurrentOnly),
+            table.clone().deletion(DeletionPolicy::None),
+            table.clone().link("reference_id", "targets", "reference_version"),
+            table.clone().projection("missing", "reference_id", "title"),
+            table.clone().projection("title", "missing", "title"),
+        ] {
+            assert!(invalid.resolve_columns("public", &columns).is_err());
+        }
+    }
+
 }
