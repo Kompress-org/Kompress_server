@@ -48,7 +48,7 @@ mod tests {
                 AND to_regclass('document_runs') IS NOT NULL
                 AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM profile_modules)
-                AND (SELECT count(*) FROM table_storage_bindings) = 2
+                AND (SELECT count(*) FROM table_storage_bindings) = 4
                 AND (SELECT count(*) FROM table_definitions definition
                      JOIN schemas profile ON profile.id = definition.schema_id
                      WHERE profile.name = 'global' AND definition.is_global = TRUE
@@ -75,7 +75,11 @@ mod tests {
         let installed: bool = sqlx::query_scalar(
             "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
                 AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
-                AND to_regclass('company.currency_conversions') IS NOT NULL",
+                AND to_regclass('public.currency_conversions') IS NOT NULL
+                AND to_regclass('company.currency_conversions') IS NULL
+                AND EXISTS (SELECT 1 FROM table_definitions definition JOIN schemas profile
+                    ON profile.id = definition.schema_id WHERE profile.name = 'company'
+                    AND definition.table_name = 'currency_conversions' AND definition.deleted = FALSE)",
         )
         .fetch_one(&pool)
         .await

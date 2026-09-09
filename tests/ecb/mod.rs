@@ -274,48 +274,28 @@ async fn robust_database_enforces_ecb_append_only_records() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
-           VALUES ($1, 'ecb_evidence_fixture', '[]', '[]')
-           RETURNING id"#,
-    )
-    .bind(schema_id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let metadata_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO currency_conversion_metadata (
+            schema_id, module_id, basis_date, context, method, rounding, reason,
+            usage, requested_selection, provider_evidence
+         ) VALUES ($1, 'exchange_rates', $2, 'manual_rate', 'manual', 'none', 'fixture', '{}', '{}', '{}')
+         RETURNING id",
+    ).bind(schema_id).bind(friday.to_sqlx()).fetch_one(&pool).await.unwrap();
     let evidence_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO exchange_rate_conversion_evidence (
-               table_definition_id, record_id, row_revision, column_physical_name,
-               original_amount, original_currency, accounting_amount,
-               accounting_currency, accounting_units, foreign_currency,
-               foreign_units, source_id, rate_date,
-               conversion_context, conversion_basis_date, determination_method, rounding_method,
-               selection_reason, selected_by_user_id
-           )
-           VALUES ($1, 1, 1, 'column_0', 250, 'CZK', 10,
-                   'EUR', 1, 'CZK', 25, 'ecb', $2,
-                   'manual_rate', $2, 'manual', 'none', 'fixture',
-                   (SELECT id FROM users WHERE username = 'superadmin'))
-           RETURNING id"#,
-    )
-    .bind(table_definition_id)
-    .bind(friday.to_sqlx())
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let evidence_update =
-        sqlx::query("UPDATE exchange_rate_conversion_evidence SET accounting_amount = 11 WHERE id = $1")
-            .bind(evidence_id)
-            .execute(&pool)
-            .await
-            .unwrap_err();
-    assert_ecb_immutability_error(evidence_update);
-    let evidence_delete = sqlx::query("DELETE FROM exchange_rate_conversion_evidence WHERE id = $1")
-        .bind(evidence_id)
-        .execute(&pool)
-        .await
-        .unwrap_err();
-    assert_ecb_immutability_error(evidence_delete);
+        "INSERT INTO currency_conversions (
+            schema_id, original_amount, original_currency, converted_amount, converted_currency,
+            selected_by_user_id, rate_source, metadata_id
+         ) VALUES ($1, 250, 'CZK', 10, 'EUR',
+            (SELECT id FROM users WHERE username = 'superadmin'), 'ecb', $2) RETURNING id",
+    ).bind(schema_id).bind(metadata_id).fetch_one(&pool).await.unwrap();
+    for (statement, id) in [
+        ("UPDATE currency_conversions SET converted_amount = 11 WHERE id = $1", evidence_id),
+        ("DELETE FROM currency_conversions WHERE id = $1", evidence_id),
+        ("UPDATE currency_conversion_metadata SET reason = 'changed' WHERE id = $1", metadata_id),
+        ("DELETE FROM currency_conversion_metadata WHERE id = $1", metadata_id),
+    ] {
+        assert_ecb_immutability_error(sqlx::query(statement).bind(id).execute(&pool).await.unwrap_err());
+    }
 }
 
 #[tokio::test]
@@ -384,9 +364,14 @@ async fn robust_database_rejects_truncating_every_ecb_audit_table() {
 
     for (table_name, trigger_name, truncate_statement) in [
         (
-            "exchange_rate_conversion_evidence",
-            "exchange_rate_conversion_evidence_no_truncate",
-            "TRUNCATE TABLE exchange_rate_conversion_evidence CASCADE",
+            "currency_conversions",
+            "currency_conversions_no_truncate",
+            "TRUNCATE TABLE currency_conversions CASCADE",
+        ),
+        (
+            "currency_conversion_metadata",
+            "currency_conversion_metadata_no_truncate",
+            "TRUNCATE TABLE currency_conversion_metadata CASCADE",
         ),
         (
             "official_direct_rate_observations",
@@ -703,7 +688,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.rounding_method, i32::from(common::money::MoneyRounding::None));
     let evidence_count =
         sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM \"{profile_name}\".currency_conversions",
+            "SELECT COUNT(*) FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))",
         )))
             .fetch_one(&pool)
             .await
@@ -810,7 +795,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(stored.data["original_currency"], "USD");
     assert_eq!(stored.data["converted_currency"], "EUR");
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT metadata_id FROM "{profile_name}".currency_conversions WHERE id = $1"#,
+        r#"SELECT metadata_id FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) WHERE id = $1"#,
     ))).bind(evidence_id).fetch_one(&pool).await.unwrap();
     let metadata = server::tables_data::get_table_data(
         &pool,

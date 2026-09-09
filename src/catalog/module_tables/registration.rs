@@ -362,7 +362,7 @@ pub(crate) async fn validate_deactivation(
         "SELECT definition.id FROM table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.schema_id = $1 AND definition.deleted = FALSE AND binding.owner_module = $2",
     ).bind(schema_id).bind(owner_module).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for id in ids {
+    for &id in &ids {
         let source = crate::catalog::shared::table_source::load(&mut **tx, id).await?;
         let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} visible_rows)",
@@ -373,9 +373,9 @@ pub(crate) async fn validate_deactivation(
         .map_err(crate::error::internal)?;
         let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM table_definition_links link JOIN table_definitions source ON source.id = link.source_table_id
-             WHERE link.linked_table_id = $1 AND source.deleted = FALSE)
+             WHERE link.linked_table_id = $1 AND source.deleted = FALSE AND NOT (source.id = ANY($2)))
              OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
-        ).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {
             return Err(Status::failed_precondition(
                 "Module tables still contain rows, history, or incoming links",

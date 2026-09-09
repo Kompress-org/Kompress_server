@@ -443,6 +443,23 @@ mod tests {
     }
 
     #[test]
+    fn read_only_tables_can_expose_links_without_enabling_writes_or_projections() {
+        let columns = stored(&[
+            ("id", "int8", true), ("schema_id", "int8", true),
+            ("metadata_id", "int8", true), ("metadata_id_version", "int8", true),
+            ("label", "text", false),
+        ]);
+        let table = ExposedTable::shared("conversions")
+            .link("metadata_id", "metadata", "metadata_id_version");
+        let spec = table.resolve_columns("public", &columns).unwrap();
+        assert!(!spec.storage.catalog_managed());
+        assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
+        assert_eq!(spec.storage.columns.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(), ["metadata_id", "label"]);
+        assert_eq!(super::super::processing::field_type(&spec, &spec.storage.columns[0]), "link(metadata)");
+        assert!(table.projection("label", "metadata_id", "label").resolve_columns("public", &columns).is_err());
+    }
+
+    #[test]
     fn catalog_writes_require_managed_lifecycle_and_keep_ownership_and_link_versions_internal() {
         let columns = stored(&[
             ("id", "int8", true), ("schema_id", "int8", true), ("title", "text", true),

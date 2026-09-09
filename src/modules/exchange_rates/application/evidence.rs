@@ -64,11 +64,13 @@ pub async fn list_conversion_evidence(
     .await
     .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
     .ok_or_else(|| Status::not_found("Column not found"))?;
-    if !super::storage::exists(db_pool, &request.profile_name).await? {
+    let Some((_, conversions)) = super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await? else {
         return Ok(ListConversionEvidenceResponse::default());
-    }
-    let conversions = super::storage::qualified(&request.profile_name, super::storage::CONVERSIONS);
-    let metadata = super::storage::qualified(&request.profile_name, super::storage::METADATA);
+    };
+    let (_, metadata) = super::storage::source(db_pool, &request.profile_name, super::storage::METADATA)
+        .await?.ok_or_else(|| Status::failed_precondition("Conversion metadata is not registered"))?;
+    let conversions = conversions.read_sql();
+    let metadata = metadata.read_sql();
     let predicate = r#"metadata.usage::JSONB ->> 'kind' = 'record'
         AND (metadata.usage::JSONB ->> 'table_definition_id')::BIGINT = $1
         AND (metadata.usage::JSONB ->> 'record_id')::BIGINT = $2

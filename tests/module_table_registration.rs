@@ -1397,7 +1397,7 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     let registered_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition
          JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.deleted = FALSE",
+         WHERE definition.deleted = FALSE AND binding.owner_module IN ('documents', 'documents_text', 'documents_typst')",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(registered_ids.len(), 12);
     for id in registered_ids {
@@ -1680,4 +1680,185 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
           'table_accounting_transfer_definitions', 'accounting_period_account_mappings')",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(internal_catalogs, 0);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: PgPool) {
+    use server::currency_conversion::{self, ConversionContext, ConversionPurpose, ConversionRequest, ConversionTarget, RecordReference};
+    use common::proto::komp_ac::exchange_rates::ListConversionEvidenceRequest;
+    let (db, admin) = setup(&pool).await;
+    let initial: (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE definition.is_global), count(*) FILTER (WHERE NOT definition.is_global)
+         FROM table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE binding.owner_module = 'exchange_rates' AND definition.deleted = FALSE",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(initial, (2, 0));
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let mut recorded = Vec::new();
+    let mut targets = Vec::new();
+    for (profile, amount) in [("first", "12.34567"), ("second", "98.76543")] {
+        set_modules(&db, admin, profile, &["documents_text", "exchange_rates"]).await.unwrap();
+        sqlx::query("UPDATE schemas SET accounting_currency = 'EUR' WHERE name = $1")
+            .bind(profile).execute(&pool).await.unwrap();
+        let input = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: profile.into(), table_name: "notes".into(),
+            data: HashMap::from([("Note".into(), text("Invoice"))]),
+        }, &indexer).await.unwrap();
+        let (table_id, physical): (i64, String) = sqlx::query_as(
+            "SELECT definition.id, column_meta.physical_name FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+             WHERE profile.name = $1 AND definition.table_name = 'notes' AND column_meta.display_name = 'Note'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        let target = RecordReference {
+            table_definition_id: table_id, record_id: input.inserted_id,
+            row_revision: input.row_revision, column_physical_name: physical,
+        };
+        let mut tx = db.begin().await.unwrap();
+        let receipt = currency_conversion::convert(&mut tx, &ConversionRequest {
+            profile_name: profile.into(),
+            original: server::column_types::IsoMoney::from_decimal(amount.parse().unwrap(), rusty_money::iso::EUR),
+            target_currency: rusty_money::iso::EUR, basis_date: "2026-09-09".parse().unwrap(),
+            rounding: td::MoneyRounding::None, purpose: ConversionPurpose::Posting, options: None,
+        }, ConversionContext { actor: admin, target: ConversionTarget::Record(target.clone()) }).await.unwrap();
+        tx.commit().await.unwrap();
+        let stored: (i64, i64, rust_decimal::Decimal, Uuid) = sqlx::query_as(
+            "SELECT schema_id, metadata_id, converted_amount, selected_by_user_id FROM currency_conversions WHERE id = $1",
+        ).bind(receipt.evidence_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored.2, amount.parse::<rust_decimal::Decimal>().unwrap());
+        assert_eq!(stored.3, admin);
+        let metadata_owner: i64 = sqlx::query_scalar("SELECT schema_id FROM currency_conversion_metadata WHERE id = $1")
+            .bind(stored.1).fetch_one(&pool).await.unwrap();
+        assert_eq!(metadata_owner, stored.0);
+        let source = server::catalog::shared::table_source::load(&pool, receipt.table_definition_id).await.unwrap();
+        let storage = source.storage.unwrap();
+        assert_eq!(storage.schema, "public");
+        assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
+        assert_eq!(storage.row_writes, RowWritePolicy::Module);
+        assert_eq!(storage.links[0].target_table, "currency_conversion_metadata");
+        let absent: bool = sqlx::query_scalar(
+            "SELECT to_regclass(quote_ident($1) || '.currency_conversions') IS NULL
+                AND to_regclass(quote_ident($1) || '.currency_conversion_metadata') IS NULL",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(absent);
+        let history = server::modules::exchange_rates::list_conversion_evidence(&pool, ListConversionEvidenceRequest {
+            profile_name: profile.into(), table_name: "notes".into(), record_id: input.inserted_id,
+            column_name: "Note".into(), ..Default::default()
+        }).await.unwrap();
+        assert_eq!(history.evidence.len(), 1);
+        assert_eq!(history.evidence[0].evidence_id, receipt.evidence_id);
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1
+             AND table_name IN ('currency_conversions', 'currency_conversion_metadata')",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(jobs, 2);
+        recorded.push((receipt.evidence_id, stored.1));
+        targets.push(target);
+    }
+    assert_ne!(recorded[0].0, recorded[1].0);
+    let read = |profile: &str, table: &str, id| data::GetTableDataRequest {
+        profile_name: profile.into(), table_name: table.into(), id,
+    };
+    let reader: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('rate_reader', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES
+         ('accountant', 'data:first/currency_conversions', 'read'),
+         ('accountant', 'data:first/currency_conversion_metadata', 'read')",
+    ).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let first = rows.get_table_data(request(reader, read("first", "currency_conversions", recorded[0].0)))
+        .await.unwrap().into_inner();
+    assert_eq!(first.data["converted_amount"], "12.34567");
+    assert!(!first.data.contains_key("schema_id"));
+    assert!(!first.data.contains_key("metadata_id_version"));
+    assert_eq!(first.resolved_links["metadata_id"].saved.as_ref().unwrap().data["module_id"], "exchange_rates");
+    assert_eq!(rows.get_table_data(request(reader, read("second", "currency_conversions", recorded[1].0)))
+        .await.unwrap_err().code(), Code::PermissionDenied);
+    for (table, foreign_id) in [("currency_conversions", recorded[1].0), ("currency_conversion_metadata", recorded[1].1)] {
+        assert_eq!(rows.get_table_data(request(admin, read("first", table, foreign_id)))
+            .await.unwrap_err().code(), Code::NotFound);
+    }
+    let search = server::search::structured::grpc::Search2Service { db_pool: pool.clone() };
+    let found = search.search_table(request(reader, search2::Search2Request {
+        profile_name: "first".into(), table_name: "currency_conversions".into(), ..Default::default()
+    })).await.unwrap().into_inner();
+    assert_eq!(found.total_count, 1);
+    assert_eq!(found.hits[0].id, recorded[0].0);
+    let conversion_request = ConversionRequest {
+        profile_name: "first".into(),
+        original: server::column_types::IsoMoney::from_decimal(rust_decimal::Decimal::ONE, rusty_money::iso::EUR),
+        target_currency: rusty_money::iso::EUR, basis_date: "2026-09-09".parse().unwrap(),
+        rounding: td::MoneyRounding::None, purpose: ConversionPurpose::Posting, options: None,
+    };
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(currency_conversion::convert(&mut tx, &conversion_request, ConversionContext {
+        actor: admin, target: ConversionTarget::Record(targets[1].clone()),
+    }).await.unwrap_err().code(), Code::InvalidArgument);
+    tx.rollback().await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    currency_conversion::convert(&mut tx, &conversion_request, ConversionContext {
+        actor: admin, target: ConversionTarget::Record(targets[0].clone()),
+    }).await.unwrap();
+    tx.rollback().await.unwrap();
+    let counts: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM currency_conversions), (SELECT count(*) FROM currency_conversion_metadata)",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (2, 2));
+    assert_eq!(set_modules(&db, admin, "first", &["documents_text"]).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    let batch: i64 = sqlx::query_scalar(
+        "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint, source_payload)
+         VALUES ('ecb', '2026-09-08', '2026-09-08', 'fixture', decode('616263', 'hex')) RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let observation: i64 = sqlx::query_scalar(
+        "INSERT INTO official_direct_rate_observations (source_id, rate_date, accounting_currency,
+            accounting_units, foreign_currency, foreign_units, source_record_key, source_payload_hash,
+            observation_hash, import_batch_id)
+         VALUES ('ecb', '2026-09-08', 'EUR', 1, 'USD', 1.12567, 'fixture', repeat('a', 64), repeat('b', 64), $1)
+         RETURNING id",
+    ).bind(batch).fetch_one(&pool).await.unwrap();
+    assert_eq!(rows.get_table_data(request(reader, read("global", "official_direct_rate_observations", observation)))
+        .await.unwrap_err().code(), Code::PermissionDenied);
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action) VALUES
+         ('accountant', 'data:global/official_direct_rate_observations', 'read'),
+         ('accountant', 'data:global/exchange_rate_import_batches', 'read')",
+    ).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let official = rows.get_table_data(request(reader, read("global", "official_direct_rate_observations", observation)))
+        .await.unwrap().into_inner();
+    assert_eq!(official.data["foreign_units"], "1.12567");
+    let imported = rows.get_table_data(request(reader, read("global", "exchange_rate_import_batches", batch)))
+        .await.unwrap().into_inner();
+    assert!(!imported.data.contains_key("source_payload"));
+    assert_eq!(imported.data["status"], "running");
+    sqlx::query("UPDATE exchange_rate_import_batches SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP WHERE id = $1")
+        .bind(batch).execute(&pool).await.unwrap();
+    let imported = rows.get_table_data(request(reader, read("global", "exchange_rate_import_batches", batch)))
+        .await.unwrap().into_inner();
+    assert_eq!(imported.data["status"], "succeeded");
+    for (profile, table) in [
+        ("first", "currency_conversions"), ("first", "currency_conversion_metadata"),
+        ("global", "official_direct_rate_observations"), ("global", "exchange_rate_import_batches"),
+    ] {
+        assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: profile.into(), table_name: table.into(), data: HashMap::new(),
+        }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+    }
+    let ids_before: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")
+        .fetch_all(&pool).await.unwrap();
+    server::db::migrate(&pool).await.unwrap();
+    let ids_after: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(ids_after, ids_before);
+    assert_eq!(ids_after.len(), 6);
+    let internal: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM table_definitions WHERE table_name IN ('exchange_rate_coverage',
+         'profile_enabled_rate_sources', 'profile_foreign_currency_sources', 'profile_foreign_currency_source_defaults')",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(internal, 0);
 }

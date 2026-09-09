@@ -1062,8 +1062,8 @@ async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64
 
     let determination_method = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT metadata.method
-        FROM "{profile_name}".currency_conversions conversion
-        JOIN "{profile_name}".currency_conversion_metadata metadata
+        FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) conversion
+        JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
             ON metadata.id = conversion.metadata_id
         WHERE conversion.id = $1"#,
     )))

@@ -211,8 +211,7 @@ impl TableSpec {
         let mut version_columns = HashSet::new();
         for link in &self.storage.links {
             identifier(&link.version_column)?;
-            if !self.storage.catalog_managed()
-                || !link_columns.insert(&link.column)
+            if !link_columns.insert(&link.column)
                 || !version_columns.insert(&link.version_column)
                 || physical.contains(&link.version_column)
                 || common::system_column::is_system_column(&link.version_column)

@@ -13,6 +13,7 @@ mod service;
 pub mod settings;
 pub mod settings_read;
 pub(crate) mod storage;
+mod tables;
 
 use super::rates::*;
 use availability::{require_enabled_anywhere, require_operation_enabled};

@@ -104,7 +104,7 @@ pub async fn provision_profile(
         return Err(tonic::Status::invalid_argument("Exchange-rate profile does not match its schema"));
     }
     if profile_name != crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
-        super::storage::ensure(tx, schema_id, profile_name).await?;
+        super::storage::register(tx, schema_id, profile_name).await?;
     }
     Ok(())
 }

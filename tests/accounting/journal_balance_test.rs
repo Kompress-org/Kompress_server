@@ -753,9 +753,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
            FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
            JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal
              ON journal.id = line.journal_entry_id
-           JOIN "{profile_name}".currency_conversions evidence
+           JOIN (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
              ON evidence.id = line.conversion_evidence_id
-           JOIN "{profile_name}".currency_conversion_metadata metadata
+           JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
              ON metadata.id = evidence.metadata_id
            JOIN table_definitions history_table
              ON history_table.id = line.conversion_table_definition_id
@@ -933,9 +933,9 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             r#"SELECT line.amount, metadata.method,
                       metadata.reason, evidence.selected_by_user_id::UUID
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-               JOIN "{profile_name}".currency_conversions evidence
+               JOIN (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
                  ON evidence.id = line.conversion_evidence_id
-               JOIN "{profile_name}".currency_conversion_metadata metadata
+               JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
                  ON metadata.id = evidence.metadata_id
                WHERE line.source_record_id = $1"#
         )))
@@ -2787,8 +2787,8 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     let profile_name = test_profile_name(&pool).await;
     let evidence = sqlx::query_as::<_, (String, Uuid)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT metadata.reason, evidence.selected_by_user_id::UUID
-        FROM "{profile_name}".currency_conversions evidence
-        JOIN "{profile_name}".currency_conversion_metadata metadata
+        FROM (SELECT * FROM public.currency_conversions WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) evidence
+        JOIN (SELECT * FROM public.currency_conversion_metadata WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) metadata
             ON metadata.id = evidence.metadata_id
         WHERE evidence.id = $1"#,
     )))

@@ -187,8 +187,10 @@ async fn conversion_module_can_be_disabled_without_removing_its_settings(pool: s
     let installed: bool = sqlx::query_scalar(
         r#"SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
-            AND to_regclass('first.currency_conversions') IS NOT NULL
-            AND to_regclass('first.currency_conversion_metadata') IS NOT NULL"#,
+            AND to_regclass('public.currency_conversions') IS NOT NULL
+            AND to_regclass('first.currency_conversions') IS NULL
+            AND to_regclass('public.currency_conversion_metadata') IS NOT NULL
+            AND to_regclass('first.currency_conversion_metadata') IS NULL"#,
     ).fetch_one(&pool).await.unwrap();
     assert!(installed);
     sqlx::query("INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES (2, 'ecb')")
@@ -234,7 +236,7 @@ async fn activation_failure_keeps_completed_migrations_but_rolls_back_selection(
     ).execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
     let error = set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.code(), tonic::Code::AlreadyExists);
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     let installed: bool = sqlx::query_scalar(
         "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
@@ -253,7 +255,7 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
         set_configuration(&db, request(profile, &["accounting"])).await.unwrap();
     }
     crate::db::migrate(&pool).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions WHERE is_global = FALSE")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(count, 18);
     for profile in ["first", "second"] {
@@ -267,7 +269,7 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
     set_configuration(&db, request("global", &["accounting"])).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions")
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions WHERE is_global = FALSE")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(count, 18);
     let mut table = common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
@@ -310,11 +312,11 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
     ).fetch_one(&pool).await.unwrap();
     assert!(installed);
     let tables: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, table_name FROM table_definitions ORDER BY id",
+        "SELECT id, table_name FROM table_definitions WHERE is_global = FALSE ORDER BY id",
     ).fetch_all(&pool).await.unwrap();
     crate::db::migrate(&pool).await.unwrap();
     let retained: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT id, table_name FROM table_definitions ORDER BY id",
+        "SELECT id, table_name FROM table_definitions WHERE is_global = FALSE ORDER BY id",
     ).fetch_all(&pool).await.unwrap();
     assert_eq!(retained, tables);
 }

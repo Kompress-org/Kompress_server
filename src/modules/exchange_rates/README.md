@@ -55,6 +55,33 @@ row keys through `ColumnNames` before validation. `storage.rs` persists conversi
 history, and `evidence.rs` reads that history. `grpc.rs` and `preview.rs` expose the
 request endpoints.
 
+## Storage and catalog
+
+| Category | Tables |
+| --- | --- |
+| Ordinary editable table definition | `custom_exchange_rates`, separately in each profile |
+| Shared migrations with profile-scoped, read-only catalog exposure | `currency_conversions`, `currency_conversion_metadata` |
+| Shared migrations with global read-only catalog exposure | `official_direct_rate_observations`, `exchange_rate_import_batches` |
+| Internal migrations only | `exchange_rate_coverage`, `profile_enabled_rate_sources`, `profile_foreign_currency_sources`, `profile_foreign_currency_source_defaults` |
+
+`application/tables.rs` declares the exposed columns. Startup registers the global
+library once; profile activation registers the two conversion catalogs. Both
+conversion tables store `schema_id`, and catalog sources filter on the owning
+profile. The conversion-to-metadata link resolves through the same profile's
+catalog and ordinary table permissions. Raw import payloads remain internal.
+
+The conversion service inserts both records in its caller's transaction. Actor
+IDs are stored as UUIDs; amounts retain unconstrained NUMERIC precision, and usage,
+selection, and provider evidence are stored as JSONB. Generic catalog reads expose
+UUID and JSON values as text. Conversion records and metadata are immutable.
+Catalog search tracking schedules indexing automatically on module writes.
+
+The original reference-rate migration now creates these conversion tables instead
+of the unused `exchange_rate_conversion_evidence` table. There is no compatibility
+or data-transfer layer for existing per-profile conversion storage; this migration
+layout requires a fresh database. Settings APIs, custom-rate writes, and rate
+calculation continue to use their existing workflows.
+
 ## ECB
 
 The existing flat ECB layout keeps fetching, parsing, observation storage,
@@ -68,3 +95,11 @@ test environment. Relevant coverage includes the exchange-rate library tests,
 `tests/exchange_rates`, `tests/ecb`, capability configuration and blueprint tests,
 and accounting posting/valuation tests. The existing option tests cover protocol validation and closing-policy translation.
 The architecture checks also enforce the dependency boundary around `rates/`.
+
+The regression `exchange_rate_catalogs_scope_conversions_and_expose_global_rates`
+in `tests/module_table_registration.rs` covers production conversion recording,
+profile isolation, metadata-link reads, grants, transaction rollback, global
+observations and import status, rejected generic writes, and stable catalog IDs
+across startup. Also run `capabilities::storage_contract_tests::exchange_rates`,
+`capabilities::configuration_tests`, `catalog::module_tables::exposure::tests`, and
+`db::migrations::tests` against a fresh test database.

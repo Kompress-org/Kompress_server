@@ -1,12 +1,9 @@
 use jiff_sqlx::ToSqlx;
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::currency_conversion::{ConversionContext, ConversionRequest, ConversionResult, ConversionRecord};
-use crate::table_definition::managed_table::{
-    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
-};
+use crate::catalog::shared::table_source::{self, TableSource};
 
 pub(crate) const CONVERSIONS: &str = "currency_conversions";
 pub(crate) const METADATA: &str = "currency_conversion_metadata";
@@ -28,157 +25,35 @@ pub(crate) const SYSTEM_TABLES: &[crate::capabilities::contracts::SystemTablePol
     },
 ];
 
-const CONVERSION_COLUMNS: &[(&str, &str)] = &[
-    ("original_amount", "NUMERIC"),
-    ("original_currency", "TEXT"),
-    ("converted_amount", "NUMERIC"),
-    ("converted_currency", "TEXT"),
-    ("selected_by_user_id", "TEXT"),
-    ("rate_source", "TEXT"),
-    ("metadata_id", "link(currency_conversion_metadata)"),
-];
-
-const METADATA_COLUMNS: &[(&str, &str)] = &[
-    ("module_id", "TEXT"),
-    ("basis_date", "DATE"),
-    ("rate_date", "DATE"),
-    ("target_units", "NUMERIC"),
-    ("source_units", "NUMERIC"),
-    ("context", "TEXT"),
-    ("method", "TEXT"),
-    ("rounding", "TEXT"),
-    ("reason", "TEXT"),
-    ("usage", "TEXT"),
-    ("requested_selection", "TEXT"),
-    ("provider_evidence", "TEXT"),
-];
-
-pub(crate) fn qualified(profile: &str, table: &str) -> String {
-    format!(
-        "\"{}\".\"{}\"",
-        profile.replace('"', "\"\""),
-        table.replace('"', "\"\"")
-    )
-}
-
-pub(crate) async fn ensure(
+pub(crate) async fn register(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     profile: &str,
-) -> Result<i64, Status> {
-    if let Some(id) = existing(tx, schema_id, CONVERSIONS).await? {
-        return Ok(id);
+) -> Result<(), Status> {
+    for table in super::tables::declarations() {
+        crate::catalog::module_tables::registration::register_exposed(
+            tx, "exchange_rates", schema_id, profile, &table,
+        ).await?;
     }
-    sqlx::query("LOCK TABLE table_definitions IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut **tx)
-        .await
-        .map_err(db)?;
-    if let Some(id) = existing(tx, schema_id, CONVERSIONS).await? {
-        return Ok(id);
-    }
-    let metadata_id = match existing(tx, schema_id, METADATA).await? {
-        Some(id) => id,
-        None => {
-            create_managed_table(
-                tx,
-                &definition(schema_id, profile, METADATA, METADATA_COLUMNS, None),
-            )
-            .await?
-            .table_definition_id
-        }
-    };
-    let created = create_managed_table(
-        tx,
-        &definition(
-            schema_id,
-            profile,
-            CONVERSIONS,
-            CONVERSION_COLUMNS,
-            Some(metadata_id),
-        ),
-    )
-    .await?;
-    Ok(created.table_definition_id)
+    Ok(())
 }
 
-async fn existing(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    name: &str,
-) -> Result<Option<i64>, Status> {
-    let row = sqlx::query_as::<_, (i64, ManagedTableKind, bool)>(
-        r#"SELECT id, table_kind, deleted
-        FROM table_definitions
-        WHERE schema_id = $1 AND canonical_table_name = $2"#,
-    )
-    .bind(schema_id)
-    .bind(name)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(db)?;
-    match row {
-        Some((id, ManagedTableKind::System, false)) => Ok(Some(id)),
-        Some(_) => Err(Status::failed_precondition(format!(
-            "'{name}' is reserved for the conversion service"
-        ))),
-        None => Ok(None),
-    }
-}
-
-fn definition(
-    schema_id: i64,
+pub(crate) async fn source(
+    executor: impl sqlx::PgExecutor<'_>,
     profile: &str,
-    name: &str,
-    columns: &[(&str, &str)],
-    metadata_id: Option<i64>,
-) -> ManagedTableDefinition {
-    ManagedTableDefinition {
-        schema_id,
-        global: false,
-        profile_name: profile.to_string(),
-        table_name: name.to_string(),
-        stored_columns: columns
-            .iter()
-            .map(|(name, field_type)| ColumnDefinition {
-                name: (*name).into(),
-                field_type: (*field_type).into(),
-                ..Default::default()
-            })
-            .collect(),
-        columns: columns
-            .iter()
-            .enumerate()
-            .map(|(ordinal, (name, field_type))| ManagedColumnDefinition {
-                ordinal: (ordinal + 1) as i32,
-                display_name: (*name).into(),
-                physical_name: (*name).into(),
-                field_type: (*field_type).into(),
-                rounding: MoneyRounding::None,
-                currency: None,
-                required: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                generated_from_display_name: None,
-                generated_role: None,
-            })
-            .collect(),
-        indexes: Vec::new(),
-        links: metadata_id
-            .into_iter()
-            .map(|id| (id, "metadata_id".into()))
-            .collect(),
-        row_display_columns: if name == CONVERSIONS {
-            vec![
-                "original_amount".into(),
-                "original_currency".into(),
-                "converted_amount".into(),
-                "converted_currency".into(),
-            ]
-        } else {
-            vec!["module_id".into(), "method".into(), "reason".into()]
-        },
-        table_kind: ManagedTableKind::System,
-    }
+    table: &str,
+) -> Result<Option<(i64, TableSource)>, Status> {
+    let row = sqlx::query_as::<_, (i64, i64, String, String, serde_json::Value)>(
+        "SELECT definition.id, definition.schema_id, owner.name, definition.table_name, binding.storage
+         FROM table_definitions definition
+         JOIN schemas owner ON owner.id = definition.schema_id
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE owner.name = $1 AND definition.table_name = $2 AND definition.deleted = FALSE
+           AND binding.owner_module = 'exchange_rates'",
+    ).bind(profile).bind(table).fetch_optional(executor).await.map_err(db)?;
+    row.map(|(id, schema_id, profile, table, storage)| {
+        table_source::from_metadata(schema_id, profile, table, Some(storage)).map(|source| (id, source))
+    }).transpose()
 }
 
 pub(super) async fn insert(
@@ -188,21 +63,27 @@ pub(super) async fn insert(
     context: &ConversionContext,
     result: &ConversionResult,
 ) -> Result<ConversionRecord, Status> {
-    let table_definition_id = ensure(tx, schema_id, &request.profile_name).await?;
+    let (table_definition_id, conversions) = source(&mut **tx, &request.profile_name, CONVERSIONS)
+        .await?.ok_or_else(|| Status::failed_precondition("Conversion storage is not registered"))?;
+    let (_, metadata) = source(&mut **tx, &request.profile_name, METADATA)
+        .await?.ok_or_else(|| Status::failed_precondition("Conversion metadata is not registered"))?;
+    if conversions.schema_id != schema_id || metadata.schema_id != schema_id {
+        return Err(Status::invalid_argument("Conversion profile does not match its schema"));
+    }
     let details = &result.details;
-    let usage = serde_json::to_string(&context.target).map_err(json_error)?;
-    let selection = serde_json::to_string(&serde_json::json!({
+    let usage = serde_json::to_value(&context.target).map_err(json_error)?;
+    let selection = serde_json::json!({
         "purpose": request.purpose,
         "options": request.options,
-    })).map_err(json_error)?;
+    });
     let metadata_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (
             module_id, basis_date, rate_date, target_units, source_units,
-            context, method, rounding, reason, usage, requested_selection, provider_evidence
+            context, method, rounding, reason, usage, requested_selection, provider_evidence, schema_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
         RETURNING id"#,
-        qualified(&request.profile_name, METADATA),
+        metadata.physical_relation(),
     )))
     .bind(result.module_id)
     .bind(request.basis_date.to_sqlx())
@@ -215,59 +96,32 @@ pub(super) async fn insert(
     .bind(&details.reason)
     .bind(usage)
     .bind(selection)
-    .bind(details.evidence.to_string())
+    .bind(&details.evidence)
+    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
     let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (
             original_amount, original_currency, converted_amount, converted_currency,
-            selected_by_user_id, rate_source, metadata_id, metadata_id_version
+            selected_by_user_id, rate_source, metadata_id, metadata_id_version, schema_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, 1)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, 1, $8)
         RETURNING id"#,
-        qualified(&request.profile_name, CONVERSIONS),
+        conversions.physical_relation(),
     )))
     .bind(*request.original.amount())
     .bind(request.original.currency().iso_alpha_code)
     .bind(*result.converted.amount())
     .bind(result.converted.currency().iso_alpha_code)
-    .bind(context.actor.to_string())
+    .bind(context.actor)
     .bind(&details.source_id)
     .bind(metadata_id)
+    .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;
-    for (table, row_id) in [(METADATA, metadata_id), (CONVERSIONS, id)] {
-        crate::search::enqueue_search_index_job(
-            tx,
-            &request.profile_name,
-            table,
-            row_id,
-            crate::search::SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| crate::error::internal(error.to_string()))?;
-    }
     Ok(ConversionRecord { table_definition_id, record_id: id })
-}
-
-pub(crate) async fn exists(pool: &PgPool, profile: &str) -> Result<bool, Status> {
-    sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-            SELECT 1
-            FROM table_definitions definition
-            JOIN schemas schema
-                ON schema.id = definition.schema_id
-            WHERE schema.name = $1 AND definition.table_name = $2
-                AND definition.table_kind = 'system' AND definition.deleted = FALSE
-        )"#,
-    )
-    .bind(profile)
-    .bind(CONVERSIONS)
-    .fetch_one(pool)
-    .await
-    .map_err(db)
 }
 
 fn db(error: sqlx::Error) -> Status {

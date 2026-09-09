@@ -117,77 +117,46 @@ CREATE TRIGGER official_direct_rate_observations_append_only
 BEFORE UPDATE OR DELETE ON official_direct_rate_observations
 FOR EACH ROW EXECUTE FUNCTION prevent_official_rate_observation_mutation();
 
-CREATE TABLE exchange_rate_conversion_evidence (
+CREATE TABLE currency_conversion_metadata (
     id BIGSERIAL PRIMARY KEY,
-    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE RESTRICT,
-    record_id BIGINT NOT NULL,
-    row_revision BIGINT NOT NULL CHECK (row_revision > 0),
-    column_physical_name TEXT NOT NULL CHECK (BTRIM(column_physical_name) <> ''),
-    original_amount NUMERIC NOT NULL,
-    original_currency TEXT NOT NULL CHECK (original_currency ~ '^[A-Z]{3}$'),
-    accounting_amount NUMERIC NOT NULL,
-    accounting_currency TEXT NOT NULL CHECK (accounting_currency ~ '^[A-Z]{3}$'),
-    accounting_units NUMERIC NOT NULL CHECK (accounting_units > 0),
-    foreign_currency TEXT NOT NULL CHECK (foreign_currency ~ '^[A-Z]{3}$'),
-    foreign_units NUMERIC NOT NULL CHECK (foreign_units > 0),
-    source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
-    conversion_context TEXT NOT NULL CHECK (conversion_context IN (
-        'ordinary_transaction', 'financial_statement',
-        'specific_publication_date', 'manual_rate'
-    )),
-    conversion_basis_date DATE NOT NULL,
-    determination_method TEXT NOT NULL CHECK (determination_method IN (
-        'official', 'saved_custom', 'manual'
-    )),
-    rounding_method TEXT NOT NULL CHECK (rounding_method IN ('none', 'half_up')),
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    module_id TEXT NOT NULL,
+    basis_date DATE NOT NULL,
     rate_date DATE,
-    official_observation_id BIGINT,
-    custom_rate_table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE RESTRICT,
-    custom_rate_record_id BIGINT CHECK (custom_rate_record_id > 0),
-    custom_rate_row_revision BIGINT CHECK (custom_rate_row_revision > 0),
-    custom_rate_note TEXT,
-    selection_reason TEXT NOT NULL,
-    selected_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    target_units NUMERIC,
+    source_units NUMERIC,
+    context TEXT NOT NULL,
+    method TEXT NOT NULL,
+    rounding TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    usage JSONB NOT NULL,
+    requested_selection JSONB NOT NULL,
+    provider_evidence JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (official_observation_id, source_id)
-        REFERENCES official_direct_rate_observations(id, source_id) ON DELETE RESTRICT,
-    CONSTRAINT exchange_rate_evidence_exception_reason CHECK (
-        conversion_context <> 'specific_publication_date' OR BTRIM(selection_reason) <> ''
-    ),
-    CONSTRAINT exchange_rate_evidence_provenance_exclusive CHECK (
-        CASE determination_method
-            WHEN 'official' THEN
-                official_observation_id IS NOT NULL AND rate_date IS NOT NULL
-                AND custom_rate_table_definition_id IS NULL
-                AND custom_rate_record_id IS NULL
-                AND custom_rate_row_revision IS NULL
-                AND custom_rate_note IS NULL
-            WHEN 'saved_custom' THEN
-                official_observation_id IS NULL AND rate_date IS NOT NULL
-                AND custom_rate_table_definition_id IS NOT NULL
-                AND custom_rate_record_id IS NOT NULL
-                AND custom_rate_row_revision IS NOT NULL
-            WHEN 'manual' THEN
-                official_observation_id IS NULL AND rate_date IS NOT NULL
-                AND custom_rate_table_definition_id IS NULL
-                AND custom_rate_record_id IS NULL
-                AND custom_rate_row_revision IS NULL
-                AND custom_rate_note IS NULL
-                AND BTRIM(selection_reason) <> ''
-            ELSE FALSE
-        END
-    )
+    UNIQUE (schema_id, id)
 );
-CREATE INDEX idx_exchange_rate_evidence_posted_value
-    ON exchange_rate_conversion_evidence
-       (table_definition_id, record_id, column_physical_name, created_at DESC, id DESC);
-CREATE INDEX idx_exchange_rate_evidence_observation
-    ON exchange_rate_conversion_evidence (official_observation_id)
-    WHERE official_observation_id IS NOT NULL;
-CREATE INDEX idx_exchange_rate_evidence_custom_rate
-    ON exchange_rate_conversion_evidence
-       (custom_rate_table_definition_id, custom_rate_record_id)
-    WHERE custom_rate_table_definition_id IS NOT NULL;
+
+CREATE TABLE currency_conversions (
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
+    original_amount NUMERIC NOT NULL,
+    original_currency TEXT NOT NULL,
+    converted_amount NUMERIC NOT NULL,
+    converted_currency TEXT NOT NULL,
+    selected_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    rate_source TEXT NOT NULL,
+    metadata_id BIGINT NOT NULL,
+    metadata_id_version BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (schema_id, metadata_id) REFERENCES currency_conversion_metadata(schema_id, id)
+);
+
+CREATE INDEX currency_conversions_profile ON currency_conversions (schema_id, id);
+CREATE INDEX currency_conversions_metadata ON currency_conversions (schema_id, metadata_id);
+CREATE INDEX currency_conversion_metadata_usage ON currency_conversion_metadata (
+    schema_id, (usage ->> 'table_definition_id'), (usage ->> 'record_id'),
+    (usage ->> 'column_physical_name'), id
+) WHERE usage ->> 'kind' = 'record';
 
 CREATE FUNCTION prevent_exchange_rate_evidence_mutation()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
@@ -196,8 +165,11 @@ BEGIN
         USING ERRCODE = '55000';
 END;
 $$;
-CREATE TRIGGER exchange_rate_conversion_evidence_append_only
-BEFORE UPDATE OR DELETE ON exchange_rate_conversion_evidence
+CREATE TRIGGER currency_conversions_append_only
+BEFORE UPDATE OR DELETE ON currency_conversions
+FOR EACH ROW EXECUTE FUNCTION prevent_exchange_rate_evidence_mutation();
+CREATE TRIGGER currency_conversion_metadata_append_only
+BEFORE UPDATE OR DELETE ON currency_conversion_metadata
 FOR EACH ROW EXECUTE FUNCTION prevent_exchange_rate_evidence_mutation();
 
 CREATE FUNCTION prevent_exchange_rate_audit_truncation()
@@ -213,6 +185,9 @@ FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
 CREATE TRIGGER official_direct_rate_observations_no_truncate
 BEFORE TRUNCATE ON official_direct_rate_observations
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
-CREATE TRIGGER exchange_rate_conversion_evidence_no_truncate
-BEFORE TRUNCATE ON exchange_rate_conversion_evidence
+CREATE TRIGGER currency_conversions_no_truncate
+BEFORE TRUNCATE ON currency_conversions
+FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
+CREATE TRIGGER currency_conversion_metadata_no_truncate
+BEFORE TRUNCATE ON currency_conversion_metadata
 FOR EACH STATEMENT EXECUTE FUNCTION prevent_exchange_rate_audit_truncation();
