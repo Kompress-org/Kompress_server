@@ -45,15 +45,6 @@ pub async fn delete_profile(
     .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
 
-    // These stores identify profiles by name rather than by a schema foreign
-    // key, so the schema row lock cannot stop a concurrent insert into them.
-    sqlx::query(
-        "LOCK TABLE table_data_imports, table_data_post_idempotency, search_index_outbox IN ACCESS EXCLUSIVE MODE",
-    )
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to lock profile data stores: {error}")))?;
-
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT id, table_name, table_kind
            FROM table_definitions
@@ -70,6 +61,17 @@ pub async fn delete_profile(
     for table in &profile_tables {
         sources.push(crate::catalog::shared::table_source::load(&mut *transaction, table.id).await?);
     }
+    reject_profile_table_data(&mut transaction, &profile_tables, &sources).await?;
+
+    // These stores identify profiles by name rather than by a schema foreign
+    // key, so the schema row lock cannot stop a concurrent insert into them.
+    sqlx::query(
+        "LOCK TABLE table_data_imports, table_data_post_idempotency, search_index_outbox IN ACCESS EXCLUSIVE MODE",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock profile data stores: {error}")))?;
+
     if !sources.is_empty() {
         let locked_tables = sources.iter().map(|source| source.physical_relation())
             .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
@@ -80,23 +82,7 @@ pub async fn delete_profile(
             .map_err(|error| crate::error::internal(format!("Failed to lock profile tables: {error}")))?;
     }
 
-    let mut tables_with_data = Vec::new();
-    for (table, source) in profile_tables.iter().zip(&sources) {
-        let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} profile_rows)", source.read_sql()
-        )))
-        .fetch_one(&mut *transaction).await.map_err(crate::error::internal)?;
-        if has_rows {
-            tables_with_data.push(table.table_name.clone());
-        }
-    }
-
-    if !tables_with_data.is_empty() {
-        return Err(Status::failed_precondition(format!(
-            "The profile cannot be deleted because these tables contain data: {}",
-            tables_with_data.join(", ")
-        )));
-    }
+    reject_profile_table_data(&mut transaction, &profile_tables, &sources).await?;
 
     let profile_table_ids = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM table_definitions WHERE schema_id = $1 FOR UPDATE",
@@ -230,4 +216,30 @@ pub async fn delete_profile(
             .filter(|table| table.table_kind == ManagedTableKind::Dynamic)
             .count() as i32,
     })
+}
+
+async fn reject_profile_table_data(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_tables: &[ProfileTable],
+    sources: &[crate::catalog::shared::table_source::TableSource],
+) -> Result<(), Status> {
+    let mut tables_with_data = Vec::new();
+    for (table, source) in profile_tables.iter().zip(sources) {
+        let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} profile_rows)", source.read_sql()
+        )))
+        .fetch_one(&mut **transaction).await.map_err(crate::error::internal)?;
+        if has_rows {
+            tables_with_data.push(table.table_name.clone());
+        }
+    }
+
+    if !tables_with_data.is_empty() {
+        return Err(Status::failed_precondition(format!(
+            "The profile cannot be deleted because these tables contain data: {}",
+            tables_with_data.join(", ")
+        )));
+    }
+
+    Ok(())
 }
