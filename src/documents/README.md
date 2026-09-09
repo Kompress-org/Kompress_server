@@ -3,9 +3,9 @@
 Select `documents_typst` or `documents_text` through `SetModuleConfiguration`
 for a profile. A profile may use one document module or neither; document
 modules cannot be selected globally. Accounting and exchange rates are separate
-choices. Enabling a document module installs its storage when needed. Existing
-profiles are not automatically enabled or migrated from the previous document
-schema. The protocol and blueprint changes intentionally break the old contracts.
+choices. Startup applies shared migrations for all available modules. Enabling
+a document module registers its profile-scoped catalog entries. A new profile
+uses the same physical storage without replaying migrations.
 
 Both providers use the internal `documents` component and the same migration
 history (`public._sqlx_migrations_documents`). This component is not another
@@ -18,9 +18,12 @@ immutable template library. Names are unique within a format; registering change
 source or a different renderer version appends a version. Repeating the latest
 identical registration reuses it.
 
-Each enabled profile owns `enabled_document_templates`,
-`document_template_bindings`, `document_runs`, and `document_snapshots`. Business
-invoice tables and draft revisions stay in that profile. Additional source rows
+Shared `enabled_document_templates`, `document_template_bindings`,
+`document_runs`, and `document_snapshots` store rows owned by `schema_id`. The
+server resolves the requested profile once and binds that ID for reads, inserts,
+updates, locks, and joins. Row IDs are globally unique within each physical table.
+Runs are indexed by profile and update order; snapshots by profile, run, and
+revision. Business invoice tables retain their per-profile structures. Additional source rows
 may come from shared tables. The first source must belong to the applied template's
 local root/child table family. The server checks source existence and read access;
 callers supply the assembled JSON snapshot.
@@ -34,7 +37,7 @@ callers supply the assembled JSON snapshot.
 4. `UpdateDocument` appends a revision. Supply `profile_name` and the current
    `expected_version_number`; stale updates are rejected.
 5. `FinalizeDocument` checks the expected version, freezes that revision and the
-   exact output into global `document_archive`, and marks the local run finalized.
+   exact output into global `document_archive`, and marks the owning profile's run finalized.
    Further edits and repeated finalization are rejected. Finalization does not
    freeze or close the business invoice rows.
 6. `GetArchivedDocument` retrieves the immutable output, source references, data,
@@ -52,16 +55,16 @@ Blueprint import rejects an incompatible document provider in the destination.
 
 ## Catalog access
 
-Activation registers `document_runs`, `document_snapshots`,
-`document_template_bindings`, and `document_archive` as ordinary readable system
+Activation registers `enabled_document_templates`, `document_runs`,
+`document_snapshots`, `document_template_bindings`, and `document_archive` as ordinary readable system
 tables. They use the shared [module storage registration API](../catalog/README.md).
 Each provider declares its tables through `Capability::tables`; the framework
-registers them after storage provisioning. Runs expose all ordinary columns;
-snapshots, bindings, and archives explicitly select metadata columns. SQL types
-and nullability are discovered from the provisioned storage.
-Their catalog entries belong to the enabled profile. The archive's physical
-storage remains shared, with a mandatory `schema_id` filter for each profile's
-catalog entry; it is not a globally visible catalog table.
+registers them after shared migrations. Runs expose all ordinary columns;
+enabled templates, snapshots, bindings, and archives explicitly select metadata
+columns. SQL types and nullability are discovered from the migrated storage.
+All five use `ExposedTable::shared`: their catalog entries belong to the enabled
+profile and apply a mandatory `schema_id` filter. They are not globally visible
+catalog tables.
 
 A role can read archive metadata through the usual grant
 `data:<profile>/document_archive` with action `read`. The same table grants apply
@@ -70,10 +73,10 @@ revision metadata, timestamps, actors, format, and hashes as declared for each
 table. Snapshot data, source references, template source, and rendered output
 are excluded. Use the document RPCs for those payloads; their source-table
 authorization checks still apply. The shared template library keeps its dedicated
-template APIs, and `enabled_document_templates` retains its managed-table path.
+template APIs.
 
-Generic writes remain blocked. The document APIs queue search updates in their
-data transactions. Generic row/link version is 1 for these registrations;
+Generic writes remain blocked. Shared storage triggers queue search updates for
+the owning profile in the data transaction. Generic row/link version is 1 for these registrations;
 `version_number` continues to identify the document's own snapshot revision.
 Copy and blueprint import map links to the destination's scoped registrations.
 
@@ -110,6 +113,9 @@ submitted PDF exactly. No new UI controls are included in this server change.
 
 ## Verification
 
+The shared-storage and isolation coverage includes
+`shared_documents_isolate_profiles_using_the_same_template` and
+`db::migrations::tests::startup_migrates_available_modules_without_enabling_them`.
 The relevant Rust coverage is `tests/module_table_registration.rs`,
 `tests/document_data_lifecycle.rs`,
 `analytics::engine::tests::registered_analytics_view_enforces_profile_scope_and_column_allowlist`,
@@ -120,3 +126,14 @@ and the document-provider test in `capabilities::tests`. Run these using the
 workspace's already-cached test configuration and a disposable PostgreSQL test
 database. They were not executed during implementation under the repository's
 build/test and disk restrictions.
+
+With the usual disposable PostgreSQL test environment and the cached `full`
+configuration, run:
+
+```sh
+cargo test -p server --features full --lib db::migrations::tests
+cargo test -p server --features full --lib capabilities::configuration_tests::document_modules_are_opt_in_profile_alternatives_and_share_migrations
+cargo test -p server --features full --lib capabilities::storage_contract_tests
+cargo test -p server --features full --test document_data_lifecycle
+cargo test -p server --features full --test module_table_registration
+```

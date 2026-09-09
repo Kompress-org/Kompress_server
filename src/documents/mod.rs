@@ -1,6 +1,5 @@
 pub mod grpc;
 mod repo;
-mod provisioning;
 mod templates;
 pub mod table_definition;
 mod format;
@@ -9,7 +8,7 @@ pub(crate) mod blueprint;
 pub(crate) mod tables;
 
 pub use format::DocumentFormat;
-pub use provisioning::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME;
+pub const ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME: &str = "enabled_document_templates";
 pub use repo::{
     DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow, DocumentState,
     GeneratedDocumentInput, GeneratedDocumentResult, FinalizeDocumentInput, ArchivedDocumentRow,

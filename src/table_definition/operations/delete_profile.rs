@@ -1,6 +1,5 @@
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
-use crate::catalog::shared::table_data_state::table_has_rows_in_tx;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_profile_scope,
 };
@@ -9,6 +8,7 @@ use tonic::Status;
 
 #[derive(sqlx::FromRow)]
 struct ProfileTable {
+    id: i64,
     table_name: String,
     table_kind: ManagedTableKind,
 }
@@ -66,18 +66,13 @@ pub async fn delete_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Profile table lookup failed: {error}")))?;
 
-    if !profile_tables.is_empty() {
-        let locked_tables = profile_tables
-            .iter()
-            .map(|table| {
-                format!(
-                    "{}.{}",
-                    quote_identifier(&profile_name),
-                    quote_identifier(&table.table_name),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+    let mut sources = Vec::with_capacity(profile_tables.len());
+    for table in &profile_tables {
+        sources.push(crate::catalog::shared::table_source::load(&mut *transaction, table.id).await?);
+    }
+    if !sources.is_empty() {
+        let locked_tables = sources.iter().map(|source| source.physical_relation())
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
         let lock_sql = format!("LOCK TABLE {locked_tables} IN ACCESS EXCLUSIVE MODE");
         sqlx::query(sqlx::AssertSqlSafe(lock_sql))
             .execute(&mut *transaction)
@@ -86,10 +81,13 @@ pub async fn delete_profile(
     }
 
     let mut tables_with_data = Vec::new();
-    for table in &profile_tables {
-        let table_name = table.table_name.clone();
-        if table_has_rows_in_tx(&mut transaction, &profile_name, &table_name).await? {
-            tables_with_data.push(table_name);
+    for (table, source) in profile_tables.iter().zip(&sources) {
+        let has_rows: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} profile_rows)", source.read_sql()
+        )))
+        .fetch_one(&mut *transaction).await.map_err(crate::error::internal)?;
+        if has_rows {
+            tables_with_data.push(table.table_name.clone());
         }
     }
 
@@ -204,7 +202,7 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Table definition cleanup failed: {error}")))?;
 
-    let drop_schema_sql = format!("DROP SCHEMA {} CASCADE", quote_identifier(&profile_name));
+    let drop_schema_sql = format!("DROP SCHEMA IF EXISTS {} CASCADE", quote_identifier(&profile_name));
     sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
         .execute(&mut *transaction)
         .await

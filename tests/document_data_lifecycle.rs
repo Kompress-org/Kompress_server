@@ -18,7 +18,7 @@ use server::table_definition::{apply_invoice_template_table, post_table_definiti
 use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
 
 #[tokio::test]
-async fn profile_local_drafts_finalize_into_an_immutable_global_archive() {
+async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
     use common::proto::komp_ac::document_data::SourceRecord;
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
 
@@ -279,6 +279,143 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
     }
 }
 
+#[tokio::test]
+async fn shared_documents_isolate_profiles_using_the_same_template() {
+    use common::proto::komp_ac::table_definition::{
+        DeleteProfileRequest, ModuleScope, SetModuleConfigurationRequest, module_scope,
+        table_definition_server::TableDefinition,
+    };
+    use common::proto::komp_ac::tables_data::GetTableDataRequest;
+    use server::documents::{list_documents, list_document_template_field_bindings, render_text_document};
+
+    let pool = setup_isolated_db().await;
+    server::db::migrate(pool.pool()).await.unwrap();
+    let versions_before: Vec<i64> = sqlx::query_scalar("SELECT version FROM public._sqlx_migrations_documents ORDER BY version")
+        .fetch_all(&pool).await.unwrap();
+    let profiles = [unique_profile_name(), unique_profile_name()];
+    let template = register_document_template_version(&pool, DocumentTemplateVersionInput {
+        template_name: format!("shared_{}", uuid::Uuid::new_v4().simple()),
+        input_table_name: "invoices".into(), format: DocumentFormat::PlainText,
+        source_code: "Invoice {{invoice.number}}".into(),
+        renderer_version: server::modules::documents_text::template::VERSION.into(), created_by: None,
+    }).await.unwrap();
+    let mut drafts = Vec::new();
+    for (index, profile) in profiles.iter().enumerate() {
+        test_support::enable_profile_modules(&pool, profile, &["documents_text"]).await;
+        let alias = format!("Number {}", index + 1);
+        apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
+            profile_name: profile.clone(), template_name: template.template_name.clone(), template_version_id: template.id,
+            tables: vec![InvoiceTemplateTableDefinition {
+                collection_path: String::new(), definition: Some(PostTableDefinitionRequest {
+                    profile_name: profile.clone(), table_name: "invoices".into(),
+                    columns: vec![ColumnDefinition { name: alias.clone(), field_type: "TEXT".into(), ..Default::default() }],
+                    row_display_columns: vec![alias.clone()], ..Default::default()
+                }),
+            }],
+            field_bindings: vec![regular_binding("invoice.number", "", &alias)],
+        }).await.unwrap();
+        let source = insert_source_row(&pool, profile, "invoices", &[(&alias, "123")]).await;
+        drafts.push(generate_document(&pool, GeneratedDocumentInput {
+            profile_name: profile.clone(), template_name: template.template_name.clone(),
+            expected_template_version_id: template.id, source_records: vec![source],
+            data: json!({"invoice": {"number": index + 1}}), created_by: None,
+        }).await.unwrap().snapshot);
+    }
+    assert_ne!(drafts[0].document_run_id, drafts[1].document_run_id);
+    for (index, profile) in profiles.iter().enumerate() {
+        let other = &drafts[1 - index];
+        let own = &drafts[index];
+        let bindings = list_document_template_field_bindings(&pool, profile, template.id).await.unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].column_name, format!("Number {}", index + 1));
+        assert_eq!(list_enabled_document_templates(&pool, profile).await.unwrap().len(), 1);
+        let listed = list_documents(&pool, profile, Some(&template.template_name), None, None, 10).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].document_run_id, own.document_run_id);
+        assert!(get_latest_snapshot_for_run(&pool, profile, other.document_run_id).await.unwrap().is_none());
+        assert!(get_snapshot_version_for_run(&pool, profile, other.document_run_id, Some(1)).await.unwrap().is_none());
+        assert!(render_text_document(&pool, profile, other.document_run_id, 1).await.is_err());
+        assert!(save_snapshot_version(&pool, DocumentDataSnapshotInput {
+            profile_name: profile.clone(), document_run_id: other.document_run_id, expected_version_number: 1,
+            data: json!({"invoice": {"number": "intrusion"}}), changed_by: None,
+        }).await.is_err());
+        assert!(finalize_document(&pool, FinalizeDocumentInput {
+            profile_name: profile.clone(), document_run_id: other.document_run_id, expected_version_number: 1,
+            rendered_output: vec![], renderer_version: String::new(), finalized_by: None,
+        }).await.is_err());
+        let mut metadata_ids = vec![
+            ("document_runs", own.document_run_id, other.document_run_id),
+            ("document_snapshots", own.id, other.id),
+        ];
+        for table in ["enabled_document_templates", "document_template_bindings"] {
+            let (own_id, other_id): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT own.id, other.id FROM {table} own CROSS JOIN {table} other WHERE own.schema_id = $1 AND other.schema_id = $2"
+            ))).bind(own.schema_id).bind(other.schema_id).fetch_one(&pool).await.unwrap();
+            assert_ne!(own_id, other_id);
+            metadata_ids.push((table, own_id, other_id));
+        }
+        for (table, own_id, other_id) in metadata_ids {
+            let metadata = server::tables_data::get_table_data(&pool, GetTableDataRequest {
+                profile_name: profile.clone(), table_name: table.into(), id: own_id,
+            }).await.unwrap();
+            assert!(!metadata.data.contains_key("schema_id"));
+            assert!(!metadata.data.contains_key("data"));
+            assert!(server::tables_data::get_table_data(&pool, GetTableDataRequest {
+                profile_name: profile.clone(), table_name: table.into(), id: other_id,
+            }).await.is_err());
+            let owners: Vec<String> = sqlx::query_scalar(
+                "SELECT profile_name FROM search_index_outbox WHERE table_name = $1 AND row_id = $2",
+            ).bind(table).bind(own_id).fetch_all(&pool).await.unwrap();
+            assert_eq!(owners, [profile.clone()]);
+        }
+        let no_local_storage: bool = sqlx::query_scalar(
+            "SELECT to_regclass(format('%I.document_runs', $1::TEXT)) IS NULL
+                AND to_regclass(format('%I.enabled_document_templates', $1::TEXT)) IS NULL",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(no_local_storage);
+    }
+    let first = &drafts[0];
+    let update = DocumentDataSnapshotInput {
+        profile_name: profiles[0].clone(), document_run_id: first.document_run_id, expected_version_number: 1,
+        data: json!({"invoice": {"number": "revised"}}), changed_by: None,
+    };
+    let (left, right) = tokio::join!(save_snapshot_version(&pool, update.clone()), save_snapshot_version(&pool, update));
+    assert_ne!(left.is_ok(), right.is_ok());
+    assert_eq!(get_latest_snapshot_for_run(&pool, &profiles[0], first.document_run_id).await.unwrap().unwrap().version_number, 2);
+    assert_eq!(get_latest_snapshot_for_run(&pool, &profiles[1], drafts[1].document_run_id).await.unwrap().unwrap().version_number, 1);
+    let error = sqlx::query(
+        "INSERT INTO document_snapshots (schema_id, document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number)
+         SELECT $1, document_run_id, template_version_id, source_records, data, data_sha256, change_kind, 99
+         FROM document_snapshots WHERE id = $2",
+    ).bind(drafts[1].schema_id).bind(first.id).execute(&pool).await.unwrap_err();
+    assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23503"));
+    let (archive, _) = finalize_document(&pool, FinalizeDocumentInput {
+        profile_name: profiles[0].clone(), document_run_id: first.document_run_id, expected_version_number: 2,
+        rendered_output: vec![], renderer_version: String::new(), finalized_by: None,
+    }).await.unwrap();
+    assert!(get_archived_document(&pool, &profiles[1], archive).await.unwrap().is_none());
+    let error = sqlx::query("UPDATE document_runs SET archive_id = $1 WHERE id = $2")
+        .bind(archive).bind(drafts[1].document_run_id).execute(&pool).await.unwrap_err();
+    assert_eq!(error.as_database_error().unwrap().code().as_deref(), Some("23503"));
+
+    let empty = unique_profile_name();
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(&empty).execute(&pool).await.unwrap();
+    test_support::enable_profile_modules(&pool, &empty, &["documents_text"]).await;
+    let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
+    service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
+        scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(empty.clone())) }),
+        enabled_modules: vec![],
+    })).await.unwrap();
+    test_support::enable_profile_modules(&pool, &empty, &["documents_text"]).await;
+    server::table_definition::delete_profile(&pool, DeleteProfileRequest { profile_name: empty }).await.unwrap();
+    assert!(server::table_definition::delete_profile(&pool, DeleteProfileRequest { profile_name: profiles[0].clone() }).await.is_err());
+    assert!(get_archived_document(&pool, &profiles[0], archive).await.unwrap().is_some());
+    server::db::migrate(pool.pool()).await.unwrap();
+    let versions_after: Vec<i64> = sqlx::query_scalar("SELECT version FROM public._sqlx_migrations_documents ORDER BY version")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(versions_after, versions_before);
+}
+
 async fn insert_source_row(
     pool: &server::db::DatabaseContext,
     profile: &str,
@@ -450,7 +587,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     assert_eq!(visible[0].template_name, template_name);
     assert_eq!(visible[0].id, template.id);
 
-    let binding_table = format!("\"{}\".document_template_bindings", profile_name.replace('"', "\"\""));
+    let binding_table = "document_template_bindings";
     let bindings = sqlx::query_as::<_, (String, String, String, Option<String>)>(
         sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, definition.table_name,
                   column_mapping.display_name, binding.accounting_role

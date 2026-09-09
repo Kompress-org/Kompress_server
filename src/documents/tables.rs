@@ -2,12 +2,16 @@ use crate::catalog::module_tables::exposure::ExposedTable;
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     vec![
-        ExposedTable::profile("document_runs"),
-        ExposedTable::profile("document_snapshots").columns([
+        ExposedTable::shared("enabled_document_templates").columns([
+            "template_id", "applied_template_version_id", "template_name",
+            "input_table_name", "root_table_definition_id",
+        ]).display_by("template_name"),
+        ExposedTable::shared("document_runs"),
+        ExposedTable::shared("document_snapshots").columns([
             "document_run_id", "template_version_id", "data_sha256",
             "change_kind", "version_number", "created_by",
         ]),
-        ExposedTable::profile("document_template_bindings").columns([
+        ExposedTable::shared("document_template_bindings").columns([
             "template_version_id", "field_path", "ordinal", "table_definition_id",
             "column_definition_id", "source_table_definition_id",
             "source_column_definition_id", "accounting_role",

@@ -217,7 +217,7 @@ impl DatabaseRuntime {
 
 pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     MIGRATOR.run(pool).await?;
-    migrations::migrate_enabled(pool).await?;
+    migrations::migrate_available(pool).await?;
     let mut tx = pool.begin().await?;
     crate::capabilities::registry().bootstrap(&mut tx).await
         .map_err(|error| sqlx::migrate::MigrateError::Source(Box::new(error)))?;

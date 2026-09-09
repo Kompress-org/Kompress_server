@@ -3,7 +3,7 @@ use jiff::Timestamp;
 use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
-use super::{DocumentFormat, provisioning};
+use super::DocumentFormat;
 
 #[derive(Clone, Debug)]
 pub struct DocumentTemplateVersionInput {
@@ -214,14 +214,13 @@ pub async fn list_enabled_document_templates(
 ) -> Result<Vec<DocumentTemplateVersionRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let enabled = provisioning::qualified(&context.profile_name, "enabled_document_templates");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query(
         r#"SELECT version_row.*, template.template_name, template.input_table_name, template.format
-           FROM {enabled} enabled
+           FROM enabled_document_templates enabled
            JOIN document_templates template ON template.id = enabled.template_id
            JOIN document_template_versions version_row ON version_row.id = enabled.applied_template_version_id
-           WHERE template.format = $1 ORDER BY template.template_name"#,
-    ))).bind(context.format).fetch_all(&mut *tx).await?;
+           WHERE enabled.schema_id = $2 AND template.format = $1 ORDER BY template.template_name"#,
+    ).bind(context.format).bind(context.schema_id).fetch_all(&mut *tx).await?;
     let versions = rows.into_iter().map(decode).collect::<Result<_>>()?;
     tx.commit().await?;
     Ok(versions)
@@ -234,19 +233,18 @@ pub async fn list_document_template_field_bindings(
 ) -> Result<Vec<DocumentTemplateFieldBindingRow>> {
     let mut tx = db.begin().await?;
     let context = super::repo::profile_context(&mut tx, profile).await?;
-    let bindings = provisioning::qualified(&context.profile_name, "document_template_bindings");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query(
         r#"SELECT binding.field_path, invoice_column.display_name,
                   COALESCE(source_table.table_name, '') AS source_table,
                   COALESCE(source_column.display_name, '') AS source_column,
                   COALESCE(source_profile.name, '') AS source_profile, binding.source_table_definition_id
-           FROM {bindings} binding
+           FROM document_template_bindings binding
            JOIN table_definition_columns invoice_column ON invoice_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN schemas source_profile ON source_profile.id = source_table.schema_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-    ))).bind(version).fetch_all(&mut *tx).await?;
+           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
+    ).bind(version).bind(context.schema_id).fetch_all(&mut *tx).await?;
     let bindings = rows
         .into_iter()
         .map(|row| {

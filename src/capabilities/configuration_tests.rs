@@ -66,14 +66,15 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         "SELECT to_regclass('public._sqlx_migrations_documents') IS NOT NULL
             AND to_regclass('public._sqlx_migrations_documents_typst') IS NULL
             AND to_regclass('public._sqlx_migrations_documents_text') IS NULL
-            AND to_regclass('first.document_runs') IS NOT NULL
-            AND to_regclass('second.document_runs') IS NOT NULL",
+            AND to_regclass('document_runs') IS NOT NULL
+            AND to_regclass('first.document_runs') IS NULL
+            AND to_regclass('second.document_runs') IS NULL",
     ).fetch_one(&pool).await.unwrap();
     assert!(shared);
     set_configuration(&db, request("first", &[])).await.unwrap();
     assert!(crate::documents::list_enabled_document_templates(&pool, "first").await.is_err());
     set_configuration(&db, request("first", &["documents_text"])).await.unwrap();
-    sqlx::query("INSERT INTO first.document_runs DEFAULT VALUES").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO document_runs (schema_id) SELECT id FROM schemas WHERE name = 'first'").execute(&pool).await.unwrap();
     let error = set_configuration(&db, request("first", &[])).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(set_configuration(&db, request("first", &["documents_typst"])).await.is_err());

@@ -730,9 +730,9 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
     assert!(columns.iter().find(|column| column.physical_name == "updated_at").unwrap().required);
     assert!(!columns.iter().find(|column| column.physical_name == "created_by").unwrap().required);
 
-    sqlx::query("ALTER TABLE first.document_runs ADD COLUMN public_note TEXT")
+    sqlx::query("ALTER TABLE document_runs ADD COLUMN public_note TEXT")
         .execute(&pool).await.unwrap();
-    sqlx::query("ALTER TABLE first.document_snapshots ADD COLUMN private_note TEXT")
+    sqlx::query("ALTER TABLE document_snapshots ADD COLUMN private_note TEXT")
         .execute(&pool).await.unwrap();
     server::db::migrate(&pool).await.unwrap();
     let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();

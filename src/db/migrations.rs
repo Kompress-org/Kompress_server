@@ -22,14 +22,8 @@ pub async fn migrate_modules(pool: &PgPool, module_ids: &[String]) -> Result<(),
     Ok(())
 }
 
-pub(super) async fn migrate_enabled(pool: &PgPool) -> Result<(), MigrateError> {
-    let module_ids = sqlx::query_scalar::<_, String>(
-        "SELECT DISTINCT module_id
-        FROM profile_modules
-        ORDER BY module_id",
-    )
-    .fetch_all(pool)
-    .await?;
+pub(super) async fn migrate_available(pool: &PgPool) -> Result<(), MigrateError> {
+    let module_ids = crate::capabilities::registry().ids().into_iter().map(str::to_string).collect::<Vec<_>>();
     migrate_modules(pool, &module_ids).await
 }
 
@@ -47,16 +41,19 @@ mod tests {
     }
 
     #[sqlx::test(migrations = false)]
-    async fn startup_migrates_only_enabled_modules_before_bootstrap(pool: PgPool) {
+    async fn startup_migrates_available_modules_without_enabling_them(pool: PgPool) {
         crate::db::migrate(&pool).await.unwrap();
-        let absent: bool = sqlx::query_scalar(
-            "SELECT to_regclass('exchange_rate_import_batches') IS NULL
-                AND to_regclass('public._sqlx_migrations_exchange_rates') IS NULL",
+        let installed_without_activation: bool = sqlx::query_scalar(
+            "SELECT to_regclass('exchange_rate_import_batches') IS NOT NULL
+                AND to_regclass('document_runs') IS NOT NULL
+                AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM profile_modules)
+                AND NOT EXISTS (SELECT 1 FROM table_storage_bindings)",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        assert!(absent);
+        assert!(installed_without_activation);
 
         sqlx::query("INSERT INTO schemas (id, name) VALUES (2, 'company')")
             .execute(&pool)
@@ -89,14 +86,6 @@ mod tests {
             SET checksum = $1",
         )
         .bind(vec![0_u8])
-        .execute(&pool)
-        .await
-        .unwrap();
-        crate::db::migrate(&pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO profile_modules (scope_name, module_id)
-            VALUES ('global', 'exchange_rates')",
-        )
         .execute(&pool)
         .await
         .unwrap();
@@ -194,7 +183,7 @@ mod tests {
 
     #[sqlx::test(migrations = false)]
     async fn accounting_storage_is_installed_only_by_its_module(pool: PgPool) {
-        crate::db::migrate(&pool).await.unwrap();
+        crate::db::MIGRATOR.run(&pool).await.unwrap();
         let absent: bool = sqlx::query_scalar(
             "SELECT to_regclass('accounting_periods') IS NULL
                 AND to_regclass('profile_account_definitions') IS NULL

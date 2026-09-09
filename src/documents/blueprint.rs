@@ -1,4 +1,4 @@
-use super::{DocumentFormat, format::AccountingBindingRole, provisioning, repo};
+use super::{DocumentFormat, format::AccountingBindingRole, repo};
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintPlanContext, BlueprintSettings, BlueprintTableIds,
@@ -73,7 +73,6 @@ impl ProfileBlueprint for DocumentBlueprint {
         self.0.require_on(&mut **tx, &profile).await?;
         let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
             tx,
-            &profile,
             schema_id,
             &table_ids.iter().copied().collect(),
             self.0,
@@ -100,15 +99,9 @@ impl ProfileBlueprint for DocumentBlueprint {
         if table.global {
             return Ok(Vec::new());
         }
-        let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-            .bind(schema_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(internal("Failed to resolve document dependencies"))?;
-        let bindings = provisioning::qualified(&profile, "document_template_bindings");
-        sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM {bindings} binding JOIN table_definitions definition ON definition.id = binding.table_definition_id WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
-        ))).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
+        sqlx::query_as(
+            "SELECT DISTINCT binding.source_table_definition_id, 'document template binding'::text FROM document_template_bindings binding JOIN table_definitions definition ON definition.id = binding.table_definition_id WHERE binding.schema_id = $1 AND definition.schema_id = $1 AND definition.canonical_table_name = $2 AND binding.source_table_definition_id IS NOT NULL",
+        ).bind(schema_id).bind(common::alias::canonical_table_name(&table.name))
             .fetch_all(&mut **tx).await.map_err(internal("Failed to load document dependencies"))
     }
 
@@ -183,7 +176,6 @@ impl ProfileBlueprint for DocumentBlueprint {
         apply_enabled_templates(
             tx,
             context.target_schema_id,
-            context.target_profile_name,
             &contract,
             context.table_ids,
             &template_ids,
@@ -192,7 +184,6 @@ impl ProfileBlueprint for DocumentBlueprint {
         apply_invoice_bindings(
             tx,
             context.target_schema_id,
-            context.target_profile_name,
             &contract,
             context.table_ids,
             &template_ids,
@@ -207,7 +198,6 @@ impl ProfileBlueprint for DocumentBlueprint {
             .collect::<Result<HashSet<_>, _>>()?;
         let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
             tx,
-            context.target_profile_name,
             context.target_schema_id,
             &create_ids,
             self.0,
@@ -582,7 +572,6 @@ fn validate_contract(
 }
 async fn load_template_contracts(
     tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
     schema_id: i64,
     create_ids: &HashSet<i64>,
     format: DocumentFormat,
@@ -601,23 +590,18 @@ async fn load_template_contracts(
     if !has_enabled_table {
         return Ok((Vec::new(), Vec::new(), Vec::new()));
     }
-    let enabled_table = format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
-    );
-    let query = format!(
+    let query =
         r#"SELECT template.template_name, template.input_table_name, version.source_code,
                   version.source_sha256, version.renderer_version, root.table_name
-           FROM {enabled_table} enabled
+           FROM enabled_document_templates enabled
            JOIN document_templates template ON template.id = enabled.template_id
            JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
            JOIN table_definitions root ON root.id = enabled.root_table_definition_id
-           WHERE enabled.root_table_definition_id = ANY($1) AND template.format = $2 ORDER BY template.canonical_template_name"#,
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+           WHERE enabled.schema_id = $3 AND enabled.root_table_definition_id = ANY($1) AND template.format = $2 ORDER BY template.canonical_template_name"#;
+    let rows = sqlx::query(query)
         .bind(&create_ids.iter().copied().collect::<Vec<_>>())
         .bind(format)
+        .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("Failed to export enabled templates"))?;
@@ -643,13 +627,12 @@ async fn load_template_contracts(
             templates.push(template);
         }
     }
-    let bindings_table = provisioning::qualified(profile_name, "document_template_bindings");
-    let bindings = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let bindings = sqlx::query(
         r#"SELECT template.template_name, version.source_sha256, binding.field_path, binding.ordinal,
                   target_table.table_name, target_column.physical_name,
                   source_table.table_name AS source_table, source_column.physical_name AS source_column,
                   binding.accounting_role, COALESCE(source_table.is_global, FALSE) AS source_global
-           FROM {bindings_table} binding
+           FROM document_template_bindings binding
            JOIN document_template_versions version ON version.id = binding.template_version_id
            JOIN document_templates template ON template.id = version.template_id
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
@@ -658,7 +641,7 @@ async fn load_template_contracts(
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
            WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2)
            ORDER BY template.canonical_template_name, binding.ordinal"#,
-    ))).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>())
+    ).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>())
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
         .into_iter().map(|row| InvoiceBindingContract {
             template_name: row.get("template_name"), template_source_sha256: row.get("source_sha256"),
@@ -737,17 +720,11 @@ async fn plan_enabled_templates(
     if !has_table {
         return Ok(());
     }
-    let qualified = format!(
-        "{}.{}",
-        quote_identifier(target),
-        quote_identifier(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
-    );
     for enabled in &blueprint.enabled_templates {
-        let query = format!(
-            "SELECT root_table_definition_id FROM {qualified} WHERE lower(btrim(template_name)) = lower(btrim($1))"
-        );
-        if sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query))
+        let query = "SELECT root_table_definition_id FROM enabled_document_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1))";
+        if sqlx::query_scalar::<_, i64>(query)
             .bind(&enabled.template_name)
+            .bind(schema_id)
             .fetch_optional(&mut **tx)
             .await
             .map_err(internal("Failed to inspect enabled template collision"))?
@@ -843,8 +820,7 @@ async fn apply_templates(
 
 async fn apply_enabled_templates(
     tx: &mut Transaction<'_, Postgres>,
-    _schema_id: i64,
-    target: &str,
+    schema_id: i64,
     blueprint: &DocumentContract,
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
@@ -852,11 +828,6 @@ async fn apply_enabled_templates(
     if blueprint.enabled_templates.is_empty() {
         return Ok(());
     }
-    let qualified = format!(
-        "{}.{}",
-        quote_identifier(target),
-        quote_identifier(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
-    );
     for enabled in &blueprint.enabled_templates {
         let (template_id, version_id) = template_ids
             .get(&(
@@ -871,17 +842,17 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        let query = format!(
-            r#"INSERT INTO {qualified}
-               (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id)
-               VALUES ($1,$2,$3,$4,$5)"#,
-        );
-        sqlx::query(sqlx::AssertSqlSafe(query))
+        let query =
+            r#"INSERT INTO enabled_document_templates
+               (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
+               VALUES ($1,$2,$3,$4,$5,$6)"#;
+        sqlx::query(query)
             .bind(template_id)
             .bind(version_id)
             .bind(&enabled.template_name)
             .bind(&enabled.input_table_name)
             .bind(root_id)
+            .bind(schema_id)
             .execute(&mut **tx)
             .await
             .map_err(internal("Failed to enable imported template"))?;
@@ -892,12 +863,10 @@ async fn apply_enabled_templates(
 async fn apply_invoice_bindings(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-    target: &str,
     blueprint: &DocumentContract,
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
-    let bindings_table = provisioning::qualified(target, "document_template_bindings");
     for binding in &blueprint.invoice_bindings {
         let (_, version_id) = template_ids
             .get(&(
@@ -930,12 +899,12 @@ async fn apply_invoice_bindings(
                     )));
                 }
             };
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {bindings_table}
+        sqlx::query(
+            r#"INSERT INTO document_template_bindings
                (schema_id, template_version_id, field_path, ordinal, table_definition_id,
                 column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role)
                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
-        ))).bind(schema_id).bind(version_id).bind(&binding.field_path).bind(binding.ordinal)
+        ).bind(schema_id).bind(version_id).bind(&binding.field_path).bind(binding.ordinal)
             .bind(target_table_id).bind(target_column_id).bind(source_table_id).bind(source_column_id)
             .bind(&binding.accounting_role).execute(&mut **tx).await
             .map_err(internal("Failed to create imported invoice binding"))?;
@@ -955,9 +924,6 @@ async fn find_column_id(
         .ok_or_else(|| Status::failed_precondition(format!("Imported column '{physical_name}' was not found")))
 }
 
-fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
 fn digest(bytes: &[u8]) -> String {
     repo::sha256_bytes(bytes)
 }
@@ -996,23 +962,20 @@ fn table_id(ids: &BlueprintTableIds, global: bool, name: &str) -> Result<i64, St
 
 pub(crate) async fn copy_bindings(
     tx: &mut Transaction<'_, Postgres>,
-    source_profile: &str,
     context: &crate::capabilities::contracts::ProfileCopyContext<'_>,
     version_id: i64,
 ) -> Result<(), Status> {
-    let source = provisioning::qualified(source_profile, "document_template_bindings");
-    let target = provisioning::qualified(context.target_profile_name, "document_template_bindings");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let rows = sqlx::query(
         r#"SELECT binding.*, target_table.table_name, target_column.physical_name,
                   source_table.table_name AS source_table, source_table.is_global AS source_global,
                   source_column.physical_name AS source_column
-           FROM {source} binding
+           FROM document_template_bindings binding
            JOIN table_definitions target_table ON target_table.id = binding.table_definition_id
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.template_version_id = $1 ORDER BY binding.ordinal"#,
-    ))).bind(version_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
+           WHERE binding.schema_id = $2 AND binding.template_version_id = $1 ORDER BY binding.ordinal"#,
+    ).bind(version_id).bind(context.source_schema_id).fetch_all(&mut **tx).await.map_err(internal("Failed to load copied document bindings"))?;
     for row in rows {
         let table_name: String = row.try_get("table_name").map_err(crate::error::internal)?;
         let table = copied_table_id(tx, context.target_schema_id, &table_name).await?;
@@ -1044,9 +1007,9 @@ pub(crate) async fn copy_bindings(
         } else {
             (source_id, source_column_id)
         };
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "INSERT INTO {target} (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        ))).bind(context.target_schema_id).bind(version_id)
+        sqlx::query(
+            "INSERT INTO document_template_bindings (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        ).bind(context.target_schema_id).bind(version_id)
             .bind(row.try_get::<String, _>("field_path").map_err(crate::error::internal)?)
             .bind(row.try_get::<i32, _>("ordinal").map_err(crate::error::internal)?)
             .bind(table).bind(column).bind(source_id).bind(source_column_id)

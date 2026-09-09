@@ -12,7 +12,7 @@ fn profile_migrations(&self) -> Option<sqlx::migrate::Migrator> {
 }
 ```
 
-Shared migrations retain their existing behavior and history in
+Shared migrations run once per database for all available modules, with history in
 `public._sqlx_migrations_<migration_id>`. Profile migrations use
 `<profile>._sqlx_migrations_<migration_id>`. Both use the module's existing
 `Module::migration_id`, so providers that share storage can share a migration
@@ -67,7 +67,7 @@ that activate a module use the same path.
 
 The global module scope does not execute profile migrations. A globally selected
 module's profile migrations run for each ordinary profile that inherits it.
-Startup applies pending migrations for selected modules before their bootstrap
+Startup applies pending profile migrations for selected modules before their bootstrap
 hooks. Disabled profile storage keeps its history; reactivation applies pending
 versions. A new profile applies every migration in its selected profile set.
 
@@ -100,5 +100,6 @@ concurrent attempts, migration and caller rollback, invalid contexts,
 nontransactional migrations, control-schema quoting, and settings restoration.
 They require the repository's cached Rust test configuration and PostgreSQL.
 
-Existing document storage has not been moved to this migration path. Adopting it
-is a separate change, including the treatment of already-provisioned tables.
+Documents use shared tables keyed by `schema_id` and their database-wide module
+migrations. They do not use this optional profile migration path. See
+[document storage](../src/documents/README.md) for ownership rules.

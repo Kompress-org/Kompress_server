@@ -147,29 +147,21 @@ pub async fn apply_invoice_template_table(
         &approved.bindings,
     )
     .await?;
-    let enabled_table = qualified(
-        &profile_name,
-        crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME,
-    );
-    let enable_sql = format!(
-        "INSERT INTO {enabled_table} \
-         (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id"
-    );
-    let enabled_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(enable_sql))
+    let enable_sql = "INSERT INTO enabled_document_templates \
+         (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)";
+    sqlx::query(enable_sql)
         .bind(template.template_id)
         .bind(template.version_id)
         .bind(&template.template_name)
         .bind(&template.input_table_name)
         .bind(root_table_definition_id)
-        .fetch_one(&mut *tx)
+        .bind(schema_id)
+        .execute(&mut *tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to enable invoice template: {error}"))
         })?;
-
-    crate::tables_data::changes::record(&mut tx, &profile_name, crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME, enabled_id, crate::tables_data::changes::RowChange::Upsert).await?;
-    crate::search::enqueue_table_search_reindex(&mut tx, &profile_name, "document_template_bindings").await.map_err(crate::error::internal)?;
 
     schema_change.commit(tx)
         .await
@@ -548,14 +540,13 @@ async fn persist_approved_bindings(
             (None, None) => (None, None),
             _ => return Err(crate::error::internal("Validated source mapping is incomplete")),
         };
-        let bindings_table = qualified(profile_name, "document_template_bindings");
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {bindings_table}
+        sqlx::query(
+            r#"INSERT INTO document_template_bindings
                    (schema_id, template_version_id, field_path, ordinal,
                     table_definition_id, column_definition_id, accounting_role,
                     source_table_definition_id, source_column_definition_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-        )))
+        )
         .bind(schema_id)
         .bind(template_version_id)
         .bind(&binding.field_path)
@@ -618,14 +609,6 @@ async fn load_global_template(
             "Document template '{template_name}' version {template_version_id} was not found"
         ))
     })
-}
-
-fn qualified(schema: &str, table: &str) -> String {
-    format!("{}.{}", quote_identifier(schema), quote_identifier(table))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 async fn link_children_to_root(

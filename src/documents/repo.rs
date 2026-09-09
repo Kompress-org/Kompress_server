@@ -7,7 +7,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use common::proto::komp_ac::document_data::SourceRecord;
-use super::{DocumentFormat, DocumentTemplateVersionRow, provisioning, templates};
+use super::{DocumentFormat, DocumentTemplateVersionRow, templates};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -116,10 +116,9 @@ pub async fn generate_document(db: &PgPool, input: GeneratedDocumentInput) -> Re
     }
     let primary = input.source_records.first().ok_or_else(|| Status::invalid_argument("At least one source record is required"))?;
     if input.expected_template_version_id <= 0 { return Err(Status::invalid_argument("An expected template version is required").into()); }
-    let enabled = provisioning::qualified(&context.profile_name, "enabled_document_templates");
-    let selected: Option<(i64, i64)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT applied_template_version_id, root_table_definition_id FROM {enabled} WHERE lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
-    ))).bind(input.template_name.trim()).fetch_optional(&mut *tx).await?;
+    let selected: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT applied_template_version_id, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
+    ).bind(input.template_name.trim()).bind(context.schema_id).fetch_optional(&mut *tx).await?;
     let (version_id, root_id) = selected.ok_or_else(|| Status::failed_precondition("Template is not enabled for this profile"))?;
     if version_id != input.expected_template_version_id {
         return Err(Status::failed_precondition("The applied template version changed; reload it before saving").into());
@@ -132,9 +131,8 @@ pub async fn generate_document(db: &PgPool, input: GeneratedDocumentInput) -> Re
     let template = templates::get_on(&mut tx, version_id).await?.ok_or_else(|| Status::not_found("Template version not found"))?;
     ensure_format(&context, &template)?;
     validate_data(&template, &input.data)?;
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    let run_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("INSERT INTO {runs} (created_by) VALUES ($1) RETURNING id")))
-        .bind(input.created_by).fetch_one(&mut *tx).await?;
+    let run_id: i64 = sqlx::query_scalar("INSERT INTO document_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id")
+        .bind(input.created_by).bind(context.schema_id).fetch_one(&mut *tx).await?;
     let snapshot = insert_snapshot(&mut tx, &context, run_id, 1, version_id, &input.source_records, &input.data, DocumentDataChangeKind::Generated, input.created_by).await?;
     tx.commit().await?;
     Ok(GeneratedDocumentResult { template_version: template, snapshot })
@@ -156,9 +154,8 @@ pub async fn save_snapshot_version(db: &PgPool, input: DocumentDataSnapshotInput
 }
 
 async fn lock_draft(tx: &mut Transaction<'_, Postgres>, context: &ProfileContext, run: i64) -> Result<()> {
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    let row: Option<(Option<i64>,)> = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT archive_id FROM {runs} WHERE id = $1 FOR UPDATE")))
-        .bind(run).fetch_optional(&mut **tx).await?;
+    let row: Option<(Option<i64>,)> = sqlx::query_as("SELECT archive_id FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE")
+        .bind(run).bind(context.schema_id).fetch_optional(&mut **tx).await?;
     match row {
         None => Err(Status::not_found("Document not found").into()),
         Some((Some(_),)) => Err(Status::failed_precondition("Finalized documents cannot be changed or finalized again").into()),
@@ -229,9 +226,8 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
         .bind(&snapshot.data).bind(&snapshot.data_sha256).bind(snapshot.change_kind).bind(jiff_sqlx::Timestamp::from(snapshot.created_at))
         .bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
         .bind(output).bind(&output_hash).bind(input.finalized_by).fetch_one(&mut *tx).await?;
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {runs} SET archive_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2")))
-        .bind(archive_id).bind(snapshot.document_run_id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE document_runs SET archive_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND schema_id = $3")
+        .bind(archive_id).bind(snapshot.document_run_id).bind(context.schema_id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok((archive_id, output_hash))
 }
@@ -280,44 +276,38 @@ pub async fn get_snapshot_version_for_run(db: &PgPool, profile: &str, run: i64, 
 pub async fn list_documents(db: &PgPool, profile: &str, template_name: Option<&str>, source_profile: Option<&str>, source_table: Option<&str>, limit: i64) -> Result<Vec<DocumentDataSnapshotRow>> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
-    let snapshots = provisioning::qualified(&context.profile_name, "document_snapshots");
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT snapshot.*, run.archive_id FROM {runs} run
-           JOIN LATERAL (SELECT * FROM {snapshots} candidate WHERE candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
+    let rows = sqlx::query(
+        r#"SELECT snapshot.*, run.archive_id FROM document_runs run
+           JOIN LATERAL (SELECT * FROM document_snapshots candidate WHERE candidate.schema_id = run.schema_id AND candidate.document_run_id = run.id ORDER BY version_number DESC LIMIT 1) snapshot ON TRUE
            JOIN document_template_versions version ON version.id = snapshot.template_version_id
            JOIN document_templates template ON template.id = version.template_id
-           WHERE ($1::text IS NULL OR template.template_name = $1)
+           WHERE run.schema_id = $5 AND ($1::text IS NULL OR template.template_name = $1)
              AND ($2::text IS NULL AND $3::text IS NULL OR EXISTS (
                  SELECT 1 FROM jsonb_array_elements(snapshot.source_records) source
                  WHERE ($2::text IS NULL OR source->>'profile_name' = $2)
                    AND ($3::text IS NULL OR source->>'table_name' = $3)))
            ORDER BY run.updated_at DESC, run.id DESC LIMIT $4"#,
-    ))).bind(template_name).bind(source_profile).bind(source_table).bind(limit.clamp(1, 1000)).fetch_all(&mut *tx).await?;
+    ).bind(template_name).bind(source_profile).bind(source_table).bind(limit.clamp(1, 1000)).bind(context.schema_id).fetch_all(&mut *tx).await?;
     let result = rows.into_iter().map(|row| decode_snapshot(row, &context)).collect::<Result<_>>()?;
     tx.commit().await?;
     Ok(result)
 }
 
 async fn snapshot_on(tx: &mut Transaction<'_, Postgres>, context: &ProfileContext, run: i64, version: Option<i32>) -> Result<Option<DocumentDataSnapshotRow>> {
-    let snapshots = provisioning::qualified(&context.profile_name, "document_snapshots");
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT snapshot.*, run.archive_id FROM {snapshots} snapshot JOIN {runs} run ON run.id = snapshot.document_run_id WHERE run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
-    ))).bind(run).bind(version).fetch_optional(&mut **tx).await?;
+    let row = sqlx::query(
+        "SELECT snapshot.*, run.archive_id FROM document_snapshots snapshot JOIN document_runs run ON run.id = snapshot.document_run_id AND run.schema_id = snapshot.schema_id WHERE run.schema_id = $3 AND run.id = $1 AND ($2::integer IS NULL OR snapshot.version_number = $2) ORDER BY snapshot.version_number DESC LIMIT 1",
+    ).bind(run).bind(version).bind(context.schema_id).fetch_optional(&mut **tx).await?;
     row.map(|row| decode_snapshot(row, context)).transpose()
 }
 
 async fn insert_snapshot(tx: &mut Transaction<'_, Postgres>, context: &ProfileContext, run: i64, version: i32, template: i64, sources: &[SourceRecord], data: &Value, change: DocumentDataChangeKind, actor: Option<Uuid>) -> Result<DocumentDataSnapshotRow> {
-    let snapshots = provisioning::qualified(&context.profile_name, "document_snapshots");
     let hash = sha256_bytes(&serde_json::to_vec(data)?);
-    let _: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {snapshots} (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
-    ))).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor)
+    let _: i64 = sqlx::query_scalar(
+        "INSERT INTO document_snapshots (document_run_id, template_version_id, source_records, data, data_sha256, change_kind, version_number, created_by, schema_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+    ).bind(run).bind(template).bind(serde_json::to_value(sources)?).bind(data).bind(hash).bind(change).bind(version).bind(actor).bind(context.schema_id)
         .fetch_one(&mut **tx).await?;
-    let runs = provisioning::qualified(&context.profile_name, "document_runs");
-    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {runs} SET updated_at = CURRENT_TIMESTAMP WHERE id = $1")))
-        .bind(run).execute(&mut **tx).await?;
+    sqlx::query("UPDATE document_runs SET updated_at = CURRENT_TIMESTAMP WHERE id = $1 AND schema_id = $2")
+        .bind(run).bind(context.schema_id).execute(&mut **tx).await?;
     snapshot_on(tx, context, run, Some(version)).await?.ok_or_else(|| anyhow::anyhow!("Inserted snapshot not found"))
 }
 

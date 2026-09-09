@@ -187,8 +187,9 @@ The `exchange_rates` module declares its SQL migrations under
 `migrations/modules/exchange_rates`, its rate settings/import tables, and its
 managed `currency_conversions` and `currency_conversion_metadata` definitions.
 The application runner in `db/migrations.rs` runs core migrations first at
-startup, then the migration sets for distinct module IDs in `profile_modules`,
-before managed-table bootstrap. Module configuration requests run their requested
+startup, then the migration sets for all available modules, deduplicated by
+migration identity, before managed-table bootstrap. Storage availability does
+not enable a module in any profile. Module configuration requests run their requested
 modules' migrations before opening the activation transaction. SQLx uses its
 default locking and tracks each module in `public._sqlx_migrations_<module_id>`.
 Migration failure prevents activation. If activation itself fails, completed SQL
