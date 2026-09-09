@@ -13,6 +13,7 @@ CREATE TABLE document_template_versions (
     id BIGSERIAL PRIMARY KEY,
     template_id BIGINT NOT NULL REFERENCES document_templates(id) ON DELETE RESTRICT,
     version INTEGER NOT NULL CHECK (version > 0),
+    version_number INTEGER GENERATED ALWAYS AS (version) STORED,
     source_code TEXT NOT NULL CHECK (source_code <> ''),
     source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
     renderer_version TEXT NOT NULL CHECK (btrim(renderer_version) <> ''),

@@ -6,7 +6,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "template_id", "applied_template_version_id", "template_name",
             "input_table_name", "root_table_definition_id",
         ]).display_by("template_name"),
-        ExposedTable::shared("document_runs"),
+        ExposedTable::shared("document_runs").columns(["created_by", "updated_at", "archive_id"]),
         ExposedTable::shared("document_snapshots").columns([
             "document_run_id", "template_version_id", "data_sha256",
             "change_kind", "version_number", "created_by",
@@ -22,6 +22,17 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "template_source_sha256", "renderer_version", "output_sha256",
             "finalized_by", "finalized_at",
         ]).created_at("finalized_at"),
+    ]
+}
+
+pub(crate) fn global_declarations() -> Vec<ExposedTable> {
+    vec![
+        ExposedTable::global("document_templates").columns([
+            "template_name", "format", "input_table_name", "created_by",
+        ]).display_by("template_name"),
+        ExposedTable::global("document_template_versions").columns([
+            "template_id", "version_number", "source_sha256", "renderer_version", "created_by",
+        ]).display_columns(["template_id", "version_number"]),
     ]
 }
 

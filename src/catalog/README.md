@@ -288,3 +288,13 @@ The core migration `20260908071000_create_table_storage_bindings.sql` must be
 applied by normal server startup before registration.
 
 Automatic search tracking also requires core migration `20260908170000_track_exposed_table_search.sql`.
+
+### Global read-only module libraries
+
+`Capability::global_tables()` declares library metadata registered once at startup
+in the `global` catalog, independently of profile module selection. Use
+`ExposedTable::global("library_table").columns(["name"])` for unscoped storage
+in the control schema. Providers sharing a migration identity share the same
+library declarations and registration owner. These declarations must be read-only;
+ordinary `data:global/<table>` grants control reads. Profile activation continues
+to register `Capability::tables()` separately.

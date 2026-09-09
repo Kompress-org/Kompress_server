@@ -739,7 +739,7 @@ async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: P
         .execute(&pool).await.unwrap();
     server::db::migrate(&pool).await.unwrap();
     let document = server::catalog::shared::table_source::load(&pool, document_id).await.unwrap();
-    assert!(document.storage.unwrap().columns.iter().any(|column| column.physical_name == "public_note"));
+    assert!(document.storage.unwrap().columns.iter().all(|column| column.physical_name != "public_note"));
     let snapshot_id: i64 = sqlx::query_scalar(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'document_snapshots' AND deleted = FALSE",
     ).bind(schema_id).fetch_one(&pool).await.unwrap();
@@ -1370,4 +1370,124 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
         profile_name: "second".into(), table_name: "entries".into(), column_id: second_token.0,
         required: true, expected_row_version: second_token.1,
     }).await.unwrap_err().code(), Code::FailedPrecondition);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn document_catalog_library_is_global_read_only_and_permission_controlled(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    set_modules(&db, admin, "second", &["documents_typst"]).await.unwrap();
+    let catalogs: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT definition.id, definition.table_name FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'global' AND definition.is_global = TRUE
+           AND definition.table_name IN ('document_templates', 'document_template_versions')
+           AND definition.deleted = FALSE ORDER BY definition.table_name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(catalogs.len(), 2);
+    for profile in ["first", "second"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             WHERE profile.name = $1 AND definition.deleted = FALSE",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 5);
+    }
+    let registered_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.deleted = FALSE",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(registered_ids.len(), 12);
+    for id in registered_ids {
+        assert_eq!(server::catalog::shared::system_table::reject_system_table_rows_by_id(&pool, id)
+            .await.unwrap_err().code(), Code::FailedPrecondition);
+        let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
+        let storage = source.storage.unwrap();
+        assert_eq!(storage.row_writes, RowWritePolicy::Module);
+        assert!(storage.columns.iter().all(|column| {
+            !["data", "source_records", "source_code", "template_source", "output"]
+                .contains(&column.physical_name.as_str())
+        }));
+    }
+    let template_id: i64 = sqlx::query_scalar(
+        "INSERT INTO document_templates (template_name, format, input_table_name)
+         VALUES ('Catalog template', 'plain_text', 'invoice') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let version_id: i64 = sqlx::query_scalar(
+        "INSERT INTO document_template_versions
+            (template_id, version, source_code, source_sha256, renderer_version)
+         VALUES ($1, 7, 'Private template source', repeat('a', 64), 'plain-text-v1') RETURNING id",
+    ).bind(template_id).fetch_one(&pool).await.unwrap();
+    let reader: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country)
+         VALUES ('library_reader', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:first/*', 'read')")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let (indexer_tx, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx };
+    let read = |profile: &str, table: &str, id| data::GetTableDataRequest {
+        profile_name: profile.into(), table_name: table.into(), id,
+    };
+    for profile in ["global", "first"] {
+        assert_eq!(rows.get_table_data(request(reader, read(profile, "document_templates", template_id)))
+            .await.unwrap_err().code(), Code::PermissionDenied);
+    }
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action)
+         VALUES ('accountant', 'data:global/document_templates', 'read'),
+                ('accountant', 'data:global/document_template_versions', 'read'),
+                ('accountant', 'data:global/document_templates', 'insert')",
+    ).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    for profile in ["global", "first", "second"] {
+        let template = rows.get_table_data(request(reader, read(profile, "document_templates", template_id)))
+            .await.unwrap().into_inner();
+        assert_eq!(template.data["template_name"], "Catalog template");
+        let version = rows.get_table_data(request(reader, read(profile, "document_template_versions", version_id)))
+            .await.unwrap().into_inner();
+        assert_eq!(version.data["version_number"], "7");
+        assert_eq!(version.row_version, 1);
+        assert!(!version.data.contains_key("source_code"));
+    }
+    let mut insert = request(reader, data::PostTableDataRequest {
+        profile_name: "global".into(), table_name: "document_templates".into(),
+        data: HashMap::new(),
+    });
+    insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
+    insert.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
+    assert_eq!(rows.post_table_data(insert).await.unwrap_err().code(), Code::FailedPrecondition);
+    let structure = server::table_structure::get_table_structure(
+        &pool, table_structure::GetTableStructureRequest {
+            profile_name: "global".into(), table_names: vec!["document_template_versions".into()],
+        },
+    ).await.unwrap();
+    assert!(structure.table_structures["document_template_versions"].columns.iter()
+        .all(|column| column.name != "source_code"));
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT profile_name FROM search_index_outbox
+         WHERE table_name = 'document_template_versions' AND row_id = $1 AND operation = 'upsert'
+         ORDER BY profile_name",
+    ).bind(version_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(queued, vec!["first", "second"]);
+    for profile in ["first", "second"] {
+        set_modules(&db, admin, profile, &[]).await.unwrap();
+    }
+    server::db::migrate(&pool).await.unwrap();
+    let retained: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT definition.id, definition.table_name FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'global' AND definition.is_global = TRUE
+           AND definition.table_name IN ('document_templates', 'document_template_versions')
+           AND definition.deleted = FALSE ORDER BY definition.table_name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(retained, catalogs);
+    sqlx::query("DELETE FROM role_permissions WHERE role = 'accountant' AND object LIKE 'data:global/%'")
+        .execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    assert_eq!(rows.get_table_data(request(reader, read("global", "document_templates", template_id)))
+        .await.unwrap_err().code(), Code::PermissionDenied);
 }

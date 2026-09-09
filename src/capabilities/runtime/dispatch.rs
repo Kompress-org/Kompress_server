@@ -31,6 +31,15 @@ impl Module {
         }
     }
 
+    pub(crate) fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {
+        match self {
+            Self::Accounting(module) => Capability::global_tables(module),
+            Self::ExchangeRates(module) => Capability::global_tables(module),
+            Self::DocumentsTypst(module) => Capability::global_tables(module),
+            Self::DocumentsText(module) => Capability::global_tables(module),
+        }
+    }
+
     async fn register_tables(
         &self,
         tx: &mut Transaction<'_, Postgres>,

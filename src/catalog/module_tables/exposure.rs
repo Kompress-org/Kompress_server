@@ -6,14 +6,14 @@ use super::table_spec::{
     StorageSpec, TableSpec,
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum StorageSchema {
     Profile,
     Control,
     Named(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum CreatedAt {
     Auto,
     Column(String),
@@ -22,7 +22,7 @@ enum CreatedAt {
 
 /// Describes the public exposure of storage owned by a module's SQL migrations.
 /// SQL types and nullability are discovered when the module is activated.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExposedTable {
     name: String,
     relation: String,
@@ -67,6 +67,13 @@ impl ExposedTable {
         let mut table = Self::profile(name);
         table.schema = StorageSchema::Control;
         table.row_scope = RowScope::Profile { column: "schema_id".into() };
+        table
+    }
+
+    /// Exposes the shared control-schema library without a profile ownership filter.
+    pub fn global(name: impl Into<String>) -> Self {
+        let mut table = Self::profile(name);
+        table.schema = StorageSchema::Control;
         table
     }
 

@@ -13,7 +13,8 @@ pub(crate) const PROFILE_TABLES: &[&str] = &[
 
 pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
-        || common::alias::canonical_table_name(name) == "document_archive" {
+        || ["document_archive", "document_templates", "document_template_versions"]
+            .contains(&common::alias::canonical_table_name(name).as_str()) {
         return Err(Status::invalid_argument(
             "Table name is reserved for document storage",
         ));

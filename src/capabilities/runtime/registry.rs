@@ -15,6 +15,29 @@ impl CapabilityRegistry {
         Self { entries }
     }
 
+    pub(crate) async fn register_global_tables(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), Status> {
+        let mut registered = std::collections::HashMap::new();
+        for module in &self.entries {
+            for table in module.global_tables() {
+                let key = (module.migration_id(), common::alias::canonical_table_name(table.name()));
+                if let Some(previous) = registered.get(&key) {
+                    if previous != &table {
+                        return Err(Status::failed_precondition("Providers declare different metadata for the same global library table"));
+                    }
+                    continue;
+                }
+                crate::catalog::module_tables::registration::register_global_exposed(
+                    tx, module.migration_id(), &table,
+                ).await?;
+                registered.insert(key, table);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn ids(&self) -> Vec<&'static str> {
         self.entries.iter().map(|entry| entry.id()).collect()
     }

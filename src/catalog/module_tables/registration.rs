@@ -34,6 +34,43 @@ pub async fn register(
     profile_name: &str,
     spec: &TableSpec,
 ) -> Result<i64, Status> {
+    let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
+    if !selected.ids().contains(&owner_module) {
+        return Err(Status::failed_precondition(
+            "The table's module is not enabled",
+        ));
+    }
+    register_storage(tx, owner_module, schema_id, profile_name, spec).await
+}
+
+pub(crate) async fn register_global_exposed(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: &str,
+    exposure: &super::exposure::ExposedTable,
+) -> Result<i64, Status> {
+    let profile = crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
+    let (schema_id, control): (i64, String) = sqlx::query_as(
+        "SELECT profile.id, namespace.nspname FROM schemas profile
+         JOIN pg_class relation ON relation.oid = profile.tableoid
+         JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+         WHERE profile.name = $1",
+    ).bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let spec = exposure.resolve(&mut **tx, profile, &control).await?;
+    if spec.storage.catalog_managed()
+        || !matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
+    {
+        return Err(Status::invalid_argument("Global library tables must be read-only and unscoped"));
+    }
+    register_storage(tx, owner, schema_id, profile, &spec).await
+}
+
+async fn register_storage(
+    tx: &mut Transaction<'_, Postgres>,
+    owner_module: &str,
+    schema_id: i64,
+    profile_name: &str,
+    spec: &TableSpec,
+) -> Result<i64, Status> {
     spec.validate()?;
     let (spec, link_targets) = super::processing::resolve(tx, profile_name, spec).await?;
     let spec = &spec;
@@ -45,12 +82,6 @@ pub async fn register(
     if owner != profile_name {
         return Err(Status::invalid_argument(
             "Catalog owner does not match the profile",
-        ));
-    }
-    let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
-    if !selected.ids().contains(&owner_module) {
-        return Err(Status::failed_precondition(
-            "The table's module is not enabled",
         ));
     }
     if spec.storage.catalog_managed()

@@ -59,9 +59,9 @@ Activation registers `enabled_document_templates`, `document_runs`,
 `document_snapshots`, `document_template_bindings`, and `document_archive` as ordinary readable system
 tables. They use the shared [module storage registration API](../catalog/README.md).
 Each provider declares its tables through `Capability::tables`; the framework
-registers them after shared migrations. Runs expose all ordinary columns;
-enabled templates, snapshots, bindings, and archives explicitly select metadata
-columns. SQL types and nullability are discovered from the migrated storage.
+registers them after shared migrations. Every declaration explicitly selects metadata
+columns, so newly added storage columns remain private. SQL types and nullability
+are discovered from the migrated storage.
 All five use `ExposedTable::shared`: their catalog entries belong to the enabled
 profile and apply a mandatory `schema_id` filter. They are not globally visible
 catalog tables.
@@ -72,11 +72,25 @@ to data reads, navigation, search, analytics, and link access. Reads expose IDs,
 revision metadata, timestamps, actors, format, and hashes as declared for each
 table. Snapshot data, source references, template source, and rendered output
 are excluded. Use the document RPCs for those payloads; their source-table
-authorization checks still apply. The shared template library keeps its dedicated
-template APIs.
+authorization checks still apply.
+
+The shared template library also registers `document_templates` and
+`document_template_versions` once in the global catalog at startup, even before
+any profile enables a provider. Both providers share these entries. Grants use
+`data:global/document_templates` and `data:global/document_template_versions`
+with action `read`; profile grants do not grant access to the global library.
+The library exposes names, format, input-table name, authors, timestamps, version
+numbers, renderer versions, and hashes. Template source stays in the dedicated
+template APIs. The catalog's `version_number` is generated from the immutable
+stored template `version`; generic catalog row version remains 1.
+
+Role permissions determine who can read each catalog, including field bindings;
+there are no hardcoded administrator-only table grants. Editable invoice/root
+and line-item tables continue to use administrator-approved table definitions.
 
 Generic writes remain blocked. Shared storage triggers queue search updates for
-the owning profile in the data transaction. Generic row/link version is 1 for these registrations;
+the owning profile in the data transaction; global library updates queue work
+for every non-global profile. Generic row/link version is 1 for these registrations;
 `version_number` continues to identify the document's own snapshot revision.
 Copy and blueprint import map links to the destination's scoped registrations.
 
@@ -112,6 +126,11 @@ verify that a caller's PDF was produced from the snapshot. Archives preserve the
 submitted PDF exactly. No new UI controls are included in this server change.
 
 ## Verification
+
+The global library coverage is
+`document_catalog_library_is_global_read_only_and_permission_controlled` in
+`tests/module_table_registration.rs`. It checks both providers, global grants,
+private column exclusion, write rejection, and registration after disabling providers.
 
 The shared-storage and isolation coverage includes
 `shared_documents_isolate_profiles_using_the_same_template` and

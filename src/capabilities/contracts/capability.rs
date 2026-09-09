@@ -29,6 +29,8 @@ pub(crate) trait Capability {
     fn id(&self) -> &'static str;
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }
 
+    fn global_tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }
+
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
         None
     }

@@ -48,7 +48,12 @@ mod tests {
                 AND to_regclass('document_runs') IS NOT NULL
                 AND to_regclass('public._sqlx_migrations_exchange_rates') IS NOT NULL
                 AND NOT EXISTS (SELECT 1 FROM profile_modules)
-                AND NOT EXISTS (SELECT 1 FROM table_storage_bindings)",
+                AND (SELECT count(*) FROM table_storage_bindings) = 2
+                AND (SELECT count(*) FROM table_definitions definition
+                     JOIN schemas profile ON profile.id = definition.schema_id
+                     WHERE profile.name = 'global' AND definition.is_global = TRUE
+                       AND definition.table_name IN ('document_templates', 'document_template_versions')
+                       AND definition.deleted = FALSE) = 2",
         )
         .fetch_one(&pool)
         .await
