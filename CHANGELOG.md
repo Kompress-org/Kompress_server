@@ -12,12 +12,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Built-in capability modules** — a typed module framework now controls the
+  built-in accounting, exchange-rate, and document capabilities. Modules can be
+  selected per global or profile scope, configured through
+  `GetModuleConfiguration` and `SetModuleConfiguration`, and document
+  generation is split into text and Typst providers with a shared currency
+  conversion contract.
+- **Catalog-managed tables and profile migrations** — module-owned tables can
+  be registered in the catalog with managed soft deletion, archiving, and row
+  versioning. Table-definition migrations can run capability-owned hooks and
+  update search indexes, while SQLx migrations can run in profile-scoped
+  schemas and migration tables.
+- **Search health and administration** — search indexing is resilient to
+  pending writes, and the server exposes health plus chunk, table, and profile
+  reindex operations. Strict matching, linked-value and alias updates, and
+  batched filtered navigation and count operations are supported.
+- **Profile and table lifecycle APIs** — administrators can delete tables and
+  empty profiles, copy profiles across servers, export and import portable
+  profile blueprints, and choose whether imported references use source row
+  indexes or numbers. Global schema handling and foreign-key linked-value
+  projections were expanded accordingly.
+- **Persisted internal diagnostics** — internal failures are stored with UUIDs,
+  ordinary gRPC errors return a reference, and authorized callers can retrieve
+  an error or list errors through administration APIs. Roles can control
+  whether detailed error text is readable.
+- **Accounting currency and revaluation behavior** — account shapes and full
+  paths are available to search, account currencies stay synchronized, and
+  closing and revaluation handle automatic differences between currencies.
+- **Controlled benchmark suite** — benchmark runners now share reproducible
+  fixtures and produce controlled and heavy reports through gRPC endpoints.
+
 - **Closed-period trial balance (`predvaha`)** — `Accounting.GetTrialBalance`
   presents frozen account snapshots as hierarchical opening, turnover, and
   closing debit/credit rows, with root-only totals that avoid counting
   consolidated descendants twice.
 
 ### Changed
+
+- **Alias and table-definition behavior** — alias and history resolution now
+  share one source of truth, display names can be optional, display columns can
+  move independently, and required-column enforcement covers normal writes,
+  imports, and archived rows. Physical names remain internal while public
+  operations use aliases, including APVN and accounting-group support.
+- **Typed domain boundaries** — state, operation, and policy values are parsed
+  into typed enums at the gRPC and protobuf boundaries instead of being carried
+  as internal strings.
+- **Exchange-rate loading** — currency conversion no longer performs one
+  database query per currency and now reuses the available rates in a single
+  lookup.
 
 - **Provisional trial balance for open periods** —
   `Accounting.GetTrialBalance` now calculates a repeatable-read live view from
