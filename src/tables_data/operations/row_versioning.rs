@@ -45,17 +45,8 @@ pub async fn archive_table_data(
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let source = crate::catalog::shared::table_source::load(&mut *tx, target.table_definition_id).await?;
-    if source.storage.is_some() {
-        if source.history() != crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions {
-            return Err(Status::failed_precondition("Managed versioning is not enabled for this table"));
-        }
-        if let Some(message) = crate::capabilities::registry().system_table_policy(&target.table_name)
-            .and_then(|policy| policy.write_error) {
-            return Err(Status::failed_precondition(message));
-        }
-    } else {
-        crate::catalog::shared::system_table::reject_system_table_by_id(db_pool, target.table_definition_id).await?;
-    }
+    crate::catalog::shared::features::require(&mut *tx, target.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows).await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
     let snapshot_sql = format!(

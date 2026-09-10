@@ -16,21 +16,14 @@ pub(crate) async fn lock_table(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     table_id: i64,
 ) -> Result<(), tonic::Status> {
-    let (kind, storage): (crate::table_definition::managed_table::ManagedTableKind, Option<Value>) = sqlx::query_as(
-        "SELECT definition.table_kind, binding.storage FROM table_definitions definition
-         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.id = $1 AND definition.deleted = FALSE FOR UPDATE OF definition",
+    let _: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definitions
+         WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
         .bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| tonic::Status::not_found("Table not found"))?;
-    let storage = storage.map(serde_json::from_value::<crate::catalog::module_tables::table_spec::StorageSpec>)
-        .transpose().map_err(crate::error::internal)?;
-    if kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic
-        && !storage.as_ref().is_some_and(|storage| storage.catalog_managed())
-    {
-        return Err(tonic::Status::failed_precondition("This table does not support catalog validation changes"));
-    }
-    Ok(())
+    crate::catalog::shared::features::require(&mut **tx, table_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Validation).await
 }
 
 pub(crate) async fn store_field_validation(
@@ -47,7 +40,7 @@ pub(crate) async fn store_field_validation(
 
     let table = sqlx::query(
         "SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,
-                definition.row_revision, definition.deleted, definition.table_kind, binding.storage
+                definition.row_revision, definition.deleted, binding.storage
          FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 FOR UPDATE OF definition",
@@ -61,13 +54,8 @@ pub(crate) async fn store_field_validation(
     if let Some(storage) = declared_storage {
         source.storage = Some(storage.clone());
     }
-    if origin != RequiredSettingSource::Module {
-        let kind: crate::table_definition::managed_table::ManagedTableKind = table.try_get("table_kind").map_err(crate::error::internal)?;
-        if table.try_get::<bool, _>("deleted").map_err(crate::error::internal)?
-            || (!source.catalog_managed() && kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic)
-        {
-            return Err(Status::failed_precondition("This table does not support catalog validation changes"));
-        }
+    if origin != RequiredSettingSource::Module && table.try_get::<bool, _>("deleted").map_err(crate::error::internal)? {
+        return Err(Status::failed_precondition("This table does not support catalog validation changes"));
     }
     let (column_id, alias, field_type, hidden, generated, saved_override): (i64, String, String, bool, Option<String>, Option<bool>) = sqlx::query_as(
         "SELECT id, display_name, field_type, hidden_from_forms, generated_from_physical_column, module_required_override

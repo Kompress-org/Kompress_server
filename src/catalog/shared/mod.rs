@@ -7,6 +7,7 @@ pub mod read_plan_cache;
 pub(crate) mod option_aliases;
 pub mod schema_qualifier;
 pub mod system_table;
+pub(crate) mod features;
 pub mod table_data_state;
 pub mod table_resolution;
 pub mod table_source;

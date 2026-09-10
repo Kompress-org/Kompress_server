@@ -289,6 +289,21 @@ applied by normal server startup before registration.
 
 Automatic search tracking also requires core migration `20260908170000_track_exposed_table_search.sql`.
 
+### Public catalog features
+
+`TableDetail.catalog_features` reports supported table operations using
+`CatalogFeature` enum values. `shared/features.rs` is the single policy for both
+that list and the RPC guards. Add new operations there, use its `require` guard
+at the mutation boundary, and extend the feature-policy architecture test.
+Do not add separate table-kind or storage-policy checks to RPC handlers or
+feature reporting. Existing column restrictions, data checks and RBAC still
+apply; a reported feature is not permission to perform every possible request.
+
+The existing `catalog_managed` field keeps its previous meaning for old clients.
+The feature list is additive, and older clients need no changes. It is derived
+from current metadata and module policy, not stored as another configuration
+snapshot. Profile overrides do not grant physical schema-editing capabilities.
+
 ### Global read-only module libraries
 
 `Capability::global_tables()` declares library metadata registered once at startup

@@ -265,11 +265,9 @@ pub(crate) async fn execute_add_columns(
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    if table_def.table_kind == ManagedTableKind::System {
-        return Err(Status::failed_precondition(
-            "System tables can only be modified through their dedicated backend APIs",
-        ));
-    }
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
+    crate::catalog::shared::features::CatalogFeatures::new(table_def.table_kind, &source.relation, source.storage.as_ref())
+        .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;

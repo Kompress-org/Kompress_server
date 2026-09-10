@@ -9,7 +9,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
-use crate::catalog::shared::system_table::is_user_maintained_system_table;
+use crate::catalog::shared::features::CatalogFeatures;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use crate::table_definition::models::column_semantics;
@@ -26,7 +26,7 @@ struct TableRecord {
     schema_id: i64,
     is_global: bool,
     owner_profile: String,
-    catalog_managed: bool,
+    storage: Option<serde_json::Value>,
 }
 
 pub async fn get_profile_details(
@@ -59,7 +59,7 @@ pub async fn get_profile_details(
                definition.row_display_columns, definition.table_kind,
                definition.schema_id, definition.is_global,
                owner_schema.name AS owner_profile,
-               COALESCE(binding.storage->>'row_writes' = 'catalog', FALSE) AS catalog_managed
+               binding.storage
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
@@ -360,12 +360,10 @@ pub async fn get_profile_details(
             }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
-            if rec.table_kind == ManagedTableKind::System && !rec.catalog_managed && !is_user_maintained_system_table(&table_name) {
-                for semantics in column_semantics_by_name.values_mut() {
-                    semantics.read_only = true;
-                }
-            } else if crate::capabilities::registry().system_table_policy(&table_name)
-                .is_some_and(|policy| policy.write_error.is_some()) {
+            let storage = rec.storage.map(serde_json::from_value::<crate::catalog::module_tables::table_spec::StorageSpec>)
+                .transpose().map_err(crate::error::internal)?;
+            let features = CatalogFeatures::new(rec.table_kind, &table_name, storage.as_ref());
+            if !features.supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows) {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }
@@ -431,7 +429,8 @@ pub async fn get_profile_details(
                 column_behaviors,
                 table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(rec.table_kind).into(),
                 global: rec.is_global,
-                catalog_managed: rec.catalog_managed,
+                catalog_managed: features.catalog_managed(),
+                catalog_features: features.public_features(),
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
                 indexes,

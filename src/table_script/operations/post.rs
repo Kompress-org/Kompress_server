@@ -25,9 +25,6 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     mut request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
-    crate::catalog::shared::system_table::require_catalog_processing(db_pool, request.table_definition_id)
-        .await?;
-
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
@@ -53,6 +50,8 @@ pub async fn post_table_script(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
+    crate::catalog::shared::features::require(&mut *tx, request.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Scripts).await?;
 
     let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;

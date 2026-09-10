@@ -55,11 +55,9 @@ pub async fn delete_table(
             let table_kind: ManagedTableKind = t
                 .try_get("table_kind")
                 .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
-            if table_kind == ManagedTableKind::System {
-                return Err(Status::failed_precondition(
-                    "System tables can only be modified through their dedicated backend APIs",
-                ));
-            }
+            let source = crate::catalog::shared::table_source::load(&mut *transaction, resolved.table_definition_id).await?;
+            crate::catalog::shared::features::CatalogFeatures::new(table_kind, &source.relation, source.storage.as_ref())
+                .require(common::proto::komp_ac::table_definition::CatalogFeature::DeleteTable)?;
             t.try_get("id")
                 .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?
         }

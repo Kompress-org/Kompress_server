@@ -1196,6 +1196,70 @@ async fn managed_shared_catalog(db: &DatabaseContext) -> (i64, i64) {
     (first, second)
 }
 
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
+    use td::CatalogFeature as Feature;
+    let (db, admin) = setup(&pool).await;
+    sqlx::raw_sql(
+        "CREATE TABLE first.feature_managed (id BIGSERIAL PRIMARY KEY, value TEXT);
+         CREATE TABLE first.feature_readonly (id BIGSERIAL PRIMARY KEY, value TEXT)",
+    ).execute(&pool).await.unwrap();
+    attach_exposed(&db, "first", &ExposedTable::profile("feature_managed").catalog_managed().alias("value", "Value")).await;
+    attach_exposed(&db, "first", &ExposedTable::profile("feature_readonly").alias("value", "Value")).await;
+    let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    for (name, writable, structure, legacy_flag) in [
+        ("notes", true, true, false),
+        ("feature_managed", true, false, true),
+        ("feature_readonly", false, false, false),
+    ] {
+        let detail = details.tables.iter().find(|table| table.name == name).unwrap();
+        let has = |feature: Feature| detail.catalog_features.contains(&(feature as i32));
+        assert_eq!(detail.catalog_managed, legacy_flag);
+        assert_eq!(has(Feature::WriteRows), writable);
+        assert_eq!(has(Feature::ColumnRequired), writable);
+        assert_eq!(has(Feature::RowDisplayColumns), writable);
+        assert_eq!(has(Feature::Validation), writable);
+        assert_eq!(has(Feature::Scripts), writable);
+        assert_eq!(has(Feature::Indexes), structure);
+        assert_eq!(has(Feature::AddColumns), structure);
+        assert_eq!(has(Feature::ReplaceDefinition), structure);
+        assert_eq!(has(Feature::DeleteTable), structure);
+        assert!(has(Feature::ColumnPresentation));
+        assert!(has(Feature::ColumnOptionAliases));
+
+        let indexes = server::table_definition::set_table_indexes(&db, td::SetTableIndexesRequest {
+            profile_name: "first".into(), table_name: name.into(), indexes: Vec::new(),
+            expected_row_version: detail.row_version,
+        }).await;
+        assert_eq!(indexes.is_ok(), has(Feature::Indexes));
+        if let Err(error) = indexes {
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+        let current: i64 = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(detail.id).fetch_one(&pool).await.unwrap();
+        let display = server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
+            profile_name: "first".into(), table_name: name.into(), row_display_columns: Vec::new(),
+            expected_row_version: current,
+        }).await;
+        assert_eq!(display.is_ok(), has(Feature::RowDisplayColumns));
+        if let Err(error) = display {
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+        let rows = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: name.into(),
+            data: HashMap::from([(if name == "notes" { "Note" } else { "Value" }.into(), text("present"))]),
+        }, &indexer).await;
+        assert_eq!(rows.is_ok(), has(Feature::WriteRows));
+        if let Err(error) = rows {
+            assert_eq!(error.code(), Code::FailedPrecondition);
+        }
+    }
+}
+
 fn managed_entries_exposure(input_alias: &str) -> ExposedTable {
     ExposedTable::shared("catalog_entries").scope_by_profile("profile_id")
         .named("entries").catalog_managed()

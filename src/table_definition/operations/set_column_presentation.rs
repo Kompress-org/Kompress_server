@@ -89,6 +89,8 @@ async fn execute_set_column_presentation(
     )
     .await?;
     let table_name = resolved.table_name.as_str();
+    crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ColumnPresentation).await?;
 
     let table = sqlx::query_as::<_, PresentationTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns

@@ -63,11 +63,8 @@ pub async fn set_column_form_visibility(
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
-    if table.table_kind == ManagedTableKind::System && !source.catalog_managed() {
-        return Err(Status::failed_precondition(
-            "System tables can only be modified through their dedicated backend APIs",
-        ));
-    }
+    crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
+        .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnFormVisibility)?;
     if table.row_revision != request.expected_row_version {
         return Err(Status::failed_precondition(format!(
             "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",

@@ -49,6 +49,8 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
+    crate::catalog::shared::features::require(&mut *tx, resolved.table_definition_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases).await?;
     if row_version != request.expected_row_version {
         return Err(Status::failed_precondition(format!(
             "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",

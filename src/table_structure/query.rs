@@ -2,7 +2,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use common::system_column::{is_internal_column, is_system_column};
-use crate::catalog::shared::system_table::is_user_maintained_system_table;
+use crate::catalog::shared::features::CatalogFeatures;
 use crate::table_definition::models::{column_semantics};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
@@ -166,9 +166,8 @@ pub async fn get_table_structure(
             .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
-        if table_kind == ManagedTableKind::System
-            && !declared_storage.get(&table_name).is_some_and(|storage| storage.catalog_managed())
-            && !is_user_maintained_system_table(&table_name) {
+        if !CatalogFeatures::new(table_kind, &table_name, declared_storage.get(&table_name))
+            .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows) {
             system_tables.insert(table_name.clone());
         }
         let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
