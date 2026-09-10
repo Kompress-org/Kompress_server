@@ -544,21 +544,7 @@ async fn remove_columns(
         .await
         .map_err(|error| crate::error::internal(format!("Column removal failed: {error}")))?;
 
-    sqlx::query(
-        "DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)",
-    )
-    .bind(table.id)
-    .bind(&physical_columns)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Validation cleanup failed: {error}")))?;
-    sqlx::query("DELETE FROM table_definition_columns WHERE id = ANY($1)")
-        .bind(remove_column_ids)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Column metadata cleanup failed: {error}"))
-        })?;
+    crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &physical_columns).await?;
     sqlx::query(
         r#"UPDATE table_definitions
            SET columns = $1, indexes = $2, row_display_columns = $3

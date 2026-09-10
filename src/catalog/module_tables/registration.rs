@@ -106,6 +106,7 @@ async fn register_storage(
     .await
     .map_err(crate::error::internal)?;
     let storage_json = serde_json::to_value(&spec.storage).map_err(crate::error::internal)?;
+    let declared_storage = &spec.storage;
     let mut catalog_spec = (*spec).clone();
     if let Some(row) = &existing {
         let previous: Option<serde_json::Value> = row.try_get("storage").map_err(crate::error::internal)?;
@@ -189,6 +190,7 @@ async fn register_storage(
         if let Some(previous) = existing.try_get::<Option<serde_json::Value>, _>("storage").map_err(crate::error::internal)? {
             let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
             super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
+            super::processing::reconcile_required_validations(tx, id, &previous, declared_storage).await?;
         }
         validate_column_changes(tx, id, spec).await?;
         sqlx::query("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1")
@@ -200,8 +202,15 @@ async fn register_storage(
             .iter()
             .map(|column| column.physical_name.clone())
             .collect::<Vec<_>>();
-        sqlx::query("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND NOT (physical_name = ANY($2))")
-            .bind(id).bind(&names).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        let removed = sqlx::query_scalar::<_, String>(
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND NOT (physical_name = ANY($2))",
+        ).bind(id).bind(&names).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        if !removed.is_empty() {
+            crate::capabilities::registry().remove_columns(
+                tx, id, &removed.iter().map(String::as_str).collect::<Vec<_>>(),
+            ).await?;
+            crate::catalog::shared::entries::remove_catalog_columns(tx, id, &removed).await?;
+        }
         sqlx::query("UPDATE table_definition_columns SET ordinal = -ordinal, canonical_display_name = '__registration_' || id WHERE table_definition_id = $1")
             .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         for (index, column) in spec.storage.columns.iter().enumerate() {

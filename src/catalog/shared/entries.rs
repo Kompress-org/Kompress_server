@@ -11,6 +11,18 @@ pub(crate) enum ValidationPolicy {
     Defaults,
 }
 
+pub(crate) async fn remove_catalog_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    physical_names: &[String],
+) -> Result<(), Status> {
+    sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)")
+        .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = ANY($2)")
+        .bind(table_id).bind(physical_names).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
 pub(crate) async fn create_catalog_entry(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,

@@ -127,6 +127,45 @@ pub(super) async fn preserve_configuration(
     Ok(spec)
 }
 
+pub(super) async fn reconcile_required_validations(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+    previous: &StorageSpec,
+    declared: &StorageSpec,
+) -> Result<(), Status> {
+    if !declared.catalog_managed() {
+        return Ok(());
+    }
+    for column in &declared.columns {
+        if !previous.columns.iter().any(|old| {
+            old.physical_name == column.physical_name && old.required != column.required
+        }) {
+            continue;
+        }
+        let stored = sqlx::query_as::<_, (serde_json::Value, bool)>(
+            "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
+        ).bind(table_id).bind(&column.physical_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        let Some((config, locked)) = stored else { continue };
+        let mut validation = crate::table_validation::config::deserialize_field_validation(
+            column.physical_name.clone(), config,
+        ).map_err(crate::error::internal)?;
+        if validation.required == column.required {
+            continue;
+        }
+        if locked || validation.locked {
+            return Err(Status::failed_precondition(format!(
+                "Required setting for storage column '{}' conflicts with locked validation", column.physical_name,
+            )));
+        }
+        validation.required = column.required;
+        let config = crate::table_validation::config::serialize_field_validation(&validation)?;
+        sqlx::query("UPDATE table_validation_rules SET config = $3, updated_at = now() WHERE table_def_id = $1 AND data_key = $2")
+            .bind(table_id).bind(&column.physical_name).bind(config)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    Ok(())
+}
+
 pub(super) async fn register(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,

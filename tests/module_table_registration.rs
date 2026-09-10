@@ -652,6 +652,157 @@ async fn registration_reconciles_metadata_without_changing_columns_and_rejects_i
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn registration_column_removal_cleans_validation_and_preserves_physical_identity(pool: PgPool) {
+    let (db, _admin) = setup(&pool).await;
+    sqlx::query(
+        "CREATE TABLE first.registration_columns (id BIGSERIAL PRIMARY KEY, title TEXT NOT NULL, note TEXT)",
+    ).execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("registration_columns").catalog_managed()
+        .alias("title", "note").alias("note", "Old note").display_by("title");
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    let title_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = 'title'",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "registration_columns".into(),
+        data: HashMap::from([("note".into(), text("Before")), ("Old note".into(), text("Keep stored data"))]),
+    }, &indexer).await.unwrap();
+
+    let narrowed = ExposedTable::profile("registration_columns").catalog_managed()
+        .columns(["title"]).alias("title", "note").display_by("title");
+    assert_eq!(attach_exposed(&db, "first", &narrowed).await, table_id);
+    let columns: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(columns, vec![(title_id, "title".into(), "note".into())]);
+    let rules: Vec<String> = sqlx::query_scalar(
+        "SELECT data_key FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(rules, ["title"]);
+    let row = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: "registration_columns".into(),
+        data: HashMap::from([("note".into(), text("After"))]),
+    }, &indexer).await.unwrap();
+    let title: String = sqlx::query_scalar("SELECT title FROM first.registration_columns WHERE id = $1")
+        .bind(row.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(title, "After");
+    let note: String = sqlx::query_scalar("SELECT note FROM first.registration_columns WHERE title = 'Before'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(note, "Keep stored data");
+
+    assert_eq!(attach_exposed(&db, "first", &exposure).await, table_id);
+    let validations = server::table_validation::runtime::load_runtime_validations(&pool, table_id).await.unwrap();
+    assert!(validations.contains_key("title"));
+    let rule_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_validation_rules WHERE table_def_id = $1")
+        .bind(table_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(rule_count, 2);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn registration_column_nullability_reconciles_validation_without_losing_custom_rules(pool: PgPool) {
+    use common::proto::komp_ac::table_validation::AllowedValues;
+    use server::table_validation::config::{default_field_validation, serialize_field_validation};
+
+    let (db, _admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.registration_required (id BIGSERIAL PRIMARY KEY, value TEXT, marker TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = |alias: &str| ExposedTable::profile("registration_required").catalog_managed()
+        .alias("value", alias).display_by("value");
+    let table_id = attach_exposed(&db, "first", &exposure("Initial value")).await;
+    let mut validation = default_field_validation("value".into(), "TEXT", false);
+    validation.allowed_values = Some(AllowedValues {
+        values: vec!["allowed".into()], allow_empty: true, case_insensitive: true,
+    });
+    sqlx::query("UPDATE table_validation_rules SET config = $2 WHERE table_def_id = $1 AND data_key = 'value'")
+        .bind(table_id).bind(serialize_field_validation(&validation).unwrap()).execute(&pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    for (required, sql) in [
+        (true, "ALTER TABLE first.registration_required ALTER COLUMN value SET NOT NULL"),
+        (false, "ALTER TABLE first.registration_required ALTER COLUMN value DROP NOT NULL"),
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+        assert_eq!(attach_exposed(&db, "first", &exposure("Renamed value")).await, table_id);
+        validation.required = required;
+        let config: serde_json::Value = sqlx::query_scalar(
+            "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'value'",
+        ).bind(table_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(config, serialize_field_validation(&validation).unwrap());
+        let columns: serde_json::Value = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_id).fetch_one(&pool).await.unwrap();
+        let columns: Vec<td::ColumnDefinition> = serde_json::from_value(columns).unwrap();
+        assert_eq!(columns[0].required, required);
+        assert_eq!(columns[0].name, "Renamed value");
+
+        let missing = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "registration_required".into(),
+            data: HashMap::from([("marker".into(), text("Missing value"))]),
+        }, &indexer).await;
+        if required {
+            let error = missing.unwrap_err();
+            assert_eq!(error.code(), Code::InvalidArgument);
+            assert!(error.message().contains("required"));
+        } else {
+            missing.unwrap();
+        }
+        let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "registration_required".into(),
+            data: HashMap::from([("Renamed value".into(), text("forbidden"))]),
+        }, &indexer).await.unwrap_err();
+        assert_eq!(invalid.code(), Code::InvalidArgument);
+        server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+            profile_name: "first".into(), table_name: "registration_required".into(),
+            data: HashMap::from([("Renamed value".into(), text("allowed"))]),
+        }, &indexer).await.unwrap();
+        assert_eq!(attach_exposed(&db, "first", &exposure("Renamed value")).await, table_id);
+        let unchanged: serde_json::Value = sqlx::query_scalar(
+            "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'value'",
+        ).bind(table_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(unchanged, config);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn registration_column_validation_conflicts_roll_back_all_metadata(pool: PgPool) {
+    let (db, _admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.registration_locked (id BIGSERIAL PRIMARY KEY, first_value TEXT, locked_value TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("registration_locked").catalog_managed();
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    sqlx::query("UPDATE table_validation_rules SET locked = TRUE WHERE table_def_id = $1 AND data_key = 'locked_value'")
+        .bind(table_id).execute(&pool).await.unwrap();
+    let before: (serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT definition.columns, binding.storage FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id WHERE definition.id = $1",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
+    let rules_before: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
+        "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    sqlx::query("ALTER TABLE first.registration_locked ALTER COLUMN first_value SET NOT NULL, ALTER COLUMN locked_value SET NOT NULL")
+        .execute(&pool).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let error = registration::register_exposed(&mut tx, "documents_text", schema_id, "first", &exposure)
+        .await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("locked"));
+    tx.rollback().await.unwrap();
+    let after: (serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT definition.columns, binding.storage FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id WHERE definition.id = $1",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(after, before);
+    let rules_after: Vec<(String, serde_json::Value, bool)> = sqlx::query_as(
+        "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(rules_after, rules_before);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn full_exposure_discovers_storage_and_reconciles_migrated_columns(pool: PgPool) {
     let (db, _admin) = setup(&pool).await;
     sqlx::query(

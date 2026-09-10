@@ -293,6 +293,9 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     let versions_before: Vec<i64> = sqlx::query_scalar("SELECT version FROM public._sqlx_migrations_documents ORDER BY version")
         .fetch_all(&pool).await.unwrap();
     let profiles = [unique_profile_name(), unique_profile_name()];
+    for profile in &profiles {
+        test_support::enable_profile_modules(&pool, profile, &["documents_text"]).await;
+    }
     let template = register_document_template_version(&pool, DocumentTemplateVersionInput {
         template_name: format!("shared_{}", uuid::Uuid::new_v4().simple()),
         input_table_name: "invoices".into(), format: DocumentFormat::PlainText,
@@ -301,7 +304,6 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     }).await.unwrap();
     let mut drafts = Vec::new();
     for (index, profile) in profiles.iter().enumerate() {
-        test_support::enable_profile_modules(&pool, profile, &["documents_text"]).await;
         let alias = format!("Number {}", index + 1);
         apply_invoice_template_table(&pool, ApplyInvoiceTemplateTableRequest {
             profile_name: profile.clone(), template_name: template.template_name.clone(), template_version_id: template.id,
