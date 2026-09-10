@@ -108,18 +108,49 @@ pub async fn set_row_display_columns(
     let physical_display = request.row_display_columns.iter().map(|alias| {
         names.physical(alias).map(str::to_owned)
     }).collect::<Result<Vec<_>, _>>()?;
+    let response = store_row_display_columns(&mut tx, table.id, physical_display, false).await?;
+    schema_change.commit(tx).await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
+
+    Ok(response)
+}
+
+pub(crate) async fn store_row_display_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    physical_display: Vec<String>,
+    reset_override: bool,
+) -> Result<SetRowDisplayColumnsResponse, Status> {
+    let table = sqlx::query_as::<_, DisplayTable>(
+        "SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
+         FROM table_definitions WHERE id = $1 FOR UPDATE",
+    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table_id).await?;
+    let columns = sqlx::query_as::<_, DisplayColumn>(
+        "SELECT display_name, physical_name, hidden_from_forms
+         FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    for column in &columns {
+        names.insert(&column.display_name, &column.physical_name)?;
+    }
     let columns_by_name = columns
         .iter()
         .map(|column| (column.physical_name.as_str(), column))
         .collect::<std::collections::HashMap<_, _>>();
     let mut seen_physical = HashSet::new();
-    for (display_name, physical) in request.row_display_columns.iter().zip(&physical_display) {
+    for physical in &physical_display {
         if !seen_physical.insert(physical) {
             return Err(Status::invalid_argument("Row display column is listed more than once"));
         }
+        if reset_override && physical == "id" {
+            continue;
+        }
+        let display_name = names.alias(physical)?;
         let column = columns_by_name.get(physical.as_str()).ok_or_else(|| {
             Status::invalid_argument(format!(
-                "Row display column '{display_name}' does not exist in table '{table_name}'"
+                "Row display column '{display_name}' does not exist"
             ))
         })?;
         if column.hidden_from_forms {
@@ -129,9 +160,12 @@ pub async fn set_row_display_columns(
         }
     }
 
-    let display_columns = physical_display.iter().map(|physical| names.alias(physical).map(str::to_owned))
+    let display_columns = physical_display.iter().map(|physical| {
+        if reset_override && physical == "id" { return Ok(physical.clone()); }
+        names.alias(physical).map(str::to_owned)
+    })
         .collect::<Result<Vec<_>, _>>()?;
-    let display_override = if source.catalog_managed() { Some(physical_display) } else { None };
+    let display_override = if source.catalog_managed() && !reset_override { Some(physical_display) } else { None };
     let row_version = if table.row_display_columns == display_columns
         && table.module_row_display_columns_override == display_override
     {
@@ -146,16 +180,12 @@ pub async fn set_row_display_columns(
         .bind(&display_columns)
         .bind(table.id)
         .bind(display_override)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to update row display columns: {error}"))
         })?
     };
-
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
 
     Ok(SetRowDisplayColumnsResponse {
         success: true,

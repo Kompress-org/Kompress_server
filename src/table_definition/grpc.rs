@@ -30,6 +30,7 @@ use common::proto::komp_ac::{
         PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
         SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
         SetColumnRequiredRequest, SetColumnRequiredResponse,
+        ResetModuleDefaultsRequest, ResetModuleDefaultsResponse,
         SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, TableDefinitionResponse,
         SetRowDisplayColumnsRequest, SetRowDisplayColumnsResponse,
@@ -222,6 +223,18 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetColumnRequiredResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_column_required(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn reset_module_defaults(
+        &self,
+        request: Request<ResetModuleDefaultsRequest>,
+    ) -> Result<Response<ResetModuleDefaultsResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let response = super::operations::reset_module_defaults::reset_module_defaults_for_actor(
+            &self.db_pool, request.into_inner(), Some(actor_id),
+        ).await?;
         Ok(Response::new(response))
     }
 

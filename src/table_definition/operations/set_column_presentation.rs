@@ -74,7 +74,7 @@ pub(crate) async fn set_column_presentation_for_actor(
     Ok(response)
 }
 
-async fn execute_set_column_presentation(
+pub(crate) async fn execute_set_column_presentation(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,

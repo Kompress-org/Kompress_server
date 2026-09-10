@@ -8,6 +8,7 @@ use common::alias::canonical_alias;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequiredSettingSource {
     User,
+    Reset,
     Unchanged,
     Module,
 }
@@ -120,8 +121,12 @@ pub(crate) async fn store_field_validation(
     {
         return Err(Status::failed_precondition(format!("Validation for column '{alias}' is locked")));
     }
-    let override_changed = source.catalog_managed() && origin == RequiredSettingSource::User
-        && saved_override != Some(validation.required);
+    let required_override = match origin {
+        RequiredSettingSource::User => Some(validation.required),
+        RequiredSettingSource::Reset => None,
+        _ => saved_override,
+    };
+    let override_changed = source.catalog_managed() && saved_override != required_override;
     let metadata_changed = definition.required != validation.required;
     definition.required = validation.required;
     if changed {
@@ -134,7 +139,7 @@ pub(crate) async fn store_field_validation(
     }
     if override_changed {
         sqlx::query("UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1")
-            .bind(column_id).bind(validation.required).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(column_id).bind(required_override).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     if changed || metadata_changed || override_changed {
         sqlx::query_scalar("UPDATE table_definitions SET columns = $2 WHERE id = $1 RETURNING row_revision")

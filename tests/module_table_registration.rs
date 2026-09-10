@@ -1228,6 +1228,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
         assert_eq!(has(Feature::AddColumns), structure);
         assert_eq!(has(Feature::ReplaceDefinition), structure);
         assert_eq!(has(Feature::DeleteTable), structure);
+        assert_eq!(has(Feature::ResetModuleDefaults), legacy_flag);
         assert!(has(Feature::ColumnPresentation));
         assert!(has(Feature::ColumnOptionAliases));
 
@@ -1258,6 +1259,236 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
             assert_eq!(error.code(), Code::FailedPrecondition);
         }
     }
+}
+
+async fn module_reset_fixture(pool: &PgPool) -> (DatabaseContext, Uuid, TableSpec, i64, i64) {
+    let (db, admin) = setup(pool).await;
+    sqlx::query("CREATE TABLE public.reset_rows (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT)")
+        .execute(pool).await.unwrap();
+    let exposure = ExposedTable::shared("reset_rows").catalog_managed().scope_by_profile("schema_id")
+        .alias("value", "Value label").alias("other", "value").display_by("other");
+    let mut connection = pool.acquire().await.unwrap();
+    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    drop(connection);
+    spec.defaults.columns.iter_mut().find(|column| column.physical_name == "value").unwrap().required = true;
+    let first = attach(&db, "first", &spec).await;
+    let second = attach(&db, "second", &spec).await;
+    (db, admin, spec, first, second)
+}
+
+async fn module_reset_revision(pool: &PgPool, table_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(pool).await.unwrap()
+}
+
+async fn module_reset_columns(pool: &PgPool, table_id: i64) -> Vec<(i64, String, String)> {
+    sqlx::query_as(
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    ).bind(table_id).fetch_all(pool).await.unwrap()
+}
+
+async fn module_reset_snapshot(pool: &PgPool, table_id: i64) -> serde_json::Value {
+    sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'table', to_jsonb(definition),
+             'columns', (SELECT jsonb_agg(to_jsonb(c) ORDER BY c.id) FROM table_definition_columns c WHERE c.table_definition_id = definition.id),
+             'validation', (SELECT jsonb_agg(to_jsonb(v) ORDER BY v.data_key) FROM table_validation_rules v WHERE v.table_def_id = definition.id),
+             'history', (SELECT count(*) FROM alias_change_history h WHERE h.table_definition_id = definition.id))
+         FROM table_definitions definition WHERE definition.id = $1",
+    ).bind(table_id).fetch_one(pool).await.unwrap()
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_reset_defaults_clears_only_selected_overrides_and_follows_future_defaults(pool: PgPool) {
+    let (db, admin, mut spec, first, second) = module_reset_fixture(&pool).await;
+    let columns = module_reset_columns(&pool, first).await;
+    let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
+    let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
+    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(),
+        expected_row_version: module_reset_revision(&pool, first).await,
+        columns: columns.iter().rev().map(|(id, physical, _)| td::ColumnPresentation {
+            column_id: *id, alias: format!("Custom {physical}"),
+        }).collect(),
+    }).await.unwrap();
+    for column_id in [value_id, other_id] {
+        server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+            profile_name: "first".into(), table_name: spec.name.clone(), column_id, required: false,
+            expected_row_version: module_reset_revision(&pool, first).await,
+        }).await.unwrap();
+    }
+    server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), row_display_columns: vec!["Custom value".into()],
+        expected_row_version: module_reset_revision(&pool, first).await,
+    }).await.unwrap();
+    let other_profile = module_reset_snapshot(&pool, second).await;
+    let revision = module_reset_revision(&pool, first).await;
+    let mut reset = td::ResetModuleDefaultsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
+        column_required_ids: vec![value_id], reset_row_display_columns: true, expected_row_version: revision,
+    };
+    let service = TableDefinitionService::new(db.clone());
+    let response = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+    assert!(response.success && response.row_version > revision);
+    assert_eq!(module_reset_snapshot(&pool, second).await, other_profile);
+    let saved: Vec<(String, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT physical_name, module_display_name_override, module_required_override
+         FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    ).bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(saved, vec![
+        ("other".into(), Some("Custom other".into()), Some(false)),
+        ("value".into(), None, None),
+    ]);
+    let (labels, display_override): (Vec<String>, Option<Vec<String>>) = sqlx::query_as(
+        "SELECT row_display_columns, module_row_display_columns_override FROM table_definitions WHERE id = $1",
+    ).bind(first).fetch_one(&pool).await.unwrap();
+    assert_eq!(labels, ["Custom other"]);
+    assert_eq!(display_override, None);
+    let (required, actor): (bool, Option<Uuid>) = sqlx::query_as(
+        "SELECT (v.config->>'required')::boolean,
+                (SELECT changed_by_user_id FROM alias_change_history WHERE table_definition_id = $1 AND new_alias = 'Value label' LIMIT 1)
+         FROM table_validation_rules v WHERE v.table_def_id = $1 AND v.data_key = 'value'",
+    ).bind(first).fetch_one(&pool).await.unwrap();
+    assert!(required);
+    assert_eq!(actor, Some(admin));
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    reset.expected_row_version = response.row_version;
+    let no_op = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+    assert_eq!(no_op.row_version, response.row_version);
+    let pinned = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, required: true,
+        expected_row_version: no_op.row_version,
+    }).await.unwrap();
+    reset.expected_row_version = pinned.row_version;
+    let unpinned = service.reset_module_defaults(request(admin, reset)).await.unwrap().into_inner();
+    assert!(unpinned.row_version > pinned.row_version);
+
+    for column in &mut spec.defaults.columns {
+        column.display_name = format!("Latest {}", column.physical_name);
+        column.required = column.physical_name == "other";
+    }
+    spec.defaults.row_display_columns = vec!["value".into()];
+    attach(&db, "first", &spec).await;
+    attach(&db, "second", &spec).await;
+    let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
+        profile_name: "first".into(),
+    })).await.unwrap().into_inner();
+    let detail = details.tables.iter().find(|table| table.id == first).unwrap();
+    assert!(detail.catalog_features.contains(&(td::CatalogFeature::ResetModuleDefaults as i32)));
+    assert_eq!(detail.row_display_columns, ["Latest value"]);
+    assert!(detail.columns.iter().any(|column| column.name == "Latest value" && !column.required));
+    assert!(detail.columns.iter().any(|column| column.name == "Custom other" && !column.required));
+    let other_columns = module_reset_columns(&pool, second).await;
+    assert!(other_columns.iter().any(|column| column.2 == "Latest other"));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_reset_defaults_rolls_back_aliases_when_required_defaults_are_invalid(pool: PgPool) {
+    let (db, admin, spec, first, _) = module_reset_fixture(&pool).await;
+    let columns = module_reset_columns(&pool, first).await;
+    let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
+    server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, required: false,
+        expected_row_version: module_reset_revision(&pool, first).await,
+    }).await.unwrap();
+    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(),
+        expected_row_version: module_reset_revision(&pool, first).await,
+        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
+            column_id: *id, alias: if physical == "value" { "Custom value".into() } else { alias.clone() },
+        }).collect(),
+    }).await.unwrap();
+    sqlx::query("INSERT INTO public.reset_rows (schema_id, value, other) SELECT id, NULL, 'label' FROM schemas WHERE name = 'first'")
+        .execute(&pool).await.unwrap();
+    let service = TableDefinitionService::new(db.clone());
+    let reset = td::ResetModuleDefaultsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
+        column_required_ids: vec![value_id], expected_row_version: module_reset_revision(&pool, first).await,
+        ..Default::default()
+    };
+    let before = module_reset_snapshot(&pool, first).await;
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    sqlx::query("UPDATE public.reset_rows SET value = 'present'").execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_validation_rules SET locked = TRUE WHERE table_def_id = $1 AND data_key = 'value'")
+        .bind(first).execute(&pool).await.unwrap();
+    let before = module_reset_snapshot(&pool, first).await;
+    let mut reset = reset;
+    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    sqlx::query("UPDATE table_validation_rules SET locked = FALSE WHERE table_def_id = $1 AND data_key = 'value'")
+        .bind(first).execute(&pool).await.unwrap();
+    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_id: value_id, hidden_from_forms: true,
+        expected_row_version: module_reset_revision(&pool, first).await,
+    }).await.unwrap();
+    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    let before = module_reset_snapshot(&pool, first).await;
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    server::table_definition::set_row_display_columns(&db, td::SetRowDisplayColumnsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), row_display_columns: Vec::new(),
+        expected_row_version: module_reset_revision(&pool, first).await,
+    }).await.unwrap();
+    let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
+    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_id: other_id, hidden_from_forms: true,
+        expected_row_version: module_reset_revision(&pool, first).await,
+    }).await.unwrap();
+    reset.column_required_ids.clear();
+    reset.reset_row_display_columns = true;
+    reset.expected_row_version = module_reset_revision(&pool, first).await;
+    let before = module_reset_snapshot(&pool, first).await;
+    assert_eq!(service.reset_module_defaults(request(admin, reset)).await.unwrap_err().code(), Code::FailedPrecondition);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_reset_defaults_rejects_alias_conflicts_unknown_columns_and_unsupported_tables(pool: PgPool) {
+    let (db, admin, spec, first, second) = module_reset_fixture(&pool).await;
+    let columns = module_reset_columns(&pool, first).await;
+    let value_id = columns.iter().find(|column| column.1 == "value").unwrap().0;
+    let other_id = columns.iter().find(|column| column.1 == "other").unwrap().0;
+    server::table_definition::set_column_presentation(&db, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(),
+        expected_row_version: module_reset_revision(&pool, first).await,
+        columns: columns.iter().map(|(id, physical, _)| td::ColumnPresentation {
+            column_id: *id, alias: if physical == "value" { "Custom value".into() } else { "VALUE LABEL".into() },
+        }).collect(),
+    }).await.unwrap();
+    let service = TableDefinitionService::new(db.clone());
+    let mut reset = td::ResetModuleDefaultsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![value_id],
+        expected_row_version: module_reset_revision(&pool, first).await, ..Default::default()
+    };
+    let before = module_reset_snapshot(&pool, first).await;
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::AlreadyExists);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    reset.column_alias_ids = vec![module_reset_columns(&pool, second).await[0].0];
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    reset.column_alias_ids = vec![i64::MAX];
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::InvalidArgument);
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    reset.column_alias_ids = vec![value_id, other_id];
+    service.reset_module_defaults(request(admin, reset.clone())).await.unwrap();
+    let restored = module_reset_columns(&pool, first).await;
+    assert!(restored.iter().any(|column| column.1 == "value" && column.2 == "Value label"));
+    assert!(restored.iter().any(|column| column.1 == "other" && column.2 == "value"));
+    assert_eq!(service.reset_module_defaults(Request::new(reset.clone())).await.unwrap_err().code(), Code::Unauthenticated);
+    let reader = lifecycle_writer(&pool).await;
+    assert_eq!(service.reset_module_defaults(request(reader, reset.clone())).await.unwrap_err().code(), Code::PermissionDenied);
+    reset.table_name = "notes".into();
+    reset.column_alias_ids.clear();
+    reset.reset_row_display_columns = true;
+    assert_eq!(service.reset_module_defaults(request(admin, reset.clone())).await.unwrap_err().code(), Code::FailedPrecondition);
+    attach_exposed(&db, "first", &ExposedTable::shared("reset_rows").scope_by_profile("schema_id").named("readonly_reset")).await;
+    reset.table_name = "readonly_reset".into();
+    assert_eq!(service.reset_module_defaults(request(admin, reset)).await.unwrap_err().code(), Code::FailedPrecondition);
 }
 
 fn managed_entries_exposure(input_alias: &str) -> ExposedTable {

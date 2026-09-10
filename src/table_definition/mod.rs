@@ -7,6 +7,7 @@ pub mod models;
 mod repo;
 
 pub use operations::{
+    reset_module_defaults,
     add_table_columns, copy_profile, create_custom_exchange_rates_table,
     export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
     apply_invoice_template_table, create_invoice_template_table, delete_profile, delete_table,

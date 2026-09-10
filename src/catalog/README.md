@@ -306,6 +306,28 @@ The feature list is additive, and older clients need no changes. It is derived
 from current metadata and module policy, not stored as another configuration
 snapshot. Profile overrides do not grant physical schema-editing capabilities.
 
+### Resetting module defaults
+
+`TableDefinition.ResetModuleDefaults` clears explicitly selected overrides on a
+catalog-managed module table. Its request identifies the profile and table,
+lists stable `column_alias_ids` and/or `column_required_ids`, optionally sets
+`reset_row_display_columns`, and supplies `expected_row_version`. Empty
+selections, duplicate IDs within a setting, and columns without module defaults
+are rejected. The `ResetModuleDefaults` catalog feature advertises support.
+
+The RPC requires the same table-management permission as the settings setters.
+It applies the currently registered module defaults and clears the selected
+overrides in one transaction. Alias history records the actor; required-field
+validation, hidden-field restrictions, alias uniqueness and storage nullability
+still apply. A failure rolls back the entire reset. Unselected settings and
+other profiles are unchanged. A setting without an override is a no-op.
+
+Clients should reload table details using the returned row version. Cleared
+settings follow subsequent module-default updates; explicitly setting a value
+to the current default is not a substitute for clearing its override. This RPC
+does not reset form visibility, option aliases, column order, or whole validation
+rules, which are not represented by these module override fields.
+
 ### Global read-only module libraries
 
 `Capability::global_tables()` declares library metadata registered once at startup

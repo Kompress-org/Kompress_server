@@ -20,6 +20,7 @@ pub(crate) const ALL: &[CatalogFeature] = &[
     CatalogFeature::ReplaceDefinition,
     CatalogFeature::Indexes,
     CatalogFeature::DeleteTable,
+    CatalogFeature::ResetModuleDefaults,
 ];
 
 pub(crate) struct CatalogFeatures {
@@ -55,6 +56,7 @@ impl CatalogFeatures {
     pub(crate) fn supports(&self, feature: CatalogFeature) -> bool {
         match feature {
             CatalogFeature::Unspecified => false,
+            CatalogFeature::ResetModuleDefaults => self.catalog_managed,
             CatalogFeature::WriteRows => self.write_error.is_none() && if self.bound_storage {
                 self.catalog_managed
             } else {
@@ -92,6 +94,7 @@ impl CatalogFeatures {
             CatalogFeature::ArchiveRows if self.bound_storage && !self.managed_history =>
                 "Managed versioning is not enabled for this table",
             CatalogFeature::Validation => "This table does not support catalog validation changes",
+            CatalogFeature::ResetModuleDefaults => "Only catalog-managed module tables have resettable defaults",
             CatalogFeature::Unspecified => "A catalog feature must be specified",
             _ => "System tables can only be modified through their dedicated backend APIs",
         };
@@ -161,6 +164,7 @@ mod tests {
         assert!(policy.supports(CatalogFeature::WriteRows));
         assert!(policy.supports(CatalogFeature::Validation));
         assert!(policy.supports(CatalogFeature::ColumnRequired));
+        assert!(policy.supports(CatalogFeature::ResetModuleDefaults));
         assert!(!policy.supports(CatalogFeature::Indexes));
         assert!(!policy.supports(CatalogFeature::AddColumns));
         assert!(!policy.supports(CatalogFeature::DeleteRows));

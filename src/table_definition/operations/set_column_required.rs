@@ -36,6 +36,26 @@ pub async fn set_column_required(
     db_pool: &DatabaseContext,
     request: SetColumnRequiredRequest,
 ) -> Result<SetColumnRequiredResponse, Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let response = execute_set_column_required(
+        &mut tx, request, crate::table_validation::repo::RequiredSettingSource::User,
+    ).await?;
+    schema_change.commit(tx).await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
+
+    Ok(response)
+}
+
+pub(crate) async fn execute_set_column_required(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request: SetColumnRequiredRequest,
+    origin: crate::table_validation::repo::RequiredSettingSource,
+) -> Result<SetColumnRequiredResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -52,13 +72,8 @@ pub async fn set_column_required(
         ));
     }
 
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
@@ -70,12 +85,12 @@ pub async fn set_column_required(
            FOR UPDATE"#,
     )
     .bind(resolved.table_definition_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnRequired)?;
     if table.row_revision != request.expected_row_version {
@@ -94,7 +109,7 @@ pub async fn set_column_required(
     )
     .bind(table.id)
     .bind(request.column_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| {
@@ -112,7 +127,7 @@ pub async fn set_column_required(
     )
     .bind(table.id)
     .bind(&column.physical_name)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Validation lookup failed: {error}")))?;
     let mut validation = match validation_rule {
@@ -130,13 +145,9 @@ pub async fn set_column_required(
         }
     }
     let row_version = crate::table_validation::repo::store_field_validation(
-        &mut tx, table.id, &column.physical_name, validation,
-        crate::table_validation::repo::RequiredSettingSource::User, None,
+        tx, table.id, &column.physical_name, validation,
+        origin, None,
     ).await?;
-
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
 
     Ok(SetColumnRequiredResponse {
         success: true,

@@ -15,6 +15,7 @@ pub mod set_column_presentation;
 pub mod set_column_option_aliases;
 pub mod set_column_form_visibility;
 pub mod set_column_required;
+pub mod reset_module_defaults;
 pub mod set_row_display_columns;
 pub mod set_table_indexes;
 
@@ -42,5 +43,6 @@ pub use set_column_option_aliases::set_column_option_aliases;
 pub(crate) use set_column_option_aliases::set_column_option_aliases_for_actor;
 pub use set_column_form_visibility::set_column_form_visibility;
 pub use set_column_required::set_column_required;
+pub use reset_module_defaults::reset_module_defaults;
 pub use set_row_display_columns::set_row_display_columns;
 pub use set_table_indexes::set_table_indexes;
