@@ -1,8 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::table_spec::{ColumnSpec, StorageSpec, TableSpec};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use super::table_spec::{ColumnSpec, StorageSpec, TableDefaults, TableSpec};
 
 pub(super) enum LinkTarget {
     ThisTable,
@@ -61,6 +60,113 @@ pub(super) async fn validate_change(
     Ok(())
 }
 
+#[cfg(test)]
+mod configuration_tests {
+    use super::*;
+    use super::super::table_spec::{ColumnDefaults, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, RowWritePolicy};
+
+    fn declaration() -> TableSpec {
+        TableSpec {
+            name: "notes".into(),
+            storage: StorageSpec {
+                schema: "first".into(), relation: "notes".into(),
+                columns: vec![ColumnSpec::new("title", ColumnType::Text), ColumnSpec::new("number", ColumnType::Integer)],
+                row_scope: RowScope::All, row_writes: RowWritePolicy::Catalog,
+                links: Vec::new(), projections: Vec::new(), deletion: DeletionPolicy::ManagedSoftDelete,
+                history: HistoryPolicy::ManagedVersions, navigation: NavigationPolicy::Direct,
+                created_at: Some("created_at".into()),
+            },
+            defaults: TableDefaults {
+                columns: vec![
+                    ColumnDefaults { physical_name: "title".into(), display_name: "Label".into(), required: false },
+                    ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: false },
+                ],
+                row_display_columns: vec!["title".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn configuration_keeps_storage_defaults_and_overrides_separate() {
+        let mut spec = declaration();
+        let storage = serde_json::to_value(&spec.storage).unwrap();
+        let overrides = vec![ColumnOverrides {
+            physical_name: "title".into(), module_display_name_override: Some("Custom label".into()),
+            module_required_override: Some(true),
+        }];
+        spec.defaults.columns[0].display_name = "New default".into();
+        spec.defaults.row_display_columns = vec!["number".into()];
+        spec.validate().unwrap();
+        let untouched = configure(&spec, &[], None).unwrap();
+        assert_eq!(untouched.columns[0].display_name, "New default");
+        assert!(!untouched.columns[0].required);
+        assert_eq!(untouched.row_display_columns, ["title"]);
+        let custom = configure(&spec, &overrides, Some(&["title".into()])).unwrap();
+        assert_eq!(custom.columns[0].display_name, "Custom label");
+        assert!(custom.columns[0].required);
+        assert_eq!(custom.row_display_columns, ["Custom label"]);
+        assert_eq!(serde_json::to_value(&spec.storage).unwrap(), storage);
+        assert_eq!(spec.defaults.columns[0].display_name, "New default");
+        assert!(storage["columns"][0].get("display_name").is_none());
+        assert!(storage["columns"][0].get("required").is_none());
+        let mut mixed = storage;
+        mixed["columns"][0]["display_name"] = "Alias".into();
+        assert!(serde_json::from_value::<StorageSpec>(mixed).is_err());
+    }
+
+    #[test]
+    fn configuration_preserves_explicit_false_across_not_null_changes() {
+        let mut spec = declaration();
+        let overrides = vec![ColumnOverrides {
+            physical_name: "title".into(), module_display_name_override: None,
+            module_required_override: Some(false),
+        }];
+        spec.defaults.columns[0].required = true;
+        assert!(configure(&spec, &[], None).unwrap().columns[0].required);
+        assert!(!configure(&spec, &overrides, None).unwrap().columns[0].required);
+        spec.storage.columns[0].not_null = true;
+        assert!(configure(&spec, &overrides, None).unwrap().columns[0].required);
+        spec.storage.columns[0].not_null = false;
+        assert!(!configure(&spec, &overrides, None).unwrap().columns[0].required);
+        assert!(configure(&spec, &[], Some(&[])).unwrap().row_display_columns.is_empty());
+    }
+
+    #[test]
+    fn configuration_rejects_alias_conflicts_and_unknown_physical_labels() {
+        let spec = declaration();
+        for alias in ["TITLE", "", "id", "__registration_1"] {
+            let overrides = vec![ColumnOverrides {
+                physical_name: "title".into(), module_display_name_override: Some(alias.into()),
+                module_required_override: None,
+            }];
+            assert!(configure(&spec, &overrides, None).is_err());
+        }
+        for physical in ["Label", "missing"] {
+            assert!(configure(&spec, &[], Some(&[physical.into()])).is_err());
+        }
+        let configured = configure(&spec, &[], Some(&["number".into()])).unwrap();
+        assert_eq!(configured.row_display_columns, ["title"]);
+    }
+
+    #[test]
+    fn configuration_defaults_must_match_physical_columns_exactly() {
+        let spec = declaration();
+        spec.validate().unwrap();
+        let mut missing = spec.clone();
+        missing.defaults.columns.pop();
+        assert!(missing.validate().is_err());
+        let mut unknown = spec.clone();
+        unknown.defaults.columns[0].physical_name = "Label".into();
+        assert!(unknown.validate().is_err());
+        let mut duplicate = spec.clone();
+        duplicate.defaults.columns[0].display_name = "TITLE".into();
+        assert!(duplicate.validate().is_err());
+        let mut duplicate_physical = spec;
+        duplicate_physical.defaults.columns[0].physical_name = "number".into();
+        assert!(duplicate_physical.validate().is_err());
+    }
+}
+
 async fn require_empty_processing_state(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
@@ -86,81 +192,109 @@ async fn require_empty_processing_state(
     Ok(())
 }
 
-pub(super) async fn preserve_configuration(
+pub(super) struct ConfiguredColumn {
+    pub storage: ColumnSpec,
+    pub display_name: String,
+    pub required: bool,
+}
+
+pub(super) struct TableConfiguration {
+    pub columns: Vec<ConfiguredColumn>,
+    pub row_display_columns: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct ColumnOverrides {
+    physical_name: String,
+    module_display_name_override: Option<String>,
+    module_required_override: Option<bool>,
+}
+
+pub(super) async fn load_overrides(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-    declared: &TableSpec,
-    previous: &StorageSpec,
-    columns: serde_json::Value,
-    display_columns: Vec<String>,
-) -> Result<TableSpec, Status> {
-    let mut spec = declared.clone();
-    if !previous.catalog_managed() {
-        return Ok(spec);
-    }
-    let configured: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(crate::error::internal)?;
-    let mappings = sqlx::query_as::<_, (String, String)>(
-        "SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for column in &mut spec.storage.columns {
-        let Some(old) = previous.columns.iter().find(|old| old.physical_name == column.physical_name) else { continue };
-        let Some((_, alias)) = mappings.iter().find(|(physical, _)| physical == &column.physical_name) else { continue };
-        if old.display_name == column.display_name {
-            column.display_name = alias.clone();
+) -> Result<Vec<ColumnOverrides>, Status> {
+    sqlx::query_as(
+        "SELECT physical_name, module_display_name_override, module_required_override
+         FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)
+}
+
+pub(super) fn configure(
+    spec: &TableSpec,
+    overrides: &[ColumnOverrides],
+    display_override: Option<&[String]>,
+) -> Result<TableConfiguration, Status> {
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    let columns = spec.storage.columns.iter().map(|storage| {
+        let defaults = spec.defaults.columns.iter().find(|column| column.physical_name == storage.physical_name)
+            .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
+        let settings = overrides.iter().find(|column| column.physical_name == storage.physical_name);
+        let display_name = settings.and_then(|column| column.module_display_name_override.as_ref())
+            .unwrap_or(&defaults.display_name).clone();
+        let canonical = common::alias::canonical_alias(&display_name);
+        if canonical.is_empty() || canonical.starts_with("__registration_") || common::system_column::is_system_column(&canonical) {
+            return Err(Status::invalid_argument("Reserved configured column alias"));
         }
-        if old.required == column.required {
-            if let Some(configured) = configured.iter().find(|column| &column.name == alias) {
-                column.required = configured.required;
-            }
-        }
-    }
-    let display = display_columns.into_iter().map(|alias| {
-        if alias == "id" { return Some(alias); }
-        let (physical, _) = mappings.iter().find(|(_, previous)| previous == &alias)?;
-        spec.storage.columns.iter().find(|column| &column.physical_name == physical)
+        names.insert(&display_name, &storage.physical_name)
+            .map_err(|_| Status::failed_precondition("Module defaults conflict with a configured column alias"))?;
+        Ok(ConfiguredColumn {
+            storage: storage.clone(), display_name,
+            required: storage.not_null || settings.and_then(|column| column.module_required_override).unwrap_or(defaults.required),
+        })
+    }).collect::<Result<Vec<_>, Status>>()?;
+    let row_display_columns = display_override.unwrap_or(&spec.defaults.row_display_columns).iter().map(|physical| {
+        if physical == "id" { return Ok(physical.clone()); }
+        columns.iter().find(|column| &column.storage.physical_name == physical)
             .map(|column| column.display_name.clone())
-    }).collect::<Option<Vec<_>>>();
-    if let Some(display) = display {
-        spec.row_display_columns = display;
-    }
-    spec.validate()?;
-    Ok(spec)
+            .ok_or_else(|| Status::failed_precondition("A configured row display column is no longer exposed"))
+    }).collect::<Result<Vec<_>, Status>>()?;
+    Ok(TableConfiguration { columns, row_display_columns })
 }
 
 pub(super) async fn reconcile_required_validations(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
     previous: &StorageSpec,
-    declared: &StorageSpec,
+    previous_defaults: &TableDefaults,
+    declared: &TableSpec,
+    configuration: &TableConfiguration,
 ) -> Result<(), Status> {
-    if !declared.catalog_managed() {
+    if !declared.storage.catalog_managed() {
         return Ok(());
     }
-    for column in &declared.columns {
-        if !previous.columns.iter().any(|old| {
-            old.physical_name == column.physical_name && old.required != column.required
-        }) {
+    for column in &configuration.columns {
+        let physical = &column.storage.physical_name;
+        let storage_changed = previous.columns.iter().any(|old| {
+            &old.physical_name == physical && old.not_null != column.storage.not_null
+        });
+        let defaults_changed = previous_defaults.columns.iter().any(|old| {
+            &old.physical_name == physical && declared.defaults.columns.iter().any(|new| {
+                &new.physical_name == physical && new.required != old.required
+            })
+        });
+        if !storage_changed && !defaults_changed {
             continue;
         }
         let stored = sqlx::query_as::<_, (serde_json::Value, bool)>(
             "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
-        ).bind(table_id).bind(&column.physical_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         let Some((config, locked)) = stored else { continue };
         let mut validation = crate::table_validation::config::deserialize_field_validation(
-            column.physical_name.clone(), config,
+            physical.clone(), config,
         ).map_err(crate::error::internal)?;
         if validation.required == column.required {
             continue;
         }
         if locked || validation.locked {
             return Err(Status::failed_precondition(format!(
-                "Required setting for storage column '{}' conflicts with locked validation", column.physical_name,
+                "Required setting for storage column '{}' conflicts with locked validation", physical,
             )));
         }
         validation.required = column.required;
         let config = crate::table_validation::config::serialize_field_validation(&validation)?;
         sqlx::query("UPDATE table_validation_rules SET config = $3, updated_at = now() WHERE table_def_id = $1 AND data_key = $2")
-            .bind(table_id).bind(&column.physical_name).bind(config)
+            .bind(table_id).bind(physical).bind(config)
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
@@ -171,6 +305,7 @@ pub(super) async fn register(
     table_id: i64,
     spec: &TableSpec,
     targets: &[LinkTarget],
+    configuration: &TableConfiguration,
 ) -> Result<(), Status> {
     let columns = sqlx::query_as::<_, (i64, String)>(
         "SELECT id, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
@@ -251,13 +386,13 @@ pub(super) async fn register(
         }
     }
     if spec.storage.catalog_managed() {
-        for column in &spec.storage.columns {
+        for column in &configuration.columns {
             let validation = crate::table_validation::config::default_field_validation(
-                column.physical_name.clone(), &field_type(spec, column), column.required,
+                column.storage.physical_name.clone(), &field_type(spec, &column.storage), column.required,
             );
             let config = crate::table_validation::config::serialize_field_validation(&validation)?;
             sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config) VALUES ($1, $2, $3) ON CONFLICT (table_def_id, data_key) DO NOTHING")
-                .bind(table_id).bind(&column.physical_name).bind(config)
+                .bind(table_id).bind(&column.storage.physical_name).bind(config)
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
     }

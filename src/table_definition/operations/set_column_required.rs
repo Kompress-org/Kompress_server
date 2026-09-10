@@ -29,6 +29,7 @@ struct RequiredColumn {
     field_type: String,
     hidden_from_forms: bool,
     generated_from_physical_column: Option<String>,
+    module_required_override: Option<bool>,
 }
 
 #[derive(FromRow)]
@@ -96,7 +97,7 @@ pub async fn set_column_required(
     let column = sqlx::query_as::<_, RequiredColumn>(
         r#"SELECT column_definition.display_name, column_definition.physical_name,
                   column_definition.field_type, column_definition.hidden_from_forms,
-                  column_definition.generated_from_physical_column
+                  column_definition.generated_from_physical_column, column_definition.module_required_override
            FROM table_definition_columns column_definition
            WHERE column_definition.table_definition_id = $1
              AND column_definition.id = $2"#,
@@ -114,7 +115,7 @@ pub async fn set_column_required(
     })?;
 
     if !request.required && source.storage.as_ref().is_some_and(|storage| {
-        storage.columns.iter().any(|stored| stored.physical_name == column.physical_name && stored.required)
+        storage.columns.iter().any(|stored| stored.physical_name == column.physical_name && stored.not_null)
     }) {
         return Err(Status::failed_precondition("The storage column is required and cannot be made optional in this profile"));
     }
@@ -159,7 +160,9 @@ pub async fn set_column_required(
         ))
     })?;
 
-    if definition.required == request.required && validation.required == request.required {
+    if definition.required == request.required && validation.required == request.required
+        && (!source.catalog_managed() || column.module_required_override == Some(request.required))
+    {
         schema_change.commit(tx).await.map_err(|error| {
             crate::error::internal(format!("Failed to commit transaction: {error}"))
         })?;
@@ -241,6 +244,10 @@ pub async fn set_column_required(
     let columns_json = serde_json::to_value(definitions).map_err(|error| {
         crate::error::internal(format!("Failed to serialize table columns: {error}"))
     })?;
+    if source.catalog_managed() {
+        sqlx::query("UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1")
+            .bind(request.column_id).bind(request.required).execute(&mut *tx).await.map_err(crate::error::internal)?;
+    }
     let row_version = sqlx::query_scalar::<_, i64>(
         r#"UPDATE table_definitions
            SET columns = $1

@@ -94,11 +94,12 @@ async fn register_storage(
     super::storage_contract::validate(&mut **tx, spec).await?;
     let installed_search_tracking = install_search_tracking(tx, schema_id, spec).await?;
     let existing = sqlx::query(
-        "SELECT definition.id, definition.deleted, binding.owner_module, binding.storage,
-                definition.columns, definition.row_display_columns
+        "SELECT definition.id, definition.deleted, binding.owner_module, binding.storage, binding.defaults,
+                definition.columns, definition.row_display_columns, definition.module_row_display_columns_override
          FROM table_definitions definition
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2",
+         WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2
+         FOR UPDATE OF definition",
     )
     .bind(schema_id)
     .bind(common::alias::canonical_table_name(&spec.name))
@@ -106,30 +107,23 @@ async fn register_storage(
     .await
     .map_err(crate::error::internal)?;
     let storage_json = serde_json::to_value(&spec.storage).map_err(crate::error::internal)?;
-    let declared_storage = &spec.storage;
-    let mut catalog_spec = (*spec).clone();
+    let defaults_json = serde_json::to_value(&spec.defaults).map_err(crate::error::internal)?;
+    let mut overrides = Vec::new();
+    let mut display_override: Option<Vec<String>> = None;
     if let Some(row) = &existing {
-        let previous: Option<serde_json::Value> = row.try_get("storage").map_err(crate::error::internal)?;
         let module: Option<String> = row.try_get("owner_module").map_err(crate::error::internal)?;
         if spec.storage.catalog_managed() && module.as_deref() == Some(owner_module) {
-            if let Some(previous) = previous {
-                let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
-                catalog_spec = super::processing::preserve_configuration(
-                    tx, row.try_get("id").map_err(crate::error::internal)?, spec, &previous,
-                    row.try_get("columns").map_err(crate::error::internal)?,
-                    row.try_get("row_display_columns").map_err(crate::error::internal)?,
-                ).await?;
-            }
+            overrides = super::processing::load_overrides(tx, row.try_get("id").map_err(crate::error::internal)?).await?;
+            display_override = row.try_get("module_row_display_columns_override").map_err(crate::error::internal)?;
         }
     }
-    let spec = &catalog_spec;
-    let columns = spec
-        .storage
+    let configuration = super::processing::configure(spec, &overrides, display_override.as_deref())?;
+    let columns = configuration
         .columns
         .iter()
         .map(|column| ColumnDefinition {
             name: column.display_name.clone(),
-            field_type: super::processing::field_type(spec, column),
+            field_type: super::processing::field_type(spec, &column.storage),
             required: column.required,
             ..Default::default()
         })
@@ -142,6 +136,8 @@ async fn register_storage(
             .map_err(crate::error::internal)?;
         let storage: Option<serde_json::Value> =
             row.try_get("storage").map_err(crate::error::internal)?;
+        let defaults: Option<serde_json::Value> =
+            row.try_get("defaults").map_err(crate::error::internal)?;
         let display: Vec<String> = row
             .try_get("row_display_columns")
             .map_err(crate::error::internal)?;
@@ -150,7 +146,8 @@ async fn register_storage(
         if !deleted
             && module.as_deref() == Some(owner_module)
             && storage.as_ref() == Some(&storage_json)
-            && display == spec.row_display_columns
+            && defaults.as_ref() == Some(&defaults_json)
+            && display == configuration.row_display_columns
             && stored_columns == columns_json
         {
             let id = row.try_get("id").map_err(crate::error::internal)?;
@@ -159,7 +156,7 @@ async fn register_storage(
                 crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
                     .await.map_err(crate::error::internal)?;
             }
-            super::processing::register(tx, id, spec, &link_targets).await?;
+            super::processing::register(tx, id, spec, &link_targets, &configuration).await?;
             return Ok(id);
         }
     }
@@ -189,13 +186,15 @@ async fn register_storage(
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
         if let Some(previous) = existing.try_get::<Option<serde_json::Value>, _>("storage").map_err(crate::error::internal)? {
             let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
+            let previous_defaults = serde_json::from_value(existing.try_get("defaults").map_err(crate::error::internal)?)
+                .map_err(crate::error::internal)?;
             super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
-            super::processing::reconcile_required_validations(tx, id, &previous, declared_storage).await?;
+            super::processing::reconcile_required_validations(tx, id, &previous, &previous_defaults, spec, &configuration).await?;
         }
         validate_column_changes(tx, id, spec).await?;
         sqlx::query("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1")
             .bind(id).bind(columns_json)
-            .bind(&spec.row_display_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(&configuration.row_display_columns).execute(&mut **tx).await.map_err(crate::error::internal)?;
         let names = spec
             .storage
             .columns
@@ -213,7 +212,7 @@ async fn register_storage(
         }
         sqlx::query("UPDATE table_definition_columns SET ordinal = -ordinal, canonical_display_name = '__registration_' || id WHERE table_definition_id = $1")
             .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
-        for (index, column) in spec.storage.columns.iter().enumerate() {
+        for (index, column) in configuration.columns.iter().enumerate() {
             // Physical identity keeps grants, projections and dependencies attached.
             sqlx::query(
                 "INSERT INTO table_definition_columns (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding)
@@ -221,8 +220,8 @@ async fn register_storage(
                  ON CONFLICT (table_definition_id, physical_name) DO UPDATE
                  SET ordinal = EXCLUDED.ordinal, display_name = EXCLUDED.display_name, canonical_display_name = EXCLUDED.canonical_display_name, field_type = EXCLUDED.field_type",
             ).bind(id).bind(i32::try_from(index + 1).map_err(crate::error::internal)?)
-                .bind(&column.physical_name).bind(&column.display_name)
-                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, column))
+                .bind(&column.storage.physical_name).bind(&column.display_name)
+                .bind(common::alias::canonical_alias(&column.display_name)).bind(super::processing::field_type(spec, &column.storage))
                 .execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         id
@@ -233,16 +232,15 @@ async fn register_storage(
             profile_name: profile_name.into(),
             table_name: spec.name.clone(),
             stored_columns: columns,
-            columns: spec
-                .storage
+            columns: configuration
                 .columns
                 .iter()
                 .enumerate()
                 .map(|(index, column)| ManagedColumnDefinition {
                     ordinal: (index + 1) as i32,
                     display_name: column.display_name.clone(),
-                    physical_name: column.physical_name.clone(),
-                    field_type: super::processing::field_type(spec, column),
+                    physical_name: column.storage.physical_name.clone(),
+                    field_type: super::processing::field_type(spec, &column.storage),
                     rounding: MoneyRounding::None,
                     currency: None,
                     required: column.required,
@@ -254,17 +252,17 @@ async fn register_storage(
                 .collect(),
             indexes: Vec::new(),
             links: Vec::new(),
-            row_display_columns: spec.row_display_columns.clone(),
+            row_display_columns: configuration.row_display_columns.clone(),
             table_kind: ManagedTableKind::System,
         };
         create_catalog_entry(tx, &definition, if spec.storage.catalog_managed() { ValidationPolicy::Defaults } else { ValidationPolicy::None }).await?
     };
     sqlx::query(
-        "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage) VALUES ($1, $2, $3)
-         ON CONFLICT (table_definition_id) DO UPDATE SET owner_module = EXCLUDED.owner_module, storage = EXCLUDED.storage",
-    ).bind(table_id).bind(owner_module).bind(storage_json)
+        "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage, defaults) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (table_definition_id) DO UPDATE SET owner_module = EXCLUDED.owner_module, storage = EXCLUDED.storage, defaults = EXCLUDED.defaults",
+    ).bind(table_id).bind(owner_module).bind(storage_json).bind(defaults_json)
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
-    super::processing::register(tx, table_id, spec, &link_targets).await?;
+    super::processing::register(tx, table_id, spec, &link_targets, &configuration).await?;
     super::storage_contract::validate_navigation(&mut **tx, spec, table_id).await?;
     crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
         .await

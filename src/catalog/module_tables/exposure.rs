@@ -3,7 +3,7 @@ use tonic::Status;
 
 use super::table_spec::{
     ColumnSpec, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope,
-    StorageSpec, TableSpec,
+    ColumnDefaults, StorageSpec, TableDefaults, TableSpec,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,17 +223,21 @@ impl ExposedTable {
             })?;
             columns.push(ColumnSpec {
                 physical_name: name.into(),
-                display_name: name.into(),
                 column_type,
-                required: column.required,
+                not_null: column.required,
             });
         }
+        let mut defaults = columns.iter().map(|column| ColumnDefaults {
+            physical_name: column.physical_name.clone(),
+            display_name: column.physical_name.clone(),
+            required: column.not_null,
+        }).collect::<Vec<_>>();
         let mut aliased = std::collections::HashSet::new();
         for (physical, display) in &self.aliases {
             if !aliased.insert(physical) {
                 return Err(Status::invalid_argument("A storage column has more than one alias declaration"));
             }
-            let column = columns.iter_mut().find(|column| &column.physical_name == physical)
+            let column = defaults.iter_mut().find(|column| &column.physical_name == physical)
                 .ok_or_else(|| Status::invalid_argument(format!("Alias target '{physical}' is not an exposed physical column")))?;
             column.display_name = display.clone();
         }
@@ -242,7 +246,7 @@ impl ExposedTable {
                 return Ok(physical.clone());
             }
             columns.iter().find(|column| &column.physical_name == physical)
-                .map(|column| column.display_name.clone())
+                .map(|column| column.physical_name.clone())
                 .ok_or_else(|| Status::invalid_argument(format!("Row display column '{physical}' is not an exposed physical column")))
         }).collect::<Result<Vec<_>, _>>()?;
         let created_at = match &self.created_at {
@@ -272,7 +276,7 @@ impl ExposedTable {
                 navigation: self.navigation,
                 created_at,
             },
-            row_display_columns,
+            defaults: TableDefaults { columns: defaults, row_display_columns },
         };
         spec.validate()?;
         Ok(spec)
@@ -305,7 +309,7 @@ mod tests {
         let spec = ExposedTable::profile("reports").resolve_columns("billing", &columns).unwrap();
         assert_eq!(spec.storage.schema, "billing");
         assert_eq!(spec.storage.columns.iter().map(|column| {
-            (column.physical_name.as_str(), column.column_type, column.required)
+            (column.physical_name.as_str(), column.column_type, column.not_null)
         }).collect::<Vec<_>>(), vec![
             ("title", ColumnType::Text, true), ("number", ColumnType::Integer, false),
             ("owner", ColumnType::Uuid, false), ("payload", ColumnType::Json, true),
@@ -316,7 +320,7 @@ mod tests {
         assert_eq!(spec.storage.deletion, DeletionPolicy::SoftDelete);
         assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
-        assert!(spec.row_display_columns.is_empty());
+        assert!(spec.defaults.row_display_columns.is_empty());
     }
 
     #[test]
@@ -402,9 +406,9 @@ mod tests {
         let spec = ExposedTable::profile("reports").columns(["title", "number"])
             .alias("title", "Report label").alias("number", "title").display_by("title")
             .resolve_columns("billing", &columns).unwrap();
-        assert_eq!(spec.row_display_columns, ["Report label"]);
+        assert_eq!(spec.defaults.row_display_columns, ["title"]);
         let mut names = ColumnNames::default();
-        for column in &spec.storage.columns {
+        for column in &spec.defaults.columns {
             names.insert(&column.display_name, &column.physical_name).unwrap();
         }
         let row = PhysicalRow::from_public(HashMap::from([

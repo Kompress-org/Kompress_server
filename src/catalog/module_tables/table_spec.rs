@@ -69,20 +69,19 @@ impl ColumnType {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ColumnSpec {
     pub physical_name: String,
-    pub display_name: String,
     pub column_type: ColumnType,
-    pub required: bool,
+    pub not_null: bool,
 }
 
 impl ColumnSpec {
     pub fn new(name: &str, column_type: ColumnType) -> Self {
         Self {
             physical_name: name.into(),
-            display_name: name.into(),
             column_type,
-            required: false,
+            not_null: false,
         }
     }
 }
@@ -171,6 +170,22 @@ impl StorageSpec {
 pub struct TableSpec {
     pub name: String,
     pub storage: StorageSpec,
+    pub defaults: TableDefaults,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ColumnDefaults {
+    pub physical_name: String,
+    pub display_name: String,
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableDefaults {
+    pub columns: Vec<ColumnDefaults>,
+    /// Physical column names; public aliases are applied only to catalog metadata.
     pub row_display_columns: Vec<String>,
 }
 
@@ -191,21 +206,32 @@ impl TableSpec {
         identifier(&self.storage.schema)?;
         identifier(&self.storage.relation)?;
         let mut physical = HashSet::new();
-        let mut aliases = HashSet::new();
         for column in &self.storage.columns {
             identifier(&column.physical_name)?;
-            let canonical = common::alias::canonical_alias(&column.display_name);
-            if canonical.is_empty()
-                || canonical.starts_with("__registration_")
-                || common::system_column::is_system_column(&canonical)
-                || common::system_column::is_system_column(&column.physical_name)
+            if common::system_column::is_system_column(&column.physical_name)
                 || !physical.insert(&column.physical_name)
-                || !aliases.insert(canonical)
             {
                 return Err(Status::invalid_argument(
                     "Duplicate or reserved declared column",
                 ));
             }
+        }
+        let mut defaults = HashSet::new();
+        let mut aliases = crate::catalog::shared::row_data::ColumnNames::default();
+        for column in &self.defaults.columns {
+            let canonical = common::alias::canonical_alias(&column.display_name);
+            if canonical.is_empty() || canonical.starts_with("__registration_")
+                || common::system_column::is_system_column(&canonical)
+                || !physical.contains(&column.physical_name)
+                || !defaults.insert(&column.physical_name)
+            {
+                return Err(Status::invalid_argument("Invalid declared column defaults"));
+            }
+            aliases.insert(&column.display_name, &column.physical_name)
+                .map_err(|_| Status::invalid_argument("Duplicate declared column alias"))?;
+        }
+        if defaults != physical {
+            return Err(Status::invalid_argument("Every storage column requires module defaults"));
         }
         let mut link_columns = HashSet::new();
         let mut version_columns = HashSet::new();
@@ -245,13 +271,9 @@ impl TableSpec {
                 current = &projection.link_column;
             }
         }
-        for name in &self.row_display_columns {
+        for name in &self.defaults.row_display_columns {
             if name != "id"
-                && !self
-                    .storage
-                    .columns
-                    .iter()
-                    .any(|column| column.display_name == *name)
+                && !physical.contains(name)
             {
                 return Err(Status::invalid_argument(
                     "Row display column is not declared",

@@ -113,8 +113,13 @@ pub(crate) async fn validate(
         require(
             &column.physical_name,
             column.column_type.postgres_type(),
-            column.required,
+            column.not_null,
         )?;
+        if columns.iter().any(|stored| stored.name == column.physical_name && stored.required != column.not_null) {
+            return Err(Status::failed_precondition(format!(
+                "Declared nullability for storage column '{}' does not match PostgreSQL", column.physical_name,
+            )));
+        }
     }
     for link in &spec.storage.links {
         require(&link.version_column, "int8", false)?;

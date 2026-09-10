@@ -109,6 +109,7 @@ async fn execute_set_column_presentation(
     }
 
     let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table.id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
 
     let rows = sqlx::query(
         r#"SELECT column_definition.id, column_definition.display_name
@@ -221,12 +222,14 @@ async fn execute_set_column_presentation(
         let ordinal = i32::try_from(index + 1)
             .map_err(|_| Status::invalid_argument("Too many columns to order"))?;
         sqlx::query(
-            "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3 WHERE id = $4",
+            "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3,
+             module_display_name_override = CASE WHEN $5 THEN $1 ELSE module_display_name_override END WHERE id = $4",
         )
         .bind(&column.alias)
         .bind(canonical_alias(&column.alias))
         .bind(ordinal)
         .bind(column.column_id)
+        .bind(source.catalog_managed() && stored_by_id[&column.column_id].display_name != column.alias)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

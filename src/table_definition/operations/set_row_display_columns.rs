@@ -18,11 +18,13 @@ struct DisplayTable {
     row_revision: i64,
     row_display_columns: Vec<String>,
     table_kind: ManagedTableKind,
+    module_row_display_columns_override: Option<Vec<String>>,
 }
 
 #[derive(FromRow)]
 struct DisplayColumn {
     display_name: String,
+    physical_name: String,
     hidden_from_forms: bool,
 }
 
@@ -69,7 +71,7 @@ pub async fn set_row_display_columns(
     )
     .await?;
     let table = sqlx::query_as::<_, DisplayTable>(
-        r#"SELECT id, row_revision, row_display_columns, table_kind
+        r#"SELECT id, row_revision, row_display_columns, table_kind, module_row_display_columns_override
            FROM table_definitions
            WHERE id = $1
            FOR UPDATE"#,
@@ -94,7 +96,7 @@ pub async fn set_row_display_columns(
     }
 
     let columns = sqlx::query_as::<_, DisplayColumn>(
-        r#"SELECT display_name, hidden_from_forms
+        r#"SELECT display_name, physical_name, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = $1"#,
     )
@@ -102,12 +104,23 @@ pub async fn set_row_display_columns(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?;
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    for column in &columns {
+        names.insert(&column.display_name, &column.physical_name)?;
+    }
+    let physical_display = request.row_display_columns.iter().map(|alias| {
+        names.physical(alias).map(str::to_owned)
+    }).collect::<Result<Vec<_>, _>>()?;
     let columns_by_name = columns
         .iter()
-        .map(|column| (column.display_name.as_str(), column))
+        .map(|column| (column.physical_name.as_str(), column))
         .collect::<std::collections::HashMap<_, _>>();
-    for display_name in &request.row_display_columns {
-        let column = columns_by_name.get(display_name.as_str()).ok_or_else(|| {
+    let mut seen_physical = HashSet::new();
+    for (display_name, physical) in request.row_display_columns.iter().zip(&physical_display) {
+        if !seen_physical.insert(physical) {
+            return Err(Status::invalid_argument("Row display column is listed more than once"));
+        }
+        let column = columns_by_name.get(physical.as_str()).ok_or_else(|| {
             Status::invalid_argument(format!(
                 "Row display column '{display_name}' does not exist in table '{table_name}'"
             ))
@@ -119,17 +132,23 @@ pub async fn set_row_display_columns(
         }
     }
 
-    let row_version = if table.row_display_columns == request.row_display_columns {
+    let display_columns = physical_display.iter().map(|physical| names.alias(physical).map(str::to_owned))
+        .collect::<Result<Vec<_>, _>>()?;
+    let display_override = if source.catalog_managed() { Some(physical_display) } else { None };
+    let row_version = if table.row_display_columns == display_columns
+        && table.module_row_display_columns_override == display_override
+    {
         table.row_revision
     } else {
         sqlx::query_scalar::<_, i64>(
             r#"UPDATE table_definitions
-               SET row_display_columns = $1
+               SET row_display_columns = $1, module_row_display_columns_override = $3
                WHERE id = $2
                RETURNING row_revision"#,
         )
-        .bind(&request.row_display_columns)
+        .bind(&display_columns)
         .bind(table.id)
+        .bind(display_override)
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
@@ -143,7 +162,7 @@ pub async fn set_row_display_columns(
 
     Ok(SetRowDisplayColumnsResponse {
         success: true,
-        row_display_columns: request.row_display_columns,
+        row_display_columns: display_columns,
         row_version,
     })
 }
