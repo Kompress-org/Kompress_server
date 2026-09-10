@@ -5,6 +5,158 @@ use serde_json::Value;
 use sqlx::{PgPool, Row};
 use common::alias::canonical_alias;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequiredSettingSource {
+    User,
+    Unchanged,
+    Module,
+}
+
+pub(crate) async fn lock_table(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+) -> Result<(), tonic::Status> {
+    let (kind, storage): (crate::table_definition::managed_table::ManagedTableKind, Option<Value>) = sqlx::query_as(
+        "SELECT definition.table_kind, binding.storage FROM table_definitions definition
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.id = $1 AND definition.deleted = FALSE FOR UPDATE OF definition",
+    )
+        .bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| tonic::Status::not_found("Table not found"))?;
+    let storage = storage.map(serde_json::from_value::<crate::catalog::module_tables::table_spec::StorageSpec>)
+        .transpose().map_err(crate::error::internal)?;
+    if kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic
+        && !storage.as_ref().is_some_and(|storage| storage.catalog_managed())
+    {
+        return Err(tonic::Status::failed_precondition("This table does not support catalog validation changes"));
+    }
+    Ok(())
+}
+
+pub(crate) async fn store_field_validation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    physical: &str,
+    mut validation: common::proto::komp_ac::table_validation::FieldValidation,
+    origin: RequiredSettingSource,
+    declared_storage: Option<&crate::catalog::module_tables::table_spec::StorageSpec>,
+) -> Result<i64, tonic::Status> {
+    use common::proto::komp_ac::table_definition::ColumnDefinition;
+    use super::config::{deserialize_field_validation, serialize_field_validation};
+    use tonic::Status;
+
+    let table = sqlx::query(
+        "SELECT definition.schema_id, owner.name AS profile, definition.table_name, definition.columns,
+                definition.row_revision, definition.deleted, definition.table_kind, binding.storage
+         FROM table_definitions definition JOIN schemas owner ON owner.id = definition.schema_id
+         LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.id = $1 FOR UPDATE OF definition",
+    ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut source = crate::catalog::shared::table_source::from_metadata(
+        table.try_get("schema_id").map_err(crate::error::internal)?,
+        table.try_get("profile").map_err(crate::error::internal)?,
+        table.try_get("table_name").map_err(crate::error::internal)?,
+        table.try_get("storage").map_err(crate::error::internal)?,
+    )?;
+    if let Some(storage) = declared_storage {
+        source.storage = Some(storage.clone());
+    }
+    if origin != RequiredSettingSource::Module {
+        let kind: crate::table_definition::managed_table::ManagedTableKind = table.try_get("table_kind").map_err(crate::error::internal)?;
+        if table.try_get::<bool, _>("deleted").map_err(crate::error::internal)?
+            || (!source.catalog_managed() && kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic)
+        {
+            return Err(Status::failed_precondition("This table does not support catalog validation changes"));
+        }
+    }
+    let (column_id, alias, field_type, hidden, generated, saved_override): (i64, String, String, bool, Option<String>, Option<bool>) = sqlx::query_as(
+        "SELECT id, display_name, field_type, hidden_from_forms, generated_from_physical_column, module_required_override
+         FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
+    ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::invalid_argument("Validation column is not exposed"))?;
+    let mut definitions: Vec<ColumnDefinition> = serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
+        .map_err(crate::error::internal)?;
+    let definition = definitions.iter_mut().find(|column| column.name == alias)
+        .ok_or_else(|| crate::error::internal("Column definition is missing"))?;
+    let old = sqlx::query_as::<_, (Value, bool)>(
+        "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
+    ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let current = old.as_ref().map(|(config, _)| deserialize_field_validation(physical.into(), config.clone()))
+        .transpose().map_err(crate::error::internal)?;
+    validation.data_key = physical.into();
+    if origin == RequiredSettingSource::Unchanged {
+        validation.required = current.as_ref().map_or(definition.required, |current| current.required);
+    }
+    let requirement_changed = definition.required != validation.required
+        || current.as_ref().map_or(validation.required, |current| current.required != validation.required);
+    if !validation.required && source.storage.as_ref().is_some_and(|storage| {
+        storage.columns.iter().any(|column| column.physical_name == physical && column.not_null)
+    }) {
+        return Err(Status::failed_precondition(format!("Storage column '{alias}' cannot be optional")));
+    }
+    if validation.required && hidden {
+        return Err(Status::failed_precondition(format!("Hidden column '{alias}' cannot be required")));
+    }
+    if requirement_changed {
+        let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table_id).await?;
+        if !validation.required && restrictions.get(&column_id).is_some_and(|policy| policy.required) {
+            return Err(Status::failed_precondition(format!("Column '{alias}' is required by its backend-managed behavior")));
+        }
+        if origin != RequiredSettingSource::Module && (generated.is_some()
+            || !crate::table_definition::models::column_semantics(&field_type, None).renameable)
+        {
+            return Err(Status::failed_precondition(format!("Generated column '{alias}' cannot have its required setting changed directly")));
+        }
+        if validation.required {
+            sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {} IN SHARE MODE", source.physical_relation())))
+                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            let quoted = format!("\"{}\"", physical.replace('"', "\"\""));
+            let effective_type = declared_storage.and_then(|storage| storage.columns.iter().find(|column| column.physical_name == physical))
+                .map_or(field_type.as_str(), |column| column.column_type.field_type());
+            let empty_text = if crate::table_definition::models::map_field_type(effective_type)? == "TEXT" {
+                format!(" OR {quoted} = ''")
+            } else { String::new() };
+            let empty: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT EXISTS (SELECT 1 FROM {} catalog_rows WHERE deleted = FALSE AND ({quoted} IS NULL{empty_text}))",
+                source.read_sql(),
+            ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if empty {
+                return Err(Status::failed_precondition(format!("Column '{alias}' cannot be required while an active row has no value")));
+            }
+        }
+    }
+    let config = serialize_field_validation(&validation)?;
+    let changed = old.as_ref().is_none_or(|(previous, locked)| previous != &config || (!*locked && validation.locked));
+    if changed && (old.as_ref().is_some_and(|(_, locked)| *locked)
+        || current.as_ref().is_some_and(|current| current.locked))
+    {
+        return Err(Status::failed_precondition(format!("Validation for column '{alias}' is locked")));
+    }
+    let override_changed = source.catalog_managed() && origin == RequiredSettingSource::User
+        && saved_override != Some(validation.required);
+    let metadata_changed = definition.required != validation.required;
+    definition.required = validation.required;
+    if changed {
+        sqlx::query(
+            "INSERT INTO table_validation_rules (table_def_id, data_key, config, locked, updated_at)
+             VALUES ($1, $2, $3, $4, now()) ON CONFLICT (table_def_id, data_key) DO UPDATE
+             SET config = EXCLUDED.config, locked = table_validation_rules.locked OR EXCLUDED.locked, updated_at = now()",
+        ).bind(table_id).bind(physical).bind(config).bind(validation.locked)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    if override_changed {
+        sqlx::query("UPDATE table_definition_columns SET module_required_override = $2 WHERE id = $1")
+            .bind(column_id).bind(validation.required).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    if changed || metadata_changed || override_changed {
+        sqlx::query_scalar("UPDATE table_definitions SET columns = $2 WHERE id = $1 RETURNING row_revision")
+            .bind(table_id).bind(serde_json::to_value(definitions).map_err(crate::error::internal)?)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)
+    } else {
+        table.try_get("row_revision").map_err(crate::error::internal)
+    }
+}
+
 #[derive(Clone, Copy, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 enum ValidationSetItemKind {
@@ -58,7 +210,7 @@ pub struct ValidationSetRow {
     pub items: Vec<ValidationSetItemRow>,
 }
 
-pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64, tonic::Status> {
+pub async fn get_table_def_id(db: impl sqlx::PgExecutor<'_>, profile_name: &str, table_name: &str) -> Result<i64, tonic::Status> {
     Ok(crate::catalog::shared::table_resolution::resolve_visible_table(db, profile_name, table_name)
         .await?
         .table_definition_id)
@@ -100,7 +252,7 @@ pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<Valid
 }
 
 pub async fn resolve_column_alias(
-    db: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     alias: &str,
 ) -> Result<Option<String>> {
@@ -122,7 +274,7 @@ pub async fn resolve_column_alias(
 }
 
 pub async fn is_field_validation_locked(
-    db: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     data_key: &str,
 ) -> Result<bool> {
@@ -143,7 +295,7 @@ pub async fn is_field_validation_locked(
     Ok(locked)
 }
 
-pub async fn has_locked_field_validations(db: &PgPool, table_def_id: i64) -> Result<bool> {
+pub async fn has_locked_field_validations(db: impl sqlx::PgExecutor<'_>, table_def_id: i64) -> Result<bool> {
     let has_locked = sqlx::query_scalar::<_, bool>(
         r#"
         SELECT EXISTS (
@@ -158,33 +310,6 @@ pub async fn has_locked_field_validations(db: &PgPool, table_def_id: i64) -> Res
     .await?;
 
     Ok(has_locked)
-}
-
-pub async fn lock_field_validation(
-    db: &PgPool,
-    table_def_id: i64,
-    data_key: &str,
-    config: Value,
-) -> Result<()> {
-    sqlx::query(
-        r#"
-        INSERT INTO table_validation_rules (
-            table_def_id, data_key, config, locked, updated_at
-        )
-        VALUES ($1, $2, $3, TRUE, now())
-        ON CONFLICT (table_def_id, data_key)
-        DO UPDATE SET
-            locked = TRUE,
-            updated_at = now()
-        "#,
-    )
-    .bind(table_def_id)
-    .bind(data_key)
-    .bind(config)
-    .execute(db)
-    .await?;
-
-    Ok(())
 }
 
 pub async fn upsert_reusable_rule(
@@ -393,7 +518,7 @@ pub async fn list_validation_sets(db: &PgPool) -> Result<Vec<ValidationSetRow>> 
     validation_set_rows_from_flat_rows(rows)
 }
 
-pub async fn get_validation_set(db: &PgPool, name: &str) -> Result<Option<ValidationSetRow>> {
+pub async fn get_validation_set(db: impl sqlx::PgExecutor<'_>, name: &str) -> Result<Option<ValidationSetRow>> {
     let rows = sqlx::query(
         r#"
         SELECT

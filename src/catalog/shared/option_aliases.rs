@@ -16,7 +16,7 @@ pub(crate) type OutputAliases = HashMap<String, HashMap<String, String>>;
 /// Loads only actual option renames, keyed by the public column name. Canonical
 /// option values stay server-side and are replaced before row data is returned.
 pub(crate) async fn load_output_aliases(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_definition_id: i64,
 ) -> Result<OutputAliases, Status> {
     let rows = sqlx::query(

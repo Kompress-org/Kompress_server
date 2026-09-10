@@ -611,7 +611,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     .await
     .expect("stored validation config keys should be readable");
     assert_eq!(mismatched_config_keys, 0);
-    let service = TableValidationSvc { db: pool.pool().clone() };
+    let service = TableValidationSvc { db: pool.clone() };
 
     let physical_input = service
         .update_field_validation(superadmin_request(UpdateFieldValidationRequest {

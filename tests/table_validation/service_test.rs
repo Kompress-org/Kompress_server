@@ -83,7 +83,7 @@ async fn setup_validation_table() -> ValidationTestContext {
 async fn update_field_validation_persists_and_get_returns_canonical_config() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
 
     let update_response = TableValidationService::update_field_validation(
@@ -177,7 +177,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
     let validation = FieldValidation {
         data_key: String::new(),
@@ -288,7 +288,7 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
 async fn replace_table_validation_removes_omitted_fields() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
 
     for data_key in ["code", "status"] {
@@ -382,7 +382,7 @@ async fn replace_table_validation_removes_omitted_fields() {
 async fn update_field_validation_rejects_unknown_column() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
 
     let error = TableValidationService::update_field_validation(
@@ -421,7 +421,7 @@ async fn update_field_validation_rejects_unknown_column() {
 async fn validation_set_applies_resolved_rules_to_field() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
 
     TableValidationService::upsert_validation_rule(
@@ -581,7 +581,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
     let set_name = format!("inline-only-{}", ctx.table_name);
     let inline_name = format!("inline-length-{}", ctx.table_name);
@@ -678,7 +678,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
-        db: ctx.pool.pool().clone(),
+        db: ctx.pool.clone(),
     };
     let global_name = format!("required-{}", ctx.table_name);
     let mixed_set = format!("mixed-{}", ctx.table_name);

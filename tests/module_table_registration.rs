@@ -1308,7 +1308,9 @@ async fn module_configuration_migration_separates_existing_bindings_and_preserve
     sqlx::raw_sql(
         "CREATE TABLE table_definitions (id BIGINT PRIMARY KEY, columns JSONB NOT NULL, row_display_columns TEXT[] NOT NULL);
          CREATE TABLE table_definition_columns (table_definition_id BIGINT NOT NULL, physical_name TEXT NOT NULL, display_name TEXT NOT NULL);
-         CREATE TABLE table_storage_bindings (table_definition_id BIGINT PRIMARY KEY, storage JSONB NOT NULL)",
+         CREATE TABLE table_storage_bindings (table_definition_id BIGINT PRIMARY KEY, storage JSONB NOT NULL);
+         CREATE TABLE table_validation_rules (table_def_id BIGINT NOT NULL, data_key TEXT NOT NULL, config JSONB NOT NULL,
+             locked BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
     ).execute(&pool).await.unwrap();
     let mut spec = declaration();
     spec.storage.row_writes = RowWritePolicy::Catalog;
@@ -1319,7 +1321,7 @@ async fn module_configuration_migration_separates_existing_bindings_and_preserve
     ]);
     let columns = serde_json::to_value(vec![
         td::ColumnDefinition { name: "Custom label".into(), required: true, ..Default::default() },
-        td::ColumnDefinition { name: "title".into(), required: true, ..Default::default() },
+        td::ColumnDefinition { name: "title".into(), required: false, ..Default::default() },
     ]).unwrap();
     sqlx::query("INSERT INTO table_definitions VALUES (1, $1, ARRAY['title'])")
         .bind(columns).execute(&pool).await.unwrap();
@@ -1327,6 +1329,20 @@ async fn module_configuration_migration_separates_existing_bindings_and_preserve
         .execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO table_storage_bindings VALUES (1, $1)")
         .bind(old_storage).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config) VALUES (1, 'number', '{\"required\":true,\"locked\":false}')")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config, locked) VALUES (1, 'title', '{\"required\":false,\"locked\":true}', TRUE)")
+        .execute(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert!(sqlx::raw_sql(include_str!("../migrations/20260910150000_separate_module_table_configuration.sql"))
+        .execute(&mut *tx).await.is_err());
+    tx.rollback().await.unwrap();
+    let partial: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'table_storage_bindings' AND column_name = 'defaults')",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!partial);
+    sqlx::query("UPDATE table_validation_rules SET config = '{\"required\":true,\"locked\":true}' WHERE data_key = 'title'")
+        .execute(&pool).await.unwrap();
     sqlx::raw_sql(include_str!("../migrations/20260910150000_separate_module_table_configuration.sql"))
         .execute(&pool).await.unwrap();
     let (storage, defaults): (serde_json::Value, serde_json::Value) = sqlx::query_as("SELECT storage, defaults FROM table_storage_bindings")
@@ -1345,6 +1361,9 @@ async fn module_configuration_migration_separates_existing_bindings_and_preserve
     let display: Option<Vec<String>> = sqlx::query_scalar("SELECT module_row_display_columns_override FROM table_definitions")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(display, Some(vec!["number".into()]));
+    let columns: serde_json::Value = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = 1")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(columns[1]["required"], true);
 }
 
 fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Value> {
@@ -1353,6 +1372,246 @@ fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Val
         ("Result".into(), text(result)),
         ("Reference".into(), text(&reference.to_string())),
     ])
+}
+
+async fn assert_required_configuration(pool: &PgPool, table_id: i64, physical: &str, required: bool, saved: Option<bool>) {
+    let (alias, columns, config, overridden): (String, serde_json::Value, serde_json::Value, Option<bool>) = sqlx::query_as(
+        "SELECT column_meta.display_name, definition.columns, validation.config, column_meta.module_required_override
+         FROM table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+         JOIN table_validation_rules validation ON validation.table_def_id = definition.id AND validation.data_key = column_meta.physical_name
+         WHERE definition.id = $1 AND column_meta.physical_name = $2",
+    ).bind(table_id).bind(physical).fetch_one(pool).await.unwrap();
+    let columns: Vec<td::ColumnDefinition> = serde_json::from_value(columns).unwrap();
+    assert_eq!(columns.iter().find(|column| column.name == alias).unwrap().required, required);
+    assert_eq!(config["required"], required);
+    assert_eq!(overridden, saved);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_configuration_validation_apis_keep_requirements_and_overrides_in_sync(pool: PgPool) {
+    use common::proto::komp_ac::table_validation::{self as validation, table_validation_service_server::TableValidationService};
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE public.validation_choices (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("validation_choices").catalog_managed()
+        .alias("value", "Other label").alias("other", "value");
+    let first = attach_exposed(&db, "first", &exposure).await;
+    let second = attach_exposed(&db, "second", &exposure).await;
+    let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
+    let patch = |alias: &str, required, paths: &[&str]| validation::UpdateFieldValidationRequest {
+        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: alias.into(),
+        validation: Some(validation::FieldValidation { required, ..Default::default() }),
+        update_mask: Some(prost_types::FieldMask { paths: paths.iter().map(|path| (*path).into()).collect() }),
+    };
+    service.update_field_validation(request(admin, patch("Other label", true, &["required"]))).await.unwrap();
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+    assert_required_configuration(&pool, second, "value", false, None).await;
+    service.update_field_validation(request(admin, patch("Other label", false, &["mask"]))).await.unwrap();
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+    service.update_field_validation(request(admin, patch("value", true, &["mask"]))).await.unwrap();
+    assert_required_configuration(&pool, first, "other", false, None).await;
+    service.update_field_validation(request(admin, patch("value", false, &["required"]))).await.unwrap();
+    assert_required_configuration(&pool, first, "other", false, Some(false)).await;
+    assert!(service.update_field_validation(request(admin, patch("other", true, &["required"]))).await.is_err());
+
+    service.upsert_validation_set(request(admin, validation::UpsertValidationSetRequest {
+        profile_name: "first".into(), set: Some(validation::ValidationSetDefinition {
+            name: "Required choice".into(), rule_items: vec![validation::ValidationSetRuleItem {
+                source: Some(validation::validation_set_rule_item::Source::InlineValidation(validation::FieldValidation {
+                    required: true, ..Default::default()
+                })), ..Default::default()
+            }], ..Default::default()
+        }),
+    })).await.unwrap();
+    service.apply_validation_set(request(admin, validation::ApplyValidationSetRequest {
+        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: "value".into(), set_name: "Required choice".into(),
+    })).await.unwrap();
+    assert_required_configuration(&pool, first, "other", true, Some(true)).await;
+    service.replace_table_validation(request(admin, validation::ReplaceTableValidationRequest {
+        profile_name: "first".into(), table_name: "validation_choices".into(),
+        fields: vec![validation::FieldValidation { data_key: "Other label".into(), required: true, ..Default::default() }],
+    })).await.unwrap();
+    let missing: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM table_validation_rules WHERE table_def_id = $1 AND data_key = 'other')")
+        .bind(first).fetch_one(&pool).await.unwrap();
+    assert!(missing);
+    let (column_id, revision): (i64, i64) = sqlx::query_as(
+        "SELECT column_meta.id, definition.row_revision FROM table_definitions definition
+         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+         WHERE definition.id = $1 AND column_meta.physical_name = 'other'",
+    ).bind(first).fetch_one(&pool).await.unwrap();
+    server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: "validation_choices".into(), column_id,
+        required: false, expected_row_version: revision,
+    }).await.unwrap();
+    assert_required_configuration(&pool, first, "other", false, Some(false)).await;
+    attach_exposed(&db, "first", &exposure).await;
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+    assert_required_configuration(&pool, first, "other", false, Some(false)).await;
+
+    let mut connection = pool.acquire().await.unwrap();
+    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    drop(connection);
+    spec.defaults.columns[0].display_name = "Renamed default".into();
+    spec.defaults.columns[1].required = true;
+    attach(&db, "first", &spec).await;
+    attach(&db, "second", &spec).await;
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+    assert_required_configuration(&pool, first, "other", false, Some(false)).await;
+    assert_required_configuration(&pool, second, "value", false, None).await;
+    assert_required_configuration(&pool, second, "other", true, None).await;
+
+    let concurrent = server::table_validation::grpc::TableValidationSvc { db: DatabaseContext::uncached(pool.clone()) };
+    let (required, unrelated) = tokio::join!(
+        service.update_field_validation(request(admin, patch("value", true, &["required"]))),
+        concurrent.update_field_validation(request(admin, patch("value", false, &["mask"]))),
+    );
+    required.unwrap();
+    unrelated.unwrap();
+    assert_required_configuration(&pool, first, "other", true, Some(true)).await;
+
+    service.lock_field_validation(request(admin, validation::LockFieldValidationRequest {
+        profile_name: "first".into(), table_name: "validation_choices".into(), data_key: "Renamed default".into(),
+    })).await.unwrap();
+    assert!(service.update_field_validation(request(admin, patch("Renamed default", false, &["required"]))).await.is_err());
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+    attach(&db, "first", &spec).await;
+    assert_required_configuration(&pool, first, "value", true, Some(true)).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_configuration_requirement_changes_validate_profile_rows_and_roll_back(pool: PgPool) {
+    use common::proto::komp_ac::table_validation::{self as validation, table_validation_service_server::TableValidationService};
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE public.requirement_checks (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, value TEXT, other TEXT, fixed TEXT NOT NULL)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("requirement_checks").catalog_managed();
+    let first = attach_exposed(&db, "first", &exposure).await;
+    let second = attach_exposed(&db, "second", &exposure).await;
+    sqlx::query("INSERT INTO public.requirement_checks (schema_id, value, other, fixed) SELECT id, CASE WHEN name = 'first' THEN '' ELSE 'Present' END, NULL, 'Fixed' FROM schemas WHERE name IN ('first', 'second')")
+        .execute(&pool).await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    drop(connection);
+    spec.defaults.columns[0].required = true;
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    let before: (serde_json::Value, i64) = sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
+        .bind(first).fetch_one(&pool).await.unwrap();
+    let mut tx = db.begin().await.unwrap();
+    let error = registration::register(&mut tx, "documents_text", schema_id, "first", &spec).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(error.message().contains("active row"));
+    tx.rollback().await.unwrap();
+    let after: (serde_json::Value, i64) = sqlx::query_as("SELECT columns, row_revision FROM table_definitions WHERE id = $1")
+        .bind(first).fetch_one(&pool).await.unwrap();
+    assert_eq!(before, after);
+    attach(&db, "second", &spec).await;
+    assert_required_configuration(&pool, second, "value", true, None).await;
+    assert_required_configuration(&pool, first, "value", false, None).await;
+
+    let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
+    let update = |alias: &str, required| validation::UpdateFieldValidationRequest {
+        profile_name: "first".into(), table_name: "requirement_checks".into(), data_key: alias.into(),
+        validation: Some(validation::FieldValidation { required, ..Default::default() }), update_mask: None,
+    };
+    assert!(service.update_field_validation(request(admin, update("value", true))).await.is_err());
+    assert!(service.update_field_validation(request(admin, update("fixed", false))).await.is_err());
+    assert_required_configuration(&pool, first, "value", false, None).await;
+    assert_required_configuration(&pool, first, "fixed", true, None).await;
+
+    let (column_id, revision): (i64, i64) = sqlx::query_as(
+        "SELECT column_meta.id, definition.row_revision FROM table_definitions definition
+         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+         WHERE definition.id = $1 AND column_meta.physical_name = 'other'",
+    ).bind(first).fetch_one(&pool).await.unwrap();
+    server::table_definition::set_column_form_visibility(&db, td::SetColumnFormVisibilityRequest {
+        profile_name: "first".into(), table_name: "requirement_checks".into(), column_id,
+        hidden_from_forms: true, expected_row_version: revision,
+    }).await.unwrap();
+    assert!(service.update_field_validation(request(admin, update("other", true))).await.is_err());
+    for required in [false, true] {
+        let mut hidden = spec.clone();
+        hidden.defaults.columns[0].required = false;
+        hidden.defaults.columns[1].required = required;
+        hidden.defaults.row_display_columns = vec!["other".into()];
+        let mut tx = db.begin().await.unwrap();
+        let error = registration::register(&mut tx, "documents_text", schema_id, "first", &hidden).await.unwrap_err();
+        assert_eq!(error.code(), Code::FailedPrecondition);
+        assert!(error.message().contains("hidden"));
+        tx.rollback().await.unwrap();
+    }
+    assert!(service.replace_table_validation(request(admin, validation::ReplaceTableValidationRequest {
+        profile_name: "first".into(), table_name: "requirement_checks".into(), fields: vec![
+            validation::FieldValidation { data_key: "value".into(), required: false, ..Default::default() },
+            validation::FieldValidation { data_key: "fixed".into(), required: false, ..Default::default() },
+        ],
+    })).await.is_err());
+    assert_required_configuration(&pool, first, "value", false, None).await;
+    assert_required_configuration(&pool, first, "fixed", true, None).await;
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_configuration_same_required_value_records_an_override_without_rechecking_rows(pool: PgPool) {
+    let (db, _admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.same_requirement (id BIGSERIAL PRIMARY KEY, value TEXT NOT NULL)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("same_requirement").catalog_managed();
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    sqlx::query("INSERT INTO first.same_requirement (value) VALUES ('')").execute(&pool).await.unwrap();
+    let (column_id, revision): (i64, i64) = sqlx::query_as(
+        "SELECT column_meta.id, definition.row_revision FROM table_definitions definition
+         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id WHERE definition.id = $1",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
+    let response = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: "same_requirement".into(), column_id,
+        required: true, expected_row_version: revision,
+    }).await.unwrap();
+    assert_eq!(response.row_version, revision + 1);
+    assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
+    let unchanged = server::table_definition::set_column_required(&db, td::SetColumnRequiredRequest {
+        profile_name: "first".into(), table_name: "same_requirement".into(), column_id,
+        required: true, expected_row_version: response.row_version,
+    }).await.unwrap();
+    assert_eq!(unchanged.row_version, response.row_version);
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn module_configuration_owner_transfer_clears_retired_overrides_once(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.owner_choices (id BIGSERIAL PRIMARY KEY, value TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("owner_choices").catalog_managed().alias("value", "Original");
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    sqlx::query("UPDATE table_definition_columns SET module_display_name_override = 'Custom', module_required_override = TRUE WHERE table_definition_id = $1")
+        .bind(table_id).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = ARRAY['value'] WHERE id = $1")
+        .bind(table_id).execute(&pool).await.unwrap();
+    attach_exposed(&db, "first", &exposure).await;
+    assert_required_configuration(&pool, table_id, "value", true, Some(true)).await;
+    set_modules(&db, admin, "first", &["documents_typst"]).await.unwrap();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    let mut retained_revision = None;
+    for _ in 0..2 {
+        let mut tx = db.begin().await.unwrap();
+        assert_eq!(registration::register_exposed(&mut tx, "documents_typst", schema_id, "first", &exposure).await.unwrap(), table_id);
+        tx.commit().await.unwrap();
+        assert_required_configuration(&pool, table_id, "value", false, None).await;
+        let (alias, saved_alias, display, saved_display, revision): (String, Option<String>, Vec<String>, Option<Vec<String>>, i64) = sqlx::query_as(
+            "SELECT column_meta.display_name, column_meta.module_display_name_override, definition.row_display_columns,
+                    definition.module_row_display_columns_override, definition.row_revision
+             FROM table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+             WHERE definition.id = $1",
+        ).bind(table_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(alias, "Original");
+        assert_eq!(saved_alias, None);
+        assert!(display.is_empty());
+        assert_eq!(saved_display, None);
+        if let Some(previous) = retained_revision { assert_eq!(revision, previous); }
+        retained_revision = Some(revision);
+    }
 }
 
 #[sqlx::test(migrations = false)]
@@ -1405,7 +1664,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     assert!(descriptor.fields.iter().any(|field| field.name == "computed" && field.writable));
     assert!(descriptor.fields.iter().any(|field| field.name == "Linked label" && !field.writable));
     assert!(!descriptor.fields.iter().any(|field| matches!(field.name.as_str(), "profile_id" | "target_version" | "input")));
-    server::table_validation::grpc::TableValidationSvc { db: pool.clone() }
+    server::table_validation::grpc::TableValidationSvc { db: db.clone() }
         .update_field_validation(request(admin, UpdateFieldValidationRequest {
             profile_name: "second".into(), table_name: "entries".into(), data_key: "Token".into(),
             validation: Some(FieldValidation { required: true, ..Default::default() }), update_mask: None,

@@ -118,6 +118,22 @@ async fn register_storage(
         }
     }
     let configuration = super::processing::configure(spec, &overrides, display_override.as_deref())?;
+    if let Some(row) = &existing {
+        let table_id = row.try_get("id").map_err(crate::error::internal)?;
+        let hidden: Vec<String> = sqlx::query_scalar(
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND hidden_from_forms = TRUE",
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for column in &configuration.columns {
+            if hidden.contains(&column.storage.physical_name)
+                && (column.required || display_override.as_ref().unwrap_or(&spec.defaults.row_display_columns).contains(&column.storage.physical_name))
+            {
+                return Err(Status::failed_precondition(format!(
+                    "Profile '{profile_name}', table '{}': hidden column '{}' cannot be required or identify rows",
+                    spec.name, column.display_name,
+                )));
+            }
+        }
+    }
     let columns = configuration
         .columns
         .iter()
@@ -151,6 +167,7 @@ async fn register_storage(
             && stored_columns == columns_json
         {
             let id = row.try_get("id").map_err(crate::error::internal)?;
+            super::processing::reconcile_required_validations(tx, id, spec, &configuration).await?;
             super::storage_contract::validate_navigation(&mut **tx, spec, id).await?;
             if installed_search_tracking {
                 crate::search::enqueue_table_search_reindex(tx, profile_name, &spec.name)
@@ -184,12 +201,16 @@ async fn register_storage(
             ));
         }
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
+        if previous.as_deref() != Some(owner_module) {
+            sqlx::query("UPDATE table_definition_columns SET module_display_name_override = NULL, module_required_override = NULL WHERE table_definition_id = $1")
+                .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = NULL WHERE id = $1")
+                .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
         if let Some(previous) = existing.try_get::<Option<serde_json::Value>, _>("storage").map_err(crate::error::internal)? {
             let previous = serde_json::from_value(previous).map_err(crate::error::internal)?;
-            let previous_defaults = serde_json::from_value(existing.try_get("defaults").map_err(crate::error::internal)?)
-                .map_err(crate::error::internal)?;
             super::processing::validate_change(tx, id, &previous, &spec.storage).await?;
-            super::processing::reconcile_required_validations(tx, id, &previous, &previous_defaults, spec, &configuration).await?;
+            super::processing::reconcile_required_validations(tx, id, spec, &configuration).await?;
         }
         validate_column_changes(tx, id, spec).await?;
         sqlx::query("UPDATE table_definitions SET columns = $2, row_display_columns = $3, deleted = FALSE WHERE id = $1")
@@ -255,7 +276,7 @@ async fn register_storage(
             row_display_columns: configuration.row_display_columns.clone(),
             table_kind: ManagedTableKind::System,
         };
-        create_catalog_entry(tx, &definition, if spec.storage.catalog_managed() { ValidationPolicy::Defaults } else { ValidationPolicy::None }).await?
+        create_catalog_entry(tx, &definition, ValidationPolicy::None).await?
     };
     sqlx::query(
         "INSERT INTO table_storage_bindings (table_definition_id, owner_module, storage, defaults) VALUES ($1, $2, $3, $4)

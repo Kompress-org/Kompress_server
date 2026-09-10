@@ -1,7 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use super::table_spec::{ColumnSpec, StorageSpec, TableDefaults, TableSpec};
+use super::table_spec::{ColumnSpec, StorageSpec, TableSpec};
 
 pub(super) enum LinkTarget {
     ThisTable,
@@ -63,7 +63,7 @@ pub(super) async fn validate_change(
 #[cfg(test)]
 mod configuration_tests {
     use super::*;
-    use super::super::table_spec::{ColumnDefaults, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, RowWritePolicy};
+    use super::super::table_spec::{ColumnDefaults, ColumnType, DeletionPolicy, HistoryPolicy, NavigationPolicy, RowScope, RowWritePolicy, TableDefaults};
 
     fn declaration() -> TableSpec {
         TableSpec {
@@ -255,8 +255,6 @@ pub(super) fn configure(
 pub(super) async fn reconcile_required_validations(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-    previous: &StorageSpec,
-    previous_defaults: &TableDefaults,
     declared: &TableSpec,
     configuration: &TableConfiguration,
 ) -> Result<(), Status> {
@@ -265,37 +263,25 @@ pub(super) async fn reconcile_required_validations(
     }
     for column in &configuration.columns {
         let physical = &column.storage.physical_name;
-        let storage_changed = previous.columns.iter().any(|old| {
-            &old.physical_name == physical && old.not_null != column.storage.not_null
-        });
-        let defaults_changed = previous_defaults.columns.iter().any(|old| {
-            &old.physical_name == physical && declared.defaults.columns.iter().any(|new| {
-                &new.physical_name == physical && new.required != old.required
-            })
-        });
-        if !storage_changed && !defaults_changed {
+        let exposed: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2)",
+        ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if !exposed {
             continue;
         }
-        let stored = sqlx::query_as::<_, (serde_json::Value, bool)>(
-            "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
+        let stored = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT config FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
         ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        let Some((config, locked)) = stored else { continue };
-        let mut validation = crate::table_validation::config::deserialize_field_validation(
-            physical.clone(), config,
-        ).map_err(crate::error::internal)?;
-        if validation.required == column.required {
-            continue;
-        }
-        if locked || validation.locked {
-            return Err(Status::failed_precondition(format!(
-                "Required setting for storage column '{}' conflicts with locked validation", physical,
-            )));
-        }
+        let mut validation = match stored {
+            Some(config) => crate::table_validation::config::deserialize_field_validation(physical.clone(), config)
+                .map_err(crate::error::internal)?,
+            None => crate::table_validation::config::default_field_validation(physical.clone(), &field_type(declared, &column.storage), column.required),
+        };
         validation.required = column.required;
-        let config = crate::table_validation::config::serialize_field_validation(&validation)?;
-        sqlx::query("UPDATE table_validation_rules SET config = $3, updated_at = now() WHERE table_def_id = $1 AND data_key = $2")
-            .bind(table_id).bind(physical).bind(config)
-            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        crate::table_validation::repo::store_field_validation(
+            tx, table_id, physical, validation, crate::table_validation::repo::RequiredSettingSource::Module,
+            Some(&declared.storage),
+        ).await?;
     }
     Ok(())
 }
@@ -390,10 +376,15 @@ pub(super) async fn register(
             let validation = crate::table_validation::config::default_field_validation(
                 column.storage.physical_name.clone(), &field_type(spec, &column.storage), column.required,
             );
-            let config = crate::table_validation::config::serialize_field_validation(&validation)?;
-            sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config) VALUES ($1, $2, $3) ON CONFLICT (table_def_id, data_key) DO NOTHING")
-                .bind(table_id).bind(&column.storage.physical_name).bind(config)
-                .execute(&mut **tx).await.map_err(crate::error::internal)?;
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2)",
+            ).bind(table_id).bind(&column.storage.physical_name).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if !exists {
+                crate::table_validation::repo::store_field_validation(
+                    tx, table_id, &column.storage.physical_name, validation,
+                    crate::table_validation::repo::RequiredSettingSource::Module, Some(&spec.storage),
+                ).await?;
+            }
         }
     }
     Ok(())

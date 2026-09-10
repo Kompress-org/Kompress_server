@@ -21,7 +21,6 @@ use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use regex::Regex;
-use sqlx::PgPool;
 use std::collections::HashSet;
 use tonic::Status;
 use validation_core::{
@@ -149,7 +148,7 @@ pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
 /// Validate a field-validation document against the table definition and
 /// normalize it into canonical storage form.
 pub async fn validate_and_normalize_field_validation(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     data_key: &str,
     validation: FieldValidation,
@@ -167,7 +166,7 @@ pub async fn validate_and_normalize_field_validation(
 
 /// Validate that all field keys in a batch exist as user-defined columns on the table.
 pub async fn validate_field_keys_exist(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     data_keys: impl IntoIterator<Item = String>,
 ) -> Result<(), Status> {
@@ -833,7 +832,7 @@ fn single_character(value: &str) -> Option<char> {
 }
 
 async fn validate_data_key_exists(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     data_key: &str,
 ) -> Result<(), Status> {
@@ -850,7 +849,7 @@ async fn validate_data_key_exists(
 }
 
 async fn load_table_column_names(
-    db_pool: &PgPool,
+    db_pool: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
 ) -> Result<HashSet<String>, Status> {
     let table_def = sqlx::query!(

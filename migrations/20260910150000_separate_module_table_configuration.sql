@@ -8,17 +8,62 @@ SET module_display_name_override = CASE
         WHEN column_meta.display_name <> declared.column_spec->>'display_name' THEN column_meta.display_name
     END,
     module_required_override = CASE
-        WHEN (configured.column_spec->>'required')::boolean <> (declared.column_spec->>'required')::boolean
-        THEN (configured.column_spec->>'required')::boolean
+        WHEN COALESCE((rule.config->>'required')::boolean, (configured.column_spec->>'required')::boolean, FALSE)
+            <> (declared.column_spec->>'required')::boolean
+        THEN COALESCE((rule.config->>'required')::boolean, (configured.column_spec->>'required')::boolean, FALSE)
     END
 FROM table_storage_bindings binding
 JOIN table_definitions definition ON definition.id = binding.table_definition_id
 CROSS JOIN LATERAL jsonb_array_elements(binding.storage->'columns') AS declared(column_spec)
 CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS configured(column_spec)
+LEFT JOIN table_validation_rules rule
+  ON rule.table_def_id = binding.table_definition_id AND rule.data_key = declared.column_spec->>'physical_name'
 WHERE column_meta.table_definition_id = binding.table_definition_id
   AND binding.storage->>'row_writes' = 'catalog'
   AND column_meta.physical_name = declared.column_spec->>'physical_name'
   AND column_meta.display_name = configured.column_spec->>'name';
+
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM table_storage_bindings binding
+        CROSS JOIN LATERAL jsonb_array_elements(binding.storage->'columns') AS declared(column_spec)
+        JOIN table_validation_rules rule
+          ON rule.table_def_id = binding.table_definition_id AND rule.data_key = declared.column_spec->>'physical_name'
+        WHERE binding.storage->>'row_writes' = 'catalog'
+          AND (declared.column_spec->>'required')::boolean
+          AND NOT (rule.config->>'required')::boolean
+          AND (rule.locked OR COALESCE((rule.config->>'locked')::boolean, FALSE))
+    ) THEN
+        RAISE EXCEPTION 'Module configuration migration blocked: locked optional validation conflicts with required storage';
+    END IF;
+END;
+$$;
+
+UPDATE table_validation_rules rule
+SET config = jsonb_set(rule.config, '{required}', 'true'::jsonb), updated_at = now()
+FROM table_storage_bindings binding
+CROSS JOIN LATERAL jsonb_array_elements(binding.storage->'columns') AS declared(column_spec)
+WHERE rule.table_def_id = binding.table_definition_id AND rule.data_key = declared.column_spec->>'physical_name'
+  AND binding.storage->>'row_writes' = 'catalog' AND (declared.column_spec->>'required')::boolean
+  AND NOT (rule.config->>'required')::boolean;
+
+UPDATE table_definitions definition
+SET columns = (
+    SELECT jsonb_agg(jsonb_set(configured.column_spec, '{required}', to_jsonb(
+        (declared.column_spec->>'required')::boolean
+        OR COALESCE((rule.config->>'required')::boolean, (configured.column_spec->>'required')::boolean, FALSE)
+    )) ORDER BY configured.position)
+    FROM jsonb_array_elements(definition.columns) WITH ORDINALITY AS configured(column_spec, position)
+    JOIN table_definition_columns column_meta
+      ON column_meta.table_definition_id = definition.id AND column_meta.display_name = configured.column_spec->>'name'
+    JOIN LATERAL jsonb_array_elements(binding.storage->'columns') AS declared(column_spec)
+      ON declared.column_spec->>'physical_name' = column_meta.physical_name
+    LEFT JOIN table_validation_rules rule ON rule.table_def_id = definition.id AND rule.data_key = column_meta.physical_name
+)
+FROM table_storage_bindings binding
+WHERE binding.table_definition_id = definition.id AND binding.storage->>'row_writes' = 'catalog'
+  AND jsonb_array_length(definition.columns) > 0;
 
 UPDATE table_storage_bindings binding
 SET defaults = jsonb_build_object(

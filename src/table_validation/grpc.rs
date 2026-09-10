@@ -25,11 +25,11 @@ use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status};
 
 pub struct TableValidationSvc {
-    pub db: PgPool,
+    pub db: crate::db::DatabaseContext,
 }
 
 async fn resolve_data_key(
-    db: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     table_def_id: i64,
     alias: &str,
 ) -> Result<String, Status> {
@@ -120,15 +120,18 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
+        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+
+        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
-        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
+        repo::lock_table(&mut tx, table_def_id).await?;
+        let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
 
         if let Some(mut validation) = req.validation {
             validation.data_key = req.data_key.clone();
             let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-                &self.db,
+                &mut *tx,
                 table_def_id,
             )
             .await?;
@@ -136,7 +139,7 @@ impl TableValidationService for TableValidationSvc {
                 &mut validation,
                 &option_aliases,
             )?;
-            if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
+            if repo::is_field_validation_locked(&mut *tx, table_def_id, &stored_data_key)
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
             {
@@ -146,6 +149,7 @@ impl TableValidationService for TableValidationSvc {
                 )));
             }
 
+            let required_selected = req.update_mask.as_ref().is_none_or(|mask| mask.paths.iter().any(|path| path == "required"));
             let validation = if let Some(update_mask) = req.update_mask {
                 let current_config = sqlx::query(
                     r#"SELECT validation.config
@@ -155,7 +159,7 @@ impl TableValidationService for TableValidationSvc {
                 )
                 .bind(table_def_id)
                 .bind(&stored_data_key)
-                .fetch_optional(&self.db)
+                .fetch_optional(&mut *tx)
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
                 .map(|row| row.try_get::<serde_json::Value, _>("config"))
@@ -175,7 +179,7 @@ impl TableValidationService for TableValidationSvc {
             };
 
             let validation = validate_and_normalize_field_validation(
-                &self.db,
+                &mut *tx,
                 table_def_id,
                 &req.data_key,
                 validation,
@@ -184,28 +188,11 @@ impl TableValidationService for TableValidationSvc {
 
             let mut stored_validation = validation.clone();
             stored_validation.data_key = stored_data_key.clone();
-            let json_value = serialize_field_validation(&stored_validation)?;
-
-            sqlx::query(
-                r#"
-                INSERT INTO table_validation_rules (
-                    table_def_id, data_key, config, locked, updated_at
-                )
-                VALUES ($1, $2, $3, $4, now())
-                ON CONFLICT (table_def_id, data_key)
-                DO UPDATE SET
-                    config = EXCLUDED.config,
-                    locked = table_validation_rules.locked OR EXCLUDED.locked,
-                    updated_at = now()
-                "#,
-            )
-            .bind(table_def_id)
-            .bind(&stored_data_key)
-            .bind(json_value)
-            .bind(validation.locked)
-            .execute(&self.db)
-            .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
+            repo::store_field_validation(
+                &mut tx, table_def_id, &stored_data_key, stored_validation,
+                if required_selected { repo::RequiredSettingSource::User } else { repo::RequiredSettingSource::Unchanged }, None,
+            ).await?;
+            schema_change.commit(tx).await.map_err(crate::error::internal)?;
 
             Ok(Response::new(UpdateFieldValidationResponse {
                 success: true,
@@ -226,11 +213,14 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await?;
-        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
+        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        if repo::has_locked_field_validations(&self.db, table_def_id)
+        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
+            .await?;
+        repo::lock_table(&mut tx, table_def_id).await?;
+
+        if repo::has_locked_field_validations(&mut *tx, table_def_id)
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
@@ -248,7 +238,7 @@ impl TableValidationService for TableValidationSvc {
                 ));
             }
 
-            if !seen.insert(field.data_key.clone()) {
+            if !seen.insert(common::alias::canonical_alias(&field.data_key)) {
                 return Err(Status::invalid_argument(format!(
                     "Duplicate validation definition for column '{}'",
                     field.data_key
@@ -258,11 +248,11 @@ impl TableValidationService for TableValidationSvc {
             keys.push(field.data_key.clone());
         }
 
-        validate_field_keys_exist(&self.db, table_def_id, keys).await?;
+        validate_field_keys_exist(&mut *tx, table_def_id, keys).await?;
 
         let mut normalized_fields = Vec::with_capacity(req.fields.len());
         let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-            &self.db,
+            &mut *tx,
             table_def_id,
         )
         .await?;
@@ -272,9 +262,9 @@ impl TableValidationService for TableValidationSvc {
                 &mut field,
                 &option_aliases,
             )?;
-            let stored_data_key = resolve_data_key(&self.db, table_def_id, &data_key).await?;
+            let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &data_key).await?;
             let mut normalized = validate_and_normalize_field_validation(
-                &self.db,
+                &mut *tx,
                 table_def_id,
                 &data_key,
                 field,
@@ -284,43 +274,24 @@ impl TableValidationService for TableValidationSvc {
             normalized_fields.push((stored_data_key, normalized));
         }
 
-        let mut tx = self
-            .db
-            .begin()
-            .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
-
-        sqlx::query!(
-            "DELETE FROM table_validation_rules WHERE table_def_id = $1",
-            table_def_id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
-
-        for (stored_data_key, field) in &normalized_fields {
-            let json_value = serialize_field_validation(field)?;
-
-            sqlx::query(
-                r#"
-                INSERT INTO table_validation_rules (
-                    table_def_id, data_key, config, locked, updated_at
-                )
-                VALUES ($1, $2, $3, $4, now())
-                "#,
-            )
-            .bind(table_def_id)
-            .bind(stored_data_key)
-            .bind(json_value)
-            .bind(field.locked)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        ).bind(table_def_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        let mut removed = Vec::new();
+        for physical in columns {
+            if !normalized_fields.iter().any(|(key, _)| key == &physical) {
+                removed.push(physical.clone());
+                normalized_fields.push((physical.clone(), empty_field_validation(physical)));
+            }
         }
-
-        tx.commit()
-            .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
+        for (stored_data_key, field) in normalized_fields {
+            repo::store_field_validation(
+                &mut tx, table_def_id, &stored_data_key, field, repo::RequiredSettingSource::User, None,
+            ).await?;
+        }
+        sqlx::query("DELETE FROM table_validation_rules WHERE table_def_id = $1 AND data_key = ANY($2)")
+            .bind(table_def_id).bind(removed).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        schema_change.commit(tx).await.map_err(crate::error::internal)?;
 
         Ok(Response::new(ReplaceTableValidationResponse {
             success: true,
@@ -478,13 +449,16 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
-            .await?;
-        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
-        let set_name = normalize_name(&req.set_name, "Validation set name")?;
-        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
+        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
 
-        if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
+        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
+            .await?;
+        repo::lock_table(&mut tx, table_def_id).await?;
+        let set_name = normalize_name(&req.set_name, "Validation set name")?;
+        let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
+
+        if repo::is_field_validation_locked(&mut *tx, table_def_id, &stored_data_key)
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
@@ -494,7 +468,7 @@ impl TableValidationService for TableValidationSvc {
             )));
         }
 
-        let set = repo::get_validation_set(&self.db, &set_name)
+        let set = repo::get_validation_set(&mut *tx, &set_name)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to fetch validation set: {e:#}")))?
             .ok_or_else(|| Status::not_found("Validation set not found"))?;
@@ -504,7 +478,7 @@ impl TableValidationService for TableValidationSvc {
             reusable_validations_from_set_items(&set.items)?,
         )?;
         let validation = validate_and_normalize_field_validation(
-            &self.db,
+            &mut *tx,
             table_def_id,
             &req.data_key,
             validation,
@@ -512,29 +486,12 @@ impl TableValidationService for TableValidationSvc {
         .await?;
         let mut stored_validation = validation.clone();
         stored_validation.data_key = stored_data_key.clone();
-        let json_value = serialize_field_validation(&stored_validation)?;
-
-        sqlx::query(
-            r#"
-            INSERT INTO table_validation_rules (
-                table_def_id, data_key, config, updated_at
-            )
-            VALUES ($1, $2, $3, now())
-            ON CONFLICT (table_def_id, data_key)
-            DO UPDATE SET
-                config = EXCLUDED.config,
-                updated_at = now()
-            "#,
-        )
-        .bind(table_def_id)
-        .bind(&stored_data_key)
-        .bind(json_value)
-        .execute(&self.db)
-        .await
-        .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
+        repo::store_field_validation(
+            &mut tx, table_def_id, &stored_data_key, stored_validation, repo::RequiredSettingSource::User, None,
+        ).await?;
 
         let option_aliases = crate::catalog::shared::option_aliases::load_output_aliases(
-            &self.db,
+            &mut *tx,
             table_def_id,
         )
         .await?;
@@ -543,6 +500,7 @@ impl TableValidationService for TableValidationSvc {
             &mut public_validation,
             &option_aliases,
         );
+        schema_change.commit(tx).await.map_err(crate::error::internal)?;
         Ok(Response::new(ApplyValidationSetResponse {
             success: true,
             message: format!(
@@ -560,28 +518,37 @@ impl TableValidationService for TableValidationSvc {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
+        let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
+        let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
+
+        let table_def_id = repo::get_table_def_id(&mut *tx, &req.profile_name, &req.table_name)
             .await?;
-        crate::catalog::shared::system_table::require_catalog_processing(&self.db, table_def_id).await?;
-        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
+        repo::lock_table(&mut tx, table_def_id).await?;
+        let stored_data_key = resolve_data_key(&mut *tx, table_def_id, &req.data_key).await?;
 
-        validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;
+        validate_field_keys_exist(&mut *tx, table_def_id, [req.data_key.clone()]).await?;
 
-        let mut validation = empty_locked_validation(req.data_key.clone());
-        validation = validate_and_normalize_field_validation(
-            &self.db,
-            table_def_id,
-            &req.data_key,
-            validation,
-        )
-        .await?;
-        validation.locked = true;
-        validation.data_key = stored_data_key.clone();
-        let json_value = serialize_field_validation(&validation)?;
-
-        repo::lock_field_validation(&self.db, table_def_id, &stored_data_key, json_value)
-            .await
-            .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?;
+        let stored: Option<(serde_json::Value, bool)> = sqlx::query_as(
+            "SELECT config, locked FROM table_validation_rules WHERE table_def_id = $1 AND data_key = $2 FOR UPDATE",
+        ).bind(table_def_id).bind(&stored_data_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
+        if !stored.as_ref().is_some_and(|(_, locked)| *locked) {
+            let mut validation = if let Some((config, _)) = stored {
+                deserialize_field_validation(stored_data_key.clone(), config).map_err(crate::error::internal)?
+            } else {
+                let (field_type, required): (String, bool) = sqlx::query_as(
+                    "SELECT column_meta.field_type, (column_spec->>'required')::boolean
+                     FROM table_definitions definition JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+                     CROSS JOIN LATERAL jsonb_array_elements(definition.columns) AS columns(column_spec)
+                     WHERE definition.id = $1 AND column_meta.physical_name = $2 AND column_spec->>'name' = column_meta.display_name",
+                ).bind(table_def_id).bind(&stored_data_key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+                crate::table_validation::config::default_field_validation(stored_data_key.clone(), &field_type, required)
+            };
+            validation.locked = true;
+            repo::store_field_validation(
+                &mut tx, table_def_id, &stored_data_key, validation, repo::RequiredSettingSource::Unchanged, None,
+            ).await?;
+        }
+        schema_change.commit(tx).await.map_err(crate::error::internal)?;
 
         Ok(Response::new(LockFieldValidationResponse {
             success: true,
@@ -590,19 +557,6 @@ impl TableValidationService for TableValidationSvc {
                 req.profile_name, req.table_name, req.data_key
             ),
         }))
-    }
-}
-
-fn empty_locked_validation(data_key: String) -> FieldValidation {
-    FieldValidation {
-        data_key,
-        limits: None,
-        pattern: None,
-        allowed_values: None,
-        external_validation_enabled: false,
-        mask: None,
-        required: false,
-        locked: true,
     }
 }
 

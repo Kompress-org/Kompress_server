@@ -126,7 +126,7 @@ pub async fn run_server(
         db_pool: database.clone(),
     };
     let table_validation_service = TableValidationSvc {
-        db: db_pool.clone(),
+        db: database.clone(),
     };
     let tables_data_service = TablesDataService {
         db_pool: database.clone(),

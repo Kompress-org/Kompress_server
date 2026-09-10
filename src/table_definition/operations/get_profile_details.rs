@@ -431,6 +431,7 @@ pub async fn get_profile_details(
                 column_behaviors,
                 table_kind: common::proto::komp_ac::table_definition::ManagedTableKind::from(rec.table_kind).into(),
                 global: rec.is_global,
+                catalog_managed: rec.catalog_managed,
                 profile_name: rec.owner_profile,
                 has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
                 indexes,
