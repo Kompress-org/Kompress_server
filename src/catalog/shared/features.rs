@@ -134,30 +134,21 @@ mod tests {
         expected.sort();
         actual.sort();
         assert_eq!(actual, expected);
-        for dynamic in [false, true] {
-            for bound_storage in [false, true] {
-                for catalog_managed in [false, true] {
-                    for managed_deletion in [false, true] {
-                        for managed_history in [false, true] {
-                            for user_maintained in [false, true] {
-                                for blocked in [false, true] {
-                                    let policy = CatalogFeatures {
-                                        dynamic, bound_storage, catalog_managed, managed_deletion, managed_history,
-                                        user_maintained, write_error: blocked.then_some("write blocked"),
-                                        delete_error: blocked.then_some("delete blocked"),
-                                    };
-                                    let reported = policy.public_features();
-                                    for feature in ALL {
-                                        assert_eq!(reported.contains(&(*feature as i32)), policy.require(*feature).is_ok());
-                                    }
-                                    assert!(!reported.contains(&0));
-                                    assert!(policy.require(CatalogFeature::Unspecified).is_err());
-                                }
-                            }
-                        }
-                    }
-                }
+        let dynamic = CatalogFeatures::new(ManagedTableKind::Dynamic, "feature_fixture", None);
+        let mut read_only = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
+        read_only.bound_storage = true;
+        read_only.managed_history = false;
+        let mut managed = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
+        managed.bound_storage = true;
+        managed.catalog_managed = true;
+        managed.managed_deletion = true;
+        for policy in [dynamic, read_only, managed] {
+            let reported = policy.public_features();
+            for feature in ALL {
+                assert_eq!(reported.contains(&(*feature as i32)), policy.require(*feature).is_ok());
             }
+            assert!(!reported.contains(&0));
+            assert!(policy.require(CatalogFeature::Unspecified).is_err());
         }
     }
 

@@ -292,12 +292,14 @@ Automatic search tracking also requires core migration `20260908170000_track_exp
 ### Public catalog features
 
 `TableDetail.catalog_features` reports supported table operations using
-`CatalogFeature` enum values. `shared/features.rs` is the single policy for both
-that list and the RPC guards. Add new operations there, use its `require` guard
-at the mutation boundary, and extend the feature-policy architecture test.
-Do not add separate table-kind or storage-policy checks to RPC handlers or
-feature reporting. Existing column restrictions, data checks and RBAC still
-apply; a reported feature is not permission to perform every possible request.
+`CatalogFeature` enum values. The frontend uses this list to show or disable
+table controls. `shared/features.rs` computes the list from table metadata;
+ordinary backend operations use the same policy through explicit `require`
+checks. RPC handlers are normal Rust implementations.
+
+A reported feature describes table support, not user permission or a guarantee
+that every request is valid. Column restrictions, locks, existing data and RBAC
+still apply. New operations need an explicit backend check and a regression test.
 
 The existing `catalog_managed` field keeps its previous meaning for old clients.
 The feature list is additive, and older clients need no changes. It is derived
