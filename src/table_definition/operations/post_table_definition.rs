@@ -214,13 +214,19 @@ pub(crate) fn validate_table_identifier(
         )));
     }
 
-    // A table name is also the prefix of every index name built on the table,
-    // so it has to leave room for the longest of them rather than spending the
-    // whole identifier limit on itself.
-    if table_name.len() > MAX_TABLE_NAME_LENGTH {
+    let max_length = match kind {
+        TableIdentifierKind::UserTable => MAX_TABLE_NAME_LENGTH,
+        TableIdentifierKind::Reference { .. } => MAX_IDENTIFIER_LENGTH,
+    };
+    if table_name.len() > max_length {
+        let explanation = if kind == TableIdentifierKind::UserTable {
+            " A table name is shorter than other identifiers because the indexes on its columns are named after it."
+        } else {
+            ""
+        };
         return Err(Status::invalid_argument(format!(
-            "{} '{}' exceeds the {} character limit. A table name is shorter than other identifiers because the indexes on its columns are named after it.",
-            identifier_type, table_name, MAX_TABLE_NAME_LENGTH
+            "{} '{}' exceeds the {} character limit.{}",
+            identifier_type, table_name, max_length, explanation
         )));
     }
 
@@ -885,6 +891,20 @@ mod tests {
                 .message()
                 .contains("after the profile's ACCOUNT table")
         );
+    }
+
+    #[test]
+    fn migrated_table_references_allow_full_identifiers_but_creation_reserves_index_space() {
+        let reference = TableIdentifierKind::Reference { label: "Declared table" };
+        let accounting = "accounting_period_denomination_balances";
+        assert!(validate_table_identifier(accounting, reference).is_ok());
+        assert!(validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH), reference).is_ok());
+        assert!(validate_table_identifier(&"t".repeat(MAX_IDENTIFIER_LENGTH + 1), reference).is_err());
+        assert!(validate_table_identifier(&"t".repeat(MAX_TABLE_NAME_LENGTH), TableIdentifierKind::UserTable).is_ok());
+        assert!(validate_table_identifier(&"t".repeat(MAX_TABLE_NAME_LENGTH + 1), TableIdentifierKind::UserTable).is_err());
+        for invalid in [" table", "table ", "schema.table", "table;drop", "_table"] {
+            assert!(validate_table_identifier(invalid, reference).is_err());
+        }
     }
 
     fn custom_rate_columns() -> Vec<ColumnDefinition> {

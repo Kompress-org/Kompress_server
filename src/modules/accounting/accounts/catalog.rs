@@ -73,7 +73,7 @@ pub(crate) async fn register_account_catalog(
     })?;
 
     let account_table = format!("{}.{}", quote(profile_name), quote(table_name));
-    let tracking = super::tracking::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let ledger_table = tracking.storage();
     let account_constraints_ddl = format!(
         "ALTER TABLE {account_table} ALTER COLUMN {column} SET NOT NULL, \
@@ -259,7 +259,7 @@ pub(crate) async fn remove_account_row(
         .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
     .ok_or_else(|| Status::not_found("Account source row was not found"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
-    let tracking = super::tracking::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let accounting = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile_name).await?;
     let ledger = tracking.table();
     let sql = format!(
