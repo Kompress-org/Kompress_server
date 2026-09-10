@@ -1228,7 +1228,7 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
         assert_eq!(has(Feature::AddColumns), structure);
         assert_eq!(has(Feature::ReplaceDefinition), structure);
         assert_eq!(has(Feature::DeleteTable), structure);
-        assert_eq!(has(Feature::ResetModuleDefaults), legacy_flag);
+        assert_eq!(has(Feature::ResetModuleDefaults), name != "notes");
         assert!(has(Feature::ColumnPresentation));
         assert!(has(Feature::ColumnOptionAliases));
 
@@ -1259,6 +1259,143 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
             assert_eq!(error.code(), Code::FailedPrecondition);
         }
     }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn readonly_module_labels_survive_registration_and_can_be_reset_without_enabling_writes(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE public.readonly_labels (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT, number TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("readonly_labels")
+        .alias("title", "Customer").alias("number", "title").display_by("title");
+    let mut connection = pool.acquire().await.unwrap();
+    let mut spec = exposure.resolve(&mut connection, "first", "public").await.unwrap();
+    drop(connection);
+    let first = attach(&db, "first", &spec).await;
+    let second = attach(&db, "second", &spec).await;
+    let row_id: i64 = sqlx::query_scalar(
+        "INSERT INTO public.readonly_labels (schema_id, title, number)
+         SELECT id, 'Alice', '42' FROM schemas WHERE name = 'first' RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let columns = module_reset_columns(&pool, first).await;
+    let title_id = columns.iter().find(|column| column.1 == "title").unwrap().0;
+    let service = TableDefinitionService::new(db.clone());
+    service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(),
+        expected_row_version: module_reset_revision(&pool, first).await,
+        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
+            column_id: *id, alias: if physical == "title" { "Client".into() } else { alias.clone() },
+        }).collect(),
+    })).await.unwrap();
+    let second_before = module_reset_snapshot(&pool, second).await;
+    for _ in 0..2 {
+        assert_eq!(attach(&db, "first", &spec).await, first);
+        let aliases = module_reset_columns(&pool, first).await;
+        assert!(aliases.iter().any(|column| column.0 == title_id && column.2 == "Client"));
+        assert!(aliases.iter().any(|column| column.1 == "number" && column.2 == "title"));
+    }
+    assert_eq!(module_reset_snapshot(&pool, second).await, second_before);
+    let overrides: Vec<(String, Option<String>, Option<bool>)> = sqlx::query_as(
+        "SELECT physical_name, module_display_name_override, module_required_override
+         FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY physical_name",
+    ).bind(first).fetch_all(&pool).await.unwrap();
+    assert_eq!(overrides, vec![("number".into(), None, None), ("title".into(), Some("Client".into()), None)]);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
+    let read = rows.get_table_data(request(admin, data::GetTableDataRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), id: row_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(read.data["Client"], "Alice");
+    assert_eq!(read.data["title"], "42");
+    assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(),
+        data: HashMap::from([("Client".into(), text("Bob"))]),
+    }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
+
+    let reset = td::ResetModuleDefaultsRequest {
+        profile_name: "first".into(), table_name: spec.name.clone(), column_alias_ids: vec![title_id],
+        expected_row_version: module_reset_revision(&pool, first).await, ..Default::default()
+    };
+    let before = module_reset_snapshot(&pool, first).await;
+    for invalid in [
+        td::ResetModuleDefaultsRequest { column_required_ids: vec![title_id], ..reset.clone() },
+        td::ResetModuleDefaultsRequest { reset_row_display_columns: true, ..reset.clone() },
+    ] {
+        assert_eq!(service.reset_module_defaults(request(admin, invalid)).await.unwrap_err().code(), Code::FailedPrecondition);
+        assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    }
+    for column in &mut spec.defaults.columns {
+        column.display_name = if column.physical_name == "title" { "Buyer".into() } else { "Account".into() };
+    }
+    attach(&db, "first", &spec).await;
+    attach(&db, "second", &spec).await;
+    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Client"));
+    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Account"));
+    assert!(module_reset_columns(&pool, second).await.iter().any(|column| column.2 == "Buyer"));
+    let mut conflicting = spec.clone();
+    conflicting.defaults.columns.iter_mut().find(|column| column.physical_name == "number").unwrap().display_name = "CLIENT".into();
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'").fetch_one(&pool).await.unwrap();
+    let before = module_reset_snapshot(&pool, first).await;
+    let mut tx = db.begin().await.unwrap();
+    assert_eq!(registration::register(&mut tx, "documents_text", schema_id, "first", &conflicting)
+        .await.unwrap_err().code(), Code::FailedPrecondition);
+    tx.rollback().await.unwrap();
+    assert_eq!(module_reset_snapshot(&pool, first).await, before);
+    let reset = td::ResetModuleDefaultsRequest {
+        expected_row_version: module_reset_revision(&pool, first).await, ..reset
+    };
+    service.reset_module_defaults(request(admin, reset)).await.unwrap();
+    let saved: Option<String> = sqlx::query_scalar("SELECT module_display_name_override FROM table_definition_columns WHERE id = $1")
+        .bind(title_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(saved, None);
+    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Buyer"));
+    spec.defaults.columns.iter_mut().find(|column| column.physical_name == "title").unwrap().display_name = "Latest buyer".into();
+    attach(&db, "first", &spec).await;
+    assert!(module_reset_columns(&pool, first).await.iter().any(|column| column.2 == "Latest buyer"));
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn readonly_module_labels_migration_preserves_existing_customizations_without_pinning_defaults(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE first.legacy_labels (id BIGSERIAL PRIMARY KEY, title TEXT, other TEXT, pinned TEXT)")
+        .execute(&pool).await.unwrap();
+    let exposure = ExposedTable::profile("legacy_labels").alias("title", "Customer").alias("other", "title");
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    let columns = module_reset_columns(&pool, table_id).await;
+    TableDefinitionService::new(db.clone()).set_column_presentation(request(admin, td::SetColumnPresentationRequest {
+        profile_name: "first".into(), table_name: exposure.name().into(),
+        expected_row_version: module_reset_revision(&pool, table_id).await,
+        columns: columns.iter().map(|(id, physical, alias)| td::ColumnPresentation {
+            column_id: *id, alias: match physical.as_str() {
+                "title" => "Client".into(),
+                "pinned" => "Pinned label".into(),
+                _ => alias.clone(),
+            },
+        }).collect(),
+    })).await.unwrap();
+    sqlx::query("UPDATE table_definition_columns SET module_display_name_override = NULL WHERE table_definition_id = $1 AND physical_name = 'title'")
+        .bind(table_id).execute(&pool).await.unwrap();
+    let before = module_reset_revision(&pool, table_id).await;
+    sqlx::raw_sql(include_str!("../migrations/20260910160000_preserve_readonly_module_labels.sql"))
+        .execute(&pool).await.unwrap();
+    let migrated = module_reset_revision(&pool, table_id).await;
+    assert!(migrated > before);
+    let saved: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT physical_name, module_display_name_override FROM table_definition_columns
+         WHERE table_definition_id = $1 ORDER BY physical_name",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(saved, vec![
+        ("other".into(), None),
+        ("pinned".into(), Some("Pinned label".into())),
+        ("title".into(), Some("Client".into())),
+    ]);
+    sqlx::raw_sql(include_str!("../migrations/20260910160000_preserve_readonly_module_labels.sql"))
+        .execute(&pool).await.unwrap();
+    assert_eq!(module_reset_revision(&pool, table_id).await, migrated);
+    attach_exposed(&db, "first", &exposure).await;
+    assert!(module_reset_columns(&pool, table_id).await.iter().any(|column| column.2 == "Client"));
 }
 
 async fn module_reset_fixture(pool: &PgPool) -> (DatabaseContext, Uuid, TableSpec, i64, i64) {

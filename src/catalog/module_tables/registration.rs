@@ -112,9 +112,11 @@ async fn register_storage(
     let mut display_override: Option<Vec<String>> = None;
     if let Some(row) = &existing {
         let module: Option<String> = row.try_get("owner_module").map_err(crate::error::internal)?;
-        if spec.storage.catalog_managed() && module.as_deref() == Some(owner_module) {
+        if module.as_deref() == Some(owner_module) {
             overrides = super::processing::load_overrides(tx, row.try_get("id").map_err(crate::error::internal)?).await?;
-            display_override = row.try_get("module_row_display_columns_override").map_err(crate::error::internal)?;
+            if spec.storage.catalog_managed() {
+                display_override = row.try_get("module_row_display_columns_override").map_err(crate::error::internal)?;
+            }
         }
     }
     let configuration = super::processing::configure(spec, &overrides, display_override.as_deref())?;

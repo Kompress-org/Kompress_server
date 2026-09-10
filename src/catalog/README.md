@@ -309,11 +309,19 @@ snapshot. Profile overrides do not grant physical schema-editing capabilities.
 ### Resetting module defaults
 
 `TableDefinition.ResetModuleDefaults` clears explicitly selected overrides on a
-catalog-managed module table. Its request identifies the profile and table,
+module table. Its request identifies the profile and table,
 lists stable `column_alias_ids` and/or `column_required_ids`, optionally sets
 `reset_row_display_columns`, and supplies `expected_row_version`. Empty
 selections, duplicate IDs within a setting, and columns without module defaults
 are rejected. The `ResetModuleDefaults` catalog feature advertises support.
+
+Read-only module tables preserve allowed column-label overrides too, and can
+reset those labels. Required-field and row-display resets still require their
+respective catalog features; label customization never enables row writes.
+Migration `20260910160000_preserve_readonly_module_labels.sql` captures existing
+labels that differ from the stored module defaults before startup registration.
+Labels already overwritten by an earlier registration cannot be recovered from
+the current metadata by this migration.
 
 The RPC requires the same table-management permission as the settings setters.
 It applies the currently registered module defaults and clears the selected

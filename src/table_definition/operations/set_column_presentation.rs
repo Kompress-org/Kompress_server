@@ -231,7 +231,7 @@ pub(crate) async fn execute_set_column_presentation(
         .bind(canonical_alias(&column.alias))
         .bind(ordinal)
         .bind(column.column_id)
-        .bind(source.catalog_managed() && stored_by_id[&column.column_id].display_name != column.alias)
+        .bind(source.storage.is_some() && stored_by_id[&column.column_id].display_name != column.alias)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

@@ -132,6 +132,22 @@ mod configuration_tests {
     }
 
     #[test]
+    fn readonly_configuration_preserves_labels_without_applying_required_overrides() {
+        let mut spec = declaration();
+        spec.storage.row_writes = RowWritePolicy::Module;
+        let overrides = vec![ColumnOverrides {
+            physical_name: "title".into(), module_display_name_override: Some("Client".into()),
+            module_required_override: Some(true),
+        }];
+        let configured = configure(&spec, &overrides, None).unwrap();
+        assert_eq!(configured.columns[0].display_name, "Client");
+        assert_eq!(configured.row_display_columns, ["Client"]);
+        assert!(!configured.columns[0].required);
+        spec.storage.columns[0].not_null = true;
+        assert!(configure(&spec, &overrides, None).unwrap().columns[0].required);
+    }
+
+    #[test]
     fn configuration_rejects_alias_conflicts_and_unknown_physical_labels() {
         let spec = declaration();
         for alias in ["TITLE", "", "id", "__registration_1"] {
@@ -240,7 +256,8 @@ pub(super) fn configure(
             .map_err(|_| Status::failed_precondition("Module defaults conflict with a configured column alias"))?;
         Ok(ConfiguredColumn {
             storage: storage.clone(), display_name,
-            required: storage.not_null || settings.and_then(|column| column.module_required_override).unwrap_or(defaults.required),
+            required: storage.not_null || settings.filter(|_| spec.storage.catalog_managed())
+                .and_then(|column| column.module_required_override).unwrap_or(defaults.required),
         })
     }).collect::<Result<Vec<_>, Status>>()?;
     let row_display_columns = display_override.unwrap_or(&spec.defaults.row_display_columns).iter().map(|physical| {

@@ -56,7 +56,7 @@ impl CatalogFeatures {
     pub(crate) fn supports(&self, feature: CatalogFeature) -> bool {
         match feature {
             CatalogFeature::Unspecified => false,
-            CatalogFeature::ResetModuleDefaults => self.catalog_managed,
+            CatalogFeature::ResetModuleDefaults => self.bound_storage,
             CatalogFeature::WriteRows => self.write_error.is_none() && if self.bound_storage {
                 self.catalog_managed
             } else {
@@ -94,7 +94,7 @@ impl CatalogFeatures {
             CatalogFeature::ArchiveRows if self.bound_storage && !self.managed_history =>
                 "Managed versioning is not enabled for this table",
             CatalogFeature::Validation => "This table does not support catalog validation changes",
-            CatalogFeature::ResetModuleDefaults => "Only catalog-managed module tables have resettable defaults",
+            CatalogFeature::ResetModuleDefaults => "Only module tables have resettable defaults",
             CatalogFeature::Unspecified => "A catalog feature must be specified",
             _ => "System tables can only be modified through their dedicated backend APIs",
         };
@@ -141,6 +141,11 @@ mod tests {
         let mut read_only = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
         read_only.bound_storage = true;
         read_only.managed_history = false;
+        assert!(read_only.supports(CatalogFeature::ResetModuleDefaults));
+        assert!(!read_only.supports(CatalogFeature::ColumnRequired));
+        assert!(!read_only.supports(CatalogFeature::RowDisplayColumns));
+        assert!(!read_only.supports(CatalogFeature::WriteRows));
+        assert!(!dynamic.supports(CatalogFeature::ResetModuleDefaults));
         let mut managed = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
         managed.bound_storage = true;
         managed.catalog_managed = true;
