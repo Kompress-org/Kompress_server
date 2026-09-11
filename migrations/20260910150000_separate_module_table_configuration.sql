@@ -1,13 +1,9 @@
 ALTER TABLE table_storage_bindings ADD COLUMN defaults JSONB;
-ALTER TABLE table_definition_columns ADD COLUMN module_display_name_override TEXT;
 ALTER TABLE table_definition_columns ADD COLUMN module_required_override BOOLEAN;
 ALTER TABLE table_definitions ADD COLUMN module_row_display_columns_override TEXT[];
 
 UPDATE table_definition_columns column_meta
-SET module_display_name_override = CASE
-        WHEN column_meta.display_name <> declared.column_spec->>'display_name' THEN column_meta.display_name
-    END,
-    module_required_override = CASE
+SET module_required_override = CASE
         WHEN COALESCE((rule.config->>'required')::boolean, (configured.column_spec->>'required')::boolean, FALSE)
             <> (declared.column_spec->>'required')::boolean
         THEN COALESCE((rule.config->>'required')::boolean, (configured.column_spec->>'required')::boolean, FALSE)

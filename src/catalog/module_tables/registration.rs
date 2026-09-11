@@ -108,20 +108,20 @@ async fn register_storage(
     .map_err(crate::error::internal)?;
     let storage_json = serde_json::to_value(&spec.storage).map_err(crate::error::internal)?;
     let defaults_json = serde_json::to_value(&spec.defaults).map_err(crate::error::internal)?;
-    let mut overrides = Vec::new();
+    let mut saved_columns = Vec::new();
     let mut display_override: Option<Vec<String>> = None;
     if let Some(row) = &existing {
         let module: Option<String> = row.try_get("owner_module").map_err(crate::error::internal)?;
         if module.as_deref() == Some(owner_module) {
-            overrides = super::processing::load_overrides(tx, row.try_get("id").map_err(crate::error::internal)?).await?;
+            saved_columns = super::processing::load_column_settings(tx, row.try_get("id").map_err(crate::error::internal)?).await?;
             if spec.storage.catalog_managed() {
                 display_override = row.try_get("module_row_display_columns_override").map_err(crate::error::internal)?;
             }
         }
     }
-    let configuration = super::processing::configure(spec, &overrides, display_override.as_deref())?;
+    let configuration = super::processing::configure(spec, &saved_columns, display_override.as_deref())?;
     if let Some(row) = &existing {
-        let table_id = row.try_get("id").map_err(crate::error::internal)?;
+        let table_id: i64 = row.try_get("id").map_err(crate::error::internal)?;
         let hidden: Vec<String> = sqlx::query_scalar(
             "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND hidden_from_forms = TRUE",
         ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -204,7 +204,7 @@ async fn register_storage(
         }
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
         if previous.as_deref() != Some(owner_module) {
-            sqlx::query("UPDATE table_definition_columns SET module_display_name_override = NULL, module_required_override = NULL WHERE table_definition_id = $1")
+            sqlx::query("UPDATE table_definition_columns SET module_required_override = NULL WHERE table_definition_id = $1")
                 .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
             sqlx::query("UPDATE table_definitions SET module_row_display_columns_override = NULL WHERE id = $1")
                 .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;

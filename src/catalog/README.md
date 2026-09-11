@@ -308,31 +308,39 @@ snapshot. Profile overrides do not grant physical schema-editing capabilities.
 
 ### Resetting module defaults
 
-`TableDefinition.ResetModuleDefaults` clears explicitly selected overrides on a
-module table. Its request identifies the profile and table,
+`TableDefinition.ResetModuleDefaults` applies selected current default aliases and
+clears selected required-field and row-display overrides on a module table.
+Its request identifies the profile and table,
 lists stable `column_alias_ids` and/or `column_required_ids`, optionally sets
 `reset_row_display_columns`, and supplies `expected_row_version`. Empty
 selections, duplicate IDs within a setting, and columns without module defaults
 are rejected. The `ResetModuleDefaults` catalog feature advertises support.
 
-Read-only module tables preserve allowed column-label overrides too, and can
-reset those labels. Required-field and row-display resets still require their
-respective catalog features; label customization never enables row writes.
-Migration `20260910160000_preserve_readonly_module_labels.sql` captures existing
-labels that differ from the stored module defaults before startup registration.
-Labels already overwritten by an earlier registration cannot be recovered from
-the current metadata by this migration.
+Registration preserves every existing column alias by physical column identity,
+including aliases that have never been customized. Module alias defaults initialize
+new columns and remain available for explicit resets. New columns use their default
+alias when available; collisions receive an unused numeric suffix such as `Name (2)`.
+Existing aliases and available new defaults are reserved before suffixes are allocated,
+using the ordinary canonical alias rules and UTF-8 byte limit. Allocated aliases are
+saved once and retained on subsequent registrations.
+
+Read-only module tables support allowed column-label changes and resets too.
+Required-field and row-display resets still require their respective catalog features;
+label customization never enables row writes.
 
 The RPC requires the same table-management permission as the settings setters.
-It applies the currently registered module defaults and clears the selected
-overrides in one transaction. Alias history records the actor; required-field
+It applies the selected settings in one transaction. Alias history records the actor;
+required-field
 validation, hidden-field restrictions, alias uniqueness and storage nullability
 still apply. A failure rolls back the entire reset. Unselected settings and
-other profiles are unchanged. A setting without an override is a no-op.
+other profiles are unchanged. Resetting an alias already equal to its current default
+is a no-op; an alias reset that conflicts with another retained alias is rejected.
 
-Clients should reload table details using the returned row version. Cleared
-settings follow subsequent module-default updates; explicitly setting a value
-to the current default is not a substitute for clearing its override. This RPC
+Clients should reload table details using the returned row version. Reset aliases
+remain saved and do not follow later module-default updates. Cleared required-field
+and row-display settings still follow subsequent module-default updates; explicitly
+setting those values to their current defaults is not a substitute for clearing their
+overrides. This RPC
 does not reset form visibility, option aliases, column order, or whole validation
 rules, which are not represented by these module override fields.
 

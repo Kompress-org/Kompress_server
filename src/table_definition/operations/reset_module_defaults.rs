@@ -19,7 +19,6 @@ struct ResetColumn {
     id: i64,
     physical_name: String,
     display_name: String,
-    module_display_name_override: Option<String>,
     module_required_override: Option<bool>,
 }
 
@@ -95,7 +94,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
     let source = crate::catalog::shared::table_source::load(&mut *tx, table_id).await?;
     let storage = source.storage.as_ref().ok_or_else(|| crate::error::internal("Module storage binding is missing"))?;
     let columns = sqlx::query_as::<_, ResetColumn>(
-        "SELECT id, physical_name, display_name, module_display_name_override, module_required_override
+        "SELECT id, physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
     ).bind(table_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     for id in request.column_alias_ids.iter().chain(&request.column_required_ids) {
@@ -109,7 +108,9 @@ pub(crate) async fn reset_module_defaults_for_actor(
     }
 
     let alias_ids: HashSet<i64> = request.column_alias_ids.iter().copied().collect();
-    if columns.iter().any(|column| alias_ids.contains(&column.id) && column.module_display_name_override.is_some()) {
+    if columns.iter().any(|column| alias_ids.contains(&column.id) && defaults.columns.iter().any(|default| {
+        default.physical_name == column.physical_name && default.display_name != column.display_name
+    })) {
         let presentation = columns.iter().map(|column| {
             let alias = if alias_ids.contains(&column.id) {
                 &defaults.columns.iter().find(|default| default.physical_name == column.physical_name)
@@ -122,10 +123,6 @@ pub(crate) async fn reset_module_defaults_for_actor(
         row_version = super::set_column_presentation::execute_set_column_presentation(
             &mut tx, &resolved.schema_name, &resolved.table_name, row_version, presentation, actor_id,
         ).await?.row_version;
-        sqlx::query(
-            "UPDATE table_definition_columns SET module_display_name_override = NULL
-             WHERE table_definition_id = $1 AND id = ANY($2)",
-        ).bind(table_id).bind(&request.column_alias_ids).execute(&mut *tx).await.map_err(crate::error::internal)?;
     }
     for id in &request.column_required_ids {
         let column = columns.iter().find(|column| column.id == *id)

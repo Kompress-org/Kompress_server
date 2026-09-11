@@ -90,8 +90,8 @@ mod configuration_tests {
     fn configuration_keeps_storage_defaults_and_overrides_separate() {
         let mut spec = declaration();
         let storage = serde_json::to_value(&spec.storage).unwrap();
-        let overrides = vec![ColumnOverrides {
-            physical_name: "title".into(), module_display_name_override: Some("Custom label".into()),
+        let saved_columns = vec![ColumnSettings {
+            physical_name: "title".into(), display_name: "Custom label".into(),
             module_required_override: Some(true),
         }];
         spec.defaults.columns[0].display_name = "New default".into();
@@ -101,7 +101,7 @@ mod configuration_tests {
         assert_eq!(untouched.columns[0].display_name, "New default");
         assert!(!untouched.columns[0].required);
         assert_eq!(untouched.row_display_columns, ["title"]);
-        let custom = configure(&spec, &overrides, Some(&["title".into()])).unwrap();
+        let custom = configure(&spec, &saved_columns, Some(&["title".into()])).unwrap();
         assert_eq!(custom.columns[0].display_name, "Custom label");
         assert!(custom.columns[0].required);
         assert_eq!(custom.row_display_columns, ["Custom label"]);
@@ -117,17 +117,17 @@ mod configuration_tests {
     #[test]
     fn configuration_preserves_explicit_false_across_not_null_changes() {
         let mut spec = declaration();
-        let overrides = vec![ColumnOverrides {
-            physical_name: "title".into(), module_display_name_override: None,
+        let saved_columns = vec![ColumnSettings {
+            physical_name: "title".into(), display_name: "Label".into(),
             module_required_override: Some(false),
         }];
         spec.defaults.columns[0].required = true;
         assert!(configure(&spec, &[], None).unwrap().columns[0].required);
-        assert!(!configure(&spec, &overrides, None).unwrap().columns[0].required);
+        assert!(!configure(&spec, &saved_columns, None).unwrap().columns[0].required);
         spec.storage.columns[0].not_null = true;
-        assert!(configure(&spec, &overrides, None).unwrap().columns[0].required);
+        assert!(configure(&spec, &saved_columns, None).unwrap().columns[0].required);
         spec.storage.columns[0].not_null = false;
-        assert!(!configure(&spec, &overrides, None).unwrap().columns[0].required);
+        assert!(!configure(&spec, &saved_columns, None).unwrap().columns[0].required);
         assert!(configure(&spec, &[], Some(&[])).unwrap().row_display_columns.is_empty());
     }
 
@@ -135,27 +135,27 @@ mod configuration_tests {
     fn readonly_configuration_preserves_labels_without_applying_required_overrides() {
         let mut spec = declaration();
         spec.storage.row_writes = RowWritePolicy::Module;
-        let overrides = vec![ColumnOverrides {
-            physical_name: "title".into(), module_display_name_override: Some("Client".into()),
+        let saved_columns = vec![ColumnSettings {
+            physical_name: "title".into(), display_name: "Client".into(),
             module_required_override: Some(true),
         }];
-        let configured = configure(&spec, &overrides, None).unwrap();
+        let configured = configure(&spec, &saved_columns, None).unwrap();
         assert_eq!(configured.columns[0].display_name, "Client");
         assert_eq!(configured.row_display_columns, ["Client"]);
         assert!(!configured.columns[0].required);
         spec.storage.columns[0].not_null = true;
-        assert!(configure(&spec, &overrides, None).unwrap().columns[0].required);
+        assert!(configure(&spec, &saved_columns, None).unwrap().columns[0].required);
     }
 
     #[test]
     fn configuration_rejects_alias_conflicts_and_unknown_physical_labels() {
         let spec = declaration();
-        for alias in ["TITLE", "", "id", "__registration_1"] {
-            let overrides = vec![ColumnOverrides {
-                physical_name: "title".into(), module_display_name_override: Some(alias.into()),
+        for alias in ["", "id", "__registration_1"] {
+            let saved_columns = vec![ColumnSettings {
+                physical_name: "title".into(), display_name: alias.into(),
                 module_required_override: None,
             }];
-            assert!(configure(&spec, &overrides, None).is_err());
+            assert!(configure(&spec, &saved_columns, None).is_err());
         }
         for physical in ["Label", "missing"] {
             assert!(configure(&spec, &[], Some(&[physical.into()])).is_err());
@@ -180,6 +180,40 @@ mod configuration_tests {
         let mut duplicate_physical = spec;
         duplicate_physical.defaults.columns[0].physical_name = "number".into();
         assert!(duplicate_physical.validate().is_err());
+    }
+
+    #[test]
+    fn saved_aliases_win_and_new_aliases_are_allocated_independently_of_column_order() {
+        let mut spec = declaration();
+        spec.storage.columns.push(ColumnSpec::new("third", ColumnType::Text));
+        spec.defaults.columns.push(ColumnDefaults { physical_name: "third".into(), display_name: "title (2)".into(), required: false });
+        let saved = vec![ColumnSettings { physical_name: "title".into(), display_name: "TITLE🙂".into(), module_required_override: None }];
+        let configuration = configure(&spec, &saved, None).unwrap();
+        assert_eq!(configuration.columns.iter().map(|column| column.display_name.as_str()).collect::<Vec<_>>(), ["TITLE🙂", "title (3)", "title (2)"]);
+        spec.storage.columns.reverse();
+        let reordered = configure(&spec, &saved, None).unwrap();
+        for column in &configuration.columns {
+            assert_eq!(reordered.columns.iter().find(|other| other.storage.physical_name == column.storage.physical_name).unwrap().display_name, column.display_name);
+        }
+        let saved = configuration.columns.iter().map(|column| ColumnSettings {
+            physical_name: column.storage.physical_name.clone(), display_name: column.display_name.clone(), module_required_override: None,
+        }).collect::<Vec<_>>();
+        spec.defaults.columns[1].display_name = "Latest number".into();
+        let repeated = configure(&spec, &saved, None).unwrap();
+        assert_eq!(repeated.columns.iter().map(|column| column.display_name.as_str()).collect::<Vec<_>>(), ["title (2)", "title (3)", "TITLE🙂"]);
+    }
+
+    #[test]
+    fn allocated_aliases_respect_utf8_limits_and_saved_aliases_must_be_unambiguous() {
+        let mut spec = declaration();
+        let label = "界".repeat(21);
+        spec.defaults.columns[1].display_name = label.clone();
+        let mut saved = vec![ColumnSettings { physical_name: "title".into(), display_name: label, module_required_override: None }];
+        let configuration = configure(&spec, &saved, None).unwrap();
+        assert_eq!(configuration.columns[1].display_name, format!("{} (2)", "界".repeat(19)));
+        assert!(configuration.columns[1].display_name.len() <= common::alias::MAX_ALIAS_BYTES);
+        saved.push(ColumnSettings { physical_name: "number".into(), display_name: saved[0].display_name.clone(), module_required_override: None });
+        assert!(configure(&spec, &saved, None).is_err());
     }
 }
 
@@ -220,40 +254,69 @@ pub(super) struct TableConfiguration {
 }
 
 #[derive(sqlx::FromRow)]
-pub(super) struct ColumnOverrides {
+pub(super) struct ColumnSettings {
     physical_name: String,
-    module_display_name_override: Option<String>,
+    display_name: String,
     module_required_override: Option<bool>,
 }
 
-pub(super) async fn load_overrides(
+pub(super) async fn load_column_settings(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-) -> Result<Vec<ColumnOverrides>, Status> {
+) -> Result<Vec<ColumnSettings>, Status> {
     sqlx::query_as(
-        "SELECT physical_name, module_display_name_override, module_required_override
+        "SELECT physical_name, display_name, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)
 }
 
 pub(super) fn configure(
     spec: &TableSpec,
-    overrides: &[ColumnOverrides],
+    saved_columns: &[ColumnSettings],
     display_override: Option<&[String]>,
 ) -> Result<TableConfiguration, Status> {
     let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    // Retained physical columns keep their aliases before any new column claims a name.
+    for column in saved_columns.iter().filter(|column| spec.storage.columns.iter().any(|storage| storage.physical_name == column.physical_name)) {
+        crate::table_definition::operations::post_table_definition::validate_column_alias(&column.display_name)?;
+        names.insert(&column.display_name, &column.physical_name)?;
+    }
+    let mut pending = Vec::new();
+    for storage in &spec.storage.columns {
+        if saved_columns.iter().any(|column| column.physical_name == storage.physical_name) { continue; }
+        let defaults = spec.defaults.columns.iter().find(|column| column.physical_name == storage.physical_name)
+            .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
+        crate::table_definition::operations::post_table_definition::validate_column_alias(&defaults.display_name)?;
+        if names.physical(&defaults.display_name).is_ok() {
+            pending.push(defaults);
+        } else {
+            names.insert(&defaults.display_name, &storage.physical_name)?;
+        }
+    }
+    // Reserve available defaults before suffixes; declaration order must not change allocation.
+    pending.sort_by(|left, right| left.physical_name.cmp(&right.physical_name));
+    for defaults in pending {
+        for number in 2_u64.. {
+            let suffix = format!(" ({number})");
+            let mut end = defaults.display_name.len().min(common::alias::MAX_ALIAS_BYTES - suffix.len());
+            while !defaults.display_name.is_char_boundary(end) { end -= 1; }
+            let alias = format!("{}{}", defaults.display_name[..end].trim_end(), suffix);
+            crate::table_definition::operations::post_table_definition::validate_column_alias(&alias)?;
+            if names.physical(&alias).is_err() {
+                names.insert(&alias, &defaults.physical_name)?;
+                break;
+            }
+        }
+    }
     let columns = spec.storage.columns.iter().map(|storage| {
         let defaults = spec.defaults.columns.iter().find(|column| column.physical_name == storage.physical_name)
             .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
-        let settings = overrides.iter().find(|column| column.physical_name == storage.physical_name);
-        let display_name = settings.and_then(|column| column.module_display_name_override.as_ref())
-            .unwrap_or(&defaults.display_name).clone();
+        let settings = saved_columns.iter().find(|column| column.physical_name == storage.physical_name);
+        let display_name = names.alias(&storage.physical_name)?.to_string();
         let canonical = common::alias::canonical_alias(&display_name);
         if canonical.is_empty() || canonical.starts_with("__registration_") || common::system_column::is_system_column(&canonical) {
             return Err(Status::invalid_argument("Reserved configured column alias"));
         }
-        names.insert(&display_name, &storage.physical_name)
-            .map_err(|_| Status::failed_precondition("Module defaults conflict with a configured column alias"))?;
         Ok(ConfiguredColumn {
             storage: storage.clone(), display_name,
             required: storage.not_null || settings.filter(|_| spec.storage.catalog_managed())
