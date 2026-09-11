@@ -59,7 +59,9 @@ pub(crate) async fn reset_module_defaults_for_actor(
     if is_reserved_schema(&profile) {
         return Err(Status::invalid_argument("Profile name is reserved and cannot be used"));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name = validate_table_identifier(
+        &request.table_name, TableIdentifierKind::Reference { label: "Table name" },
+    )?;
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db).await;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(

@@ -1522,6 +1522,65 @@ async fn module_reset_snapshot(pool: &PgPool, table_id: i64) -> serde_json::Valu
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn module_reset_defaults_accepts_builtin_table_names(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    for profile in ["first", "second"] {
+        set_modules(&db, admin, profile, &["documents_text", "accounting", "exchange_rates"]).await.unwrap();
+    }
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool).await.unwrap();
+    let service = TableDefinitionService::new(db.clone());
+    for (table_name, module, physical) in [
+        ("ledger_accounts", "accounting", "full_path"),
+        ("currency_conversions", "exchange_rates", "original_amount"),
+    ] {
+        let table_ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name IN ('first', 'second') AND definition.table_name = $1 ORDER BY profile.name",
+        ).bind(table_name).fetch_all(&pool).await.unwrap();
+        assert_eq!(table_ids.len(), 2);
+        let table_id = table_ids[0];
+        let other_profile = module_reset_snapshot(&pool, table_ids[1]).await;
+        let columns = module_reset_columns(&pool, table_id).await;
+        let column_id = columns.iter().find(|column| column.1 == physical).unwrap().0;
+        let (storage, defaults): (serde_json::Value, serde_json::Value) = sqlx::query_as(
+            "SELECT storage, defaults FROM table_storage_bindings WHERE table_definition_id = $1",
+        ).bind(table_id).fetch_one(&pool).await.unwrap();
+        let mut spec = TableSpec {
+            name: table_name.into(), storage: serde_json::from_value(storage).unwrap(),
+            defaults: serde_json::from_value(defaults).unwrap(),
+        };
+        spec.defaults.columns.iter_mut().find(|column| column.physical_name == physical).unwrap().display_name = "Updated default".into();
+        let mut tx = db.begin().await.unwrap();
+        registration::register(&mut tx, module, schema_id, "first", &spec).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(module_reset_columns(&pool, table_id).await, columns);
+        let mut reset = td::ResetModuleDefaultsRequest {
+            profile_name: "first".into(), table_name: table_name.into(), column_alias_ids: vec![column_id],
+            expected_row_version: module_reset_revision(&pool, table_id).await, ..Default::default()
+        };
+        let response = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+        assert!(response.success && response.row_version > reset.expected_row_version);
+        let mut expected = columns;
+        expected.iter_mut().find(|column| column.0 == column_id).unwrap().2 = "Updated default".into();
+        assert_eq!(module_reset_columns(&pool, table_id).await, expected);
+        assert_eq!(module_reset_snapshot(&pool, table_ids[1]).await, other_profile);
+        reset.expected_row_version = response.row_version;
+        let repeated = service.reset_module_defaults(request(admin, reset.clone())).await.unwrap().into_inner();
+        assert_eq!(repeated.row_version, response.row_version);
+        let before = module_reset_snapshot(&pool, table_id).await;
+        for invalid in [
+            td::ResetModuleDefaultsRequest { column_required_ids: vec![column_id], ..reset.clone() },
+            td::ResetModuleDefaultsRequest { reset_row_display_columns: true, ..reset.clone() },
+        ] {
+            assert_eq!(service.reset_module_defaults(request(admin, invalid)).await.unwrap_err().code(), Code::FailedPrecondition);
+            assert_eq!(module_reset_snapshot(&pool, table_id).await, before);
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn module_reset_defaults_applies_aliases_once_and_clears_other_selected_overrides(pool: PgPool) {
     let (db, admin, mut spec, first, second) = module_reset_fixture(&pool).await;
     let columns = module_reset_columns(&pool, first).await;
