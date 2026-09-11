@@ -219,10 +219,8 @@ impl TableSpec {
         let mut defaults = HashSet::new();
         let mut aliases = crate::catalog::shared::row_data::ColumnNames::default();
         for column in &self.defaults.columns {
-            let canonical = common::alias::canonical_alias(&column.display_name);
-            if canonical.is_empty() || canonical.starts_with("__registration_")
-                || common::system_column::is_system_column(&canonical)
-                || !physical.contains(&column.physical_name)
+            crate::table_definition::operations::post_table_definition::validate_column_alias(&column.display_name)?;
+            if !physical.contains(&column.physical_name)
                 || !defaults.insert(&column.physical_name)
             {
                 return Err(Status::invalid_argument("Invalid declared column defaults"));

@@ -203,21 +203,7 @@ pub(crate) async fn execute_set_column_presentation(
         ));
     }
 
-    // Move both unique values out of the public namespaces before assigning
-    // the requested aliases and positions, so swaps are safe.
-    sqlx::query(
-        r#"UPDATE table_definition_columns
-           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
-               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
-               ordinal = -ordinal
-           WHERE table_definition_id = $1"#,
-    )
-    .bind(table.id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to stage column presentation: {error}"))
-    })?;
+    crate::catalog::shared::aliasing::stage_column_presentation(tx, table.id).await?;
 
     for (index, column) in normalized.iter().enumerate() {
         let ordinal = i32::try_from(index + 1)

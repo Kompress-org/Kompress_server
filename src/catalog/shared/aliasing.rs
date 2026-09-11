@@ -36,6 +36,28 @@ pub(crate) fn validate_visible_alias(alias: &str, subject: &str) -> Result<Strin
     Ok(alias.to_string())
 }
 
+pub(crate) async fn stage_column_presentation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+) -> Result<(), Status> {
+    // Move both unique values out of the public namespaces before assigning
+    // the requested aliases and positions, so swaps are safe.
+    sqlx::query(
+        r#"UPDATE table_definition_columns
+           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
+               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
+               ordinal = -ordinal
+           WHERE table_definition_id = $1"#,
+    )
+    .bind(table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to stage column presentation: {error}"))
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_visible_alias;

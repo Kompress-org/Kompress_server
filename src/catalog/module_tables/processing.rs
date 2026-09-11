@@ -150,7 +150,7 @@ mod configuration_tests {
     #[test]
     fn configuration_rejects_alias_conflicts_and_unknown_physical_labels() {
         let spec = declaration();
-        for alias in ["", "id", "__registration_1"] {
+        for alias in ["", "id", "\u{1}KOMP_AC_PRESENTATION_1"] {
             let saved_columns = vec![ColumnSettings {
                 physical_name: "title".into(), display_name: alias.into(),
                 module_required_override: None,
@@ -162,6 +162,29 @@ mod configuration_tests {
         }
         let configured = configure(&spec, &[], Some(&["number".into()])).unwrap();
         assert_eq!(configured.row_display_columns, ["title"]);
+    }
+
+    #[test]
+    fn declared_and_saved_aliases_use_the_public_alias_rules() {
+        for alias in ["Account", "__registration_1", "number"] {
+            let mut spec = declaration();
+            spec.defaults.columns[0].display_name = alias.into();
+            spec.validate().unwrap();
+            let configured = configure(&spec, &[], None).unwrap();
+            assert_eq!(configured.columns[0].display_name, alias);
+            let saved = vec![ColumnSettings {
+                physical_name: "title".into(), display_name: alias.into(), module_required_override: None,
+            }];
+            spec.defaults.columns[0].display_name = "New default".into();
+            let configured = configure(&spec, &saved, None).unwrap();
+            assert_eq!(configured.columns[0].display_name, alias);
+            assert_eq!(configured.row_display_columns, [alias]);
+        }
+        for alias in ["", "id", "\u{1}KOMP_AC_PRESENTATION_1", "TITLE🙂"] {
+            let mut spec = declaration();
+            spec.defaults.columns[0].display_name = alias.into();
+            assert!(spec.validate().is_err());
+        }
     }
 
     #[test]
@@ -313,10 +336,6 @@ pub(super) fn configure(
             .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
         let settings = saved_columns.iter().find(|column| column.physical_name == storage.physical_name);
         let display_name = names.alias(&storage.physical_name)?.to_string();
-        let canonical = common::alias::canonical_alias(&display_name);
-        if canonical.is_empty() || canonical.starts_with("__registration_") || common::system_column::is_system_column(&canonical) {
-            return Err(Status::invalid_argument("Reserved configured column alias"));
-        }
         Ok(ConfiguredColumn {
             storage: storage.clone(), display_name,
             required: storage.not_null || settings.filter(|_| spec.storage.catalog_managed())

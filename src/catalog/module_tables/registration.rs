@@ -233,8 +233,7 @@ async fn register_storage(
             ).await?;
             crate::catalog::shared::entries::remove_catalog_columns(tx, id, &removed).await?;
         }
-        sqlx::query("UPDATE table_definition_columns SET ordinal = -ordinal, canonical_display_name = '__registration_' || id WHERE table_definition_id = $1")
-            .bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        crate::catalog::shared::aliasing::stage_column_presentation(tx, id).await?;
         for (index, column) in configuration.columns.iter().enumerate() {
             // Physical identity keeps grants, projections and dependencies attached.
             sqlx::query(

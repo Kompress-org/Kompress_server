@@ -1263,6 +1263,79 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn global_module_alias_swaps_survive_startup(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    let table_name = "exchange_rate_import_batches";
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'global' AND definition.table_name = $1",
+    ).bind(table_name).fetch_one(&pool).await.unwrap();
+    let columns = module_reset_columns(&pool, table_id).await;
+    let source_id = columns.iter().find(|column| column.1 == "source_id").unwrap().0;
+    let registration_alias = format!("__registration_{source_id}");
+    let row_id: i64 = sqlx::query_scalar(
+        "INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+         VALUES ('alias-test', '2026-09-11', '2026-09-11', 'test-endpoint') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let service = TableDefinitionService::new(db.clone());
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
+    for swapped in [false, true] {
+        let source_alias = if swapped { registration_alias.as_str() } else { "Account" };
+        let endpoint_alias = if swapped { "Account" } else { registration_alias.as_str() };
+        let mut expected = columns.clone();
+        for (_, physical, alias) in &mut expected {
+            match physical.as_str() {
+                "source_id" => *alias = source_alias.into(),
+                "endpoint" => *alias = endpoint_alias.into(),
+                _ => {}
+            }
+        }
+        service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
+            profile_name: "global".into(), table_name: table_name.into(),
+            expected_row_version: module_reset_revision(&pool, table_id).await,
+            columns: expected.iter().rev().map(|(id, _, alias)| td::ColumnPresentation {
+                column_id: *id, alias: alias.clone(),
+            }).collect(),
+        })).await.unwrap();
+        assert_eq!(module_reset_columns(&pool, table_id).await, expected.iter().rev().cloned().collect::<Vec<_>>());
+        for _ in 0..2 {
+            server::db::migrate(&pool).await.unwrap();
+            assert_eq!(module_reset_columns(&pool, table_id).await, expected);
+            let read = rows.get_table_data(request(admin, data::GetTableDataRequest {
+                profile_name: "global".into(), table_name: table_name.into(), id: row_id,
+            })).await.unwrap().into_inner();
+            assert_eq!(read.data[source_alias], "alias-test");
+            assert_eq!(read.data[endpoint_alias], "test-endpoint");
+            assert!(!read.data.contains_key("source_id"));
+            assert!(!read.data.contains_key("endpoint"));
+        }
+    }
+    let columns = module_reset_columns(&pool, table_id).await;
+    let before = module_reset_snapshot(&pool, table_id).await;
+    for (column_id, alias, code) in [
+        (source_id, "\u{1}KOMP_AC_PRESENTATION_1", Code::InvalidArgument),
+        (source_id, "ACCOUNT🙂", Code::AlreadyExists),
+        (i64::MAX, "Unknown", Code::InvalidArgument),
+    ] {
+        let error = service.set_column_presentation(request(admin, td::SetColumnPresentationRequest {
+            profile_name: "global".into(), table_name: table_name.into(),
+            expected_row_version: module_reset_revision(&pool, table_id).await,
+            columns: columns.iter().map(|(id, _, saved)| {
+                if *id == source_id {
+                    td::ColumnPresentation { column_id, alias: alias.into() }
+                } else {
+                    td::ColumnPresentation { column_id: *id, alias: saved.clone() }
+                }
+            }).collect(),
+        })).await.unwrap_err();
+        assert_eq!(error.code(), code);
+        assert_eq!(module_reset_snapshot(&pool, table_id).await, before);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn readonly_module_labels_survive_registration_and_can_be_reset_without_enabling_writes(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE public.readonly_labels (id BIGSERIAL PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT, number TEXT)")
