@@ -15,6 +15,13 @@ use td::table_definition_server::TableDefinition;
 use tonic::{Code, Request};
 use uuid::Uuid;
 
+#[path = "module_table_registration/support.rs"]
+mod support;
+#[path = "module_table_registration/module_system.rs"]
+mod module_system;
+#[path = "module_table_registration/profile_isolation.rs"]
+mod profile_isolation;
+
 fn request<T>(actor: Uuid, message: T) -> Request<T> {
     let mut request = Request::new(message);
     request.extensions_mut().insert(Claims {
