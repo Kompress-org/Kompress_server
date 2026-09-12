@@ -1,13 +1,13 @@
 use crate::table_definition::managed_table::ManagedTableKind;
 // src/table_structure/handlers/table_structure.rs
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
-use common::system_column::{is_internal_column, is_system_column};
 use crate::catalog::shared::features::CatalogFeatures;
-use crate::table_definition::models::{column_semantics};
+use crate::table_definition::models::column_semantics;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
+use common::system_column::{is_internal_column, is_system_column};
 use sqlx::PgPool;
 use sqlx::Row;
 use std::collections::{HashMap, HashSet};
@@ -27,8 +27,14 @@ fn is_valid_identifier(value: &str) -> bool {
         && value
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
-        && value.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
-        && value.chars().last().is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .last()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric())
 }
 
 fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
@@ -71,7 +77,9 @@ pub async fn get_table_structure(
         crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
     ];
 
-    let schema_id = crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name).await?;
+    let schema_id =
+        crate::catalog::shared::table_resolution::require_data_scope(db_pool, &profile_name)
+            .await?;
 
     let requested_canonical_names = requested_table_names
         .iter()
@@ -135,12 +143,15 @@ pub async fn get_table_structure(
         .iter()
         .filter_map(|row| row.try_get::<i64, _>("id").ok())
         .collect::<Vec<_>>();
-    let generated_from_by_table = crate::catalog::shared::column_mapping::load_generated_from_by_table(
-        db_pool,
-        &table_definition_ids,
-    )
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to load generated column provenance: {e}")))?;
+    let generated_from_by_table =
+        crate::catalog::shared::column_mapping::load_generated_from_by_table(
+            db_pool,
+            &table_definition_ids,
+        )
+        .await
+        .map_err(|e| {
+            crate::error::internal(format!("Failed to load generated column provenance: {e}"))
+        })?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
@@ -158,7 +169,11 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
-        if let Some(storage) = crate::catalog::shared::table_source::load(db_pool, table_definition_id).await?.storage {
+        if let Some(storage) =
+            crate::catalog::shared::table_source::load(db_pool, table_definition_id)
+                .await?
+                .storage
+        {
             declared_storage.insert(table_name.clone(), storage);
         }
         let table_kind: ManagedTableKind = row
@@ -167,14 +182,17 @@ pub async fn get_table_structure(
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
         if !CatalogFeatures::new(table_kind, &table_name, declared_storage.get(&table_name))
-            .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows) {
+            .supports(common::proto::komp_ac::table_definition::CatalogFeature::WriteRows)
+        {
             system_tables.insert(table_name.clone());
         }
-        let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
-            row.try_get("columns")
-                .map_err(|e| crate::error::internal(format!("Failed to read column metadata: {}", e)))?,
-        )
-        .map_err(|e| crate::error::internal(format!("Failed to parse column metadata: {}", e)))?;
+        let stored_columns: Vec<ColumnDefinition> =
+            serde_json::from_value(row.try_get("columns").map_err(|e| {
+                crate::error::internal(format!("Failed to read column metadata: {}", e))
+            })?)
+            .map_err(|e| {
+                crate::error::internal(format!("Failed to parse column metadata: {}", e))
+            })?;
         quantity_ledger_by_table.insert(
             table_name.clone(),
             stored_columns
@@ -203,19 +221,19 @@ pub async fn get_table_structure(
         );
         let generated_from = generated_from_by_table.get(&table_definition_id);
         let mut behaviors = stored_columns
-                .iter()
-                .map(|column| {
-                    (
-                        column.name.clone(),
-                        column_semantics(
-                            &column.field_type,
-                            generated_from
-                                .and_then(|parents| parents.get(&column.name))
-                                .map(String::as_str),
-                        ),
-                    )
-                })
-                .collect::<HashMap<_, _>>();
+            .iter()
+            .map(|column| {
+                (
+                    column.name.clone(),
+                    column_semantics(
+                        &column.field_type,
+                        generated_from
+                            .and_then(|parents| parents.get(&column.name))
+                            .map(String::as_str),
+                    ),
+                )
+            })
+            .collect::<HashMap<_, _>>();
         let projection_rows = sqlx::query(
             r#"SELECT output.display_name, link_column.display_name AS link_name,
                       source_column.display_name AS source_name
@@ -230,12 +248,15 @@ pub async fn get_table_structure(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
         for projection in projection_rows {
-            let output: String = projection.try_get("display_name")
-                .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
-            let link: String = projection.try_get("link_name")
-                .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
-            let source: String = projection.try_get("source_name")
-                .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
+            let output: String = projection.try_get("display_name").map_err(|error| {
+                crate::error::internal(format!("Invalid projection output: {error}"))
+            })?;
+            let link: String = projection.try_get("link_name").map_err(|error| {
+                crate::error::internal(format!("Invalid projection link: {error}"))
+            })?;
+            let source: String = projection.try_get("source_name").map_err(|error| {
+                crate::error::internal(format!("Invalid projection source: {error}"))
+            })?;
             if let Some(behavior) = behaviors.get_mut(&output) {
                 behavior.generated = false;
                 behavior.read_only = true;
@@ -245,10 +266,14 @@ pub async fn get_table_structure(
                 behavior.renameable = true;
             }
         }
-        let mut metadata = crate::capabilities::registry().column_metadata(db_pool, table_definition_id).await?;
+        let mut metadata = crate::capabilities::registry()
+            .column_metadata(db_pool, table_definition_id)
+            .await?;
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
-            .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
+            .map_err(|e| {
+                crate::error::internal(format!("Failed to load column mappings: {}", e))
+            })?;
         for mapping in &mappings {
             if let Some(semantics) = metadata.remove(&mapping.physical_name) {
                 if let Some(behavior) = behaviors.get_mut(&mapping.display_name) {
@@ -259,11 +284,17 @@ pub async fn get_table_structure(
         behavior_by_table.insert(table_name.clone(), behaviors);
         column_ids_by_table.insert(
             table_name.clone(),
-            mappings.iter().map(|mapping| (mapping.display_name.clone(), mapping.id)).collect(),
+            mappings
+                .iter()
+                .map(|mapping| (mapping.display_name.clone(), mapping.id))
+                .collect(),
         );
         column_order_by_table.insert(
             table_name.clone(),
-            mappings.iter().map(|mapping| (mapping.display_name.clone(), mapping.ordinal)).collect(),
+            mappings
+                .iter()
+                .map(|mapping| (mapping.display_name.clone(), mapping.ordinal))
+                .collect(),
         );
         display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
     }
@@ -336,16 +367,26 @@ pub async fn get_table_structure(
 
     db_columns.retain(|column| !declared_storage.contains_key(&column.table_name));
     for (table_name, storage) in &declared_storage {
-        for (name, kind, nullable) in [("id", "INT8", false), ("deleted", "BOOL", false), ("row_revision", "INT8", false), ("created_at", "TIMESTAMPTZ", true)] {
+        for (name, kind, nullable) in [
+            ("id", "INT8", false),
+            ("deleted", "BOOL", false),
+            ("row_revision", "INT8", false),
+            ("created_at", "TIMESTAMPTZ", true),
+        ] {
             db_columns.push(DbColumnInfo {
-                table_name: table_name.clone(), column_name: name.into(), formatted_data_type: kind.into(),
-                is_nullable: nullable, is_primary_key: name == "id",
+                table_name: table_name.clone(),
+                column_name: name.into(),
+                formatted_data_type: kind.into(),
+                is_nullable: nullable,
+                is_primary_key: name == "id",
             });
         }
         db_columns.extend(storage.columns.iter().map(|column| DbColumnInfo {
-            table_name: table_name.clone(), column_name: column.physical_name.clone(),
+            table_name: table_name.clone(),
+            column_name: column.physical_name.clone(),
             formatted_data_type: column.column_type.postgres_type().to_ascii_uppercase(),
-            is_nullable: !column.required, is_primary_key: false,
+            is_nullable: !column.not_null,
+            is_primary_key: false,
         }));
     }
     let selected_modules = crate::capabilities::for_profile(db_pool, &profile_name).await?;
@@ -402,8 +443,10 @@ pub async fn get_table_structure(
             table_name: &table_name,
             physical_name: &db_col.column_name,
             public_name: &display_name,
-            logical_type: logical_types_by_table.get(&table_name)
-                .and_then(|columns| columns.get(&display_name)).map(String::as_str),
+            logical_type: logical_types_by_table
+                .get(&table_name)
+                .and_then(|columns| columns.get(&display_name))
+                .map(String::as_str),
         })? {
             continue;
         }
@@ -411,7 +454,10 @@ pub async fn get_table_structure(
             || presentation.read_only
             || ledger_backed
             || behavior.is_some_and(|behavior| behavior.read_only);
-        let data_type = presentation.data_type.unwrap_or(&db_col.formatted_data_type).to_string();
+        let data_type = presentation
+            .data_type
+            .unwrap_or(&db_col.formatted_data_type)
+            .to_string();
         columns_by_table
             .entry(table_name.clone())
             .or_default()
