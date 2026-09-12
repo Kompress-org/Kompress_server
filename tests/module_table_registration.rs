@@ -2201,6 +2201,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         table_validation_service_server::TableValidationService,
     };
     let (db, admin) = setup(&pool).await;
+    let writer = lifecycle_writer(&pool).await;
     let (first_table, second_table) = managed_shared_catalog(&db).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
     let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer.clone() };
@@ -2301,15 +2302,15 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     assert_eq!(rows.get_table_data(request(admin, data::GetTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
     })).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.delete_table_data(request(admin, data::DeleteTableDataRequest {
+    assert_eq!(rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[1].inserted_id,
         expected_revision: inserted[1].row_revision,
     })).await.unwrap_err().code(), Code::NotFound);
-    assert_eq!(rows.archive_table_data(request(admin, data::ArchiveTableDataRequest {
+    assert_eq!(rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
         expected_revision: inserted[1].row_revision,
     })).await.unwrap_err().code(), Code::NotFound);
-    let archive = rows.archive_table_data(request(admin, data::ArchiveTableDataRequest {
+    let archive = rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
         expected_revision: updated.row_revision,
     })).await.unwrap().into_inner();
@@ -2317,7 +2318,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         .bind(first_table).bind(inserted[0].inserted_id).fetch_one(&pool).await.unwrap();
     assert_eq!(snapshot["target_version"], 1);
     assert!(snapshot.get("profile_id").is_none());
-    rows.delete_table_data(request(admin, data::DeleteTableDataRequest {
+    rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[0].inserted_id,
         expected_revision: archive.row_revision,
     })).await.unwrap();

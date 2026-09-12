@@ -319,7 +319,7 @@ pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthEr
 mod tests {
     use super::*;
     use crate::auth::rbac::guard::reject_structural_write;
-    use crate::auth::rbac::objects::WRITE_ACTIONS;
+    use crate::auth::rbac::objects::{DATA_ACTIONS, WRITE_ACTIONS};
     use crate::auth::rbac::roles::GUEST;
 
     /// Builds an enforcer from the base policy alone, with the given stored
