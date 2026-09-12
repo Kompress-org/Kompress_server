@@ -86,7 +86,7 @@ impl Fixture {
         })).await.map(tonic::Response::into_inner)
     }
 
-    pub async fn count(&self, profile: &str, table: &str) -> u64 {
+    pub async fn count(&self, profile: &str, table: &str) -> i64 {
         self.rows.get_table_data_count(request(self.admin, data::GetTableDataCountRequest {
             profile_name: profile.into(), table_name: table.into(),
         })).await.unwrap().into_inner().count
@@ -129,8 +129,8 @@ impl Fixture {
     }
 
     pub async fn abort(&self, actor: Uuid, import_id: &str) {
-        self.rows.abort_table_data_import(request(actor, data::AbortTableDataImportRequest {
+        assert!(self.rows.abort_table_data_import(request(actor, data::AbortTableDataImportRequest {
             import_id: import_id.into(),
-        })).await.unwrap();
+        })).await.unwrap().into_inner().success);
     }
 }
