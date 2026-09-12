@@ -22,7 +22,7 @@ use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money};
+use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money, validate_money_input};
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::catalog::shared::system_table::{
     reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
@@ -275,6 +275,7 @@ async fn put_table_data_attempt(
         &mut data,
     )
     .await?;
+    validate_money_input(&data, &column_mappings)?;
 
     
     // A link is a user column, named by its alias like any other, so the only

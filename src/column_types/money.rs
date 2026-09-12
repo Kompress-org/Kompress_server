@@ -62,6 +62,31 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
         .map_err(Status::invalid_argument)
 }
 
+pub(crate) fn validate_money_input(
+    data: &crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+    columns: &[crate::catalog::shared::column_mapping::TableColumnMapping],
+) -> Result<(), Status> {
+    use prost_types::value::Kind;
+
+    for column in columns.iter().filter(|column| column.field_type.eq_ignore_ascii_case("money")) {
+        let Some(value) = data.get(&column.physical_name) else { continue; };
+        match value.kind.as_ref() {
+            None | Some(Kind::NullValue(_)) => {}
+            Some(Kind::StringValue(value)) if value.is_empty() => {}
+            Some(Kind::StringValue(value)) => {
+                parse_decimal_exact(value).map_err(|_| Status::invalid_argument(format!(
+                    "Invalid decimal string format for column '{}': {}", column.display_name, value,
+                )))?;
+            }
+            _ => return Err(Status::invalid_argument(format!(
+                "Expected a string representation for decimal column '{}', but received a different type.",
+                column.display_name,
+            ))),
+        }
+    }
+    Ok(())
+}
+
 pub fn round_money(money: IsoMoney, rounding: MoneyRounding) -> IsoMoney {
     match rounding {
         MoneyRounding::None => money,

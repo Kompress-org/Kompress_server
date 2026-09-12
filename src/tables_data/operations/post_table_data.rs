@@ -29,7 +29,7 @@ use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
 use crate::column_types::money::{
-    money_from_decimal, parse_decimal_exact, round_money,
+    money_from_decimal, parse_decimal_exact, round_money, validate_money_input,
 };
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
@@ -433,6 +433,7 @@ async fn post_table_data_attempt(
         &mut data,
     )
     .await?;
+    validate_money_input(&data, &column_mappings)?;
 
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.

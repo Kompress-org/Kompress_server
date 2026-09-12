@@ -666,9 +666,43 @@ async fn failed_money_import_rolls_back_earlier_rows_and_search_outbox_changes()
     let error = fixture.service().commit_table_data_import(fixture.request(CommitTableDataImportRequest {
         import_id: import_id.clone(),
     })).await.expect_err("an invalid second money row must reject the import");
-    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
+        .and_then(|value| value.to_str().ok()), Some("1"), "the first staged row must succeed before the failure: {error}");
+    assert_eq!(error.code(), Code::InvalidArgument, "malformed submitted money must be an input error: {error}");
     assert_eq!(fixture.data_snapshot().await, before, "failed imports must not leave rows or outbox effects");
     fixture.abort(import_id).await;
+    fixture.assert_row(inserted.inserted_id, "12", "12.346", "12.3455").await;
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
+    let mut fixture = MoneyFixture::new().await;
+    fixture.rename().await;
+    let inserted = fixture.insert("12.3455").await;
+    let before = fixture.data_snapshot().await;
+    for invalid in [
+        text("not a decimal"), text("NaN"), text("1e2"),
+        Value { kind: Some(Kind::NumberValue(12.5)) },
+    ] {
+        for column_index in [1, 2] {
+            let mut data = fixture.row("-12.3455");
+            data.insert(fixture.aliases[column_index].clone(), invalid.clone());
+            let error = post_table_data(&fixture.db, PostTableDataRequest {
+                profile_name: fixture.profile.clone(), table_name: TABLE.into(), data: data.clone(),
+            }, &fixture.indexer).await.expect_err("malformed money must be rejected whether or not a script reads it");
+            assert_eq!(error.code(), Code::InvalidArgument, "POST returned the wrong error: {error}");
+            assert!(error.message().contains(&format!("column '{}'", fixture.aliases[column_index])));
+            assert_eq!(fixture.data_snapshot().await, before);
+            let error = put_table_data(&fixture.db, PutTableDataRequest {
+                profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
+                expected_revision: inserted.row_revision, data,
+            }, &fixture.indexer).await.expect_err("invalid updates must not reach script snapshot conversion");
+            assert_eq!(error.code(), Code::InvalidArgument, "PUT returned the wrong error: {error}");
+            assert!(error.message().contains(&format!("column '{}'", fixture.aliases[column_index])));
+            assert_eq!(fixture.data_snapshot().await, before);
+        }
+    }
     fixture.assert_row(inserted.inserted_id, "12", "12.346", "12.3455").await;
 }
 
