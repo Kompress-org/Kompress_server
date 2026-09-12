@@ -116,6 +116,7 @@ async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(poo
 #[serial_test::serial]
 async fn inherited_modules_and_future_profile_activation_keep_local_selections_independent(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
+    server::app::install_exchange_rate_sources().unwrap();
     configure(&db, admin, "global", &["exchange_rates"]).await.unwrap();
     let first = configure(&db, admin, "first", &[]).await.unwrap();
     assert!(first.selected_modules.is_empty());
@@ -127,6 +128,7 @@ async fn inherited_modules_and_future_profile_activation_keep_local_selections_i
     assert_eq!(configuration(&db, admin, "future").await.effective_modules, ["exchange_rates", "documents_typst"]);
     server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
         profile_name: "future".into(), table_name: "notes".into(),
+        accounting_currency: "EUR".into(), rate_source_id: "ecb".into(),
         columns: vec![td::ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() }],
         ..Default::default()
     }).await.unwrap();

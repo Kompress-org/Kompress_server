@@ -46,9 +46,25 @@ pub(super) async fn configure(db: &DatabaseContext, actor: Uuid, profile: &str, 
     })).await.map(tonic::Response::into_inner)
 }
 
+pub(super) async fn data_writer(pool: &PgPool, profiles: &[&str]) -> Uuid {
+    sqlx::query("INSERT INTO roles (name, kind, built_in) VALUES ('isolation_writer', 'data', FALSE)")
+        .execute(pool).await.unwrap();
+    let actor = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('isolation_writer', 'isolation_writer', 'SK') RETURNING id")
+        .fetch_one(pool).await.unwrap();
+    for profile in profiles {
+        sqlx::query(
+            "INSERT INTO role_permissions (role, object, action)
+             SELECT 'isolation_writer', $1, action FROM unnest(ARRAY['read', 'update', 'delete']) action",
+        ).bind(format!("data:{profile}/*")).execute(pool).await.unwrap();
+    }
+    rbac::reload(pool).await.unwrap();
+    actor
+}
+
 pub(super) struct Fixture {
     pub db: DatabaseContext,
     pub admin: Uuid,
+    pub writer: Uuid,
     pub rows: TablesDataService,
     pub table_ids: [i64; 2],
     _receiver: tokio::sync::mpsc::Receiver<server::search::IndexCommand>,
@@ -58,10 +74,11 @@ impl Fixture {
     pub async fn new(pool: &PgPool) -> Self {
         let (db, admin) = setup(pool).await;
         let (first, second) = managed_shared_catalog(&db).await;
+        let writer = data_writer(pool, &["first", "second"]).await;
         let db = DatabaseContext::new(pool.clone());
         let (indexer, receiver) = tokio::sync::mpsc::channel(256);
         let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
-        Self { db, admin, rows, table_ids: [first, second], _receiver: receiver }
+        Self { db, admin, writer, rows, table_ids: [first, second], _receiver: receiver }
     }
 
     pub async fn target(&self, profile: &str, label: &str) -> data::PostTableDataResponse {
