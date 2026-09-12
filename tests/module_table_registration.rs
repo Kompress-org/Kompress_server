@@ -2369,9 +2369,12 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         import_id: invalid_id.clone(), table_name: "entries".into(), expected_table_revision: descriptor.table_revision,
         rows: vec![imported(targets[0].inserted_id), imported(targets[1].inserted_id)],
     })).await.unwrap();
-    assert!(rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
+    let invalid_import = rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
         import_id: invalid_id,
-    })).await.is_err());
+    })).await.expect_err("cross-profile reference must reject the import");
+    assert_ne!(invalid_import.code(), Code::PermissionDenied);
+    assert_eq!(invalid_import.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
+        .and_then(|value| value.to_str().ok()), Some("1"));
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM public.catalog_entries").fetch_one(&pool).await.unwrap(), 0);
     let import_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
         profile_name: "first".into(),
@@ -2397,11 +2400,19 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     assert_eq!(stored.3, "first");
     assert_eq!(stored.4, "first");
     assert_eq!(stored.5, 1);
-    let impact = rows.get_table_update_impact(request(admin, data::TableUpdateImpactRequest {
+    let editor: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (username, role, phone_country) VALUES ('import_impact_editor', 'accountant', 'SK') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO role_permissions (role, object, action)
+         VALUES ('accountant', 'data:first/targets', 'update'), ('accountant', 'data:second/targets', 'update')",
+    ).execute(&pool).await.unwrap();
+    rbac::reload(&pool).await.unwrap();
+    let impact = rows.get_table_update_impact(request(editor, data::TableUpdateImpactRequest {
         profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
     })).await.unwrap().into_inner();
     assert_eq!(impact.affected_profiles, ["first"]);
-    assert!(rows.get_table_update_impact(request(admin, data::TableUpdateImpactRequest {
+    assert!(rows.get_table_update_impact(request(editor, data::TableUpdateImpactRequest {
         profile_name: "second".into(), table_name: "targets".into(), id: targets[1].inserted_id,
     })).await.unwrap().into_inner().affected_profiles.is_empty());
     assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {

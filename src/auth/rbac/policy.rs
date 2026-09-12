@@ -454,6 +454,7 @@ mod tests {
         // And it holds both transfer actions, so it is the role that can pass
         // them on to a data role.
         for action in [action::EXPORT, action::IMPORT] {
+            assert!(reject_structural_write(SUPERADMIN, action).is_ok());
             assert!(
                 e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),
                 "superadmin may {action}"
