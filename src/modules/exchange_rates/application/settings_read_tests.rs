@@ -126,11 +126,11 @@ async fn settings_preserve_empty_profiles_and_error_precedence(pool: PgPool) {
     let error = get_profile_settings(&pool, "no_currency").await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
     assert_eq!(error.message(), "Profile 'no_currency' does not exist");
-    sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('global', 'exchange_rates')")
+    sqlx::query("INSERT INTO module_defaults (module_id) VALUES ('exchange_rates')")
         .execute(&pool).await.unwrap();
     let error = get_profile_settings(&pool, "missing").await.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::NotFound);
-    assert_eq!(error.message(), "Profile 'missing' does not exist");
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.message(), "Module 'exchange_rates' is not enabled for 'missing'");
 }
 
 #[derive(Clone, Default)]

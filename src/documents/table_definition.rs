@@ -40,7 +40,8 @@ pub async fn apply_invoice_template_table(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let profile_name = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.profile_name)?;
-    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut tx, &profile_name).await?;
     let format = modules.document_format()?.ok_or_else(|| Status::failed_precondition("No document module is enabled for this profile"))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
         .bind(selected_template_name)

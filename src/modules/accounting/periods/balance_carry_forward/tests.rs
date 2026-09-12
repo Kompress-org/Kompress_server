@@ -238,3 +238,39 @@ fn denomination_coverage_is_checked_independently_from_book_balances() {
     assert_eq!(uncovered[0].0.1, "CZK");
     assert_eq!(uncovered[0].1, foreign(26_000, "CZK"));
 }
+
+#[sqlx::test(migrations = false)]
+async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_default(pool: sqlx::PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    sqlx::query("INSERT INTO module_defaults (module_id) VALUES ('accounting')")
+        .execute(&pool).await.unwrap();
+    for name in ["carry_source", "carry_target"] {
+        let schema_id: i64 = sqlx::query_scalar(
+            "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",
+        ).bind(name).fetch_one(&pool).await.unwrap();
+        let period_id: i64 = sqlx::query_scalar(
+            "INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type)
+             VALUES ($1, '2026-01-01', '2026-01-31', 'month') RETURNING id",
+        ).bind(schema_id).fetch_one(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let error = load_period_context(&mut tx, period_id).await.err().unwrap();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains(name));
+        tx.rollback().await.unwrap();
+        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, 'accounting')")
+            .bind(name).execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(load_period_context(&mut tx, period_id).await.unwrap().profile_name, name);
+        tx.rollback().await.unwrap();
+        let error = crate::capabilities::runtime::configuration::set_configuration(
+            &crate::db::DatabaseContext::uncached(pool.clone()),
+            common::proto::komp_ac::table_definition::SetModuleConfigurationRequest {
+                scope: Some(common::proto::komp_ac::table_definition::ModuleScope {
+                    target: Some(common::proto::komp_ac::table_definition::module_scope::Target::ProfileName(name.into())),
+                }),
+                enabled_modules: Vec::new(), accounting_currency: String::new(),
+            },
+        ).await.unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    }
+}

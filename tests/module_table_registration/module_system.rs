@@ -44,7 +44,8 @@ async fn invalid_configuration_requests_preserve_both_profiles(pool: PgPool) {
         (module_scope("first"), vec!["unknown_module"], Code::FailedPrecondition),
         (module_scope("first"), vec!["documents_text", "documents_text"], Code::InvalidArgument),
         (module_scope("first"), vec!["documents_text", "documents_typst"], Code::FailedPrecondition),
-        (module_scope("global"), vec!["documents_text"], Code::InvalidArgument),
+        (module_scope("global"), vec!["documents_text", "documents_typst"], Code::FailedPrecondition),
+        (module_scope("missing"), vec![], Code::NotFound),
     ];
     for (scope, modules, expected) in cases {
         let error = service.set_module_configuration(request(admin, td::SetModuleConfigurationRequest {
@@ -114,18 +115,13 @@ async fn failed_module_replacement_keeps_the_previous_module_and_its_catalog(poo
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn inherited_modules_and_future_profile_activation_keep_local_selections_independent(pool: PgPool) {
+async fn defaults_are_copied_once_and_new_profiles_can_disable_them(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     server::app::install_exchange_rate_sources().unwrap();
-    configure(&db, admin, "global", &["exchange_rates"]).await.unwrap();
+    configure(&db, admin, "global", &["exchange_rates", "documents_typst"]).await.unwrap();
     let first = configure(&db, admin, "first", &[]).await.unwrap();
-    assert!(first.selected_modules.is_empty());
-    assert_eq!(first.inherited_modules, ["exchange_rates"]);
-    assert_eq!(first.effective_modules, ["exchange_rates"]);
-    let second = configure(&db, admin, "second", &["documents_text", "exchange_rates"]).await.unwrap();
-    assert_eq!(second.effective_modules, ["exchange_rates", "documents_text"]);
-    configure(&db, admin, "future", &["documents_typst"]).await.unwrap();
-    assert_eq!(configuration(&db, admin, "future").await.effective_modules, ["exchange_rates", "documents_typst"]);
+    assert!(first.effective_modules.is_empty());
+    configure(&db, admin, "second", &["documents_text", "exchange_rates"]).await.unwrap();
     server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
         profile_name: "future".into(), table_name: "notes".into(),
         accounting_currency: "EUR".into(), rate_source_id: "ecb".into(),
@@ -138,16 +134,25 @@ async fn inherited_modules_and_future_profile_activation_keep_local_selections_i
     configure(&db, admin, "global", &[]).await.unwrap();
     assert!(configuration(&db, admin, "first").await.effective_modules.is_empty());
     assert_eq!(configuration(&db, admin, "second").await.effective_modules, ["exchange_rates", "documents_text"]);
-    assert_eq!(configuration(&db, admin, "future").await.effective_modules, ["documents_typst"]);
+    assert_eq!(configuration(&db, admin, "future").await.effective_modules, ["exchange_rates", "documents_typst"]);
+    configure(&db, admin, "global", &["exchange_rates", "documents_typst"]).await.unwrap();
+    configure(&db, admin, "future", &[]).await.unwrap();
+    assert!(configuration(&db, admin, "future").await.effective_modules.is_empty());
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "future".into(), table_name: "more_notes".into(),
+        columns: vec![td::ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    assert!(configuration(&db, admin, "future").await.effective_modules.is_empty());
     let local_ids = registered_ids(&db, "second").await;
     server::db::migrate(&pool).await.unwrap();
     assert_eq!(registered_ids(&db, "second").await, local_ids);
-    assert_eq!(registered_ids(&db, "future").await, future_ids);
+    assert!(configuration(&db, admin, "future").await.effective_modules.is_empty());
 }
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
-async fn global_activation_rolls_back_all_profiles_when_a_later_profile_conflicts(pool: PgPool) {
+async fn changing_defaults_does_not_touch_existing_profiles_even_with_conflicting_tables(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     server::db::migrate_modules(&pool, &["exchange_rates".into()]).await.unwrap();
     sqlx::query(
@@ -155,8 +160,8 @@ async fn global_activation_rolls_back_all_profiles_when_a_later_profile_conflict
          SELECT id, 'currency_conversions', 'system', '[]', '[]', TRUE FROM schemas WHERE name = 'second'",
     ).execute(&pool).await.unwrap();
     let before = [profile_snapshot(&db, "first").await, profile_snapshot(&db, "second").await];
-    assert_eq!(configure(&db, admin, "global", &["exchange_rates"]).await.unwrap_err().code(), Code::AlreadyExists);
-    assert!(configuration(&db, admin, "global").await.selected_modules.is_empty());
+    configure(&db, admin, "global", &["exchange_rates"]).await.unwrap();
+    assert_eq!(configuration(&db, admin, "global").await.selected_modules, ["exchange_rates"]);
     for (index, profile) in ["first", "second"].into_iter().enumerate() {
         assert_eq!(configuration(&db, admin, profile).await.effective_modules, ["documents_text"]);
         assert_eq!(profile_snapshot(&db, profile).await, before[index]);

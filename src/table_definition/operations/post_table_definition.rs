@@ -486,7 +486,9 @@ pub async fn post_table_definition(
         return super::link_column_projection::post_table_definition(db_pool, request).await;
     }
     let scope_name = if request.global { GLOBAL_SCHEMA_NAME } else { &request.profile_name };
-    let modules = crate::capabilities::for_profile(&**db_pool, scope_name).await?;
+    let mut selection_tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut selection_tx, scope_name).await?;
+    selection_tx.commit().await.map_err(crate::error::internal)?;
     let prepared = prepare_table_definition(request, &modules)?;
 
     save_table_definition(db_pool, prepared).await
@@ -534,7 +536,8 @@ pub(crate) async fn execute_table_definition(
         required_modules,
         prepared_modules,
     } = prepared;
-    let selected_modules = crate::capabilities::for_profile_on(&mut **tx, &profile_name).await?;
+    crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
+    let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut **tx, &profile_name).await?;
     selected_modules.require_modules(&required_modules)?;
     if selected_modules.ids() != prepared_modules {
         return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
@@ -603,6 +606,7 @@ pub(crate) async fn execute_table_definition(
         profile_is_new,
     };
     if profile_is_new {
+        crate::capabilities::runtime::configuration::initialize_profile_selection(tx, &profile_name).await?;
         crate::capabilities::registry().definition(
             tx, crate::capabilities::DefinitionPhase::ProfileCreated,
             definition_context, &sql_columns, Some(&capability_state),

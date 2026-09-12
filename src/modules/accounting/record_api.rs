@@ -118,12 +118,12 @@ mod tests {
     #[sqlx::test(migrations = false)]
     async fn write_hooks_recheck_required_modules_after_selection_changes(pool: PgPool) {
         selection_table(&pool).await;
-        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('global', 'accounting')")
+        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('books', 'accounting')")
             .execute(&pool).await.unwrap();
         let options = posting_options(CurrencyConversionOptions::default());
         crate::capabilities::for_profile(&pool, "books").await.unwrap()
             .validate_row_options(Some(options.values())).unwrap();
-        sqlx::query("DELETE FROM profile_modules WHERE scope_name = 'global'")
+        sqlx::query("DELETE FROM profile_modules WHERE scope_name = 'books'")
             .execute(&pool).await.unwrap();
         let table = TableContext {
             schema_id: 1, profile_name: "books", table_definition_id: 1,

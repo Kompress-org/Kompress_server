@@ -6,7 +6,7 @@ use crate::db::DatabaseContext;
 
 fn scope(name: &str) -> Option<ProtoScope> {
     Some(if name == GLOBAL_SCHEMA_NAME {
-        ModuleScope::Global.to_proto()
+        ModuleScope::Defaults.to_proto()
     } else {
         ModuleScope::Profile(name.into()).to_proto()
     })
@@ -35,7 +35,7 @@ fn scope_requires_an_explicit_valid_target() {
     assert!(ModuleScope::from_proto(None).is_err());
     assert_eq!(
         ModuleScope::from_proto(scope("global")).unwrap(),
-        ModuleScope::Global
+        ModuleScope::Defaults
     );
     assert_eq!(
         ModuleScope::from_proto(scope("first")).unwrap(),
@@ -55,7 +55,8 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
         .fetch_one(&pool).await.unwrap();
     assert!(absent);
     assert!(crate::documents::list_enabled_document_templates(&pool, "first").await.is_err());
-    assert!(set_configuration(&db, request("global", &["documents_typst"])).await.is_err());
+    set_configuration(&db, request("global", &["documents_typst"])).await.unwrap();
+    assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
     assert!(set_configuration(&db, request("first", &["documents_typst", "documents_text"])).await.is_err());
     set_configuration(&db, request("first", &["documents_typst"])).await.unwrap();
     let second_absent: bool = sqlx::query_scalar("SELECT to_regclass('second.document_runs') IS NULL")
@@ -83,40 +84,26 @@ async fn document_modules_are_opt_in_profile_alternatives_and_share_migrations(p
 }
 
 #[sqlx::test(migrations = false)]
-async fn global_selection_is_inherited_and_local_replacement_cannot_disable_it(
-    pool: sqlx::PgPool,
-) {
+async fn defaults_do_not_enable_existing_profiles_or_override_local_selection(pool: sqlx::PgPool) {
     setup(&pool).await;
     let db = DatabaseContext::new(pool.clone());
+    set_configuration(&db, request("global", &["exchange_rates"])).await.unwrap();
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-    set_configuration(&db, request("global", &["exchange_rates"]))
-        .await
-        .unwrap();
-    let config = set_configuration(&db, request("first", &["exchange_rates"]))
-        .await
-        .unwrap();
-    assert_eq!(config.selected_modules, ["exchange_rates"]);
-    assert_eq!(config.inherited_modules, ["exchange_rates"]);
-    assert_eq!(config.effective_modules, ["exchange_rates"]);
+    assert!(for_schema(&pool, 3).await.unwrap().ids().is_empty());
+    assert!(for_profile(&pool, "future_profile").await.unwrap().ids().is_empty());
+    let preview = get_configuration(&db, common::proto::komp_ac::table_definition::GetModuleConfigurationRequest {
+        scope: scope("future_profile"),
+    }).await.unwrap();
+    assert_eq!(preview.selected_modules, ["exchange_rates"]);
+    assert_eq!(set_configuration(&db, request("future_profile", &[])).await.unwrap_err().code(), tonic::Code::NotFound);
+    set_configuration(&db, request("first", &["exchange_rates"])).await.unwrap();
     let config = set_configuration(&db, request("first", &[])).await.unwrap();
     assert!(config.selected_modules.is_empty());
-    assert_eq!(config.effective_modules, ["exchange_rates"]);
-    assert_eq!(for_schema(&pool, 3).await.unwrap().ids(), ["exchange_rates"]);
-    assert_eq!(
-        for_profile(&pool, "future_profile").await.unwrap().ids(),
-        ["exchange_rates"]
-    );
-    set_configuration(&db, request("second", &["exchange_rates"]))
-        .await
-        .unwrap();
-    set_configuration(&db, request("global", &[]))
-        .await
-        .unwrap();
+    assert!(config.effective_modules.is_empty());
+    set_configuration(&db, request("second", &["exchange_rates"])).await.unwrap();
+    set_configuration(&db, request("global", &[])).await.unwrap();
     assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
-    assert_eq!(
-        for_profile(&pool, "second").await.unwrap().ids(),
-        ["exchange_rates"]
-    );
+    assert_eq!(for_profile(&pool, "second").await.unwrap().ids(), ["exchange_rates"]);
 }
 
 #[sqlx::test(migrations = false)]
@@ -275,13 +262,14 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
 }
 
 #[sqlx::test(migrations = false)]
-async fn inherited_accounting_requires_currency_only_when_a_definition_provisions_storage(pool: sqlx::PgPool) {
+async fn default_accounting_requires_currency_only_when_a_definition_provisions_storage(pool: sqlx::PgPool) {
     setup(&pool).await;
+    crate::db::migrate_modules(&pool, &["accounting".into()]).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
     set_configuration(&db, request("global", &["accounting"])).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions WHERE is_global = FALSE")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 18);
+    assert_eq!(count, 0);
     let mut table = common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
         profile_name: "future".into(), table_name: "notes".into(),
         columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
@@ -307,7 +295,7 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
          FROM schemas WHERE name = 'future'",
     ).fetch_one(&pool).await.unwrap();
     assert!(rolled_back);
-    let mut settings = request("future", &[]);
+    let mut settings = request("future", &["accounting"]);
     settings.accounting_currency = "EUR".into();
     set_configuration(&db, settings).await.unwrap();
     crate::table_definition::post_table_definition(&db, table).await.unwrap();
@@ -502,4 +490,59 @@ async fn existing_profile_currency_is_initialized_through_module_settings(pool: 
         settings.accounting_currency = currency.into();
         assert_eq!(set_configuration(&db, settings).await.unwrap_err().code(), code);
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaults(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{
+        ColumnDefinition, CopyProfileRequest, ExportProfileBlueprintRequest,
+        ImportProfileBlueprintRequest, PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+    };
+    setup(&pool).await;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "notes".into(),
+        columns: vec![ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let blueprint = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: "first".into(), table_names: vec!["notes".into()],
+    }).await.unwrap();
+    set_configuration(&db, request("global", &["documents_typst"])).await.unwrap();
+    crate::table_definition::copy_profile(&db, CopyProfileRequest {
+        source_profile_name: "first".into(), target_profile_name: "copied".into(), table_names: vec!["notes".into()],
+    }).await.unwrap();
+    let plan = crate::table_definition::plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+        target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json.clone(),
+    }).await.unwrap();
+    assert!(plan.can_import);
+    crate::table_definition::import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+        target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    }).await.unwrap();
+    for profile in ["first", "copied", "imported"] {
+        assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn failed_profile_creation_does_not_leave_default_selections(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    setup(&pool).await;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    set_configuration(&db, request("global", &["accounting"])).await.unwrap();
+    let error = crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+        profile_name: "failed_creation".into(), table_name: "accounts".into(),
+        columns: vec![ColumnDefinition { name: "account".into(), field_type: "account".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(error.message().contains("currency"));
+    let absent: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM schemas WHERE name = 'failed_creation')
+            AND NOT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = 'failed_creation')",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(absent);
 }

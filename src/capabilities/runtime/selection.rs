@@ -24,7 +24,7 @@ pub(crate) async fn for_profile_on(
             ARRAY[]::TEXT[]
         )
         FROM profile_modules selection
-        WHERE selection.scope_name IN ('global', $1)
+        WHERE selection.scope_name = $1
         "#,
     )
     .bind(profile_name)
@@ -68,7 +68,7 @@ pub(crate) async fn for_schema_on(
         )
         FROM schemas scope
         LEFT JOIN profile_modules selection
-            ON selection.scope_name IN ('global', scope.name)
+            ON selection.scope_name = scope.name
         WHERE scope.id = $1
         GROUP BY scope.name
         "#,
@@ -117,7 +117,7 @@ pub(crate) async fn for_table_on(
         JOIN schemas scope
             ON scope.id = definition.schema_id
         LEFT JOIN profile_modules selection
-            ON selection.scope_name IN ('global', scope.name)
+            ON selection.scope_name = scope.name
         WHERE definition.id = $1
         GROUP BY scope.name
         "#,

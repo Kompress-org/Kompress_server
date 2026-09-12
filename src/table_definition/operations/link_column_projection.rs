@@ -90,6 +90,7 @@ pub(crate) async fn post_table_definition(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
 
+    crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
@@ -110,7 +111,7 @@ pub(crate) async fn post_table_definition(
         definition.profile_name.clone()
     };
     let table_name = definition.table_name.clone();
-    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
+    let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut tx, &profile_name).await?;
     let prepared = prepare_table_definition(definition, &modules)?;
     let response = execute_table_definition(&mut tx, prepared).await?;
     let source_table = crate::catalog::shared::table_resolution::resolve_visible_table(

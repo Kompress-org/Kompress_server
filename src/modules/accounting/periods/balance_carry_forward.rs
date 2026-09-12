@@ -2778,6 +2778,8 @@ async fn load_period_context(
         .map_err(row_error)?
         .ok_or_else(|| Status::failed_precondition("Profile accounting currency is missing"))?;
     require_iso_currency_code(&currency).map_err(crate::error::internal)?;
+    let profile_name: String = row.try_get("profile_name").map_err(row_error)?;
+    crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile_name, "accounting").await?;
     Ok(PeriodContext {
         id: row.try_get("id").map_err(row_error)?,
         schema_id: row.try_get("schema_id").map_err(row_error)?,
@@ -2791,7 +2793,7 @@ async fn load_period_context(
             .to_jiff(),
         status: row.try_get("status").map_err(row_error)?,
         previous_period_id: row.try_get("previous_period_id").map_err(row_error)?,
-        profile_name: row.try_get("profile_name").map_err(row_error)?,
+        profile_name,
         currency,
         denomination_balances_frozen: row
             .try_get("denomination_balances_frozen")

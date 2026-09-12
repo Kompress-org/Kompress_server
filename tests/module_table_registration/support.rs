@@ -32,7 +32,7 @@ pub(super) async fn configuration(db: &DatabaseContext, actor: Uuid, profile: &s
 pub(super) fn module_scope(profile: &str) -> Option<td::ModuleScope> {
     Some(td::ModuleScope {
         target: Some(if profile == "global" {
-            td::module_scope::Target::Global(common::proto::komp_ac::common::Empty {})
+            td::module_scope::Target::Defaults(common::proto::komp_ac::common::Empty {})
         } else {
             td::module_scope::Target::ProfileName(profile.into())
         }),
