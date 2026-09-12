@@ -611,10 +611,10 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
     let paths = profiles.iter().map(|profile| common::search::search_index_path(&common::search::search_index_root(), profile)).collect::<Vec<_>>();
     assert!(paths.iter().all(|path| !path.exists()));
     let _cleanup = IndexCleanup(paths);
-    sqlx::query("CREATE TABLE public.isolation_search_rows (id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL, body TEXT NOT NULL)")
+    sqlx::query("CREATE TABLE public.isolation_search_rows (id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL, body TEXT NOT NULL, private_payload TEXT NOT NULL DEFAULT 'unexposed storage value')")
         .execute(&pool).await.unwrap();
     let exposure = ExposedTable::shared("isolation_search_rows").scope_by_profile("profile_id")
-        .named("records").catalog_managed().alias("body", "Label").display_by("body");
+        .named("records").catalog_managed().columns(["body"]).alias("body", "Label").display_by("body");
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
     let mut entries = Vec::new();
     for (index, profile) in profiles.iter().enumerate() {
@@ -648,6 +648,51 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         assert_eq!(service.get_filtered_row(request(admin, search_api::SearchRequest {
             offset: Some(1), ..query(index)
         })).await.unwrap_err().code(), Code::NotFound);
+        for free_query in ["isolationsentinel", ""] {
+            for ordered in [false, true] {
+                let request_data = search_api::SearchRequest {
+                    free_query: free_query.into(),
+                    order: ordered.then(|| search_api::SearchOrder {
+                        column: "Label".into(),
+                        direction: search_api::SearchOrderDirection::Asc as i32,
+                    }),
+                    ..query(index)
+                };
+                let count = service.count(request(admin, request_data.clone())).await;
+                if free_query.is_empty() {
+                    assert_eq!(count.unwrap_err().code(), Code::InvalidArgument);
+                } else {
+                    assert_eq!(count.unwrap().into_inner().count, 1);
+                }
+                let hits = service.search(request(admin, request_data.clone())).await.unwrap().into_inner().hits;
+                assert_eq!(hits.iter().map(|hit| hit.id).collect::<Vec<_>>(), [entries[index].inserted_id]);
+                let content: serde_json::Value = serde_json::from_str(&hits[0].content_json).unwrap();
+                assert_eq!(content["Label"], format!("isolationsentinel owner{index}"));
+                for hidden in ["body", "profile_id", "private_payload"] {
+                    assert!(content.get(hidden).is_none(), "Search exposed internal column {hidden}");
+                }
+                let row = service.get_filtered_row(request(admin, request_data)).await;
+                if free_query.is_empty() {
+                    assert_eq!(row.unwrap_err().code(), Code::InvalidArgument);
+                } else {
+                    let row = row.unwrap().into_inner();
+                    assert_eq!(row.data["id"], entries[index].inserted_id.to_string());
+                    assert_eq!(row.navigation.unwrap().total, 1);
+                }
+            }
+        }
+    }
+    for index in 0..2 {
+        for column in ["body", "profile_id", "private_payload", "account_id", "missing"] {
+            let invalid_order = search_api::SearchRequest {
+                order: Some(search_api::SearchOrder {
+                    column: column.into(),
+                    direction: search_api::SearchOrderDirection::Asc as i32,
+                }),
+                ..query(index)
+            };
+            assert_eq!(service.search(request(admin, invalid_order)).await.unwrap_err().code(), Code::InvalidArgument);
+        }
     }
     drop(service);
     let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
