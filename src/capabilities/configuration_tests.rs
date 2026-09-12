@@ -41,10 +41,10 @@ fn scope_requires_an_explicit_valid_target() {
         ModuleScope::from_proto(scope("first")).unwrap(),
         ModuleScope::Profile("first".into())
     );
-    let invalid = Some(ProtoScope {
+    let global = Some(ProtoScope {
         target: Some(module_scope::Target::ProfileName("global".into())),
     });
-    assert!(ModuleScope::from_proto(invalid).is_err());
+    assert_eq!(ModuleScope::from_proto(global).unwrap(), ModuleScope::Profile("global".into()));
 }
 
 #[sqlx::test(migrations = false)]
@@ -545,4 +545,39 @@ async fn failed_profile_creation_does_not_leave_default_selections(pool: sqlx::P
             AND NOT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = 'failed_creation')",
     ).fetch_one(&pool).await.unwrap();
     assert!(absent);
+}
+
+#[sqlx::test(migrations = false)]
+async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    set_configuration(&db, request("global", &["documents_typst"])).await.unwrap();
+    let mut global = request("global", &["exchange_rates"]);
+    global.scope = Some(ProtoScope {
+        target: Some(module_scope::Target::ProfileName("global".into())),
+    });
+    let configured = set_configuration(&db, global.clone()).await.unwrap();
+    assert_eq!(configured.selected_modules, ["exchange_rates"]);
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'global'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(for_schema(&pool, schema_id).await.unwrap().ids(), ["exchange_rates"]);
+    crate::table_definition::post_table_definition(&db, common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+        global: true, table_name: "global_notes".into(),
+        columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+            name: "note".into(), field_type: "text".into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
+    let table_id: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'global_notes'")
+        .bind(schema_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(for_table(&pool, table_id).await.unwrap().ids(), ["exchange_rates"]);
+    assert!(for_profile(&pool, "first").await.unwrap().ids().is_empty());
+    assert!(for_profile(&pool, "future").await.unwrap().ids().is_empty());
+    let defaults = get_configuration(&db, common::proto::komp_ac::table_definition::GetModuleConfigurationRequest {
+        scope: scope("global"),
+    }).await.unwrap();
+    assert_eq!(defaults.selected_modules, ["documents_typst"]);
+    global.enabled_modules.clear();
+    assert!(set_configuration(&db, global).await.unwrap().selected_modules.is_empty());
+    assert!(for_profile(&pool, "global").await.unwrap().ids().is_empty());
 }

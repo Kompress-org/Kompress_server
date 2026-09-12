@@ -40,7 +40,7 @@ async fn invalid_configuration_requests_preserve_both_profiles(pool: PgPool) {
         (None, vec![], Code::InvalidArgument),
         (Some(td::ModuleScope { target: None }), vec![], Code::InvalidArgument),
         (module_scope(""), vec![], Code::InvalidArgument),
-        (Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName("global".into())) }), vec![], Code::InvalidArgument),
+        (Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName("public".into())) }), vec![], Code::InvalidArgument),
         (module_scope("first"), vec!["unknown_module"], Code::FailedPrecondition),
         (module_scope("first"), vec!["documents_text", "documents_text"], Code::InvalidArgument),
         (module_scope("first"), vec!["documents_text", "documents_typst"], Code::FailedPrecondition),

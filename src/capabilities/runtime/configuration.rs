@@ -22,7 +22,11 @@ impl ModuleScope {
         match scope.and_then(|scope| scope.target) {
             Some(module_scope::Target::Defaults(_)) => Ok(Self::Defaults),
             Some(module_scope::Target::ProfileName(name)) => {
-                let name = crate::table_definition::operations::post_table_definition::validate_user_profile(&name)?;
+                let name = if name == GLOBAL_SCHEMA_NAME {
+                    name
+                } else {
+                    crate::table_definition::operations::post_table_definition::validate_user_profile(&name)?
+                };
                 Ok(Self::Profile(name))
             }
             None => Err(Status::invalid_argument("Module scope is required")),
@@ -218,7 +222,7 @@ pub(crate) async fn set_configuration(
     let context = ModuleContext {
         schema_id,
         profile_name: profile_name,
-        global: false,
+        global: profile_name == GLOBAL_SCHEMA_NAME,
     };
     for module in &previous.entries {
         if !current.contains(module.id()) {
