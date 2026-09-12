@@ -77,9 +77,11 @@ fn disabled_modules_cannot_supply_definitions_operations_or_roles() {
 }
 
 #[test]
-fn accounting_currency_also_requires_the_accounting_module() {
+fn table_currency_default_does_not_require_the_accounting_module() {
     let request = PostTableDefinitionRequest { accounting_currency: "EUR".into(), ..Default::default() };
-    assert_eq!(registry().definition_modules(&request), ["accounting"]);
+    let required = registry().definition_modules(&request);
+    assert!(required.is_empty());
+    registry().selected(&[]).unwrap().require_modules(&required).unwrap();
     assert!(registry().definition_modules(&PostTableDefinitionRequest::default()).is_empty());
 }
 

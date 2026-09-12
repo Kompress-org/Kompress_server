@@ -138,10 +138,19 @@ async fn invalid_or_in_use_selection_changes_leave_configuration_unchanged(pool:
             .await
             .is_err()
     );
-    sqlx::query("INSERT INTO table_definitions (schema_id, table_name, table_kind, columns, indexes) VALUES (2, 'ledger_accounts', 'system', '[]', '[]')")
-        .execute(&pool).await.unwrap();
-    let table_id: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = 2 AND table_name = 'ledger_accounts'")
-        .fetch_one(&pool).await.unwrap();
+    crate::table_definition::post_table_definition(&db,
+        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+            profile_name: "first".into(), table_name: "accounts".into(),
+            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+                name: "account".into(), field_type: "ACCOUNT".into(), ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = 'first' AND definition.table_name = 'ledger_accounts'",
+    ).fetch_one(&pool).await.unwrap();
     assert_eq!(for_table(&pool, table_id).await.unwrap().ids(), ["accounting"]);
     let error = set_configuration(&db, request("first", &[]))
         .await
@@ -298,7 +307,9 @@ async fn inherited_accounting_requires_currency_only_when_a_definition_provision
          FROM schemas WHERE name = 'future'",
     ).fetch_one(&pool).await.unwrap();
     assert!(rolled_back);
-    table.accounting_currency = "EUR".into();
+    let mut settings = request("future", &[]);
+    settings.accounting_currency = "EUR".into();
+    set_configuration(&db, settings).await.unwrap();
     crate::table_definition::post_table_definition(&db, table).await.unwrap();
     let installed: bool = sqlx::query_scalar(
         "SELECT accounting_currency = 'EUR'
