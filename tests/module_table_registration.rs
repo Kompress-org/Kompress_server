@@ -2215,7 +2215,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     for (profile, table_id, target) in [("first", first_table, targets[0]), ("second", second_table, targets[1])] {
         server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
             table_definition_id: table_id, target_column: "Result".into(),
-            script: format!("\"{profile}\""), ..Default::default()
+            script: format!("(begin \"{profile}\")"), ..Default::default()
         }).await.unwrap();
         let mut values = managed_row(profile, target);
         values.insert("Payload".into(), text(r#"{"profile":"value"}"#));
