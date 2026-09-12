@@ -558,6 +558,10 @@ async fn analytics_joins_aggregates_and_broad_predicates_keep_profile_rows_priva
     let engine = server::analytics::AnalyticsEngine::new(&config).await.unwrap();
     let service = server::analytics::AnalyticsServiceImpl::new(server::analytics::AnalyticsRuntime::new(pool.clone(), engine));
     for profile in ["first", "second", "first"] {
+        assert_eq!(analytics_rows(&service, fixture.admin, profile,
+            "SELECT COUNT(*) FROM entries WHERE computed = 'no match'").await, vec![vec!["0".to_string()]]);
+        assert_eq!(analytics_rows(&service, fixture.admin, profile,
+            "SELECT COUNT(*) FROM (SELECT id FROM entries LIMIT 1) limited").await, vec![vec!["1".to_string()]]);
         assert_eq!(analytics_rows(&service, fixture.admin, profile, "SELECT computed FROM entries ORDER BY id").await,
             vec![vec![format!("{profile} one")], vec![format!("{profile} two")]]);
         for sql in [

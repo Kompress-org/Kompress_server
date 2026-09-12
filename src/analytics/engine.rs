@@ -246,6 +246,7 @@ impl AnalyticsEngine {
                         table.table_name, error
                     ))
                 })?;
+            let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
             let view = alias_view(&context, provider, table)?;
             schema
                 .register_table(table.table_name.clone(), view)

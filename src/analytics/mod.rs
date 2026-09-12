@@ -8,6 +8,7 @@ pub mod engine;
 pub mod error;
 pub mod grpc;
 pub mod runtime;
+mod postgres_provider;
 
 pub use catalog::{AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata};
 pub use engine::{AnalyticsEngine, PreparedAnalyticsQuery};
