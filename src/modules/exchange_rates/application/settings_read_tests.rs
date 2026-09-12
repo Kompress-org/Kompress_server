@@ -3,7 +3,7 @@ use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use common::proto::komp_ac::exchange_rates::{
     ProfileCurrencySource, ProfileExchangeRateSettings, ProfileForeignCurrency,
 };
-use sqlx::PgPool;
+use sqlx::{ConnectOptions, PgPool};
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::prelude::*;
 
@@ -137,6 +137,14 @@ async fn settings_preserve_empty_profiles_and_error_precedence(pool: PgPool) {
 struct CurrencyQueries(Arc<AtomicUsize>);
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for CurrencyQueries {
+    fn register_callsite(&self, _: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(tracing::metadata::LevelFilter::TRACE)
+    }
+
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         if event.metadata().target() != "sqlx::query" { return; }
         #[derive(Default)]
@@ -167,6 +175,12 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
         "INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
          VALUES ($1, 'USD', 'alpha')",
     ).bind(books).execute(&pool).await.unwrap();
+    let options = pool.connect_options().as_ref().clone()
+        .log_statements("debug".parse().unwrap());
+    let measured_pool = sqlx::postgres::PgPoolOptions::new().max_connections(1)
+        .connect_with(options).await.unwrap();
+    let queries = CurrencyQueries::default();
+    let subscriber = tracing::Dispatch::new(tracing_subscriber::registry().with(queries.clone()));
     for expected_count in [1, 21] {
         if expected_count > 1 {
             sqlx::query(
@@ -177,10 +191,10 @@ async fn currency_query_count_is_constant_as_the_profile_grows(pool: PgPool) {
                  ]) AS currency",
             ).bind(books).execute(&pool).await.unwrap();
         }
-        let queries = CurrencyQueries::default();
-        let subscriber = tracing_subscriber::registry().with(queries.clone());
-        let settings = get_profile_settings(&pool, "books").with_subscriber(subscriber).await.unwrap();
+        queries.0.store(0, Ordering::Relaxed);
+        let settings = get_profile_settings(&measured_pool, "books").with_subscriber(subscriber.clone()).await.unwrap();
         assert_eq!(settings.foreign_currencies.len(), expected_count);
         assert_eq!(queries.0.load(Ordering::Relaxed), 1, "Currency reads must not grow with the number of currencies");
     }
+    measured_pool.close().await;
 }
