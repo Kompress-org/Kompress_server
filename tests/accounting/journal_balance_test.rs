@@ -1607,7 +1607,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     .await
     .expect("second profile journal must be created");
 
-    assert_eq!(first.id, second.id);
+    assert_ne!(first.id, second.id);
     let first_results = search_journals(
         &pool,
         SearchJournalsRequest {

@@ -28,6 +28,7 @@ pub(crate) struct PreparedTableDefinition {
     profile_name: String,
     global: bool,
     table_name: String,
+    default_currency: Option<String>,
     stored_columns: Vec<ColumnDefinition>,
     sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
@@ -251,6 +252,17 @@ pub(crate) fn validate_table_identifier(
     Ok(table_name.to_string())
 }
 
+pub(crate) fn resolve_money_currency(
+    explicit: Option<&str>,
+    default_currency: Option<&str>,
+    column_name: &str,
+) -> Result<String, Status> {
+    let currency = explicit.or(default_currency).ok_or_else(|| Status::invalid_argument(format!(
+        "Currency is required for MONEY column '{column_name}' when neither the table nor profile has a default",
+    )))?;
+    normalize_currency_code(currency)
+}
+
 pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
     modules: &crate::capabilities::CapabilityRegistry,
@@ -264,6 +276,11 @@ fn prepare_table_definition_with_scope(
     global: bool,
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<PreparedTableDefinition, Status> {
+    let default_currency = if request.accounting_currency.is_empty() {
+        None
+    } else {
+        Some(normalize_currency_code(&request.accounting_currency)?)
+    };
     // What the generated columns will be called. Resolved once, up front, so
     // every check below reads the name the table will really carry.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
@@ -342,12 +359,10 @@ fn prepare_table_definition_with_scope(
         }
         let currency = if is_money {
             if col_def.currency.is_empty() {
-                return Err(Status::invalid_argument(format!(
-                    "Currency is required for MONEY column '{}'",
-                    col_name
-                )));
+                default_currency.clone()
+            } else {
+                Some(normalize_currency_code(&col_def.currency)?)
             }
-            Some(normalize_currency_code(&col_def.currency)?)
         } else {
             if !col_def.currency.is_empty() {
                 return Err(Status::invalid_argument(format!(
@@ -446,6 +461,7 @@ fn prepare_table_definition_with_scope(
         profile_name,
         global,
         table_name,
+        default_currency,
         stored_columns,
         sql_columns,
         indexes,
@@ -508,8 +524,9 @@ pub(crate) async fn execute_table_definition(
         profile_name,
         global,
         table_name,
-        stored_columns,
-        sql_columns,
+        default_currency,
+        mut stored_columns,
+        mut sql_columns,
         indexes,
         links,
         row_display_columns,
@@ -592,6 +609,16 @@ pub(crate) async fn execute_table_definition(
         ).await?;
         crate::capabilities::runtime::configuration::activate_profile(tx, schema_id, &profile_name).await?;
     }
+    let profile_currency = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT accounting_currency FROM schemas WHERE id = $1 FOR UPDATE",
+    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let default_currency = default_currency.or(profile_currency);
+    for (column, stored) in sql_columns.iter_mut().zip(&mut stored_columns) {
+        if column.field_type.eq_ignore_ascii_case("money") {
+            column.currency = Some(resolve_money_currency(column.currency.as_deref(), default_currency.as_deref(), &column.display_name)?);
+            stored.currency = column.currency.clone().unwrap_or_default();
+        }
+    }
     crate::capabilities::registry().definition(
         tx, crate::capabilities::DefinitionPhase::BeforeCreate,
         definition_context, &sql_columns, Some(&capability_state),
@@ -622,6 +649,7 @@ pub(crate) async fn execute_table_definition(
         resolved_links.push((linked_id, link_name));
     }
     let managed_table = ManagedTableDefinition {
+        default_currency,
         schema_id,
         global,
         profile_name,
@@ -722,6 +750,14 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn money_currency_defaults_require_a_currency_and_preserve_explicit_values() {
+        assert_eq!(resolve_money_currency(Some("GBP"), Some("USD"), "amount").unwrap(), "GBP");
+        assert_eq!(resolve_money_currency(None, Some("USD"), "amount").unwrap(), "USD");
+        assert!(resolve_money_currency(None, None, "amount").is_err());
+        assert!(resolve_money_currency(Some("AAA"), Some("EUR"), "amount").is_err());
     }
 
     #[test]
@@ -1065,20 +1101,18 @@ mod tests {
     }
 
     #[test]
-    fn money_definition_requires_currency() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
-            columns: vec![ColumnDefinition {
-                currency: String::new(),
-                ..money_request().columns[0].clone()
-            }],
-            ..money_request()
-        })
-        .err()
-        .unwrap();
-        assert_eq!(
-            error.message(),
-            "Currency is required for MONEY column 'total'"
-        );
+    fn money_definition_inherits_table_currency_or_defers_to_profile() {
+        for (default_currency, expected) in [("USD", Some("USD")), ("", None)] {
+            let prepared = prepare_table_definition(PostTableDefinitionRequest {
+                accounting_currency: default_currency.into(),
+                columns: vec![ColumnDefinition {
+                    currency: String::new(),
+                    ..money_request().columns[0].clone()
+                }],
+                ..money_request()
+            }).unwrap();
+            assert_eq!(prepared.sql_columns[0].currency.as_deref(), expected);
+        }
     }
 
     /// An alias renames the generated column everywhere the table describes

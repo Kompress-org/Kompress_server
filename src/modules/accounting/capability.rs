@@ -159,7 +159,7 @@ impl Capability for AccountingCapability {
     }
 
     fn uses_definition(&self, request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest) -> bool {
-        !request.accounting_currency.is_empty() || request.columns.iter().any(|column| {
+        request.columns.iter().any(|column| {
             self.column_types().iter().any(|spec| spec.describes(&column.field_type))
         })
     }

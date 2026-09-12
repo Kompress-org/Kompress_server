@@ -210,6 +210,9 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 }
             }
         }
+        if let Some(currency) = &table.default_currency {
+            crate::column_types::money::normalize_currency_code(currency)?;
+        }
         let column_names = table.columns.iter().map(|column| column.physical_name.as_str()).collect::<HashSet<_>>();
         for column in &table.columns {
             if column.generated_from_physical_column.as_ref().is_some_and(|parent| !column_names.contains(parent.as_str())) {
@@ -502,7 +505,7 @@ async fn family_ids(tx: &mut Transaction<'_, Postgres>, table: &SourceTable) -> 
 async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) -> Result<SourceTable, Status> {
     let row = sqlx::query(
         r#"SELECT definition.id, definition.table_name, definition.columns, definition.indexes,
-                  definition.deleted, definition.row_display_columns, definition.root_table_definition_id,
+                  definition.deleted, definition.row_display_columns, definition.default_currency, definition.root_table_definition_id,
                   definition.is_global
            FROM table_definitions definition WHERE definition.id = $1 AND definition.table_kind = 'dynamic'"#,
     )
@@ -520,6 +523,7 @@ async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) ->
         indexes: row.get("indexes"),
         deleted: row.get("deleted"),
         row_display_columns: row.get("row_display_columns"),
+        default_currency: row.get("default_currency"),
     })
 }
 
@@ -607,6 +611,7 @@ async fn load_table_contract(
     Ok(TableContract {
         name: table.table_name, global, create, root_table, columns_json: table.columns,
         indexes_json: table.indexes, row_display_columns: table.row_display_columns,
+        default_currency: table.default_currency,
         columns, links, projections, validations, scripts, settings,
     })
 }
@@ -798,7 +803,8 @@ fn contract_difference(expected: &TableContract, actual: &TableContract) -> Stri
         "indexes differ".to_string()
     } else if expected.settings != actual.settings {
         "capability behaviour differs".to_string()
-    } else if expected.root_table != actual.root_table || expected.row_display_columns != actual.row_display_columns {
+    } else if expected.root_table != actual.root_table || expected.row_display_columns != actual.row_display_columns
+        || expected.default_currency != actual.default_currency {
         "table family or presentation contract differs".to_string()
     } else {
         "table scope or another structural property differs".to_string()
@@ -1129,10 +1135,10 @@ async fn insert_table_shell(
 ) -> Result<i64, Status> {
     sqlx::query(
         r#"INSERT INTO table_definitions
-           (deleted, table_name, columns, indexes, table_kind, is_global, schema_id, row_display_columns)
-           VALUES (FALSE, $1, $2, $3, 'dynamic', $4, $5, $6) RETURNING id"#,
+           (deleted, table_name, columns, indexes, table_kind, is_global, schema_id, row_display_columns, default_currency)
+           VALUES (FALSE, $1, $2, $3, 'dynamic', $4, $5, $6, $7) RETURNING id"#,
     ).bind(&table.name).bind(&table.columns_json).bind(&table.indexes_json).bind(table.global)
-        .bind(schema_id).bind(&table.row_display_columns).fetch_one(&mut **tx).await
+        .bind(schema_id).bind(&table.row_display_columns).bind(&table.default_currency).fetch_one(&mut **tx).await
         .map_err(internal("Failed to create imported table metadata")).map(|row| row.get("id"))
 }
 
@@ -1282,7 +1288,7 @@ mod tests {
         TableContract {
             name: name.to_string(), global: false, create, root_table: None,
             columns_json: serde_json::json!([]), indexes_json: serde_json::json!([]),
-            row_display_columns: Vec::new(), columns: Vec::new(), links: Vec::new(),
+            row_display_columns: Vec::new(), default_currency: None, columns: Vec::new(), links: Vec::new(),
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
             settings: serde_json::from_value(serde_json::json!({ "accounting": null, "accounting_transfer": null })).unwrap(),
         }

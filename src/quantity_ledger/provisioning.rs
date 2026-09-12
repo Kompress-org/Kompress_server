@@ -137,6 +137,7 @@ fn managed_quantity_ledger_table(
         .collect::<Result<Vec<_>, Status>>()?;
 
     Ok(ManagedTableDefinition {
+        default_currency: None,
         schema_id,
         global: false,
         profile_name: profile_name.to_string(),

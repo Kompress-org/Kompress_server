@@ -34,6 +34,7 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
+    default_currency: Option<String>,
 }
 
 struct ColumnMapping {
@@ -183,8 +184,8 @@ async fn execute_copy_profile(
     for table in &source_tables {
         let new_id = sqlx::query(
             r#"
-            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, row_display_columns)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, row_display_columns, default_currency)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING id
             "#,
         )
@@ -194,6 +195,7 @@ async fn execute_copy_profile(
         .bind(table.indexes.clone())
         .bind(target_schema_id)
         .bind(&table.row_display_columns)
+        .bind(&table.default_currency)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to copy table metadata: {}", e)))?
@@ -578,7 +580,7 @@ async fn load_source_tables(
     let rows = sqlx::query(
         r#"
         SELECT definition.id, definition.table_name, definition.is_global, definition.columns,
-               definition.indexes, definition.deleted, definition.row_display_columns,
+               definition.indexes, definition.deleted, definition.row_display_columns, definition.default_currency,
                definition.root_table_definition_id
         FROM table_definitions definition
         WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'
@@ -601,6 +603,7 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
+            default_currency: row.get("default_currency"),
         })
         .collect())
 }

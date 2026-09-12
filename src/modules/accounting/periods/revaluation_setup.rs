@@ -68,6 +68,7 @@ pub(crate) async fn provision(
     create_managed_table(
         tx,
         &ManagedTableDefinition {
+            default_currency: None,
             schema_id,
             global: false,
             profile_name: profile.to_string(),

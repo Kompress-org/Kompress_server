@@ -23,6 +23,7 @@ BEGIN
            NEW.indexes,
            NEW.table_kind,
            NEW.is_global,
+           NEW.default_currency,
            NEW.row_display_columns,
            NEW.created_at,
            NEW.schema_id,
@@ -34,6 +35,7 @@ BEGIN
            OLD.indexes,
            OLD.table_kind,
            OLD.is_global,
+           OLD.default_currency,
            OLD.row_display_columns,
            OLD.created_at,
            OLD.schema_id,
@@ -60,6 +62,7 @@ CREATE TABLE table_definitions (
     indexes JSONB NOT NULL,
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
     is_global BOOLEAN NOT NULL DEFAULT FALSE,
+    default_currency TEXT,
     row_display_columns TEXT[] NOT NULL DEFAULT '{}'
         CHECK (NOT ('id' = ANY (row_display_columns))),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,

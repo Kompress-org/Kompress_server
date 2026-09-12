@@ -342,7 +342,7 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
 
 #[tokio::test]
 #[parallel(db)]
-async fn profile_deletion_is_rejected_when_accounting_data_exists_outside_profile_tables() {
+async fn profile_deletion_is_rejected_when_accounting_periods_exist() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("keep_accounting_profile_{}", Uuid::new_v4().simple());
     create_account_catalogue(&pool, &profile_name).await;
@@ -371,7 +371,7 @@ async fn profile_deletion_is_rejected_when_accounting_data_exists_outside_profil
     .expect_err("accounting data must block profile deletion");
 
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("accounting data"));
+    assert!(error.message().contains("accounting_periods"));
     assert!(account_catalogue_exists(&pool, &profile_name).await);
 }
 

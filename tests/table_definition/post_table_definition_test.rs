@@ -964,3 +964,65 @@ include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");
 include!("post_table_definition_test5.rs");
+
+
+#[tokio::test]
+#[parallel(db)]
+async fn money_columns_inherit_table_then_profile_currency() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting"]).await;
+    for (table_name, default_currency, expected_currency) in [
+        ("initial_money", "EUR", "EUR"),
+        ("foreign_money", "USD", "USD"),
+        ("profile_money", "", "EUR"),
+    ] {
+        post_table_definition(&pool, PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.into(),
+            accounting_currency: default_currency.into(),
+            columns: vec![
+                ColumnDefinition { name: "inherited".into(), field_type: "money".into(), ..Default::default() },
+                ColumnDefinition { name: "explicit".into(), field_type: "money".into(), currency: "GBP".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }).await.expect("table currency should not change the profile currency");
+        server::table_definition::add_table_columns(&pool,
+            common::proto::komp_ac::table_definition::AddTableColumnsRequest {
+                profile_name: profile_name.clone(),
+                table_name: table_name.into(),
+                columns: vec![ColumnDefinition { name: "added".into(), field_type: "money".into(), ..Default::default() }],
+                ..Default::default()
+            },
+        ).await.expect("added money column should inherit the saved table default");
+        let columns: Vec<(String, String)> = sqlx::query_as(
+            "SELECT column_meta.display_name, column_meta.currency
+             FROM table_definition_columns column_meta
+             JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = $2
+               AND LOWER(column_meta.field_type) = 'money' ORDER BY column_meta.display_name",
+        ).bind(&profile_name).bind(table_name).fetch_all(&pool).await.unwrap();
+        assert_eq!(columns, vec![
+            ("added".into(), expected_currency.into()),
+            ("explicit".into(), "GBP".into()),
+            ("inherited".into(), expected_currency.into()),
+        ]);
+        let saved: (String, String) = sqlx::query_as(
+            "SELECT profile.accounting_currency, definition.default_currency
+             FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = $2",
+        ).bind(&profile_name).bind(table_name).fetch_one(&pool).await.unwrap();
+        assert_eq!(saved, ("EUR".into(), expected_currency.into()));
+    }
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile_name.clone(),
+        table_name: "accounts_with_table_default".into(),
+        accounting_currency: "USD".into(),
+        columns: vec![ColumnDefinition { name: "account".into(), field_type: "account".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.expect("account provisioning must use the profile currency, not the table default");
+    let currency: String = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE name = $1")
+        .bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert_eq!(currency, "EUR");
+}

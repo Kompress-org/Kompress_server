@@ -35,8 +35,8 @@ pub(crate) async fn create_catalog_entry(
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, table_kind, row_display_columns, is_global)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           (schema_id, table_name, columns, indexes, table_kind, row_display_columns, is_global, default_currency)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
            RETURNING id"#,
     )
     .bind(definition.schema_id)
@@ -46,6 +46,7 @@ pub(crate) async fn create_catalog_entry(
     .bind(definition.table_kind.as_str())
     .bind(&definition.row_display_columns)
     .bind(definition.global)
+    .bind(&definition.default_currency)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {

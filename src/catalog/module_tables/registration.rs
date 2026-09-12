@@ -249,6 +249,7 @@ async fn register_storage(
         id
     } else {
         let definition = ManagedTableDefinition {
+            default_currency: None,
             schema_id,
             global: profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME,
             profile_name: profile_name.into(),

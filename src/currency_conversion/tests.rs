@@ -120,6 +120,7 @@ async fn setup(pool: &sqlx::PgPool) -> Uuid {
         ("selected_by_user_id", "TEXT"), ("provider_evidence", "TEXT"), ("usage", "TEXT"),
     ];
     create_managed_table(&mut tx, &ManagedTableDefinition {
+        default_currency: None,
         schema_id: 2, global: false, profile_name: "company".into(), table_name: "treasury_conversions".into(),
         stored_columns: columns.iter().map(|(name, field_type)| common::proto::komp_ac::table_definition::ColumnDefinition {
             name: (*name).into(), field_type: (*field_type).into(), ..Default::default()

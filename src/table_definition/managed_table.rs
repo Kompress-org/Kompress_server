@@ -84,6 +84,7 @@ pub(crate) struct ManagedColumnDefinition {
 
 #[derive(Debug)]
 pub(crate) struct ManagedTableDefinition {
+    pub(crate) default_currency: Option<String>,
     pub(crate) schema_id: i64,
     pub(crate) global: bool,
     pub(crate) profile_name: String,

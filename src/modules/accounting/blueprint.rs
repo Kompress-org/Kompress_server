@@ -576,6 +576,7 @@ mod tests {
             columns_json: serde_json::json!([]),
             indexes_json: serde_json::json!([]),
             row_display_columns: Vec::new(),
+            default_currency: None,
             columns: Vec::new(),
             links: Vec::new(),
             projections: Vec::new(),

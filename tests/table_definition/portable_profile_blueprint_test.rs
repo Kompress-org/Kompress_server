@@ -316,7 +316,9 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
              AND attribute.attname = account_column.physical_name
              AND account_fk.conkey = ARRAY[attribute.attnum]
            JOIN table_definitions target ON target.schema_id = profile.id
-             AND account_fk.confrelid = to_regclass(format('%I.%I', profile.name, target.table_name))
+           JOIN table_storage_bindings target_storage ON target_storage.table_definition_id = target.id
+             AND account_fk.confrelid = to_regclass(format('%I.%I',
+                 target_storage.storage->>'schema', target_storage.storage->>'relation'))
            WHERE profile.name = $1 AND source.table_name = $2
              AND LOWER(account_column.field_type) = 'account'"#,
     ).bind(&target_profile).bind(ACCOUNT_TABLE).fetch_one(&target_pool).await

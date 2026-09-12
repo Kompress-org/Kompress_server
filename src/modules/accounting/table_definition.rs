@@ -259,7 +259,7 @@ pub(crate) async fn definition(
                 tx,
                 schema_id,
                 &profile_name,
-                definition.accounting_currency.as_deref(),
+                None,
             )
             .await?;
             provision_accounts_system_table(tx, schema_id, &profile_name).await?;

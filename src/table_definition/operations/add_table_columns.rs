@@ -162,12 +162,10 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         }
         let currency = if is_money {
             if column.currency.is_empty() {
-                return Err(Status::invalid_argument(format!(
-                    "Currency is required for MONEY column '{}'",
-                    display_name
-                )));
+                None
+            } else {
+                Some(normalize_currency_code(&column.currency)?)
             }
-            Some(normalize_currency_code(&column.currency)?)
         } else {
             if !column.currency.is_empty() {
                 return Err(Status::invalid_argument(format!(
@@ -222,7 +220,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
 
 pub(crate) async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
-    prepared: PreparedAddColumns,
+    mut prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
@@ -265,6 +263,18 @@ pub(crate) async fn execute_add_columns(
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
+    let default_currency = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT COALESCE(definition.default_currency, profile.accounting_currency)
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.id = $1",
+    ).bind(table_def.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    for column in &mut prepared.columns {
+        if column.field_type.eq_ignore_ascii_case("money") {
+            column.currency = Some(super::post_table_definition::resolve_money_currency(
+                column.currency.as_deref(), default_currency.as_deref(), &column.display_name,
+            )?);
+        }
+    }
     let source = crate::catalog::shared::table_source::load(&mut **tx, table_def.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table_def.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::AddColumns)?;

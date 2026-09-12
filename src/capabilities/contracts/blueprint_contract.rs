@@ -11,6 +11,7 @@ pub(crate) struct TableContract {
     pub columns_json: Value,
     pub indexes_json: Value,
     pub row_display_columns: Vec<String>,
+    pub default_currency: Option<String>,
     pub columns: Vec<ColumnContract>,
     pub links: Vec<LinkContract>,
     pub projections: Vec<ProjectionContract>,
