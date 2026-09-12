@@ -1,5 +1,6 @@
 // server/tests/table_definition/mod.rs
 
+pub mod alias_currency_test;
 pub mod copy_profile_test;
 pub mod delete_table_test;
 pub mod get_alias_change_history_test;
