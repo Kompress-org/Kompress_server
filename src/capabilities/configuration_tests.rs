@@ -14,6 +14,7 @@ fn scope(name: &str) -> Option<ProtoScope> {
 
 fn request(name: &str, modules: &[&str]) -> SetModuleConfigurationRequest {
     SetModuleConfigurationRequest {
+        accounting_currency: String::new(),
         scope: scope(name),
         enabled_modules: modules.iter().map(|id| (*id).into()).collect(),
     }
@@ -461,4 +462,33 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         "SELECT id, physical_name FROM table_definition_columns WHERE id = ANY($1) ORDER BY id",
     ).bind(&column_ids).fetch_all(&pool).await.unwrap();
     assert_eq!(retained_columns, columns);
+}
+
+
+#[sqlx::test(migrations = false)]
+async fn existing_profile_currency_is_initialized_through_module_settings(pool: sqlx::PgPool) {
+    setup(&pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    let mut settings = request("first", &["accounting"]);
+    settings.accounting_currency = "EUR".into();
+    let configured = set_configuration(&db, settings.clone()).await.unwrap();
+    assert_eq!(configured.accounting_currency, "EUR");
+    assert!(configured.effective_modules.iter().any(|module| module == "accounting"));
+    assert_eq!(set_configuration(&db, settings.clone()).await.unwrap().accounting_currency, "EUR");
+    settings.accounting_currency = "USD".into();
+    assert_eq!(set_configuration(&db, settings).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    assert_eq!(set_configuration(&db, request("first", &["accounting"])).await.unwrap().accounting_currency, "EUR");
+    let second: Option<String> = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE name = 'second'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(second, None);
+
+    for (profile, currency, code) in [
+        ("global", "EUR", tonic::Code::InvalidArgument),
+        ("second", "AAA", tonic::Code::InvalidArgument),
+        ("missing", "EUR", tonic::Code::NotFound),
+    ] {
+        let mut settings = request(profile, &[]);
+        settings.accounting_currency = currency.into();
+        assert_eq!(set_configuration(&db, settings).await.unwrap_err().code(), code);
+    }
 }

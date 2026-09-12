@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     GetModuleConfigurationRequest, ModuleConfiguration, ModuleScope as ProtoScope,
     SetModuleConfigurationRequest, module_scope,
 };
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::{ModuleContext, registry};
@@ -51,7 +51,7 @@ impl ModuleScope {
 }
 
 async fn configuration(
-    executor: impl PgExecutor<'_>,
+    executor: &mut sqlx::PgConnection,
     scope: &ModuleScope,
 ) -> Result<ModuleConfiguration, Status> {
     let rows = sqlx::query_as::<_, (String, String)>(
@@ -63,7 +63,7 @@ async fn configuration(
         "#,
     )
     .bind(scope.name())
-    .fetch_all(executor)
+    .fetch_all(&mut *executor)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to read module configuration: {error}"))
@@ -86,7 +86,12 @@ async fn configuration(
         .into_iter()
         .collect();
     let effective = registry().selected(&effective)?;
+    let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT accounting_currency FROM schemas WHERE name = $1",
+    ).bind(scope.name()).fetch_optional(&mut *executor).await.map_err(crate::error::internal)?
+        .flatten().unwrap_or_default();
     Ok(ModuleConfiguration {
+        accounting_currency,
         scope: Some(scope.to_proto()),
         available_modules: registry().ids().into_iter().map(str::to_string).collect(),
         selected_modules,
@@ -100,7 +105,8 @@ pub(crate) async fn get_configuration(
     request: GetModuleConfigurationRequest,
 ) -> Result<ModuleConfiguration, Status> {
     let scope = ModuleScope::from_proto(request.scope)?;
-    configuration(&**db, &scope).await
+    let mut connection = db.acquire().await.map_err(crate::error::internal)?;
+    configuration(&mut connection, &scope).await
 }
 
 async fn validate_deactivation(
@@ -161,6 +167,14 @@ pub(crate) async fn set_configuration(
     request: SetModuleConfigurationRequest,
 ) -> Result<ModuleConfiguration, Status> {
     let scope = ModuleScope::from_proto(request.scope)?;
+    let currency = if request.accounting_currency.is_empty() {
+        None
+    } else {
+        if matches!(scope, ModuleScope::Global) {
+            return Err(Status::invalid_argument("Bookkeeping currency belongs to a profile, not global module settings"));
+        }
+        Some(crate::column_types::money::normalize_currency_code(&request.accounting_currency)?)
+    };
     let selected = registry().selected(&request.enabled_modules)?;
     if matches!(scope, ModuleScope::Global) && selected.document_format()?.is_some() {
         return Err(Status::invalid_argument("Document modules must be selected for a profile, not globally"));
@@ -180,6 +194,19 @@ pub(crate) async fn set_configuration(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock module configuration: {error}"))
         })?;
+    if let Some(currency) = currency {
+        let stored = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
+        ).bind(scope.name()).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
+            .ok_or_else(|| Status::not_found("Profile not found"))?;
+        if stored.as_ref().is_some_and(|stored| stored != &currency) {
+            return Err(Status::failed_precondition("Profile accounting currency cannot change"));
+        }
+        if stored.is_none() {
+            sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE name = $1")
+                .bind(scope.name()).bind(&currency).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        }
+    }
     let scopes = sqlx::query_scalar::<_, String>(
         r#"
         SELECT name

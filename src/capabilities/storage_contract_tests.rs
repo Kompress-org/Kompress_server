@@ -77,6 +77,7 @@ async fn check_module(pool: PgPool, module_id: &str) {
         configuration::set_configuration(
             &db,
             SetModuleConfigurationRequest {
+                accounting_currency: String::new(),
                 scope: Some(ModuleScope {
                     target: Some(module_scope::Target::ProfileName(profile.to_string())),
                 }),
