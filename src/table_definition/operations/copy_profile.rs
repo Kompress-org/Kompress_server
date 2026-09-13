@@ -5,10 +5,7 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
-use crate::table_definition::managed_table::{
-    link_version_column_name, managed_system_ddl,
-};
+use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::models::{map_field_type};
 use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{
@@ -42,7 +39,6 @@ struct ColumnMapping {
     physical_name: String,
     display_name: String,
     field_type: String,
-    sql_type: String,
     rounding: MoneyRounding,
     currency: Option<String>,
     /// Copied as it stands: the copy keeps the physical names of the table it
@@ -182,24 +178,18 @@ async fn execute_copy_profile(
     ensure_selected_tables_do_not_exist(&source_tables, &target_existing_tables)?;
 
     for table in &source_tables {
-        let new_id = sqlx::query(
-            r#"
-            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, row_display_columns, default_currency)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            RETURNING id
-            "#,
-        )
-        .bind(table.deleted)
-        .bind(&table.table_name)
-        .bind(table.columns.clone())
-        .bind(table.indexes.clone())
-        .bind(target_schema_id)
-        .bind(&table.row_display_columns)
-        .bind(&table.default_currency)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy table metadata: {}", e)))?
-        .get::<i64, _>("id");
+        let definition = crate::table_definition::managed_table::ManagedTableDefinition {
+            schema_id: target_schema_id, global: false, profile_name: target_profile_name.into(), table_name: table.table_name.clone(),
+            stored_columns: serde_json::from_value(table.columns.clone()).map_err(crate::error::internal)?,
+            columns: Vec::new(), indexes: parse_indexes(&table.indexes, &table.table_name)?, links: Vec::new(),
+            default_currency: table.default_currency.clone(), row_display_columns: table.row_display_columns.clone(),
+            table_kind: crate::table_definition::managed_table::ManagedTableKind::Dynamic,
+        };
+        let new_id = crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await?;
+        if table.deleted {
+            sqlx::query("UPDATE table_definitions SET deleted = TRUE WHERE id = $1")
+                .bind(new_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
 
         table_id_map.insert(table.id, new_id);
     }
@@ -276,23 +266,11 @@ async fn execute_copy_profile(
             ))
         })?;
 
-        sqlx::query(
-            r#"
-            INSERT INTO table_definition_links
-                (column_id, source_table_id, linked_table_id, version_column_name)
-            VALUES ($1, $2, $3, $4)
-            "#,
-        )
-        .bind(column_id)
-        .bind(source_id)
-        .bind(linked_id)
-        .bind(link_version_column_name(&link.physical_name))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy table link: {}", e)))?;
+        crate::catalog::shared::entries::attach_catalog_link(tx, source_id, column_id, &link.physical_name, linked_id).await?;
 
-        add_link_version_column(tx, target_profile_name, link).await?;
-        add_foreign_key(tx, target_profile_name, link).await?;
+        crate::table_definition::managed_table::attach_table_relationship(
+            tx, target_profile_name, &link.source_table_name, &link.physical_name, linked_id,
+        ).await?;
     }
 
     copy_link_projections(tx, &table_id_map).await?;
@@ -644,7 +622,6 @@ async fn load_column_mappings(
                 ordinal: row.get("ordinal"),
                 physical_name: row.get("physical_name"),
                 display_name: row.get("display_name"),
-                sql_type: map_field_type(&field_type)?,
                 field_type,
                 rounding: crate::column_types::money::read_rounding(&row, "rounding")
                     .map_err(|error| crate::error::internal(format!("Invalid column rounding: {error}")))?,
@@ -665,34 +642,7 @@ async fn copy_column_mappings(
     target_table_id: i64,
     columns: &[ColumnMapping],
 ) -> Result<(), Status> {
-    for column in columns {
-        sqlx::query(
-            r#"
-            INSERT INTO table_definition_columns (
-                table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
-                rounding, currency, generated_from_physical_column, generated_role,
-                hidden_from_forms, invoice_template_managed
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-            "#,
-        )
-        .bind(target_table_id)
-        .bind(column.ordinal)
-        .bind(&column.physical_name)
-        .bind(&column.display_name)
-        .bind(common::alias::canonical_alias(&column.display_name))
-        .bind(&column.field_type)
-        .bind(column.rounding.as_storage_str())
-        .bind(&column.currency)
-        .bind(&column.generated_from_physical_column)
-        .bind(&column.generated_role)
-        .bind(column.hidden_from_forms)
-        .bind(column.invoice_template_managed)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy column mapping: {}", e)))?;
-    }
-
+    crate::catalog::shared::entries::insert_catalog_columns(tx, target_table_id, &managed_columns(columns)).await?;
     Ok(())
 }
 
@@ -761,6 +711,17 @@ async fn load_links(
         .collect())
 }
 
+fn managed_columns(columns: &[ColumnMapping]) -> Vec<crate::table_definition::managed_table::ManagedColumnDefinition> {
+    columns.iter().map(|column| crate::table_definition::managed_table::ManagedColumnDefinition {
+        ordinal: column.ordinal, physical_name: column.physical_name.clone(), display_name: column.display_name.clone(),
+        field_type: column.field_type.clone(), rounding: column.rounding, currency: column.currency.clone(),
+        required: false, quantity_ledger: column.quantity_ledger, boolean_ledger: column.boolean_ledger,
+        generated_from_physical_column: column.generated_from_physical_column.clone(), generated_role: column.generated_role.clone(),
+        hidden_from_forms: column.hidden_from_forms, invoice_template_managed: column.invoice_template_managed,
+        option_aliases: Vec::new(),
+    }).collect()
+}
+
 async fn create_physical_table(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -768,66 +729,7 @@ async fn create_physical_table(
     columns: &[ColumnMapping],
     table_definition_id: i64,
 ) -> Result<(), Status> {
-    let system_ddl = managed_system_ddl(profile_name, table_name);
-    let mut sql_columns = system_ddl.leading_columns;
-
-    sql_columns.extend(
-        columns
-            .iter()
-            .map(|column| {
-                let ledger_clause = if column.quantity_ledger {
-                    " NOT NULL DEFAULT 0"
-                } else if column.boolean_ledger != 0 {
-                    " NOT NULL DEFAULT FALSE"
-                } else {
-                    ""
-                };
-                format!(r#""{}" {}{}"#, column.physical_name, column.sql_type, ledger_clause)
-            }),
-    );
-    sql_columns.extend(system_ddl.trailing_columns);
-
-    let create_sql = format!(
-        r#"CREATE TABLE "{}"."{}" ({})"#,
-        profile_name,
-        table_name,
-        sql_columns.join(", ")
-    );
-
-    sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to create copied table: {}", e)))?;
-
-    for statement in system_ddl.post_create_statements {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to set up copied table: {}", e)))?;
-    }
-
-    for statement in crate::table_definition::managed_table::navigation_index_sql(
-        profile_name,
-        table_name,
-        table_definition_id,
-    ) {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| {
-                crate::error::internal(format!("Failed to set up copied navigation index: {}", e))
-            })?;
-    }
-
-    for statement in system_ddl.index_statements {
-        sqlx::query(sqlx::AssertSqlSafe(statement))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| {
-                crate::error::internal(format!("Failed to index copied system column: {}", e))
-            })?;
-    }
-
+    crate::table_definition::managed_table::create_table_storage(tx, profile_name, table_name, &managed_columns(columns), table_definition_id).await?;
     Ok(())
 }
 
@@ -836,41 +738,9 @@ async fn add_foreign_key(
     profile_name: &str,
     link: &Link,
 ) -> Result<(), Status> {
-    let fk_name = foreign_key_name(&link.physical_name);
-    let target = crate::catalog::shared::table_resolution::resolve_visible_table(&mut **tx, profile_name, &link.linked_table_name).await?;
-    let target = crate::catalog::shared::table_source::load(&mut **tx, target.table_definition_id).await?.physical_relation();
-    let alter_sql = format!(
-        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES {}(id)"#,
-        profile_name,
-        link.source_table_name,
-        fk_name,
-        link.physical_name,
-        target,
-    );
-
-    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to add copied foreign key: {}", e)))?;
-
-    Ok(())
-}
-
-async fn add_link_version_column(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    link: &Link,
-) -> Result<(), Status> {
-    let alter_sql = format!(
-        r#"ALTER TABLE "{}"."{}" ADD COLUMN "{}" BIGINT"#,
-        profile_name,
-        link.source_table_name,
-        link_version_column_name(&link.physical_name),
-    );
-    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to add copied link version: {}", e)))?;
+    crate::table_definition::managed_table::attach_table_relationship(
+        tx, profile_name, &link.source_table_name, &link.physical_name, link.linked_table_id,
+    ).await?;
     Ok(())
 }
 
@@ -937,56 +807,18 @@ async fn create_indexes<'a>(
     indexes: &[String],
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
-    for link in links {
-        let index_sql = format!(
-            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
-            foreign_key_index_name(table_name, &link.physical_name),
-            profile_name,
-            table_name,
-            link.physical_name
-        );
-        sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to create copied FK index: {}", e)))?;
-    }
-
-    let index_columns = columns.iter().map(|column| crate::capabilities::IndexColumn {
-        display_name: &column.display_name,
-        physical_name: &column.physical_name,
-        field_type: &column.field_type,
-    }).collect::<Vec<_>>();
-    for index_sql in crate::capabilities::registry().indexes(&crate::capabilities::IndexContext {
-        profile_name, table_name, columns: &index_columns, explicit_indexes: indexes,
-    })? {
-        sqlx::query(sqlx::AssertSqlSafe(index_sql)).execute(&mut **tx).await
-            .map_err(|error| crate::error::internal(format!("Failed to create copied capability index: {error}")))?;
-    }
-
-    for display_name in indexes {
-        let column = columns
-            .iter()
-            .find(|column| &column.display_name == display_name)
-            .ok_or_else(|| {
-                crate::error::internal(format!(
-                    "Stored index column '{}' not found on table '{}'",
-                    display_name, table_name
-                ))
-            })?;
-
-        let index_sql = format!(
-            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
-            column_index_name(table_name, &column.physical_name),
-            profile_name,
-            table_name,
-            column.physical_name
-        );
-        sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| crate::error::internal(format!("Failed to create copied index: {}", e)))?;
-    }
-
+    let links = links.map(|link| {
+        let alias = columns.iter().find(|column| column.physical_name == link.physical_name)
+            .ok_or_else(|| crate::error::internal("Link column is missing"))?.display_name.clone();
+        Ok((link.linked_table_id, alias))
+    }).collect::<Result<Vec<_>, Status>>()?;
+    let definition = crate::table_definition::managed_table::ManagedTableDefinition {
+        schema_id: 0, profile_name: profile_name.into(), table_name: table_name.into(), global: profile_name == GLOBAL_SCHEMA_NAME,
+        default_currency: None, stored_columns: Vec::new(), columns: managed_columns(columns),
+        indexes: indexes.to_vec(), links, row_display_columns: Vec::new(),
+        table_kind: crate::table_definition::managed_table::ManagedTableKind::Dynamic,
+    };
+    crate::table_definition::managed_table::finalize_table_indexes(tx, &definition).await?;
     Ok(())
 }
 
@@ -1004,19 +836,12 @@ async fn copy_validation_rules(
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_id, target_id) in table_id_map {
-        sqlx::query(
-            r#"
-            INSERT INTO table_validation_rules (table_def_id, data_key, config, locked, updated_at)
-            SELECT $1, data_key, config, locked, updated_at
-            FROM table_validation_rules
-            WHERE table_def_id = $2
-            "#,
-        )
-        .bind(*target_id)
-        .bind(*source_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy validation rules: {}", e)))?;
+        let rules = sqlx::query_as::<_, (String, Value, bool)>(
+            "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+        ).bind(source_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for (physical, config, locked) in rules {
+            crate::table_validation::repo::restore_field_validation(tx, *target_id, &physical, config, locked).await?;
+        }
     }
 
     Ok(())
@@ -1048,58 +873,18 @@ async fn copy_scripts(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load scripts: {}", e)))?;
 
-    let analyzer = DependencyAnalyzer::new(target_schema_id);
     let mut copied = 0;
-
     for row in rows {
         let source_table_id = row.get::<i64, _>("table_definitions_id");
-        let Some(target_table_id) = table_id_map.get(&source_table_id).copied() else {
-            continue;
-        };
-        let target_table = row.get::<String, _>("target_table");
-        let script = row.get::<String, _>("script");
-
-        let new_script_id = sqlx::query(
-            r#"
-            INSERT INTO table_scripts (
-                table_definitions_id,
-                target_table,
-                target_column,
-                target_column_type,
-                script,
-                description,
-                schema_id
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            RETURNING id
-            "#,
-        )
-        .bind(target_table_id)
-        .bind(&target_table)
-        .bind(row.get::<String, _>("target_column"))
-        .bind(row.get::<String, _>("target_column_type"))
-        .bind(&script)
-        .bind(row.get::<Option<String>, _>("description"))
-        .bind(target_schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to copy script: {}", e)))?
-        .get::<i64, _>("id");
-
-        let mut dependencies = analyzer
-            .analyze_script_dependencies(&script)
-            .map_err(Status::from)?;
-        analyzer
-            .resolve_dependencies(tx, target_table_id, &mut dependencies)
-            .await
-            .map_err(Status::from)?;
-        analyzer
-            .save_dependencies(tx, new_script_id, target_table_id, &dependencies)
-            .await
-            .map_err(Status::from)?;
-
+        let Some(table_definition_id) = table_id_map.get(&source_table_id).copied() else { continue; };
+        crate::table_script::operations::post::store_table_script(tx,
+            crate::table_script::operations::post::ScriptDefinition {
+                table_definition_id, target_column: row.get("target_column"), script: row.get("script"), description: row.get("description"),
+            }, crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+        ).await?;
         copied += 1;
     }
+    let _ = target_schema_id;
 
     Ok(copied)
 }

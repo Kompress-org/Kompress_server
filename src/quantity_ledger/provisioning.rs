@@ -130,8 +130,9 @@ fn managed_quantity_ledger_table(
                 quantity_ledger: false,
                 boolean_ledger: 0,
                             // A system table's columns are declared, not generated.
-                generated_from_display_name: None,
+                generated_from_physical_column: None,
                 generated_role: None,
+                    hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

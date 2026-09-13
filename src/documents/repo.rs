@@ -375,3 +375,74 @@ pub(crate) fn sha256_bytes(bytes: &[u8]) -> String { format!("{:x}", Sha256::dig
 pub(crate) fn status(error: anyhow::Error) -> Status {
     crate::error::from_error(error.as_ref())
 }
+
+
+pub(crate) struct ResolvedTemplateBinding<'a> {
+    pub schema_id: i64,
+    pub version_id: i64,
+    pub field_path: &'a str,
+    pub ordinal: i32,
+    pub table_id: i64,
+    pub column_id: i64,
+    pub source_table_id: Option<i64>,
+    pub source_column_id: Option<i64>,
+    pub accounting_role: Option<super::format::AccountingBindingRole>,
+}
+
+pub(crate) async fn store_template_binding(
+    tx: &mut Transaction<'_, Postgres>,
+    binding: ResolvedTemplateBinding<'_>,
+) -> Result<(), Status> {
+    if binding.source_table_id.is_some() != binding.source_column_id.is_some() {
+        return Err(Status::invalid_argument("Document binding has an incomplete source"));
+    }
+    let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<super::format::AccountingBindingRole>)>(
+        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
+    ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.accounting_role);
+    if let Some(existing) = existing {
+        if existing != expected {
+            return Err(Status::failed_precondition(format!("Document binding '{}' differs from the existing binding", binding.field_path)));
+        }
+    } else {
+        sqlx::query(
+            r#"INSERT INTO document_template_bindings
+               (schema_id, template_version_id, field_path, ordinal, table_definition_id,
+                column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+        ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path).bind(binding.ordinal)
+            .bind(binding.table_id).bind(binding.column_id).bind(binding.source_table_id).bind(binding.source_column_id)
+            .bind(binding.accounting_role).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    sqlx::query("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2")
+        .bind(binding.column_id).bind(binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
+pub(crate) async fn ensure_enabled_template(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    template_id: i64,
+    version_id: i64,
+    template_name: &str,
+    input_table_name: &str,
+    root_table_id: i64,
+) -> Result<(), Status> {
+    let existing = sqlx::query_as::<_, (i64, i64, String, i64)>(
+        "SELECT template_id, applied_template_version_id, input_table_name, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $1 AND lower(btrim(template_name)) = lower(btrim($2)) FOR UPDATE",
+    ).bind(schema_id).bind(template_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some(existing) = existing {
+        if existing != (template_id, version_id, input_table_name.to_owned(), root_table_id) {
+            return Err(Status::failed_precondition(format!("Enabled template '{template_name}' differs from the existing configuration")));
+        }
+        return Ok(());
+    }
+    sqlx::query(
+        r#"INSERT INTO enabled_document_templates
+           (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+    ).bind(template_id).bind(version_id).bind(template_name).bind(input_table_name).bind(root_table_id).bind(schema_id)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(())
+}

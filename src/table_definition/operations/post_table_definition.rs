@@ -382,8 +382,9 @@ fn prepare_table_definition_with_scope(
             display_name: col_name.clone(),
             // Resolved from a display name to the parent's physical column
             // below, once every column has one.
-            generated_from_display_name: generated_from,
-            generated_role,
+            generated_from_physical_column: generated_from,
+            generated_role: generated_role.map(str::to_owned),
+            hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
             physical_name,
             field_type: col_def.field_type.clone(),
             rounding,
@@ -402,6 +403,16 @@ fn prepare_table_definition_with_scope(
             boolean_ledger: col_def.boolean_ledger,
             linked_value: None,
         });
+    }
+
+    let mut column_names = crate::catalog::shared::row_data::ColumnNames::default();
+    for column in &sql_columns {
+        column_names.insert(&column.display_name, &column.physical_name)?;
+    }
+    for column in &mut sql_columns {
+        if let Some(parent) = &column.generated_from_physical_column {
+            column.generated_from_physical_column = Some(column_names.physical(parent)?.to_string());
+        }
     }
 
     // "id" is no longer spelled out: an empty list already says a row is

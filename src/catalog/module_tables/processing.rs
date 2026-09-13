@@ -87,6 +87,27 @@ mod configuration_tests {
     }
 
     #[test]
+    fn portable_configuration_uses_physical_identity_and_rejects_alias_collisions() {
+        let mut configuration = ModuleTableConfiguration {
+            module: "example".into(), table: "notes".into(),
+            columns: vec![
+                ModuleColumnConfiguration { physical_name: "title".into(), field_type: "TEXT".into(), alias: "number".into(), required_override: None, hidden_from_forms: false, option_aliases: vec![] },
+                ModuleColumnConfiguration { physical_name: "number".into(), field_type: "INT".into(), alias: "Renamed number".into(), required_override: Some(true), hidden_from_forms: false, option_aliases: vec![] },
+            ],
+            row_display_override: Some(vec!["number".into()]), validations: vec![], scripts: vec![],
+        };
+        assert!(configuration.validate().is_ok());
+        configuration.row_display_override = Some(vec!["Renamed number".into()]);
+        assert!(configuration.validate().is_err());
+        configuration.row_display_override = None;
+        configuration.columns[1].alias = " NUMBER ".into();
+        assert!(configuration.validate().is_err());
+        configuration.columns[1].alias = "Renamed number".into();
+        configuration.columns[1].physical_name = "title".into();
+        assert!(configuration.validate().is_err());
+    }
+
+    #[test]
     fn configuration_keeps_storage_defaults_and_overrides_separate() {
         let mut spec = declaration();
         let storage = serde_json::to_value(&spec.storage).unwrap();
@@ -485,6 +506,189 @@ pub(super) async fn register(
                 ).await?;
             }
         }
+    }
+    Ok(())
+}
+
+
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModuleTableConfiguration {
+    pub module: String,
+    pub table: String,
+    pub columns: Vec<ModuleColumnConfiguration>,
+    pub row_display_override: Option<Vec<String>>,
+    pub validations: Vec<crate::capabilities::ValidationContract>,
+    pub scripts: Vec<crate::capabilities::ScriptContract>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, Eq, PartialEq, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ModuleColumnConfiguration {
+    pub physical_name: String,
+    pub field_type: String,
+    pub alias: String,
+    pub required_override: Option<bool>,
+    pub hidden_from_forms: bool,
+    pub option_aliases: Vec<crate::capabilities::OptionAliasContract>,
+}
+
+impl ModuleTableConfiguration {
+    pub(crate) fn validate(&self) -> Result<(), Status> {
+        let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+        let mut physicals = std::collections::HashSet::new();
+        for column in &self.columns {
+            crate::catalog::shared::aliasing::validate_visible_alias(&column.alias, "Column alias")?;
+            if !physicals.insert(column.physical_name.as_str()) {
+                return Err(Status::invalid_argument("Module column occurs more than once"));
+            }
+            names.insert(&column.alias, &column.physical_name)
+                .map_err(|_| Status::invalid_argument("Module column aliases are ambiguous"))?;
+        }
+        if self.row_display_override.as_ref().is_some_and(|columns| {
+            let mut seen = std::collections::HashSet::new();
+            columns.iter().any(|column| !physicals.contains(column.as_str()) || !seen.insert(column))
+        }) {
+            return Err(Status::invalid_argument("Module row display references unknown or repeated columns"));
+        }
+        for (keys, label) in [
+            (self.validations.iter().map(|item| item.data_key.as_str()).collect::<Vec<_>>(), "validation"),
+            (self.scripts.iter().map(|item| item.target_column.as_str()).collect::<Vec<_>>(), "script"),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            if keys.iter().any(|key| !physicals.contains(key) || !seen.insert(key)) {
+                return Err(Status::invalid_argument(format!("Module {label} references unknown or repeated columns")));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) async fn export_configurations(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<ModuleTableConfiguration>, Status> {
+    use sqlx::Row;
+    let tables = sqlx::query_as::<_, (i64, String, String, Option<Vec<String>>)>(
+        "SELECT definition.id, binding.owner_module, definition.table_name, definition.module_row_display_columns_override
+         FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE
+         ORDER BY binding.owner_module, definition.table_name",
+    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut configurations = Vec::new();
+    for (table_id, module, table, row_display_override) in tables {
+        let mut columns = Vec::new();
+        let rows = sqlx::query(
+            "SELECT id, physical_name, field_type, display_name, module_required_override, hidden_from_forms
+             FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for row in rows {
+            let aliases = sqlx::query_as::<_, (String, String)>(
+                "SELECT canonical_value, display_alias FROM column_option_value_aliases WHERE column_id = $1 ORDER BY canonical_value",
+            ).bind(row.try_get::<i64, _>("id").map_err(crate::error::internal)?)
+                .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            columns.push(ModuleColumnConfiguration {
+                physical_name: row.try_get("physical_name").map_err(crate::error::internal)?,
+                field_type: row.try_get("field_type").map_err(crate::error::internal)?,
+                alias: row.try_get("display_name").map_err(crate::error::internal)?,
+                required_override: row.try_get("module_required_override").map_err(crate::error::internal)?,
+                hidden_from_forms: row.try_get("hidden_from_forms").map_err(crate::error::internal)?,
+                option_aliases: aliases.into_iter().map(|(canonical_value, display_alias)| crate::capabilities::OptionAliasContract { canonical_value, display_alias }).collect(),
+            });
+        }
+        let features = crate::catalog::shared::features::load(&mut **tx, table_id).await?;
+        let mut validations = Vec::new();
+        let mut scripts = Vec::new();
+        if features.supports(common::proto::komp_ac::table_definition::CatalogFeature::Validation) {
+            let rows = sqlx::query_as::<_, (String, serde_json::Value, bool)>(
+                "SELECT data_key, config, locked FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+            ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            validations = rows.into_iter().map(|(data_key, config, locked)| crate::capabilities::ValidationContract { data_key, config, locked }).collect();
+            let rows = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+                "SELECT target_column, target_column_type, script, description FROM table_scripts WHERE table_definitions_id = $1 ORDER BY target_column",
+            ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            scripts = rows.into_iter().map(|(target_column, target_column_type, script, description)| crate::capabilities::ScriptContract { target_column, target_column_type, script, description }).collect();
+        }
+        configurations.push(ModuleTableConfiguration { module, table, columns, row_display_override, validations, scripts });
+    }
+    Ok(configurations)
+}
+
+pub(crate) async fn restore_configuration(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    schema_id: i64,
+    configuration: &ModuleTableConfiguration,
+) -> Result<(), Status> {
+    use common::proto::komp_ac::table_definition::{ColumnPresentation, SetColumnRequiredRequest, SetColumnFormVisibilityRequest, SetColumnOptionAliasesRequest, OptionValueAlias};
+    use crate::table_definition::operations::{set_column_presentation, set_column_required, set_column_form_visibility, set_column_option_aliases, set_row_display_columns};
+    configuration.validate()?;
+    let table_id = sqlx::query_scalar::<_, i64>(
+        "SELECT definition.id FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
+    ).bind(schema_id).bind(&configuration.table).bind(&configuration.module)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::failed_precondition(format!("Module table '{}' is not provisioned", configuration.table)))?;
+    let columns = sqlx::query_as::<_, (String, i64, String)>(
+        "SELECT physical_name, id, field_type FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    if columns.len() != configuration.columns.len() || configuration.columns.iter().any(|column| {
+        !columns.iter().any(|(physical, _, field_type)| physical == &column.physical_name && field_type == &column.field_type)
+    }) {
+        return Err(Status::failed_precondition(format!("Module table '{}' has a different column contract", configuration.table)));
+    }
+    let ids = columns.into_iter().map(|(physical, id, _)| (physical, id)).collect::<std::collections::HashMap<_, _>>();
+    let revision = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    set_column_presentation::execute_set_column_presentation(tx, profile, &configuration.table, revision,
+        configuration.columns.iter().map(|column| ColumnPresentation { column_id: ids[&column.physical_name], alias: column.alias.clone() }).collect(), None).await?;
+    for column in &configuration.columns {
+        let revision = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+            .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some(required) = column.required_override {
+            set_column_required::execute_set_column_required(tx, SetColumnRequiredRequest {
+                profile_name: profile.into(), table_name: configuration.table.clone(),
+                column_id: ids[&column.physical_name], expected_row_version: revision, required,
+            }, crate::table_validation::repo::RequiredSettingSource::User).await?;
+        }
+    }
+    for validation in &configuration.validations {
+        crate::table_validation::repo::restore_field_validation(tx, table_id, &validation.data_key, validation.config.clone(), validation.locked).await?;
+    }
+    if let Some(display) = &configuration.row_display_override {
+        crate::catalog::shared::features::require(&mut **tx, table_id, common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns).await?;
+        set_row_display_columns::store_row_display_columns(tx, table_id, display.clone(), false).await?;
+    }
+    for column in &configuration.columns {
+        if column.hidden_from_forms {
+            let revision = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+                .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            set_column_form_visibility::execute_set_column_form_visibility(tx, SetColumnFormVisibilityRequest {
+                profile_name: profile.into(), table_name: configuration.table.clone(), column_id: ids[&column.physical_name],
+                expected_row_version: revision, hidden_from_forms: true,
+            }).await?;
+        }
+        if !column.option_aliases.is_empty() {
+            let revision = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
+                .bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            set_column_option_aliases::execute_set_column_option_aliases(tx, SetColumnOptionAliasesRequest {
+                profile_name: profile.into(), table_name: configuration.table.clone(), column_id: ids[&column.physical_name],
+                expected_row_version: revision,
+                aliases: column.option_aliases.iter().map(|alias| OptionValueAlias { value: alias.canonical_value.clone(), alias: alias.display_alias.clone() }).collect(),
+            }, None, set_column_option_aliases::OptionValueNaming::Stored).await?;
+        }
+    }
+    for script in &configuration.scripts {
+        let column = configuration.columns.iter().find(|column| column.physical_name == script.target_column)
+            .ok_or_else(|| Status::invalid_argument("Module script target is missing"))?;
+        if !column.field_type.eq_ignore_ascii_case(&script.target_column_type) {
+            return Err(Status::invalid_argument("Module script target type differs from the column"));
+        }
+        crate::table_script::operations::post::store_table_script(tx, crate::table_script::operations::post::ScriptDefinition {
+            table_definition_id: table_id, target_column: script.target_column.clone(), script: script.script.clone(), description: script.description.clone(),
+        }, crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing).await?;
     }
     Ok(())
 }

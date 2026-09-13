@@ -1,3 +1,4 @@
+use crate::capabilities::contracts::BlueprintActionKind;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -293,7 +294,7 @@ async fn plan(
         _ => false,
     };
     if !dependents.is_empty() && !imports_catalog && !existing_catalog {
-        actions.push(action("conflict", format!("profile/{}/account-catalogue", context.target_profile_name), format!(
+        actions.push(action(BlueprintActionKind::Conflict, format!("profile/{}/account-catalogue", context.target_profile_name), format!(
             "A dynamic table with an ACCOUNT column is required by: {}. Include the ACCOUNT catalogue in the blueprint or create one in the destination first",
             dependents.join(", "),
         )));
@@ -310,7 +311,7 @@ async fn plan(
         .map_err(internal("Failed to inspect destination profile"))?;
         if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
             actions.push(action(
-                "conflict",
+                BlueprintActionKind::Conflict,
                 format!(
                     "profile/{}/accounting_currency",
                     context.target_profile_name
@@ -547,12 +548,12 @@ async fn insert_accounting_contracts(
 }
 
 fn action(
-    action: impl Into<String>,
+    action: BlueprintActionKind,
     resource: impl Into<String>,
     detail: impl Into<String>,
 ) -> BlueprintAction {
     BlueprintAction {
-        action: action.into(),
+        action,
         resource: resource.into(),
         detail: detail.into(),
     }

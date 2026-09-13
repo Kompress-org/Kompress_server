@@ -148,21 +148,10 @@ pub async fn apply_invoice_template_table(
         &approved.bindings,
     )
     .await?;
-    let enable_sql = "INSERT INTO enabled_document_templates \
-         (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id) \
-         VALUES ($1, $2, $3, $4, $5, $6)";
-    sqlx::query(enable_sql)
-        .bind(template.template_id)
-        .bind(template.version_id)
-        .bind(&template.template_name)
-        .bind(&template.input_table_name)
-        .bind(root_table_definition_id)
-        .bind(schema_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to enable invoice template: {error}"))
-        })?;
+    super::repo::ensure_enabled_template(
+        &mut tx, schema_id, template.template_id, template.version_id,
+        &template.template_name, &template.input_table_name, root_table_definition_id,
+    ).await?;
 
     schema_change.commit(tx)
         .await
@@ -505,17 +494,6 @@ async fn persist_approved_bindings(
             })?;
             (column_id, None)
         };
-        sqlx::query(
-            r#"UPDATE table_definition_columns
-               SET invoice_template_managed = TRUE
-               WHERE id = $1"#,
-        )
-        .bind(column_definition_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to mark template column: {error}"))
-        })?;
         let source = match (&binding.source_table_name, &binding.source_column_name) {
             (Some(source_table_name), Some(source_column_name)) => {
                 let source = sqlx::query_as::<_, (i64, i64)>(
@@ -541,30 +519,11 @@ async fn persist_approved_bindings(
             (None, None) => (None, None),
             _ => return Err(crate::error::internal("Validated source mapping is incomplete")),
         };
-        sqlx::query(
-            r#"INSERT INTO document_template_bindings
-                   (schema_id, template_version_id, field_path, ordinal,
-                    table_definition_id, column_definition_id, accounting_role,
-                    source_table_definition_id, source_column_definition_id)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
-        )
-        .bind(schema_id)
-        .bind(template_version_id)
-        .bind(&binding.field_path)
-        .bind(binding.ordinal)
-        .bind(table_definition_id)
-        .bind(column_definition_id)
-        .bind(accounting_role)
-        .bind(source.0)
-        .bind(source.1)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to persist binding for '{}': {error}",
-                binding.field_path
-            ))
-        })?;
+        super::repo::store_template_binding(tx, super::repo::ResolvedTemplateBinding {
+            schema_id, version_id: template_version_id, field_path: &binding.field_path,
+            ordinal: binding.ordinal, table_id: table_definition_id, column_id: column_definition_id,
+            source_table_id: source.0, source_column_id: source.1, accounting_role,
+        }).await?;
     }
     Ok(())
 }

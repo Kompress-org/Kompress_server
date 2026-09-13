@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use crate::table_script::dependencies::{AggregateOperation, LedgerEffectOperation};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use serde_json::Value;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, Row};
 use steel::parser::ast::{ExprKind, List};
 use tonic::Status;
 
@@ -171,6 +171,21 @@ fn math_column_references(expressions: &[ExprKind]) -> Result<Vec<(String, Strin
     Ok(found)
 }
 
+pub(crate) async fn physical_validation_columns(
+    connection: &mut PgConnection,
+    table_id: i64,
+    columns: Value,
+) -> Result<Value, Status> {
+    let mappings = sqlx::query_as::<_, (String, String)>(
+        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let mut names = crate::catalog::shared::row_data::ColumnNames::default();
+    for (alias, physical) in mappings { names.insert(&alias, &physical)?; }
+    let mut columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(crate::error::internal)?;
+    for column in &mut columns { column.name = names.physical(&column.name)?.to_owned(); }
+    serde_json::to_value(columns).map_err(crate::error::internal)
+}
+
 pub(crate) fn validate_no_target_column_self_reference(
     dependencies: &[Dependency],
     resolver: &LinkResolver,
@@ -183,7 +198,7 @@ pub(crate) fn validate_no_target_column_self_reference(
         // A name is the script's own table only when it travels no link: an
         // alias always names a link, even one spelled like the table it sits on.
         let reads_own_row = matches!(
-            resolver.resolve(&dependency.name_in_script),
+            resolver.resolve_stored(&dependency.name_in_script),
             Ok(resolved) if resolved.link.is_none()
         );
         if reads_own_row && column == target_column {
@@ -200,7 +215,7 @@ pub(crate) fn validate_no_target_column_self_reference(
 
 /// Validate that mathematical operations don't use TEXT or BOOLEAN columns
 pub(crate) async fn validate_math_operations_column_types(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     schema_id: i64,
     resolver: &LinkResolver,
     expressions: &[ExprKind],
@@ -225,13 +240,13 @@ pub(crate) async fn validate_math_operations_column_types(
         .collect::<HashSet<_>>();
 
     // Fetch table definitions for all referenced tables
-    let table_definitions = sqlx::query_as::<_, (String, serde_json::Value)>(
-        r#"SELECT table_name, columns FROM table_definitions
+    let table_definitions = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
+        r#"SELECT id, table_name, columns FROM table_definitions
            WHERE schema_id = $1 AND canonical_table_name = ANY($2)"#,
     )
     .bind(schema_id)
     .bind(table_names.into_iter().collect::<Vec<_>>())
-    .fetch_all(db_pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
 
@@ -240,10 +255,10 @@ pub(crate) async fn validate_math_operations_column_types(
 
     for table_def in table_definitions {
         let columns: Vec<ColumnDefinition> =
-            serde_json::from_value(table_def.1).map_err(|e| {
+            serde_json::from_value(physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?).map_err(|e| {
                 crate::error::internal(format!(
                     "Invalid column data for table '{}': {}",
-                    table_def.0, e
+                    table_def.1, e
                 ))
             })?;
 
@@ -251,7 +266,7 @@ pub(crate) async fn validate_math_operations_column_types(
         for col_def in columns {
             column_types.insert(col_def.name.clone(), col_def.field_type.clone());
         }
-        table_column_types.insert(common::alias::canonical_table_name(&table_def.0), column_types);
+        table_column_types.insert(common::alias::canonical_table_name(&table_def.1), column_types);
     }
 
     // Check each column reference in mathematical operations
@@ -373,13 +388,14 @@ fn normalize_data_type(data_type: &str) -> String {
 /// raised when dependencies are resolved -- is the one that reports it.
 fn resolved_table_name(resolver: &LinkResolver, name_in_script: &str) -> String {
     resolver
-        .resolve_table(name_in_script)
+        .resolve_stored(name_in_script)
+        .map(|resolved| resolved.target_table)
         .unwrap_or_else(|_| name_in_script.to_string())
 }
 
 /// Validate that script doesn't reference prohibited column types by checking actual DB schema
 pub(crate) async fn validate_script_column_references(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     schema_id: i64,
     resolver: &LinkResolver,
     dependencies: &[Dependency],
@@ -413,7 +429,7 @@ pub(crate) async fn validate_script_column_references(
         )
         .bind(schema_id)
         .bind(common::alias::canonical_table_name(&table_name))
-        .fetch_optional(db_pool)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|e| {
             crate::error::internal(format!(
@@ -422,7 +438,8 @@ pub(crate) async fn validate_script_column_references(
             ))
         })?;
 
-        if let Some(table_def) = table_def {
+        if let Some(mut table_def) = table_def {
+            table_def.2 = physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?;
             // Check each column reference for this table
             for (ref_table, ref_column) in &references {
                 if common::alias::canonical_table_name(ref_table)
@@ -448,7 +465,7 @@ pub(crate) async fn validate_script_column_references(
 }
 
 pub(crate) async fn validate_related_aggregates(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     schema_id: i64,
     dependencies: &[Dependency],
 ) -> Result<(), Status> {
@@ -472,16 +489,16 @@ pub(crate) async fn validate_related_aggregates(
             )));
         }
 
-        let columns = sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT columns FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
+        let (table_id, columns) = sqlx::query_as::<_, (i64, serde_json::Value)>(
+            "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
         )
         .bind(schema_id)
         .bind(common::alias::canonical_table_name(table))
-        .fetch_optional(db_pool)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
         .ok_or_else(|| Status::invalid_argument(format!("Table '{}' does not exist", table)))?;
-        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns)
+        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_validation_columns(&mut *connection, table_id, columns).await?)
             .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
             .iter()
@@ -846,7 +863,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         let name_in_script = &dependency.name_in_script;
         // A ledger effect always crosses a link: it projects onto another
         // table's row, so the name has to resolve to one.
-        let resolved = resolver.resolve(name_in_script).map_err(Status::from)?;
+        let resolved = resolver.resolve_stored(name_in_script).map_err(Status::from)?;
         if resolved.link.is_none() {
             return Err(Status::invalid_argument(format!(
                 "Ledger effect target '{name_in_script}' must be a link, not this table itself"
@@ -864,7 +881,7 @@ pub(crate) async fn validate_ledger_effect_targets(
                 "Failed to validate ledger effect target: {error}"
             ))
         })?;
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(physical_validation_columns(&mut **tx, resolved.target_table_id, columns).await?).map_err(|error| {
             crate::error::internal(format!(
                 "Failed to parse ledger effect target metadata: {error}"
             ))
@@ -903,7 +920,7 @@ pub(crate) async fn validate_ledger_effect_targets(
 }
 
 pub(crate) async fn validate_money_expression(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     schema_id: i64,
     resolver: &LinkResolver,
     expressions: &[ExprKind],
@@ -911,10 +928,10 @@ pub(crate) async fn validate_money_expression(
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
     let table_rows = sqlx::query(
-        "SELECT table_name, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+        "SELECT id, table_name, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
     )
     .bind(schema_id)
-    .fetch_all(db_pool)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load money metadata: {}", error)))?;
     let mut column_types = HashMap::new();
@@ -925,7 +942,7 @@ pub(crate) async fn validate_money_expression(
         let columns: Value = row.try_get("columns").map_err(|error| {
             crate::error::internal(format!("Failed to read money column metadata: {}", error))
         })?;
-        for column in serde_json::from_value::<Vec<ColumnDefinition>>(columns)
+        for column in serde_json::from_value::<Vec<ColumnDefinition>>(physical_validation_columns(&mut *connection, row.try_get("id").map_err(crate::error::internal)?, columns).await?)
             .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
         {
             let value_type = if column.field_type.eq_ignore_ascii_case("money") {
@@ -947,9 +964,8 @@ pub(crate) async fn validate_money_expression(
             column_types.insert((table.clone(), column.name), value_type);
         }
     }
-    // The script names links by alias, so each alias needs the columns of the
-    // table it reaches, under the name the script actually writes.
-    for (alias, target_table) in resolver.aliases() {
+    // Stored link names carry the column types of their target table.
+    for (alias, target_table) in resolver.physical_links() {
         let aliased = column_types
             .iter()
             .filter(|((table, _), _)| table == target_table)
@@ -1042,7 +1058,7 @@ mod tests {
     /// name is not a self-reference.
     #[test]
     fn an_alias_spelled_like_the_table_is_not_a_self_reference() {
-        let dependencies = dependencies(r#"(steel_get_column "orders" "total")"#);
+        let dependencies = dependencies(r#"(steel_get_column "1" "total")"#);
         let result = validate_no_target_column_self_reference(
             &dependencies,
             &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),

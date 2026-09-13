@@ -150,6 +150,22 @@ pub(crate) async fn store_field_validation(
     }
 }
 
+pub(crate) async fn restore_field_validation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    physical: &str,
+    config: Value,
+    locked: bool,
+) -> Result<(), tonic::Status> {
+    crate::catalog::shared::features::require(&mut **tx, table_id,
+        common::proto::komp_ac::table_definition::CatalogFeature::Validation).await?;
+    let mut validation = super::config::deserialize_field_validation(physical.to_owned(), config).map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
+    validation.locked = locked;
+    let validation = super::config::validate_and_normalize_stored_field_validation(&mut **tx, table_id, physical, validation).await?;
+    store_field_validation(tx, table_id, physical, validation, RequiredSettingSource::Unchanged, None).await?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 enum ValidationSetItemKind {

@@ -2,7 +2,6 @@
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
-use common::alias::canonical_alias;
 use sqlx::{Error as SqlxError, PgPool, Row};
 use steel::parser::parser::Parser as SteelParser;
 use tonic::Status;
@@ -23,19 +22,44 @@ use crate::table_script::validation::{
 /// Handles the creation of a new table script with dependency validation.
 pub async fn post_table_script(
     db_pool: &PgPool,
-    mut request: PostTableScriptRequest,
+    request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
-    // Basic script validation first
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let response = store_table_script(&mut tx, ScriptDefinition { table_definition_id: request.table_definition_id, target_column: request.target_column, script: request.script, description: Some(request.description) }, ScriptWritePolicy::EditEmptyTarget).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(response)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScriptWritePolicy {
+    EditEmptyTarget,
+    RestoreMissing,
+}
+
+pub(crate) struct ScriptDefinition {
+    pub table_definition_id: i64,
+    pub target_column: String,
+    pub script: String,
+    pub description: Option<String>,
+}
+
+pub(crate) async fn store_table_script(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    mut request: ScriptDefinition,
+    policy: ScriptWritePolicy,
+) -> Result<TableScriptResponse, Status> {
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
-    // Start a transaction for ALL operations - critical for atomicity
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
-
     // Fetch the table definition
-    let table_def = sqlx::query!(
+    #[derive(sqlx::FromRow)]
+    struct ScriptTable {
+        id: i64,
+        table_name: String,
+        columns: serde_json::Value,
+        schema_id: i64,
+        schema_name: String,
+    }
+    let table_def = sqlx::query_as::<_, ScriptTable>(
         r#"
         SELECT td.id, td.table_name, td.columns, td.schema_id,
                s.name AS schema_name
@@ -44,33 +68,28 @@ pub async fn post_table_script(
         WHERE td.id = $1
         FOR UPDATE OF td
         "#,
-        request.table_definition_id
     )
-    .fetch_optional(&mut *tx)
+    .bind(request.table_definition_id)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
-    crate::catalog::shared::features::require(&mut *tx, request.table_definition_id,
+    crate::catalog::shared::features::require(&mut **tx, request.table_definition_id,
         common::proto::komp_ac::table_definition::CatalogFeature::Scripts).await?;
 
-    let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
-    let requested_target = canonical_alias(&request.target_column);
-    if SYSTEM_COLUMNS.contains(&requested_target.as_str()) {
-        return Err(Status::invalid_argument(format!(
-            "Cannot override system column: {}",
-            requested_target
-        )));
+    if policy == ScriptWritePolicy::EditEmptyTarget {
+        let naming = ScriptNaming::load(tx, table_def.schema_id, table_def.id).await?;
+        request.target_column = naming.own_column_to_stored(&request.target_column)?;
+        request.script = naming.to_stored(&request.script)?;
     }
-    request.target_column = stored_columns
-        .iter()
-        .find(|column| canonical_alias(&column.name) == requested_target)
-        .map(|column| column.name.clone())
-        .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
-    let naming = ScriptNaming::load(&mut tx, table_def.schema_id, table_def.id).await?;
-    request.script = naming.to_display(&request.script)?;
-    // Every validator below reads the canonical display spelling as Steel
-    // parses it, so equivalent alias input follows exactly the old path.
+    if SYSTEM_COLUMNS.contains(&request.target_column.as_str()) {
+        return Err(Status::invalid_argument("Cannot override a system column"));
+    }
+    let physical_columns = crate::table_script::validation::physical_validation_columns(
+        &mut **tx, table_def.id, table_def.columns.clone(),
+    ).await?;
+    let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_columns.clone())
+        .map_err(crate::error::internal)?;
     let expressions = SteelParser::parse(&request.script)
         .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
     let parsed_script = crate::steel::decimal_transform::transform(&request.script)
@@ -81,7 +100,7 @@ pub async fn post_table_script(
     let column_type = validate_target_column(
         &table_def.table_name,
         &request.target_column,
-        &table_def.columns,
+        &physical_columns,
     )
     .map_err(Status::invalid_argument)?;
     let target_column = stored_columns
@@ -96,24 +115,7 @@ pub async fn post_table_script(
     }
     let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency);
 
-    let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
-        r#"
-        SELECT physical_name
-        FROM table_definition_columns
-        WHERE table_definition_id = $1 AND display_name = $2
-        "#,
-    )
-    .bind(table_def.id)
-    .bind(&request.target_column)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch target column mapping: {}", e)))?
-    .ok_or_else(|| {
-        crate::error::internal(format!(
-            "Column mapping for '{}' not found",
-            request.target_column
-        ))
-    })?;
+    let target_physical_column = request.target_column.clone();
 
     let target_is_projection = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -125,7 +127,7 @@ pub async fn post_table_script(
     )
     .bind(table_def.id)
     .bind(&target_physical_column)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect projection target: {error}")))?;
     if target_is_projection {
@@ -135,8 +137,8 @@ pub async fn post_table_script(
         )));
     }
 
-    if table_column_has_data_in_tx(
-        &mut tx,
+    if policy == ScriptWritePolicy::EditEmptyTarget && table_column_has_data_in_tx(
+        tx,
         &table_def.schema_name,
         &table_def.table_name,
         &target_physical_column,
@@ -151,7 +153,7 @@ pub async fn post_table_script(
 
     // Every validation below reads columns and types from the table a script
     // name refers to, so the links this table declares are loaded first.
-    let resolver = LinkResolver::load(&mut tx, table_def.id)
+    let resolver = LinkResolver::load(tx, table_def.id)
         .await
         .map_err(Status::from)?;
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
@@ -164,23 +166,23 @@ pub async fn post_table_script(
         &resolver,
         &request.target_column,
     )?;
-    validate_ledger_effect_targets(&mut tx, &resolver, &validation_dependencies).await?;
+    validate_ledger_effect_targets(tx, &resolver, &validation_dependencies).await?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
-    validate_math_operations_column_types(db_pool, table_def.schema_id, &resolver, &expressions)
+    validate_math_operations_column_types(&mut **tx, table_def.schema_id, &resolver, &expressions)
         .await?;
 
     // THEN general column validation (catches non-math prohibited access)
     validate_script_column_references(
-        db_pool,
+        &mut **tx,
         table_def.schema_id,
         &resolver,
         &validation_dependencies,
     )
     .await?;
-    validate_related_aggregates(db_pool, table_def.schema_id, &validation_dependencies).await?;
+    validate_related_aggregates(&mut **tx, table_def.schema_id, &validation_dependencies).await?;
     validate_money_expression(
-        db_pool,
+        &mut **tx,
         table_def.schema_id,
         &resolver,
         &expressions,
@@ -189,11 +191,8 @@ pub async fn post_table_script(
     )
     .await?;
 
-    // Validation is done, and every name in the script has been shown to mean
-    // something. From here on the script is kept in real column names, so that
-    // renaming an alias later is a change to one row and touches nothing else.
-    let stored_script = naming.to_stored(&parsed_script)?;
-    let stored_target_column = naming.own_column_to_stored(&request.target_column)?;
+    let stored_script = if policy == ScriptWritePolicy::RestoreMissing { request.script.clone() } else { parsed_script };
+    let stored_target_column = request.target_column.clone();
 
     // Dependencies are read off the stored script, so they record real names
     // too and nothing has to be translated when they are used.
@@ -201,13 +200,13 @@ pub async fn post_table_script(
         .analyze_script_dependencies(&stored_script)
         .map_err(Status::from)?;
     analyzer
-        .resolve_related_aggregate_paths(&mut tx, table_def.id, &mut dependencies)
+        .resolve_related_aggregate_paths(tx, table_def.id, &mut dependencies)
         .await
         .map_err(Status::from)?;
     // Deciding what every name means -- and refusing the ones that name no
     // link or an ambiguous one -- happens here, before anything is stored.
     analyzer
-        .resolve_dependencies(&mut tx, table_def.id, &mut dependencies)
+        .resolve_dependencies(tx, table_def.id, &mut dependencies)
         .await
         .map_err(Status::from)?;
     let aggregate_count = dependencies
@@ -223,6 +222,18 @@ pub async fn post_table_script(
         return Err(Status::invalid_argument(
             "A table script may contain at most 16 distinct related aggregates",
         ));
+    }
+
+    if policy == ScriptWritePolicy::RestoreMissing {
+        let existing = sqlx::query_as::<_, (i64, String, String, Option<String>)>(
+            "SELECT id, script, target_column_type, description FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2",
+        ).bind(table_def.id).bind(&stored_target_column).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some((id, script, kind, description)) = existing {
+            if script != stored_script || kind != column_type || description != request.description {
+                return Err(Status::failed_precondition("Existing script differs from imported configuration"));
+            }
+            return Ok(TableScriptResponse { id, warnings: String::new() });
+        }
     }
 
     // Insert or update the script
@@ -245,7 +256,7 @@ pub async fn post_table_script(
     .bind(&stored_script)
     .bind(&request.description)
     .bind(table_def.schema_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|e| match e {
         SqlxError::Database(db_err)
@@ -260,7 +271,7 @@ pub async fn post_table_script(
     // Save the dependencies within the same transaction
     analyzer
         .save_dependencies(
-            &mut tx,
+            tx,
             script_record.try_get("id").map_err(|error| {
                 crate::error::internal(format!("Failed to read script id: {}", error))
             })?,
@@ -269,11 +280,6 @@ pub async fn post_table_script(
         )
         .await
         .map_err(Status::from)?;
-
-    // Only now commit the entire transaction - script + dependencies together
-    tx.commit()
-        .await
-        .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
 
     // Generate warnings for potential issues
     let warnings = generate_warnings(&dependencies);

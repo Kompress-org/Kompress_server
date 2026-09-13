@@ -1,3 +1,4 @@
+use crate::capabilities::contracts::BlueprintActionKind;
 #[cfg(test)]
 use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "komp-ac-profile-blueprint";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
     crate::capabilities::registry().is_provisioned_blueprint_table(global, name)
@@ -30,6 +31,7 @@ struct Blueprint {
     profile: ProfileContract,
     tables: Vec<TableContract>,
     modules: Vec<String>,
+    module_tables: Vec<crate::catalog::module_tables::processing::ModuleTableConfiguration>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -44,7 +46,15 @@ use crate::capabilities::{TableContract, ColumnContract, OptionAliasContract, Li
 
 use crate::capabilities::BlueprintAction as ActionRecord;
 
+#[derive(Serialize)]
+enum TableImportOperation {
+    Create,
+    Reuse { id: i64, validations: Vec<ValidationContract>, scripts: Vec<ScriptContract> },
+    Conflict { detail: String },
+}
+
 struct Plan {
+    tables: Vec<TableImportOperation>,
     actions: Vec<ActionRecord>,
     can_import: bool,
     hash: String,
@@ -120,6 +130,13 @@ pub async fn import_profile_blueprint(
         .map_err(internal("Failed to lock blueprint destination"))?;
     lock_import_resources(&mut tx, &blueprint).await?;
     lock_existing_destination_profile(&mut tx, &target).await?;
+    let names = blueprint.tables.iter().map(|table| common::alias::canonical_table_name(&table.name))
+        .chain(blueprint.module_tables.iter().map(|table| common::alias::canonical_table_name(&table.table))).collect::<Vec<_>>();
+    sqlx::query_scalar::<_, i64>(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.canonical_table_name = ANY($1) AND (profile.name = $2 OR definition.is_global = TRUE)
+         ORDER BY definition.id FOR UPDATE OF definition",
+    ).bind(names).bind(&target).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
     if !plan.can_import {
         return Err(Status::failed_precondition("Blueprint has destination conflicts; run preflight and resolve them before importing"));
@@ -127,7 +144,7 @@ pub async fn import_profile_blueprint(
     if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
         return Err(Status::failed_precondition("Blueprint import plan changed; review a new preflight before importing"));
     }
-    let stats = apply_blueprint(&mut tx, &target, &blueprint).await?;
+    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan.tables).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
     schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
@@ -163,6 +180,13 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
+    let mut module_tables = HashSet::new();
+    for table in &blueprint.module_tables {
+        if !blueprint.modules.contains(&table.module) || !module_tables.insert((&table.module, &table.table)) {
+            return Err(Status::invalid_argument("Module table must have a selected owner and occur only once"));
+        }
+        table.validate()?;
+    }
     crate::capabilities::registry().selected(&blueprint.modules)?.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
@@ -185,6 +209,8 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             if column.ordinal != i32::try_from(index + 1).map_err(|_| Status::invalid_argument("Blueprint has too many columns"))?
                 || stored[index].name != column.display_name
                 || !stored[index].field_type.eq_ignore_ascii_case(&column.field_type)
+                || stored[index].rounding != column.rounding as i32
+                || stored[index].currency != column.currency.clone().unwrap_or_default()
                 || stored[index].quantity_ledger != column.quantity_ledger
                 || stored[index].boolean_ledger != column.boolean_ledger {
                 return Err(Status::invalid_argument(format!("Blueprint table '{}' has inconsistent stored and physical column metadata", table.name)));
@@ -287,6 +313,15 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                         return Err(Status::invalid_argument(format!("Blueprint projection on '{}' references missing source column '{}.{}'", table.name, target.name, projection.source_physical_column)));
                     }
                 }
+            } else if !table.global && !link.target_global && blueprint.module_tables.iter().any(|target| {
+                common::alias::canonical_table_name(&target.table) == target_key.1
+            }) {
+                let target = blueprint.module_tables.iter().find(|target| common::alias::canonical_table_name(&target.table) == target_key.1).expect("module target exists");
+                for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
+                    if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
+                        return Err(Status::invalid_argument("Module projection references an unknown source column"));
+                    }
+                }
             } else if table.global || !is_provisioned_profile_system_table(link.target_global, &link.target_table) {
                 return Err(Status::invalid_argument(format!("Blueprint link on '{}' has missing target '{}'", table.name, link.target_table)));
             }
@@ -348,28 +383,41 @@ async fn build_blueprint(
 
     let mut required_local = HashSet::new();
     let mut globals = HashSet::new();
+    let module_tables = crate::catalog::module_tables::processing::export_configurations(tx, schema_id).await?;
+    let module_ids = sqlx::query_as::<_, (i64, String)>(
+        "SELECT definition.id, definition.table_name FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+    ).bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?
+        .into_iter().collect::<HashMap<_, _>>();
     let mut queue = create_ids.iter().copied().collect::<Vec<_>>();
+    queue.extend(module_ids.keys().copied());
     let mut visited = HashSet::new();
     while let Some(source_id) = queue.pop() {
         if !visited.insert(source_id) {
             continue;
         }
-        let source = load_table_contract(tx, source_id, false).await?;
-        let source_name = &source.name;
+        let source = if module_ids.contains_key(&source_id) { None } else { Some(load_table_contract(tx, source_id, false).await?) };
+        let configuration = module_ids.get(&source_id).and_then(|name| module_tables.iter().find(|table| &table.table == name));
+        let (source_name, source_global, scripts) = match (&source, configuration) {
+            (Some(source), _) => (&source.name, source.global, &source.scripts),
+            (_, Some(configuration)) => (&configuration.table, false, &configuration.scripts),
+            _ => return Err(crate::error::internal("Module table export configuration is missing")),
+        };
         let mut dependencies = outgoing_dependencies(tx, source_id).await?;
-        if !source.scripts.is_empty() {
-            let source_schema_id = if source.global {
+        if !scripts.is_empty() {
+            let source_schema_id = if source_global {
                 get_schema_id(tx, GLOBAL_SCHEMA_NAME).await?
                     .ok_or_else(|| crate::error::internal("Source global schema is missing"))?
             } else { schema_id };
             let analyzer = DependencyAnalyzer::new(source_schema_id);
-            for script in &source.scripts {
+            for script in scripts {
                 let mut script_dependencies = analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?;
                 analyzer.resolve_related_aggregate_paths(tx, source_id, &mut script_dependencies).await.map_err(Status::from)?;
                 for dependency in script_dependencies {
                     if let crate::table_script::dependencies::DependencyType::RelatedAggregate { path, .. } = dependency.dependency_type {
                         for hop in path {
-                            let id = if source.global {
+                            let id = if source_global {
                                 find_global_table(tx, &hop.to_table).await?
                             } else {
                                 find_local_table(tx, schema_id, &hop.to_table).await?
@@ -383,7 +431,9 @@ async fn build_blueprint(
                 }
             }
         }
-        dependencies.extend(crate::capabilities::registry().blueprint_table_dependencies(tx, schema_id, &source).await?);
+        if let Some(source) = &source {
+            dependencies.extend(crate::capabilities::registry().blueprint_table_dependencies(tx, schema_id, source).await?);
+        }
         for (target_id, dependency_kind) in dependencies {
             let target_metadata = sqlx::query_as::<_, (String, ManagedTableKind, String)>(
                 r#"SELECT definition.table_name, definition.table_kind, schema.name
@@ -401,9 +451,8 @@ async fn build_blueprint(
                 )));
             };
             if target_kind == ManagedTableKind::System
-                && dependency_kind == "table link"
                 && target_schema == profile_name
-                && is_provisioned_profile_system_table(false, &target_name)
+                && (module_ids.contains_key(&target_id) || is_provisioned_profile_system_table(false, &target_name))
             {
                 continue;
             }
@@ -460,6 +509,7 @@ async fn build_blueprint(
         profile,
         tables,
         modules,
+        module_tables,
     })
 }
 
@@ -641,19 +691,20 @@ async fn plan_in_tx(
     let prospective = crate::capabilities::registry().selected(&module_ids)?;
     let mut actions = Vec::new();
     for module in &blueprint.modules {
-        if !current.contains(module) { actions.push(action("enable", format!("profile/{target}/module/{module}"), "enable imported profile module")); }
+        if !current.contains(module) { actions.push(action(BlueprintActionKind::Enable, format!("profile/{target}/module/{module}"), "enable imported profile module")); }
     }
     actions.extend(prospective.plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
-        target_schema_id, target_profile_name: target, tables: &blueprint.tables,
+        target_schema_id, target_profile_name: target, tables: &blueprint.tables, profile_settings: &blueprint.profile.settings,
     }, &blueprint.profile.settings).await?);
     match target_schema_id {
         Some(_) => {
-            actions.push(action("reuse", format!("profile/{target}"), "destination profile exists"));
+            actions.push(action(BlueprintActionKind::Reuse, format!("profile/{target}"), "destination profile exists"));
 
         }
-        None => actions.push(action("create", format!("profile/{target}"), "new empty profile")),
+        None => actions.push(action(BlueprintActionKind::Create, format!("profile/{target}"), "new empty profile")),
     }
 
+    let mut table_operations = Vec::new();
     for table in &blueprint.tables {
         let scope_name = if table.global { crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME } else { target };
         let modules = if table.global {
@@ -662,50 +713,61 @@ async fn plan_in_tx(
         modules.validate_field_types(table.columns.iter().map(|column| column.field_type.as_str()))?;
         modules.validate_table_blueprint(table)?;
 
-        if table.global {
-            let existing = find_global_table(tx, &table.name).await?;
-            match existing {
-                Some(id) => compare_existing_table(tx, table, id, "global", &mut actions).await?,
-                None => {
-                    let local_conflict = sqlx::query_scalar::<_, bool>(
-                        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE AND deleted = FALSE)",
-                    ).bind(common::alias::canonical_table_name(&table.name)).fetch_one(&mut **tx).await
-                        .map_err(internal("Failed to inspect global name conflicts"))?;
-                    if local_conflict {
-                        actions.push(action("conflict", format!("global/{}", table.name), "a profile-local table already uses this globally reserved name"));
-                    } else {
-                        actions.push(action("create", format!("global/{}", table.name), "required global table is missing"));
-                    }
+        let existing = if table.global { find_global_table(tx, &table.name).await? }
+            else if let Some(id) = target_schema_id { find_local_table(tx, id, &table.name).await? }
+            else { None };
+        let operation = if let Some(id) = existing {
+            let actual = load_table_contract(tx, id, false).await?;
+            if can_complete_existing_table(table, &actual) {
+                TableImportOperation::Reuse {
+                    id,
+                    validations: table.validations.iter().filter(|item| !actual.validations.contains(item)).cloned().collect(),
+                    scripts: table.scripts.iter().filter(|item| !actual.scripts.contains(item)).cloned().collect(),
                 }
-            }
-        } else if table.create {
-            let local = match target_schema_id {
-                Some(schema_id) => find_local_table(tx, schema_id, &table.name).await?,
-                None => None,
-            };
-            let global = find_global_table(tx, &table.name).await?;
-            if let Some(id) = local {
-                compare_existing_table(tx, table, id, &format!("profile/{target}"), &mut actions).await?;
-            } else if global.is_some() {
-                actions.push(action("conflict", format!("profile/{target}/{}", table.name), "selected table name already exists in the destination's visible scope"));
             } else {
-                actions.push(action("create", format!("profile/{target}/{}", table.name), "selected blueprint table"));
+                TableImportOperation::Conflict { detail: contract_difference(table, &actual) }
             }
-        } else {
-            let existing = match target_schema_id {
-                Some(schema_id) => find_local_table(tx, schema_id, &table.name).await?,
-                None => None,
-            };
-            match existing {
-                Some(id) => compare_existing_table(tx, table, id, &format!("profile/{target}"), &mut actions).await?,
-                None => actions.push(action("conflict", format!("profile/{target}/{}", table.name), "required unselected local dependency is missing")),
-            }
-        }
+        } else if table.global {
+            let local_conflict = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE canonical_table_name = $1 AND is_global = FALSE AND deleted = FALSE)",
+            ).bind(common::alias::canonical_table_name(&table.name)).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if local_conflict { TableImportOperation::Conflict { detail: "a local table already uses this globally reserved name".into() } }
+            else { TableImportOperation::Create }
+        } else if !table.create {
+            TableImportOperation::Conflict { detail: "required unselected local dependency is missing".into() }
+        } else if find_global_table(tx, &table.name).await?.is_some() {
+            TableImportOperation::Conflict { detail: "a global table already uses this name".into() }
+        } else { TableImportOperation::Create };
+        let (kind, detail) = match &operation {
+            TableImportOperation::Create => (BlueprintActionKind::Create, "table is missing"),
+            TableImportOperation::Reuse { validations, scripts, .. } if !validations.is_empty() || !scripts.is_empty() =>
+                (BlueprintActionKind::Reuse, "table definition matches; missing scripts and validations will be imported"),
+            TableImportOperation::Reuse { .. } => (BlueprintActionKind::Reuse, "semantic contract is identical"),
+            TableImportOperation::Conflict { detail } => (BlueprintActionKind::Conflict, detail.as_str()),
+        };
+        actions.push(action(kind, if table.global { format!("global/{}", table.name) } else { format!("profile/{target}/{}", table.name) }, detail));
+        table_operations.push(operation);
     }
 
-    let can_import = actions.iter().all(|item| item.action != "conflict");
-    let hash = plan_hash(blueprint, target, &actions)?;
-    Ok(Plan { actions, can_import, hash })
+    let installed = match target_schema_id {
+        Some(id) => crate::catalog::module_tables::processing::export_configurations(tx, id).await?,
+        None => Vec::new(),
+    };
+    for expected in &blueprint.module_tables {
+        let existing = installed.iter().find(|table| table.module == expected.module && table.table == expected.table);
+        actions.push(action(match existing {
+            Some(actual) if actual == expected => BlueprintActionKind::Reuse,
+            Some(_) => BlueprintActionKind::Conflict,
+            None => BlueprintActionKind::Create,
+        }, format!("profile/{target}/module-table/{}/{}", expected.module, expected.table),
+            "module table presentation and processing configuration"));
+    }
+
+    let can_import = actions.iter().all(|item| item.action != BlueprintActionKind::Conflict);
+    let action_hash = plan_hash(blueprint, target, &actions)?;
+    let operations = serde_json::to_vec(&(action_hash, &table_operations)).map_err(crate::error::internal)?;
+    let hash = digest(&operations);
+    Ok(Plan { tables: table_operations, actions, can_import, hash })
 }
 
 fn plan_hash(blueprint: &Blueprint, target: &str, actions: &[ActionRecord]) -> Result<String, Status> {
@@ -749,27 +811,6 @@ async fn lock_existing_destination_profile(
         .fetch_optional(&mut **tx)
         .await
         .map_err(internal("Failed to lock destination profile"))?;
-    Ok(())
-}
-
-async fn compare_existing_table(
-    tx: &mut Transaction<'_, Postgres>,
-    expected: &TableContract,
-    existing_id: i64,
-    scope: &str,
-    actions: &mut Vec<ActionRecord>,
-) -> Result<(), Status> {
-    let actual = load_table_contract(tx, existing_id, false).await?;
-    let resource = format!("{scope}/{}", expected.name);
-    let mut normalized = expected.clone();
-    normalized.create = false;
-    if can_complete_existing_table(expected, &actual) {
-        let detail = if normalized == actual { "semantic contract is identical" }
-            else { "table definition matches; missing scripts and validations will be imported" };
-        actions.push(action("reuse", resource, detail));
-    } else {
-        actions.push(action("conflict", resource, contract_difference(&normalized, &actual)));
-    }
     Ok(())
 }
 
@@ -882,8 +923,8 @@ async fn find_local_table(tx: &mut Transaction<'_, Postgres>, schema_id: i64, na
         .map_err(internal("Failed to inspect destination profile table"))
 }
 
-fn action(action: impl Into<String>, resource: impl Into<String>, detail: impl Into<String>) -> ActionRecord {
-    ActionRecord { action: action.into(), resource: resource.into(), detail: detail.into() }
+fn action(action: BlueprintActionKind, resource: impl Into<String>, detail: impl Into<String>) -> ActionRecord {
+    ActionRecord { action, resource: resource.into(), detail: detail.into() }
 }
 
 fn plan_response(plan: Plan) -> PlanProfileBlueprintImportResponse {
@@ -891,7 +932,7 @@ fn plan_response(plan: Plan) -> PlanProfileBlueprintImportResponse {
         can_import: plan.can_import,
         plan_sha256: plan.hash,
         actions: plan.actions.into_iter().map(|item| ProfileBlueprintImportAction {
-            action: item.action, resource: item.resource, detail: item.detail,
+            action: item.action.as_str().to_owned(), resource: item.resource, detail: item.detail,
         }).collect(),
     }
 }
@@ -900,6 +941,7 @@ async fn apply_blueprint(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     blueprint: &Blueprint,
+    operations: &[TableImportOperation],
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
     for module in &blueprint.modules {
@@ -916,6 +958,13 @@ async fn apply_blueprint(
     let mut ids = initial.table_ids;
     crate::capabilities::runtime::configuration::activate_profile(tx, target_schema_id, target).await?;
 
+    let module_tables = sqlx::query_as::<_, (String, i64)>(
+        "SELECT definition.table_name, definition.id FROM table_definitions definition
+         JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.deleted = FALSE",
+    ).bind(target_schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    ids.extend(module_tables.into_iter().map(|(name, id)| ((false, common::alias::canonical_table_name(&name)), id)));
+
     let local_create = blueprint.tables.iter().filter(|table| !table.global && table.create).collect::<Vec<_>>();
     let copies_quantity_ledger = local_create.iter().any(|table| table.columns.iter().any(|column| column_quantity_ledger(&table.columns_json, &column.display_name)));
     if target_is_new || copies_quantity_ledger {
@@ -925,43 +974,24 @@ async fn apply_blueprint(
     let global_schema_id = ensure_global_schema_if_needed(tx, blueprint.tables.iter().any(|table| table.global)).await?;
     let mut globals_created = 0;
     let mut globals_reused = 0;
-    for table in blueprint.tables.iter().filter(|table| table.global) {
-        let key = (true, common::alias::canonical_table_name(&table.name));
-        if let Some(id) = find_global_table(tx, &table.name).await? {
-            ids.insert(key, id);
-            globals_reused += 1;
-        } else {
-            let id = insert_table_shell(tx, global_schema_id.expect("global schema exists"), table).await?;
-            ids.insert(key, id);
-            globals_created += 1;
-        }
-    }
-    for table in blueprint.tables.iter().filter(|table| !table.global && !table.create) {
-        let id = find_local_table(tx, target_schema_id, &table.name).await?
-            .ok_or_else(|| Status::failed_precondition(format!("Required destination table '{}' disappeared after preflight", table.name)))?;
-        ids.insert((false, common::alias::canonical_table_name(&table.name)), id);
-    }
     let mut tables_created = 0;
-    for table in &local_create {
-        let id = match find_local_table(tx, target_schema_id, &table.name).await? {
-            Some(id) => id,
-            None => {
-                tables_created += 1;
-                insert_table_shell(tx, target_schema_id, table).await?
-            }
-        };
-        ids.insert((false, common::alias::canonical_table_name(&table.name)), id);
-    }
-
     let mut actually_created = Vec::new();
-    for table in blueprint.tables.iter().filter(|table| table.create || table.global) {
-        let id = table_id(&ids, table.global, &table.name)?;
-        let has_columns = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1)",
-        ).bind(id).fetch_one(&mut **tx).await.map_err(internal("Failed to inspect imported table shell"))?;
-        if !has_columns {
-            actually_created.push(table);
-        }
+    for (table, operation) in blueprint.tables.iter().zip(operations) {
+        let id = match operation {
+            TableImportOperation::Create => {
+                let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
+                let id = insert_table_shell(tx, schema_id, table).await?;
+                actually_created.push(table);
+                if table.global { globals_created += 1; } else { tables_created += 1; }
+                id
+            }
+            TableImportOperation::Reuse { id, .. } => {
+                if table.global { globals_reused += 1; }
+                *id
+            }
+            TableImportOperation::Conflict { .. } => return Err(Status::failed_precondition("Cannot execute a conflicting table operation")),
+        };
+        ids.insert((table.global, common::alias::canonical_table_name(&table.name)), id);
     }
     for table in &actually_created {
         let id = table_id(&ids, table.global, &table.name)?;
@@ -996,16 +1026,12 @@ async fn apply_blueprint(
                 "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
             ).bind(source_id).bind(&link.physical_column).fetch_one(&mut **tx).await
                 .map_err(internal("Failed to resolve imported link column"))?;
-            sqlx::query(
-                "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id, version_column_name) VALUES ($1, $2, $3, $4)",
-            ).bind(column_id).bind(source_id).bind(target_id).bind(link_version_column_name(&link.physical_column))
-                .execute(&mut **tx).await.map_err(internal("Failed to restore table link"))?;
+            crate::catalog::shared::entries::attach_catalog_link(tx, source_id, column_id, &link.physical_column, target_id).await?;
             let runtime_link = Link {
                 source_table_id: source_id, source_table_name: table.name.clone(), linked_table_id: target_id,
                 physical_name: link.physical_column.clone(), linked_table_name: link.target_table.clone(),
                 linked_table_global: link.target_global,
             };
-            add_link_version_column(tx, scope, &runtime_link).await?;
             add_foreign_key(tx, scope, &runtime_link).await?;
             links_by_table.entry((table.global, common::alias::canonical_table_name(&table.name))).or_default().push(runtime_link);
         }
@@ -1022,6 +1048,9 @@ async fn apply_blueprint(
             &indexes, links_by_table.get(&key).into_iter().flatten(),
         ).await?;
         insert_validations(tx, id, &table.validations).await?;
+        for column in &table.columns {
+            crate::table_definition::operations::set_column_option_aliases::restore_option_aliases(tx, id, &column.physical_name, &column.option_aliases).await?;
+        }
     }
 
     let completed = crate::capabilities::registry().apply_profile_blueprint(
@@ -1038,17 +1067,20 @@ async fn apply_blueprint(
         insert_scripts(tx, schema_id, id, &table.scripts).await?;
     }
 
-    for table in blueprint.tables.iter().filter(|table| !actually_created.contains(table)) {
-        let id = table_id(&ids, table.global, &table.name)?;
-        let actual = load_table_contract(tx, id, false).await?;
-        if !can_complete_existing_table(table, &actual) {
-            return Err(Status::failed_precondition(format!("Destination table '{}' changed after preflight", table.name)));
+    for (table, operation) in blueprint.tables.iter().zip(operations) {
+        if let TableImportOperation::Reuse { id, validations, scripts } = operation {
+            insert_validations(tx, *id, validations).await?;
+            let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
+            insert_scripts(tx, schema_id, *id, scripts).await?;
         }
-        let validations = table.validations.iter().filter(|item| !actual.validations.contains(item)).cloned().collect::<Vec<_>>();
-        let scripts = table.scripts.iter().filter(|item| !actual.scripts.contains(item)).cloned().collect::<Vec<_>>();
-        insert_validations(tx, id, &validations).await?;
-        let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
-        insert_scripts(tx, schema_id, id, &scripts).await?;
+    }
+
+
+    let installed = crate::catalog::module_tables::processing::export_configurations(tx, target_schema_id).await?;
+    for configuration in &blueprint.module_tables {
+        if !installed.contains(configuration) {
+            crate::catalog::module_tables::processing::restore_configuration(tx, target, target_schema_id, configuration).await?;
+        }
     }
 
 
@@ -1068,6 +1100,12 @@ async fn verify_applied_tables(
 ) -> Result<(), Status> {
     let target_schema_id = get_schema_id(tx, target).await?
         .ok_or_else(|| crate::error::internal("Imported destination profile is missing"))?;
+    let configurations = crate::catalog::module_tables::processing::export_configurations(tx, target_schema_id).await?;
+    for expected in &blueprint.module_tables {
+        if !configurations.contains(expected) {
+            return Err(Status::failed_precondition(format!("Module table '{}' failed final configuration verification", expected.table)));
+        }
+    }
     for expected in &blueprint.tables {
         let actual_id = if expected.global {
             find_global_table(tx, &expected.name).await?
@@ -1133,13 +1171,14 @@ async fn insert_table_shell(
     schema_id: i64,
     table: &TableContract,
 ) -> Result<i64, Status> {
-    sqlx::query(
-        r#"INSERT INTO table_definitions
-           (deleted, table_name, columns, indexes, table_kind, is_global, schema_id, row_display_columns, default_currency)
-           VALUES (FALSE, $1, $2, $3, 'dynamic', $4, $5, $6, $7) RETURNING id"#,
-    ).bind(&table.name).bind(&table.columns_json).bind(&table.indexes_json).bind(table.global)
-        .bind(schema_id).bind(&table.row_display_columns).bind(&table.default_currency).fetch_one(&mut **tx).await
-        .map_err(internal("Failed to create imported table metadata")).map(|row| row.get("id"))
+    let definition = crate::table_definition::managed_table::ManagedTableDefinition {
+        schema_id, profile_name: String::new(), table_name: table.name.clone(), global: table.global,
+        default_currency: table.default_currency.clone(),
+        stored_columns: serde_json::from_value(table.columns_json.clone()).map_err(crate::error::internal)?,
+        columns: Vec::new(), indexes: serde_json::from_value(table.indexes_json.clone()).map_err(crate::error::internal)?,
+        links: Vec::new(), row_display_columns: table.row_display_columns.clone(), table_kind: ManagedTableKind::Dynamic,
+    };
+    crate::catalog::shared::entries::reserve_catalog_entry(tx, &definition).await
 }
 
 async fn insert_columns(
@@ -1147,26 +1186,11 @@ async fn insert_columns(
     table_id: i64,
     columns: &[ColumnContract],
 ) -> Result<(), Status> {
-    for column in columns {
-        let column_id: i64 = sqlx::query(
-            r#"INSERT INTO table_definition_columns
-               (table_definition_id, ordinal, physical_name, display_name, canonical_display_name,
-                field_type, rounding, currency, generated_from_physical_column, generated_role,
-                hidden_from_forms, invoice_template_managed)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id"#,
-        ).bind(table_id).bind(column.ordinal).bind(&column.physical_name).bind(&column.display_name)
-            .bind(common::alias::canonical_alias(&column.display_name)).bind(&column.field_type)
-            .bind(column.rounding.as_storage_str()).bind(&column.currency).bind(&column.generated_from_physical_column)
-            .bind(&column.generated_role).bind(column.hidden_from_forms).bind(column.invoice_template_managed)
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to create imported column metadata"))?.get("id");
-        for alias in &column.option_aliases {
-            sqlx::query(
-                "INSERT INTO column_option_value_aliases (column_id, canonical_value, display_alias, canonical_display_alias) VALUES ($1,$2,$3,$4)",
-            ).bind(column_id).bind(&alias.canonical_value).bind(&alias.display_alias)
-                .bind(common::alias::canonical_alias(&alias.display_alias)).execute(&mut **tx).await
-                .map_err(internal("Failed to create imported option alias"))?;
-        }
+    let mut definitions = managed_columns(&column_mappings(columns)?);
+    for (definition, column) in definitions.iter_mut().zip(columns) {
+        definition.option_aliases = column.option_aliases.clone();
     }
+    crate::catalog::shared::entries::insert_catalog_columns(tx, table_id, &definitions).await?;
     Ok(())
 }
 
@@ -1176,7 +1200,6 @@ fn column_mappings(columns: &[ColumnContract]) -> Result<Vec<ColumnMapping>, Sta
         physical_name: column.physical_name.clone(),
         display_name: column.display_name.clone(),
         field_type: column.field_type.clone(),
-        sql_type: map_field_type(&column.field_type)?,
         rounding: column.rounding,
         currency: column.currency.clone(),
         generated_from_physical_column: column.generated_from_physical_column.clone(),
@@ -1229,10 +1252,7 @@ async fn insert_projections(
 
 async fn insert_validations(tx: &mut Transaction<'_, Postgres>, table_id: i64, validations: &[ValidationContract]) -> Result<(), Status> {
     for validation in validations {
-        sqlx::query(
-            "INSERT INTO table_validation_rules (table_def_id, data_key, config, locked, updated_at) VALUES ($1,$2,$3,$4,now())",
-        ).bind(table_id).bind(&validation.data_key).bind(&validation.config).bind(validation.locked)
-            .execute(&mut **tx).await.map_err(internal("Failed to create imported validation"))?;
+        crate::table_validation::repo::restore_field_validation(tx, table_id, &validation.data_key, validation.config.clone(), validation.locked).await?;
     }
     Ok(())
 }
@@ -1243,19 +1263,22 @@ async fn insert_scripts(
     table_id: i64,
     scripts: &[ScriptContract],
 ) -> Result<(), Status> {
-    let analyzer = DependencyAnalyzer::new(schema_id);
     for script in scripts {
-        let script_id: i64 = sqlx::query(
-            r#"INSERT INTO table_scripts
-               (table_definitions_id, target_table, target_column, target_column_type, script, description, schema_id)
-               SELECT $1, table_name, $2, $3, $4, $5, $6 FROM table_definitions WHERE id = $1 RETURNING id"#,
-        ).bind(table_id).bind(&script.target_column).bind(&script.target_column_type).bind(&script.script)
-            .bind(&script.description).bind(schema_id).fetch_one(&mut **tx).await
-            .map_err(internal("Failed to create imported Steel script"))?.get("id");
-        let mut dependencies = analyzer.analyze_script_dependencies(&script.script).map_err(Status::from)?;
-        analyzer.resolve_dependencies(tx, table_id, &mut dependencies).await.map_err(Status::from)?;
-        analyzer.save_dependencies(tx, script_id, table_id, &dependencies).await.map_err(Status::from)?;
+        let column_type: String = sqlx::query_scalar("SELECT field_type FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2")
+            .bind(table_id).bind(&script.target_column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if !column_type.eq_ignore_ascii_case(&script.target_column_type) {
+            return Err(Status::invalid_argument("Imported script target type differs from its column"));
+        }
+        crate::table_script::operations::post::store_table_script(
+            tx,
+            crate::table_script::operations::post::ScriptDefinition {
+                table_definition_id: table_id, target_column: script.target_column.clone(),
+                script: script.script.clone(), description: script.description.clone(),
+            },
+            crate::table_script::operations::post::ScriptWritePolicy::RestoreMissing,
+        ).await?;
     }
+    let _ = schema_id;
     Ok(())
 }
 
@@ -1273,6 +1296,7 @@ mod tests {
 
     fn blueprint(tables: Vec<TableContract>) -> Blueprint {
         Blueprint {
+            module_tables: Vec::new(),
             format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),
             profile: ProfileContract {
                 description: None, is_active: true,
@@ -1439,7 +1463,7 @@ mod tests {
         let pretty = serde_json::to_string_pretty(&serde_json::from_str::<Blueprint>(&compact).unwrap()).unwrap();
         let compact_blueprint: Blueprint = serde_json::from_str(&compact).unwrap();
         let pretty_blueprint: Blueprint = serde_json::from_str(&pretty).unwrap();
-        let actions = vec![action("create", "profile/prod/orders", "selected blueprint table")];
+        let actions = vec![action(BlueprintActionKind::Create, "profile/prod/orders", "selected blueprint table")];
         assert_eq!(plan_hash(&compact_blueprint, "prod", &actions).unwrap(), plan_hash(&pretty_blueprint, "prod", &actions).unwrap());
     }
 

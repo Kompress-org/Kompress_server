@@ -1,3 +1,4 @@
+use crate::capabilities::contracts::BlueprintActionKind;
 use super::{DocumentFormat, format::AccountingBindingRole, repo};
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
@@ -124,14 +125,14 @@ impl ProfileBlueprint for DocumentBlueprint {
         } else {
             for template in &contract.templates {
                 actions.push(action(
-                    "create",
+                    BlueprintActionKind::Create,
                     format!("template/{}", template.name),
                     "template and tested source version are missing",
                 ));
             }
         }
         if let Some(id) = context.target_schema_id {
-            plan_enabled_templates(tx, id, context.target_profile_name, &contract, &mut actions)
+            plan_enabled_templates(tx, id, context.target_profile_name, &contract, &mut actions, self.0)
                 .await?;
         }
         Ok(actions)
@@ -639,9 +640,9 @@ async fn load_template_contracts(
            JOIN table_definition_columns target_column ON target_column.id = binding.column_definition_id
            LEFT JOIN table_definitions source_table ON source_table.id = binding.source_table_definition_id
            LEFT JOIN table_definition_columns source_column ON source_column.id = binding.source_column_definition_id
-           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2)
+           WHERE binding.schema_id = $1 AND binding.table_definition_id = ANY($2) AND template.format = $3
            ORDER BY template.canonical_template_name, binding.ordinal"#,
-    ).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>())
+    ).bind(schema_id).bind(&create_ids.iter().copied().collect::<Vec<_>>()).bind(format)
         .fetch_all(&mut **tx).await.map_err(internal("Failed to export invoice bindings"))?
         .into_iter().map(|row| InvoiceBindingContract {
             template_name: row.get("template_name"), template_source_sha256: row.get("source_sha256"),
@@ -667,7 +668,7 @@ async fn plan_templates(
         ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?;
         let Some((template_id, input_table_name)) = existing else {
             actions.push(action(
-                "create",
+                BlueprintActionKind::Create,
                 format!("template/{}", template.name),
                 "template and tested source version are missing",
             ));
@@ -675,7 +676,7 @@ async fn plan_templates(
         };
         if input_table_name != template.input_table_name {
             actions.push(action(
-                "conflict",
+                BlueprintActionKind::Conflict,
                 format!("template/{}", template.name),
                 "input-table contract differs",
             ));
@@ -688,13 +689,13 @@ async fn plan_templates(
             .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
         actions.push(if same {
             action(
-                "reuse",
+                BlueprintActionKind::Reuse,
                 format!("template/{}/{}", template.name, template.source_sha256),
                 "identical immutable source exists",
             )
         } else {
             action(
-                "conflict",
+                BlueprintActionKind::Conflict,
                 format!("template/{}", template.name),
                 "a template with this name exists but the tested source version differs",
             )
@@ -709,6 +710,7 @@ async fn plan_enabled_templates(
     target: &str,
     blueprint: &DocumentContract,
     actions: &mut Vec<ActionRecord>,
+    format: DocumentFormat,
 ) -> Result<(), Status> {
     if blueprint.enabled_templates.is_empty() {
         return Ok(());
@@ -720,23 +722,32 @@ async fn plan_enabled_templates(
     if !has_table {
         return Ok(());
     }
+    let table_ids = sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE")
+        .bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let (_, _, existing_bindings) = load_template_contracts(tx, schema_id, &table_ids.into_iter().collect(), format).await?;
+    for binding in &existing_bindings {
+        if blueprint.templates.iter().any(|template| template.name == binding.template_name)
+            && !blueprint.invoice_bindings.contains(binding) {
+            actions.push(action(BlueprintActionKind::Conflict, format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), "existing document field binding differs"));
+        }
+    }
     for enabled in &blueprint.enabled_templates {
-        let query = "SELECT root_table_definition_id FROM enabled_document_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1))";
-        if sqlx::query_scalar::<_, i64>(query)
-            .bind(&enabled.template_name)
-            .bind(schema_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(internal("Failed to inspect enabled template collision"))?
-            .is_some()
-        {
+        let existing = sqlx::query_as::<_, (String, String, String)>(
+            r#"SELECT root.table_name, enabled.input_table_name, version.source_sha256
+               FROM enabled_document_templates enabled
+               JOIN table_definitions root ON root.id = enabled.root_table_definition_id
+               JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
+               WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))"#,
+        ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await
+            .map_err(internal("Failed to inspect enabled template collision"))?;
+        if let Some((root, input, hash)) = existing {
+            let same = root == enabled.root_table && input == enabled.input_table_name
+                && hash == enabled.template_source_sha256;
             actions.push(action(
-                "conflict",
-                format!(
-                    "profile/{target}/enabled-template/{}",
-                    enabled.template_name
-                ),
-                "template is already enabled for another destination table family",
+                if same { BlueprintActionKind::Reuse } else { BlueprintActionKind::Conflict },
+                format!("profile/{target}/enabled-template/{}", enabled.template_name),
+                if same { "identical template version and table family are enabled" }
+                else { "enabled template version or table family differs" },
             ));
         }
     }
@@ -842,20 +853,8 @@ async fn apply_enabled_templates(
                 ))
             })?;
         let root_id = table_id(table_ids, false, &enabled.root_table)?;
-        let query =
-            r#"INSERT INTO enabled_document_templates
-               (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id)
-               VALUES ($1,$2,$3,$4,$5,$6)"#;
-        sqlx::query(query)
-            .bind(template_id)
-            .bind(version_id)
-            .bind(&enabled.template_name)
-            .bind(&enabled.input_table_name)
-            .bind(root_id)
-            .bind(schema_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(internal("Failed to enable imported template"))?;
+        repo::ensure_enabled_template(tx, schema_id, template_id, version_id,
+            &enabled.template_name, &enabled.input_table_name, root_id).await?;
     }
     Ok(())
 }
@@ -899,15 +898,11 @@ async fn apply_invoice_bindings(
                     )));
                 }
             };
-        sqlx::query(
-            r#"INSERT INTO document_template_bindings
-               (schema_id, template_version_id, field_path, ordinal, table_definition_id,
-                column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role)
-               VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
-        ).bind(schema_id).bind(version_id).bind(&binding.field_path).bind(binding.ordinal)
-            .bind(target_table_id).bind(target_column_id).bind(source_table_id).bind(source_column_id)
-            .bind(&binding.accounting_role).execute(&mut **tx).await
-            .map_err(internal("Failed to create imported invoice binding"))?;
+        repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
+            schema_id, version_id, field_path: &binding.field_path, ordinal: binding.ordinal,
+            table_id: target_table_id, column_id: target_column_id,
+            source_table_id, source_column_id, accounting_role: binding.accounting_role,
+        }).await?;
     }
     Ok(())
 }
@@ -931,12 +926,12 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
     move |error| crate::error::internal(format!("{prefix}: {error}"))
 }
 fn action(
-    kind: impl Into<String>,
+    kind: BlueprintActionKind,
     resource: impl Into<String>,
     detail: impl Into<String>,
 ) -> ActionRecord {
     ActionRecord {
-        action: kind.into(),
+        action: kind,
         resource: resource.into(),
         detail: detail.into(),
     }
@@ -1007,14 +1002,13 @@ pub(crate) async fn copy_bindings(
         } else {
             (source_id, source_column_id)
         };
-        sqlx::query(
-            "INSERT INTO document_template_bindings (schema_id, template_version_id, field_path, ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
-        ).bind(context.target_schema_id).bind(version_id)
-            .bind(row.try_get::<String, _>("field_path").map_err(crate::error::internal)?)
-            .bind(row.try_get::<i32, _>("ordinal").map_err(crate::error::internal)?)
-            .bind(table).bind(column).bind(source_id).bind(source_column_id)
-            .bind(row.try_get::<Option<AccountingBindingRole>, _>("accounting_role").map_err(crate::error::internal)?)
-            .execute(&mut **tx).await.map_err(internal("Failed to copy document binding"))?;
+        repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
+            schema_id: context.target_schema_id, version_id,
+            field_path: &row.try_get::<String, _>("field_path").map_err(crate::error::internal)?,
+            ordinal: row.try_get("ordinal").map_err(crate::error::internal)?,
+            table_id: table, column_id: column, source_table_id: source_id, source_column_id,
+            accounting_role: row.try_get("accounting_role").map_err(crate::error::internal)?,
+        }).await?;
     }
     Ok(())
 }

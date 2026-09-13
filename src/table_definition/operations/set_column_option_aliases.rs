@@ -21,6 +21,22 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     request: SetColumnOptionAliasesRequest,
     actor_id: Option<Uuid>,
 ) -> Result<SetColumnOptionAliasesResponse, Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let response = execute_set_column_option_aliases(&mut tx, request, actor_id, OptionValueNaming::Public).await?;
+    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    Ok(response)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum OptionValueNaming { Public, Stored }
+
+pub(crate) async fn execute_set_column_option_aliases(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request: SetColumnOptionAliasesRequest,
+    actor_id: Option<Uuid>,
+    naming: OptionValueNaming,
+) -> Result<SetColumnOptionAliasesResponse, Status> {
     let profile_name = super::post_table_definition::validate_profile_scope(&request.profile_name)?;
     let table_name = super::post_table_definition::validate_table_identifier(
         &request.table_name,
@@ -32,12 +48,8 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         ));
     }
 
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start transaction: {error}"))
-    })?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
@@ -46,10 +58,10 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         "SELECT row_revision FROM table_definitions WHERE id = $1 FOR UPDATE",
     )
     .bind(resolved.table_definition_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
-    crate::catalog::shared::features::require(&mut *tx, resolved.table_definition_id,
+    crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
         common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases).await?;
     if row_version != request.expected_row_version {
         return Err(Status::failed_precondition(format!(
@@ -71,7 +83,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     )
     .bind(request.column_id)
     .bind(resolved.table_definition_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| Status::invalid_argument("Column does not belong to the selected table"))?;
@@ -103,7 +115,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
            WHERE column_id = $1"#,
     )
     .bind(request.column_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load current option aliases: {error}")))?;
     let old_overrides = old_override_rows.into_iter()
@@ -125,11 +137,11 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let mut aliases = Vec::with_capacity(request.aliases.len());
     for requested in request.aliases {
         let requested_value = requested.value.trim();
-        let value_from_alias = old_overrides.iter().find(|(_, alias)| {
+        let value_from_alias = old_overrides.iter().filter(|_| matches!(naming, OptionValueNaming::Public)).find(|(_, alias)| {
             canonical_alias(alias) == canonical_alias(requested_value)
         }).map(|(value, _)| value.clone());
         let value = value_from_alias.or_else(|| vocabulary.values.iter().find(|value| {
-            if old_overrides.contains_key(*value) {
+            if matches!(naming, OptionValueNaming::Public) && old_overrides.contains_key(*value) {
                 return false;
             }
             if vocabulary.case_insensitive {
@@ -173,7 +185,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
 
     sqlx::query("DELETE FROM column_option_value_aliases WHERE column_id = $1")
         .bind(request.column_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to replace option aliases: {error}")))?;
     for alias in &aliases {
@@ -186,7 +198,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         .bind(&alias.value)
         .bind(&alias.alias)
         .bind(canonical_alias(&alias.alias))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to store option alias: {error}")))?;
     }
@@ -213,7 +225,7 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         }
     });
     crate::catalog::shared::alias_history::record_alias_changes(
-        &mut tx,
+        tx,
         crate::catalog::shared::alias_history::AliasChangeContext {
             profile_name: &resolved.schema_name,
             table_definition_id: resolved.table_definition_id,
@@ -228,13 +240,9 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
     )
     .bind(resolved.table_definition_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit option aliases: {error}"))
-    })?;
-
     Ok(SetColumnOptionAliasesResponse {
         success: true,
         message: format!("Updated option aliases for {profile_name}.{table_name}"),
@@ -245,4 +253,25 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         ),
         row_version,
     })
+}
+
+
+pub(crate) async fn restore_option_aliases(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    table_id: i64,
+    physical: &str,
+    aliases: &[crate::capabilities::OptionAliasContract],
+) -> Result<(), Status> {
+    if aliases.is_empty() { return Ok(()); }
+    let (profile_name, table_name, column_id, expected_row_version) = sqlx::query_as::<_, (String, String, i64, i64)>(
+        "SELECT profile.name, definition.table_name, column_meta.id, definition.row_revision
+         FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+         WHERE definition.id = $1 AND column_meta.physical_name = $2",
+    ).bind(table_id).bind(physical).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    execute_set_column_option_aliases(tx, SetColumnOptionAliasesRequest {
+        profile_name, table_name, column_id, expected_row_version,
+        aliases: aliases.iter().map(|alias| OptionValueAlias { value: alias.canonical_value.clone(), alias: alias.display_alias.clone() }).collect(),
+    }, None, OptionValueNaming::Stored).await?;
+    Ok(())
 }

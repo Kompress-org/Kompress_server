@@ -17,6 +17,7 @@ pub(crate) struct BlueprintApplyResult {
 
 pub(crate) struct BlueprintPlanContext<'a> {
     pub target_schema_id: Option<i64>,
+    pub profile_settings: &'a BlueprintSettings,
     pub target_profile_name: &'a str,
     pub tables: &'a [super::TableContract],
 }
@@ -51,9 +52,22 @@ impl BlueprintImportContext<'_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BlueprintActionKind { Create, Reuse, Add, Enable, Conflict }
+
+impl BlueprintActionKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Create => "create", Self::Reuse => "reuse", Self::Add => "add",
+            Self::Enable => "enable", Self::Conflict => "conflict",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct BlueprintAction {
-    pub action: String,
+    pub action: BlueprintActionKind,
     pub resource: String,
     pub detail: String,
 }

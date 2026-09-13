@@ -1,11 +1,10 @@
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
 use sqlx::{Postgres, Transaction};
-use std::collections::HashMap;
 use tonic::Status;
 
 use crate::catalog::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
-use crate::table_definition::models::{LINK_SQL_TYPE, map_field_type};
+use crate::table_definition::models::{map_field_type};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ManagedTableKind {
@@ -71,15 +70,12 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) required: bool,
     pub(crate) quantity_ledger: bool,
     pub(crate) boolean_ledger: i32,
-    /// Where a generated column came from: the display name of the column that
-    /// generated it, and what it is to that column.
-    ///
-    /// The display name is what the caller knows; it is stored as the parent's
-    /// *physical* column, which is the only name that never changes. Resolving
-    /// one to the other is [`create_managed_table`]'s job, since it is what
-    /// assigns the physical names.
-    pub(crate) generated_from_display_name: Option<String>,
-    pub(crate) generated_role: Option<&'static str>,
+    /// Resolved physical identity of the generated column's parent.
+    pub(crate) generated_from_physical_column: Option<String>,
+    pub(crate) generated_role: Option<String>,
+    pub(crate) hidden_from_forms: bool,
+    pub(crate) invoice_template_managed: bool,
+    pub(crate) option_aliases: Vec<crate::capabilities::OptionAliasContract>,
 }
 
 #[derive(Debug)]
@@ -213,78 +209,84 @@ pub(crate) async fn create_managed_table(
 ) -> Result<CreatedManagedTable, Status> {
     let modules = crate::capabilities::for_profile_on(&mut **tx, &definition.profile_name).await?;
     modules.validate_field_types(definition.columns.iter().map(|column| column.field_type.as_str()))?;
-    let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
     let table_definition_id = crate::catalog::shared::entries::create_catalog_entry(
         tx, definition, crate::catalog::shared::entries::ValidationPolicy::Defaults,
     ).await?;
-
-    let create_schema_sql = format!(
-        "CREATE SCHEMA IF NOT EXISTS {}",
-        quote_identifier(&definition.profile_name)
-    );
-    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Schema creation failed: {error}")))?;
-    sqlx::query(sqlx::AssertSqlSafe(create_sql.clone()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Table creation failed: {error}")))?;
-
-    for sql in post_create_sql {
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("System table setup failed: {error}"))
-            })?;
+    let mut create_sql = create_table_storage(tx, &definition.profile_name, &definition.table_name, &definition.columns, table_definition_id).await?;
+    for (target_id, alias) in &definition.links {
+        let column = definition.columns.iter().find(|column| &column.display_name == alias)
+            .ok_or_else(|| crate::error::internal("Link column is missing"))?;
+        create_sql.push_str(";\n");
+        create_sql.push_str(&attach_table_relationship(tx, &definition.profile_name, &definition.table_name, &column.physical_name, *target_id).await?);
     }
-
-    for sql in navigation_index_sql(
-        &definition.profile_name,
-        &definition.table_name,
-        table_definition_id,
-    ) {
-        sqlx::query(sqlx::AssertSqlSafe(sql))
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Navigation index setup failed: {error}"))
-            })?;
-    }
-
-    for sql in &index_sql {
-        sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| crate::error::internal(format!("Index creation failed: {error}")))?;
-    }
-
-    Ok(CreatedManagedTable {
-        table_definition_id,
-        create_sql,
-        index_sql,
-    })
+    let index_sql = finalize_table_indexes(tx, definition).await?;
+    Ok(CreatedManagedTable { table_definition_id, create_sql, index_sql })
 }
 
-async fn generate_table_sql(
+pub(crate) async fn create_table_storage(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table: &str,
+    columns: &[ManagedColumnDefinition],
+    table_id: i64,
+) -> Result<String, Status> {
+    let system = managed_system_ddl(profile, table);
+    let mut definitions = system.leading_columns;
+    for column in columns {
+        let ledger = if column.quantity_ledger { " NOT NULL DEFAULT 0" }
+            else if column.boolean_ledger != 0 { " NOT NULL DEFAULT FALSE" } else { "" };
+        definitions.push(format!("{} {}{}", quote_identifier(&column.physical_name), managed_sql_type(&column.field_type)?, ledger));
+    }
+    definitions.extend(system.trailing_columns);
+    let sql = format!("CREATE TABLE {}.{} ({})", quote_identifier(profile), quote_identifier(table), definitions.join(", "));
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA IF NOT EXISTS {}", quote_identifier(profile))))
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    for statement in system.post_create_statements.into_iter().chain(navigation_index_sql(profile, table, table_id)) {
+        sqlx::query(sqlx::AssertSqlSafe(statement)).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    Ok(sql)
+}
+
+pub(crate) async fn attach_table_relationship(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    table: &str,
+    physical: &str,
+    target_id: i64,
+) -> Result<String, Status> {
+    let target = get_table_by_id(tx, target_id).await?;
+    let sql = format!(
+        "ALTER TABLE {}.{} ADD COLUMN {} BIGINT, ADD CONSTRAINT {} FOREIGN KEY ({}) REFERENCES {}.{}(id)",
+        quote_identifier(profile), quote_identifier(table), quote_identifier(&link_version_column_name(physical)),
+        quote_identifier(&foreign_key_name(physical)), quote_identifier(physical),
+        quote_identifier(&target.schema_name), quote_identifier(&target.table_name),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(sql)
+}
+
+pub(crate) async fn finalize_table_indexes(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
-) -> Result<(String, Vec<String>, Vec<String>), Status> {
+) -> Result<Vec<String>, Status> {
+    let indexes = generate_index_sql(tx, definition).await?;
+    for sql in &indexes {
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    Ok(indexes)
+}
+
+async fn generate_index_sql(
+    tx: &mut Transaction<'_, Postgres>,
+    definition: &ManagedTableDefinition,
+) -> Result<Vec<String>, Status> {
     let qualified_table = format!(
         "{}.{}",
         quote_identifier(&definition.profile_name),
         quote_identifier(&definition.table_name)
     );
     let system_ddl = managed_system_ddl(&definition.profile_name, &definition.table_name);
-
-    // A link renders as the column it is -- named by its ordinal like every
-    // other -- so its target is resolved here and applied in the column loop.
-    let mut link_targets = HashMap::new();
-    for (linked_id, link_name) in &definition.links {
-        let linked_table = get_table_by_id(tx, *linked_id).await?;
-        link_targets.insert(link_name.clone(), linked_table);
-    }
 
     let index_columns = definition
         .indexes
@@ -300,48 +302,6 @@ async fn generate_table_sql(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-
-    let user_columns = definition
-        .columns
-        .iter()
-        .map(|column| {
-            if let Some(linked_table) = link_targets.get(&column.display_name) {
-                return Ok(format!(
-                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id), {} BIGINT",
-                    quote_identifier(&column.physical_name),
-                    LINK_SQL_TYPE,
-                    quote_identifier(&foreign_key_name(&column.physical_name)),
-                    quote_identifier(&linked_table.schema_name),
-                    quote_identifier(&linked_table.table_name),
-                    quote_identifier(&link_version_column_name(&column.physical_name)),
-                ));
-            }
-            let ledger_clause = if column.quantity_ledger {
-                " NOT NULL DEFAULT 0"
-            } else if column.boolean_ledger != 0 {
-                " NOT NULL DEFAULT FALSE"
-            } else {
-                ""
-            };
-            Ok(format!(
-                "{} {}{}",
-                quote_identifier(&column.physical_name),
-                managed_sql_type(&column.field_type)?,
-                ledger_clause
-            ))
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
-    let all_columns = system_ddl
-        .leading_columns
-        .into_iter()
-        .chain(user_columns)
-        .chain(system_ddl.trailing_columns)
-        .collect::<Vec<_>>();
-    let create_sql = format!(
-        "CREATE TABLE {} (\n    {}\n)",
-        qualified_table,
-        all_columns.join(",\n    ")
-    );
 
     let mut all_indexes = system_ddl.index_statements;
     for (_, link_name) in &definition.links {
@@ -382,7 +342,7 @@ async fn generate_table_sql(
         ));
     }
 
-    Ok((create_sql, all_indexes, system_ddl.post_create_statements))
+    Ok(all_indexes)
 }
 
 struct LinkedTable {

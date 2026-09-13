@@ -268,6 +268,10 @@ impl LinkResolver {
     }
 
     /// Every alias this table declares, paired with the table it reaches.
+    pub(crate) fn physical_links(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.by_physical.iter().map(|(physical, link)| (physical.as_str(), link.target_table.as_str()))
+    }
+
     pub fn aliases(&self) -> impl Iterator<Item = (&str, &str)> {
         self.by_alias
             .values()

@@ -126,12 +126,10 @@ pub(crate) async fn copy(
         let version: i64 = row
             .try_get("applied_template_version_id")
             .map_err(crate::error::internal)?;
-        sqlx::query("INSERT INTO enabled_document_templates (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id, schema_id) VALUES ($1, $2, $3, $4, $5, $6)")
-            .bind(row.try_get::<i64, _>("template_id").map_err(crate::error::internal)?)
-            .bind(version)
-            .bind(row.try_get::<String, _>("template_name").map_err(crate::error::internal)?)
-            .bind(row.try_get::<String, _>("input_table_name").map_err(crate::error::internal)?)
-            .bind(target_root).bind(context.target_schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        super::repo::ensure_enabled_template(tx, context.target_schema_id,
+            row.try_get("template_id").map_err(crate::error::internal)?, version,
+            &row.try_get::<String, _>("template_name").map_err(crate::error::internal)?,
+            &row.try_get::<String, _>("input_table_name").map_err(crate::error::internal)?, *target_root).await?;
         super::blueprint::copy_bindings(tx, context, version).await?;
     }
     super::tables::reindex_configuration(tx, context.target_profile_name).await?;

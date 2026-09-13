@@ -95,8 +95,9 @@ pub(crate) async fn provision(
                     required: *required,
                     quantity_ledger: false,
                     boolean_ledger: 0,
-                    generated_from_display_name: None,
+                    generated_from_physical_column: None,
                     generated_role: None,
+                    hidden_from_forms: false, invoice_template_managed: false, option_aliases: Vec::new(),
                 })
                 .collect(),
             indexes: vec!["account".to_string()],

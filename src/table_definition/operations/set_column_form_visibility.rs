@@ -23,6 +23,17 @@ pub async fn set_column_form_visibility(
     db_pool: &DatabaseContext,
     request: SetColumnFormVisibilityRequest,
 ) -> Result<SetColumnFormVisibilityResponse, Status> {
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let response = execute_set_column_form_visibility(&mut tx, request).await?;
+    schema_change.commit(tx).await.map_err(crate::error::internal)?;
+    Ok(response)
+}
+
+pub(crate) async fn execute_set_column_form_visibility(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    request: SetColumnFormVisibilityRequest,
+) -> Result<SetColumnFormVisibilityResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -39,13 +50,8 @@ pub async fn set_column_form_visibility(
         ));
     }
 
-    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &profile_name,
         &table_name,
     )
@@ -57,12 +63,12 @@ pub async fn set_column_form_visibility(
            FOR UPDATE"#,
     )
     .bind(resolved.table_definition_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnFormVisibility)?;
     if table.row_revision != request.expected_row_version {
@@ -79,7 +85,7 @@ pub async fn set_column_form_visibility(
     )
     .bind(table.id)
     .bind(request.column_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| {
@@ -123,7 +129,7 @@ pub async fn set_column_form_visibility(
         )
         .bind(request.hidden_from_forms)
         .bind(request.column_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to update column visibility: {error}"))
@@ -133,16 +139,12 @@ pub async fn set_column_form_visibility(
             "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
         )
         .bind(table.id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to update table revision: {error}"))
         })?
     };
-
-    schema_change.commit(tx).await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit transaction: {error}"))
-    })?;
 
     Ok(SetColumnFormVisibilityResponse {
         success: true,
