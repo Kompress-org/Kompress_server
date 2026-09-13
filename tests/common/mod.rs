@@ -298,6 +298,13 @@ pub async fn create_test_profile(pool: &DatabaseContext) -> String {
         )))
         .await
         .expect("Failed to create isolated test profile schema");
+    server::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut transaction,
+        schema_id,
+        &profile_name,
+    )
+    .await
+    .expect("Failed to provision isolated test quantity ledger");
     server::modules::exchange_rates::provision_profile(&mut transaction, schema_id, &profile_name)
         .await.expect("Failed to provision isolated exchange-rate module");
     sqlx::query(
@@ -429,15 +436,21 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
     .fetch_optional(&mut *transaction)
     .await
     .expect("test profile metadata must exist before module activation");
-    if let Some(schema_id) = schema_id {
-        server::quantity_ledger::provision_quantity_ledger_system_table(
-            &mut transaction,
-            schema_id,
-            profile_name,
-        )
-        .await
-        .expect("new test profile must have its managed quantity ledger");
-    }
+    let schema_id = match schema_id {
+        Some(schema_id) => schema_id,
+        None => sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+            .bind(profile_name)
+            .fetch_one(&mut *transaction)
+            .await
+            .expect("existing test profile metadata must be readable"),
+    };
+    server::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut transaction,
+        schema_id,
+        profile_name,
+    )
+    .await
+    .expect("test profile must have its managed quantity ledger");
     transaction.commit().await
         .expect("test profile fixture must commit");
 

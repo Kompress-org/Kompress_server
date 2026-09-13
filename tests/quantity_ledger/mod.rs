@@ -3,7 +3,6 @@ use crate::common::{setup_isolated_db, test_profile_name};
 use rust_decimal_macros::dec;
 use server::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, get_current_quantity, post_quantity_entry,
-    provision_quantity_ledger_system_table,
 };
 use sqlx::Row;
 use tonic::Code;
@@ -11,21 +10,6 @@ use tonic::Code;
 async fn setup_quantity_ledger() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&profile_name)
-        .fetch_one(&pool)
-        .await
-        .expect("quantity test profile must exist");
-    let mut tx = pool
-        .begin()
-        .await
-        .expect("quantity provisioning transaction must start");
-    provision_quantity_ledger_system_table(&mut tx, schema_id, &profile_name)
-        .await
-        .expect("quantity ledger must be provisioned");
-    tx.commit()
-        .await
-        .expect("quantity provisioning must commit");
     (pool, profile_name)
 }
 
