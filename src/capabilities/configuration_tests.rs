@@ -355,6 +355,8 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         kind: Some(prost_types::value::Kind::StringValue(value.into())),
     };
     setup(&pool).await;
+    sqlx::query("INSERT INTO schemas (name, accounting_currency) VALUES ('books', 'EUR')")
+        .execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
     set_configuration(&db, request("books", &["accounting"])).await.unwrap();
     crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {

@@ -1719,6 +1719,12 @@ mod tests {
         use common::proto::komp_ac::tables_data::PostTableDataRequest;
         crate::db::MIGRATOR.run(&pool).await.unwrap();
         crate::db::migrate_modules(&pool, &["accounting".into()]).await.unwrap();
+        let schema_id = sqlx::query_scalar::<_, i64>("INSERT INTO schemas (name, accounting_currency) VALUES ('company', 'EUR') RETURNING id")
+            .fetch_one(&pool).await.unwrap();
+        let mut transaction = pool.begin().await.unwrap();
+        crate::quantity_ledger::provision_quantity_ledger_system_table(&mut transaction, schema_id, "company")
+            .await.unwrap();
+        transaction.commit().await.unwrap();
         sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ('company', 'accounting')")
             .execute(&pool).await.unwrap();
         let db = crate::db::DatabaseContext::uncached(pool.clone());

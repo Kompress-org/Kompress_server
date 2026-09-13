@@ -420,6 +420,27 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
     use server::auth::error::AuthError;
     use server::table_definition::grpc::TableDefinitionService;
 
+    let mut transaction = pool.begin().await
+        .expect("test profile fixture transaction must start");
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') ON CONFLICT (name) DO NOTHING RETURNING id",
+    )
+    .bind(profile_name)
+    .fetch_optional(&mut *transaction)
+    .await
+    .expect("test profile metadata must exist before module activation");
+    if let Some(schema_id) = schema_id {
+        server::quantity_ledger::provision_quantity_ledger_system_table(
+            &mut transaction,
+            schema_id,
+            profile_name,
+        )
+        .await
+        .expect("new test profile must have its managed quantity ledger");
+    }
+    transaction.commit().await
+        .expect("test profile fixture must commit");
+
     match rbac::init_rbac(pool).await {
         Ok(()) => {},
         Err(AuthError::ConfigError(message)) if message == "RBAC already initialized" => {},
