@@ -626,6 +626,21 @@ async fn a_profile_only_sees_its_own_rates() {
     // own rate finds nothing rather than borrowing its neighbour's.
     let other_profile = format!("{profile_name}_second");
     provision_accounting(&pool, &other_profile).await;
+    server::modules::exchange_rates::application::settings::add_currency_source(
+        &pool, &other_profile, "USD", "ecb", true,
+    )
+    .await
+    .expect("second profile must have a default USD rate source");
+
+    let own_conversion = convert_to_eur_with_custom_rate(
+        &pool,
+        &profile_name,
+        usd(dec!(100)),
+        ordinary(date(MONDAY)),
+    )
+    .await
+    .expect("first profile must be able to use its own custom rate");
+    assert_eq!(*own_conversion.accounting_money().unwrap().amount(), dec!(25));
 
     let error = convert_to_eur_with_custom_rate(
         &pool,
@@ -636,7 +651,11 @@ async fn a_profile_only_sees_its_own_rates() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
+    assert!(
+        matches!(&error, ExchangeRateError::CustomRateNotEntered { currency, date: rate_date }
+            if currency == "USD" && *rate_date == date(FRIDAY)),
+        "expected the second profile to have no custom USD rate for Friday, got: {error:?}"
+    );
 }
 
 #[tokio::test]
