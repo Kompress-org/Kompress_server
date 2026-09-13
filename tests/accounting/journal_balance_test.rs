@@ -3053,9 +3053,62 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
 #[tokio::test]
 #[serial]
 async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
+    async fn posting_snapshot(pool: &DatabaseContext, profile_name: &str) -> serde_json::Value {
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT jsonb_build_object(
+                   'journals', (SELECT jsonb_agg(to_jsonb(journal) ORDER BY journal.id)
+                       FROM public.general_ledger journal WHERE journal.schema_id = profile.id),
+                   'lines', (SELECT jsonb_agg(to_jsonb(line) ORDER BY line.id)
+                       FROM public.journal_lines line WHERE line.schema_id = profile.id),
+                   'accounts', (SELECT jsonb_agg(to_jsonb(account) ORDER BY account.id)
+                       FROM public.ledger_accounts account WHERE account.schema_id = profile.id),
+                   'quantities', (SELECT jsonb_agg(to_jsonb(quantity) ORDER BY quantity.id)
+                       FROM {} quantity),
+                   'outbox', (SELECT jsonb_agg(to_jsonb(job) ORDER BY job.id)
+                       FROM search_index_outbox job WHERE job.profile_name = profile.name)
+               ) FROM schemas profile WHERE profile.name = $1"#,
+            profile_table(profile_name, "quantity_ledger"),
+        )))
+        .bind(profile_name)
+        .fetch_one(pool)
+        .await
+        .expect("journal posting state must be readable")
+    }
+
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
+    let request = PostJournalRequest {
+        profile_name: profile_name.clone(),
+        journal_id: None,
+        currency: "EUR".to_string(),
+        description: "must roll back with outbox".to_string(),
+        lines: vec![
+            JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account: "311".to_string(),
+                amount: "100".to_string(),
+                description: String::new(),
+                conversion_options: None,
+            },
+            JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account: "604".to_string(),
+                amount: "100".to_string(),
+                description: String::new(),
+                conversion_options: None,
+            },
+        ],
+        journal_name: "OUTBOXFAIL".to_string(),
+        accounting_date: "2027-01-15".to_string(),
+    };
+    let mut baseline = request.clone();
+    baseline.journal_name = "OUTBOXBASE".to_string();
+    baseline.description = "existing posting must survive".to_string();
+    post_journal(&pool, baseline)
+        .await
+        .expect("baseline journal must post before injecting the outbox failure");
+    let before = posting_snapshot(&pool, &profile_name).await;
     sqlx::query(
         r#"CREATE FUNCTION reject_journal_outbox_for_atomicity_test()
            RETURNS TRIGGER LANGUAGE plpgsql AS $$
@@ -3079,35 +3132,9 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
     .await
     .expect("outbox failure trigger must be created");
 
-    let failure = post_journal(
-        &pool,
-        PostJournalRequest {
-            profile_name: profile_name.clone(),
-            journal_id: None,
-            currency: "EUR".to_string(),
-            description: "must roll back with outbox".to_string(),
-            lines: vec![
-                JournalLineInput {
-                    side: JournalSide::Debit.into(),
-                    account: "311".to_string(),
-                    amount: "100".to_string(),
-                    description: String::new(),
-                    conversion_options: None,
-                },
-                JournalLineInput {
-                    side: JournalSide::Credit.into(),
-                    account: "604".to_string(),
-                    amount: "100".to_string(),
-                    description: String::new(),
-                    conversion_options: None,
-                },
-            ],
-            journal_name: "OUTBOXFAIL".to_string(),
-            accounting_date: "2027-01-15".to_string(),
-        },
-    )
-    .await
-    .expect_err("outbox persistence failure must abort journal creation");
+    let failure = post_journal(&pool, request)
+        .await
+        .expect_err("outbox persistence failure must abort journal creation");
 
     sqlx::query("DROP TRIGGER reject_journal_outbox_for_atomicity_test ON search_index_outbox")
         .execute(&pool)
@@ -3119,21 +3146,6 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
         .expect("outbox failure function must be removed");
 
     assert_eq!(failure.code(), Code::Internal);
-    let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}'))
-           WHERE journal_name = 'OUTBOXFAIL'"#
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("rolled-back journals must be countable");
-    let line_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)::BIGINT FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) line
-           JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{profile_name}')) journal ON journal.id = line.journal_entry_id
-           WHERE journal.journal_name = 'OUTBOXFAIL'"#
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("rolled-back journal lines must be countable");
-    assert_eq!(journal_count, 0);
-    assert_eq!(line_count, 0);
+    assert!(failure.message().contains("injected journal outbox failure"));
+    assert_eq!(posting_snapshot(&pool, &profile_name).await, before);
 }

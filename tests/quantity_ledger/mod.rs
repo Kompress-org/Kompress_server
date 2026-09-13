@@ -1,5 +1,6 @@
 use server::db::DatabaseContext;
-use crate::common::{setup_isolated_db, test_profile_name};
+use crate::common::{setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name};
+use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, get_current_quantity, post_quantity_entry,
@@ -139,12 +140,29 @@ async fn quantity_name_cannot_mix_units_or_types() {
 #[tokio::test]
 #[serial]
 async fn concurrent_first_entries_do_not_lose_a_change() {
-    let (pool, profile_name) = setup_quantity_ledger().await;
-    let mut tasks = Vec::new();
-    for _ in 0..8 {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::sync::Barrier;
+    use tokio::task::JoinSet;
+
+    const WRITERS: usize = 8;
+    let pool = setup_isolated_db_with_max_connections(WRITERS as u32 + 2).await;
+    let profile_name = test_profile_name(&pool).await;
+    let ledger_table = format!("\"{}\".\"quantity_ledger\"", profile_name.replace('"', "\"\""));
+    let mut blocker = pool.begin().await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {ledger_table} IN SHARE MODE")))
+        .execute(&mut *blocker)
+        .await
+        .expect("ledger inserts must wait until every writer is contending");
+
+    let barrier = Arc::new(Barrier::new(WRITERS));
+    let mut tasks = JoinSet::new();
+    for _ in 0..WRITERS {
         let pool = pool.clone();
         let profile_name = profile_name.clone();
-        tasks.push(tokio::spawn(async move {
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            barrier.wait().await;
             post_quantity_entry(
                 &pool,
                 entry(
@@ -156,18 +174,60 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
                 ),
             )
             .await
-        }));
+        });
     }
-    for task in tasks {
-        task.await
-            .expect("quantity task must complete")
-            .expect("concurrent quantity addition must post");
-    }
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let waiting = sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'
+                   AND pid <> pg_backend_pid()",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("contending quantity writers must be observable");
+            if waiting == WRITERS as i64 {
+                break;
+            }
+            if let Some(result) = tasks.try_join_next() {
+                panic!("quantity writer completed before lock contention was established: {result:?}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("every quantity writer must contend before inserts are released");
+
+    blocker.commit().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while let Some(result) = tasks.join_next().await {
+            result
+                .expect("quantity task must complete")
+                .expect("concurrent quantity addition must post");
+        }
+    })
+    .await
+    .expect("concurrent quantity additions must finish");
+
+    let history = sqlx::query_as::<_, (Option<Decimal>, Option<Decimal>, Decimal)>(
+        sqlx::AssertSqlSafe(format!(
+            "SELECT \"add\", \"sub\", balance FROM {ledger_table} WHERE name = $1 ORDER BY id",
+        )),
+    )
+    .bind("concurrent")
+    .fetch_all(&pool)
+    .await
+    .expect("every concurrent quantity change must be persisted");
+    let expected = (1..=WRITERS)
+        .map(|balance| (Some(dec!(1)), None, Decimal::from(balance as u32)))
+        .collect::<Vec<_>>();
+    assert_eq!(history, expected);
 
     let current = get_current_quantity(&pool, &profile_name, "concurrent")
         .await
         .expect("concurrent quantity must exist");
-    assert_eq!(current.balance, dec!(8));
+    assert_eq!(current.balance, Decimal::from(WRITERS as u32));
 }
 
 #[tokio::test]

@@ -764,8 +764,7 @@ async fn accounting_system_tables_are_registered_on_activation(
 ) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
-    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
-    let missing_profile_error = create_custom_exchange_rates_table(
+    let unconfigured_profile_error = create_custom_exchange_rates_table(
         &pool,
         CreateCustomExchangeRatesTableRequest {
             profile_name: profile_name.clone(),
@@ -773,7 +772,20 @@ async fn accounting_system_tables_are_registered_on_activation(
     )
     .await
     .unwrap_err();
-    assert_eq!(missing_profile_error.code(), Code::NotFound);
+    assert_eq!(unconfigured_profile_error.code(), Code::FailedPrecondition);
+    assert!(unconfigured_profile_error.message().contains("exchange_rates"));
+    let profile_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!profile_exists, "rejected custom-rate creation must not create a profile");
+
+    crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+    assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
     post_table_definition(
         &pool,
@@ -901,7 +913,7 @@ async fn accounting_system_tables_are_registered_on_activation(
 
 #[tokio::test]
 #[parallel(db)]
-async fn fixture_module_activation_uses_the_api_for_existing_and_future_profiles() {
+async fn fixture_module_activation_provisions_profiles_and_preserves_existing_metadata() {
     let pool = setup_isolated_db().await;
     for existing in [true, false] {
         let profile_name = unique_profile_name();
@@ -912,6 +924,14 @@ async fn fixture_module_activation_uses_the_api_for_existing_and_future_profiles
                 ..Default::default()
             }).await.expect("ordinary profile must be created without modules");
         }
+        let profile_before = sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT id, accounting_currency FROM schemas WHERE name = $1",
+        )
+        .bind(&profile_name)
+        .fetch_optional(&pool)
+        .await
+        .unwrap();
+        assert_eq!(profile_before.is_some(), existing);
         crate::common::enable_profile_modules(&pool, &profile_name, &["accounting"]).await;
         crate::common::enable_profile_modules(&pool, &profile_name, &["exchange_rates"]).await;
         let selected = sqlx::query_scalar::<_, String>(
@@ -925,23 +945,19 @@ async fn fixture_module_activation_uses_the_api_for_existing_and_future_profiles
         .await
         .expect("selected modules must be readable");
         assert_eq!(selected, vec!["accounting", "exchange_rates"]);
-        if !existing {
-            let exists = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)",
-            )
-            .bind(&profile_name)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            assert!(!exists, "selecting modules must not create a future profile");
-            post_table_definition(&pool, PostTableDefinitionRequest {
-                profile_name: profile_name.clone(),
-                table_name: "ordinary_rows".into(),
-                accounting_currency: "EUR".into(),
-                rate_source_id: "ecb".into(),
-                ..Default::default()
-            }).await.expect("future profile must activate its selected modules when created");
+        let profile_after = sqlx::query_as::<_, (i64, Option<String>)>(
+            "SELECT id, accounting_currency FROM schemas WHERE name = $1",
+        )
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .expect("module fixture must provide an existing profile");
+        if let Some(profile_before) = profile_before {
+            assert_eq!(profile_after, profile_before);
+        } else {
+            assert_eq!(profile_after.1.as_deref(), Some("EUR"));
         }
+        assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
         let tables = sqlx::query_scalar::<_, String>(
             r#"SELECT definition.table_name
                FROM table_definitions definition
