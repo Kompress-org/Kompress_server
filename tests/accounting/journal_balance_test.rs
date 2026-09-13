@@ -3146,6 +3146,12 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
         .expect("outbox failure function must be removed");
 
     assert_eq!(failure.code(), Code::Internal);
-    assert!(failure.message().contains("injected journal outbox failure"));
+    let cause = std::error::Error::source(&failure)
+        .expect("outbox persistence failure must retain its internal cause")
+        .to_string();
+    assert!(
+        cause.contains("injected journal outbox failure"),
+        "expected injected journal outbox failure, got: {cause}"
+    );
     assert_eq!(posting_snapshot(&pool, &profile_name).await, before);
 }
