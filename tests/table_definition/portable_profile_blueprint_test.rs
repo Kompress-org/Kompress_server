@@ -16,6 +16,34 @@ const ACCOUNT_TABLE: &str = "portable_accounting";
 #[tokio::test]
 #[parallel(db)]
 async fn portable_ledger_dependency_requires_account_catalog_in_export_and_import() {
+    async fn destination_snapshot(pool: &DatabaseContext, profile_name: &str) -> serde_json::Value {
+        sqlx::query_scalar(
+            r#"SELECT jsonb_build_object(
+                   'profile', to_jsonb(profile),
+                   'modules', (SELECT jsonb_agg(to_jsonb(selected) ORDER BY selected.module_id)
+                       FROM profile_modules selected WHERE selected.scope_name = profile.name),
+                   'tables', (SELECT jsonb_agg(to_jsonb(definition) ORDER BY definition.id)
+                       FROM table_definitions definition WHERE definition.schema_id = profile.id),
+                   'columns', (SELECT jsonb_agg(to_jsonb(column_definition) ORDER BY column_definition.id)
+                       FROM table_definition_columns column_definition
+                       JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+                       WHERE definition.schema_id = profile.id),
+                   'storage_bindings', (SELECT jsonb_agg(to_jsonb(binding) ORDER BY binding.table_definition_id)
+                       FROM table_storage_bindings binding
+                       JOIN table_definitions definition ON definition.id = binding.table_definition_id
+                       WHERE definition.schema_id = profile.id),
+                   'account_catalog', (SELECT to_jsonb(catalogue) FROM profile_account_definitions catalogue
+                       WHERE catalogue.schema_id = profile.id),
+                   'physical_tables', (SELECT jsonb_agg(tablename ORDER BY tablename)
+                       FROM pg_catalog.pg_tables WHERE schemaname = profile.name)
+               ) FROM schemas profile WHERE profile.name = $1"#,
+        )
+        .bind(profile_name)
+        .fetch_one(pool)
+        .await
+        .expect("destination profile and table state must be readable")
+    }
+
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
     let source_profile = unique_profile_name();
@@ -47,19 +75,29 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     assert_eq!(catalogue["create"], false);
     tables.retain(|table| table["name"] != ACCOUNT_TABLE);
     let edited = serde_json::to_string(&blueprint).unwrap();
+    let before = destination_snapshot(&target_pool, &target_profile).await;
     let plan = plan_profile_blueprint_import(&target_pool, PlanProfileBlueprintImportRequest {
         target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
     }).await.expect("edited blueprint preflight");
     assert!(!plan.can_import);
     assert!(plan.actions.iter().any(|action| action.action == "conflict"
         && action.detail.contains("ACCOUNT") && action.detail.contains(LOCAL_TABLE)));
-    assert!(import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
+    let error = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
         target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
         expected_plan_sha256: plan.plan_sha256,
-    }).await.is_err());
-    let created: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
-        .bind(&target_profile).fetch_one(&target_pool).await.unwrap();
-    assert!(!created, "rejected import must not create the profile");
+    }).await.expect_err("import without the required account catalogue must fail");
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("destination conflicts"), "unexpected import failure: {error:?}");
+    let after = destination_snapshot(&target_pool, &target_profile).await;
+    assert_eq!(after, before, "rejected import must preserve the existing destination");
+    let physical_tables = after["physical_tables"].as_array()
+        .expect("destination must retain its provisioned system tables");
+    for table in [ACCOUNT_TABLE, LOCAL_TABLE] {
+        assert!(
+            !physical_tables.iter().any(|existing| existing.as_str() == Some(table)),
+            "rejected import must not create table '{table}'"
+        );
+    }
     post_table_definition(&target_pool, PostTableDefinitionRequest {
         profile_name: target_profile.clone(), table_name: ACCOUNT_TABLE.into(),
         columns: vec![column("account", "account")], accounting_currency: "EUR".into(),
