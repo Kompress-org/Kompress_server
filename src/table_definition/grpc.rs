@@ -2,7 +2,7 @@ use crate::db::DatabaseContext;
 // src/table_definition/grpc.rs
 use crate::auth::rbac;
 use crate::table_definition::operations::{
-    add_table_columns, apply_invoice_template_table, copy_profile,
+    add_table_columns, apply_invoice_template_table, copy_profile, create_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, delete_profile, delete_table,
     export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import,
     get_alias_change_history,
@@ -16,6 +16,7 @@ use crate::table_definition::operations::{
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
+        CreateProfileRequest, CreateProfileResponse,
         AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
         CopyProfileResponse, ExportProfileBlueprintRequest, ExportProfileBlueprintResponse,
         ImportProfileBlueprintRequest, ImportProfileBlueprintResponse,
@@ -53,6 +54,20 @@ impl TableDefinitionService {
 
 #[tonic::async_trait]
 impl TableDefinition for TableDefinitionService {
+    async fn create_profile(
+        &self,
+        request: Request<CreateProfileRequest>,
+    ) -> Result<Response<CreateProfileResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        let request = request.into_inner();
+        let profile_id = create_profile(
+            &self.db_pool,
+            &request.profile_name,
+            request.accounting_currency.as_deref(),
+        ).await?;
+        Ok(Response::new(CreateProfileResponse { profile_id }))
+    }
+
     async fn get_module_configuration(
         &self,
         request: Request<GetModuleConfigurationRequest>,

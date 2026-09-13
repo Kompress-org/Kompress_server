@@ -1,0 +1,66 @@
+use crate::db::DatabaseContext;
+use crate::table_definition::operations::post_table_definition::validate_user_profile;
+use tonic::Status;
+
+/// Creates a profile independently of user table definitions and returns its schema ID.
+/// Copies the current module defaults and provisions their managed structures atomically.
+/// An existing profile returns `AlreadyExists` without changing its configuration.
+pub async fn create_profile(
+    db_pool: &DatabaseContext,
+    profile_name: &str,
+    accounting_currency: Option<&str>,
+) -> Result<i64, Status> {
+    let profile_name = validate_user_profile(profile_name)?;
+    let accounting_currency = accounting_currency
+        .map(crate::column_types::money::normalize_currency_code)
+        .transpose()?;
+    let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
+    let exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(&profile_name)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(crate::error::internal)?;
+    if exists {
+        return Err(Status::already_exists(format!(
+            "Profile '{profile_name}' already exists"
+        )));
+    }
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2) RETURNING id",
+    )
+    .bind(&profile_name)
+    .bind(accounting_currency)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{profile_name}\"");
+    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql))
+        .execute(&mut *tx)
+        .await
+        .map_err(crate::error::internal)?;
+    crate::capabilities::runtime::configuration::initialize_profile_selection(
+        &mut tx,
+        &profile_name,
+    )
+    .await?;
+    crate::capabilities::runtime::configuration::activate_profile(
+        &mut tx,
+        schema_id,
+        &profile_name,
+    )
+    .await?;
+    crate::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut tx,
+        schema_id,
+        &profile_name,
+    )
+    .await?;
+    schema_change
+        .commit(tx)
+        .await
+        .map_err(crate::error::internal)?;
+    Ok(schema_id)
+}

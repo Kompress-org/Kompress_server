@@ -1,6 +1,7 @@
 // server/src/table_definition/operations/mod.rs
 pub mod add_table_columns;
 pub mod copy_profile;
+pub mod create_profile;
 pub mod delete_table;
 pub mod delete_profile;
 pub mod get_alias_change_history;
@@ -20,6 +21,7 @@ pub mod set_row_display_columns;
 pub mod set_table_indexes;
 
 pub use add_table_columns::add_table_columns;
+pub use create_profile::create_profile;
 pub use copy_profile::{
     copy_profile, export_profile_blueprint, import_profile_blueprint,
     plan_profile_blueprint_import,
