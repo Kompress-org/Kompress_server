@@ -1,9 +1,9 @@
 use crate::capabilities::contracts::BlueprintActionKind;
-use super::settings::{ProfileRateConfiguration as RateSettings, load_configuration as load, restore_configuration as apply};
+use super::settings::{ProfileRateConfiguration as RateSettings, load_configuration as load, CurrencySourceBinding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{BlueprintAction, BlueprintSettings, ProfileBlueprint};
+use crate::capabilities::contracts::{BlueprintAction, BlueprintSettings, ProfileBlueprint, BlueprintOperation, BlueprintStep, BlueprintApplyResult};
 use crate::capabilities::contracts::{
     BlueprintImportContext, BlueprintImportPhase, BlueprintPlanContext,
 };
@@ -18,6 +18,7 @@ fn decode(settings: &BlueprintSettings) -> Result<RateSettings, Status> {
 }
 
 impl ProfileBlueprint for RateBlueprint {
+    type ImportOperation = RateOperation;
     fn fields(&self) -> &'static [&'static str] {
         &[
             "enabled_rate_sources",
@@ -49,9 +50,10 @@ impl ProfileBlueprint for RateBlueprint {
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<Vec<BlueprintAction>, Status> {
+    ) -> Result<Vec<BlueprintStep<RateOperation>>, Status> {
         let source = decode(settings)?;
         source.validate()?;
+        let mut accounting_code = String::new();
         if !source.foreign_currency_sources.is_empty() {
             let accounting = if let Some(id) = context.target_schema_id {
                 sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
@@ -62,96 +64,96 @@ impl ProfileBlueprint for RateBlueprint {
             let accounting = super::CurrencyCode::from_stored_code(accounting.as_deref()
                 .ok_or_else(|| Status::failed_precondition("Currency sources require an accounting currency"))?)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            accounting_code = accounting.code().to_owned();
             for binding in &source.foreign_currency_sources {
                 let foreign = super::CurrencyCode::from_stored_code(&binding.currency)
                     .map_err(|error| Status::invalid_argument(error.to_string()))?;
                 super::settings::prepare_currency_source(accounting, foreign, &binding.source)?;
             }
         }
-        let Some(schema_id) = context.target_schema_id else {
-            return Ok(plan_settings(&source, &RateSettings { enabled_rate_sources: vec![], foreign_currency_sources: vec![], foreign_currency_defaults: vec![] }));
-        };
-        let installed: bool = sqlx::query_scalar("SELECT to_regclass('profile_enabled_rate_sources') IS NOT NULL")
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect rate storage"))?;
-        let target = if installed { load(tx, schema_id).await? } else {
-            RateSettings { enabled_rate_sources: vec![], foreign_currency_sources: vec![], foreign_currency_defaults: vec![] }
-        };
-        Ok(plan_settings(&source, &target))
-    }
-
-    async fn apply(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        phase: BlueprintImportPhase,
-        context: &BlueprintImportContext<'_>,
-        settings: &BlueprintSettings,
-    ) -> Result<crate::capabilities::contracts::BlueprintApplyResult, Status> {
-        if phase == BlueprintImportPhase::BeforeTables {
-            apply(tx, context.target_schema_id, &decode(settings)?).await?;
-        }
-        if phase == BlueprintImportPhase::TablesCreated {
-            for table in context.created_tables {
-                if !table.global
-                    && table.name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME
-                {
-                    super::constrain_custom_rate_table(
-                        tx,
-                        context.target_profile_name,
-                        context.table_id(table)?,
-                    )
-                    .await?;
-                }
+        let target = if let Some(schema_id) = context.target_schema_id {
+            let installed: bool = sqlx::query_scalar("SELECT to_regclass('profile_enabled_rate_sources') IS NOT NULL")
+                .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect rate storage"))?;
+            if installed { load(tx, schema_id).await? } else { empty_settings() }
+        } else { empty_settings() };
+        let mut operations = plan_settings(&source, &target, &accounting_code);
+        for table in context.created_tables {
+            if !table.global && table.name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+                operations.push(BlueprintStep::Execute(RateOperation::ConstrainTable { table: (*table).clone() }));
             }
         }
-        Ok(crate::capabilities::contracts::BlueprintApplyResult::default())
+        Ok(operations)
+    }
+
+}
+
+fn empty_settings() -> RateSettings {
+    RateSettings { enabled_rate_sources: vec![], foreign_currency_sources: vec![], foreign_currency_defaults: vec![] }
+}
+
+#[derive(serde::Serialize)]
+pub(crate) enum RateOperation {
+    EnableSource { source: String },
+    EnsureCurrency { accounting: String, binding: CurrencySourceBinding, existing: bool },
+    SelectDefault { binding: CurrencySourceBinding },
+    ConstrainTable { table: crate::capabilities::TableContract },
+}
+
+impl BlueprintOperation for RateOperation {
+    fn phase(&self) -> BlueprintImportPhase {
+        match self { Self::ConstrainTable { .. } => BlueprintImportPhase::TablesCreated, _ => BlueprintImportPhase::BeforeTables }
+    }
+
+    fn action(&self) -> BlueprintAction {
+        match self {
+            Self::EnableSource { source } => action(BlueprintActionKind::Add, format!("profile-rate-source/{source}"), "required by the blueprint profile"),
+            Self::EnsureCurrency { binding, existing, .. } => action(if *existing { BlueprintActionKind::Reuse } else { BlueprintActionKind::Add }, format!("profile-currency-source/{}/{}", binding.currency, binding.source), "ensure currency source and request rate coverage"),
+            Self::SelectDefault { binding } => action(BlueprintActionKind::Add, format!("profile-currency-default/{}/{}", binding.currency, binding.source), "required by the blueprint profile"),
+            Self::ConstrainTable { table } => action(BlueprintActionKind::Add, format!("table/{}/rate-constraints", table.name), "install custom exchange-rate constraints"),
+        }
+    }
+
+    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+        use super::settings::{enable_source, prepare_currency_source, ensure_currency_source, select_currency_default, DefaultSourcePolicy};
+        let currency = |code: &str| super::CurrencyCode::from_stored_code(code).map_err(|error| Status::invalid_argument(error.to_string()));
+        match self {
+            Self::EnableSource { source } => enable_source(&mut **tx, context.target_schema_id, source).await?,
+            Self::EnsureCurrency { accounting, binding, .. } => {
+                let prepared = prepare_currency_source(currency(accounting)?, currency(&binding.currency)?, &binding.source)?;
+                ensure_currency_source(&mut **tx, context.target_schema_id, &prepared).await?;
+            }
+            Self::SelectDefault { binding } => select_currency_default(&mut **tx, context.target_schema_id, currency(&binding.currency)?, &binding.source, DefaultSourcePolicy::RequireSameOrMissing).await?,
+            Self::ConstrainTable { table } => super::constrain_custom_rate_table(tx, context.target_profile_name, context.table_id(table)?).await?,
+        }
+        Ok(BlueprintApplyResult::default())
     }
 }
 
-fn plan_settings(source: &RateSettings, target: &RateSettings) -> Vec<BlueprintAction> {
-    let mut actions = Vec::new();
+fn plan_settings(source: &RateSettings, target: &RateSettings, accounting: &str) -> Vec<BlueprintStep<RateOperation>> {
+    let mut operations = Vec::new();
     for source_id in &source.enabled_rate_sources {
         if !target.enabled_rate_sources.contains(source_id) {
-            actions.push(action(
-                BlueprintActionKind::Add,
-                format!("profile-rate-source/{source_id}"),
-                "required by the blueprint profile",
-            ));
+            operations.push(BlueprintStep::Execute(RateOperation::EnableSource { source: source_id.clone() }));
         }
     }
-    for item in &source.foreign_currency_sources {
-        if !target.foreign_currency_sources.contains(item) {
-            actions.push(action(
-                BlueprintActionKind::Add,
-                format!("profile-currency-source/{}/{}", item.currency, item.source),
-                "required by the blueprint profile",
-            ));
-        }
+    for binding in &source.foreign_currency_sources {
+        operations.push(BlueprintStep::Execute(RateOperation::EnsureCurrency {
+            accounting: accounting.into(), binding: binding.clone(), existing: target.foreign_currency_sources.contains(binding),
+        }));
     }
-    for item in &source.foreign_currency_defaults {
-        if let Some(existing) = target
-            .foreign_currency_defaults
-            .iter()
-            .find(|candidate| candidate.currency == item.currency)
-        {
-            if existing != item {
-                actions.push(action(
-                    BlueprintActionKind::Conflict,
-                    format!("profile-currency-default/{}", item.currency),
-                    format!(
-                        "source uses '{}', destination uses '{}'",
-                        item.source, existing.source
-                    ),
-                ));
+    for binding in &source.foreign_currency_defaults {
+        if let Some(existing) = target.foreign_currency_defaults.iter().find(|candidate| candidate.currency == binding.currency) {
+            if existing != binding {
+                operations.push(BlueprintStep::Conflict {
+                    resource: format!("profile-currency-default/{}", binding.currency),
+                    detail: format!("source uses '{}', destination uses '{}'", binding.source, existing.source),
+                });
             }
         } else {
-            actions.push(action(
-                BlueprintActionKind::Add,
-                format!("profile-currency-default/{}/{}", item.currency, item.source),
-                "required by the blueprint profile",
-            ));
+            operations.push(BlueprintStep::Execute(RateOperation::SelectDefault { binding: binding.clone() }));
         }
     }
-    actions
+    operations
 }
 
 fn action(
@@ -190,6 +192,22 @@ mod tests {
     }
 
     #[test]
+    fn planned_rate_operations_own_their_configuration() {
+        let mut source = settings();
+        let operations = plan_settings(&source, &empty_settings(), "EUR");
+        source.foreign_currency_sources[0].currency = "GBP".into();
+        source.foreign_currency_defaults.clear();
+        assert!(matches!(&operations[1], BlueprintStep::Execute(RateOperation::EnsureCurrency { accounting, binding, .. })
+            if accounting == "EUR" && binding.currency == "USD"));
+        assert!(matches!(&operations[2], BlueprintStep::Execute(RateOperation::SelectDefault { binding }) if binding.currency == "USD"));
+        for operation in operations {
+            if let BlueprintStep::Execute(operation) = operation {
+                assert!(operation.phase() == BlueprintImportPhase::BeforeTables);
+            }
+        }
+    }
+
+    #[test]
     fn rate_contract_requires_all_fields_and_rejects_unknown_nested_fields() {
         let valid: BlueprintSettings =
             serde_json::from_value(serde_json::to_value(settings()).unwrap()).unwrap();
@@ -205,12 +223,13 @@ mod tests {
     #[test]
     fn planning_preserves_existing_defaults_and_reports_missing_settings() {
         let source = settings();
-        assert!(plan_settings(&source, &source).is_empty());
+        assert!(matches!(plan_settings(&source, &source, "EUR").as_slice(), [BlueprintStep::Execute(RateOperation::EnsureCurrency { existing: true, .. })]));
         let mut target = settings();
         target.enabled_rate_sources.clear();
         target.foreign_currency_sources.clear();
         target.foreign_currency_defaults[0].source = "custom".into();
-        let actions = plan_settings(&source, &target);
+        let operations = plan_settings(&source, &target, "EUR");
+        let actions = operations.iter().map(BlueprintStep::action).collect::<Vec<_>>();
         assert_eq!(actions.len(), 3);
         assert_eq!(actions[0].resource, "profile-rate-source/ecb");
         assert_eq!(actions[1].resource, "profile-currency-source/USD/ecb");
@@ -218,7 +237,8 @@ mod tests {
         assert_eq!(actions[2].resource, "profile-currency-default/USD");
         assert!(actions[2].detail.contains("custom"));
         target.foreign_currency_defaults.clear();
-        let actions = plan_settings(&source, &target);
+        let operations = plan_settings(&source, &target, "EUR");
+        let actions = operations.iter().map(BlueprintStep::action).collect::<Vec<_>>();
         assert_eq!(actions[2].action, BlueprintActionKind::Add);
         assert_eq!(actions[2].resource, "profile-currency-default/USD/ecb");
     }

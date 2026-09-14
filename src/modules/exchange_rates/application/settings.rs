@@ -19,7 +19,7 @@ pub(super) struct ProfileRateConfiguration {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CurrencySourceBinding {
+pub(crate) struct CurrencySourceBinding {
     pub(super) currency: String,
     pub(super) source: String,
 }
@@ -168,7 +168,7 @@ pub async fn insert_initial_currencies(
     Ok(())
 }
 
-async fn enable_source(
+pub(super) async fn enable_source(
     connection: &mut PgConnection,
     schema_id: i64,
     source_id: &str,
@@ -272,35 +272,6 @@ async fn insert_currency_source(
     ensure_currency_source(&mut *connection, schema_id, &prepared).await?;
     select_currency_default(connection, schema_id, foreign, source_id,
         if make_default { DefaultSourcePolicy::Replace } else { DefaultSourcePolicy::SelectIfMissing }).await
-}
-
-pub(super) async fn restore_configuration(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
-    configuration: &ProfileRateConfiguration,
-) -> Result<(), Status> {
-    configuration.validate()?;
-    for source_id in &configuration.enabled_rate_sources {
-        enable_source(&mut **tx, schema_id, source_id).await?;
-    }
-    if configuration.foreign_currency_sources.is_empty() { return Ok(()); }
-    let accounting: Option<String> = sqlx::query_scalar("SELECT accounting_currency FROM schemas WHERE id = $1 FOR UPDATE")
-        .bind(schema_id).fetch_one(&mut **tx).await.map_err(configuration_error("Failed to resolve profile currency"))?;
-    let accounting = CurrencyCode::from_stored_code(accounting.as_deref()
-        .ok_or_else(|| Status::failed_precondition("Imported currency sources require a profile accounting currency"))?)
-        .map_err(|error| Status::invalid_argument(error.to_string()))?;
-    for binding in &configuration.foreign_currency_sources {
-        let foreign = CurrencyCode::from_stored_code(&binding.currency)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let prepared = prepare_currency_source(accounting, foreign, &binding.source)?;
-        ensure_currency_source(&mut **tx, schema_id, &prepared).await?;
-    }
-    for binding in &configuration.foreign_currency_defaults {
-        let foreign = CurrencyCode::from_stored_code(&binding.currency)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        select_currency_default(&mut **tx, schema_id, foreign, &binding.source, DefaultSourcePolicy::RequireSameOrMissing).await?;
-    }
-    Ok(())
 }
 
 async fn ensure_coverage_requested(

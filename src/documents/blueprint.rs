@@ -3,7 +3,7 @@ use super::{DocumentFormat, format::AccountingBindingRole, repo};
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintPlanContext, BlueprintSettings, BlueprintTableIds,
-    ProfileBlueprint, TableContract,
+    ProfileBlueprint, TableContract, BlueprintOperation, BlueprintStep,
 };
 use crate::table_definition::operations::post_table_definition::{
     TableIdentifierKind, validate_table_identifier,
@@ -27,6 +27,7 @@ impl DocumentBlueprint {
 }
 
 impl ProfileBlueprint for DocumentBlueprint {
+    type ImportOperation = DocumentOperation;
     fn fields(&self) -> &'static [&'static str] {
         match self.0 {
             DocumentFormat::Typst => &["documents_typst"],
@@ -111,117 +112,97 @@ impl ProfileBlueprint for DocumentBlueprint {
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<Vec<ActionRecord>, Status> {
+    ) -> Result<Vec<BlueprintStep<DocumentOperation>>, Status> {
         let contract = self.decode(settings)?;
         validate_contract(&contract, context.tables, self.0)?;
-        let installed: bool =
-            sqlx::query_scalar("SELECT to_regclass('document_templates') IS NOT NULL")
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(internal("Failed to inspect document storage"))?;
-        let mut actions = Vec::new();
-        if installed {
-            plan_templates(tx, &contract, &mut actions, self.0).await?;
-        } else {
-            for template in &contract.templates {
-                actions.push(action(
-                    BlueprintActionKind::Create,
-                    format!("template/{}", template.name),
-                    "template and tested source version are missing",
-                ));
-            }
-        }
-        if let Some(id) = context.target_schema_id {
-            plan_enabled_templates(tx, id, context.target_profile_name, &contract, &mut actions, self.0)
-                .await?;
-        }
-        Ok(actions)
+        let installed: bool = sqlx::query_scalar("SELECT to_regclass('document_templates') IS NOT NULL")
+            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect document storage"))?;
+        let mut operations = vec![BlueprintStep::Execute(DocumentOperation::Initialize { format: self.0 })];
+        plan_templates(tx, &contract, &mut operations, self.0, installed).await?;
+        plan_document_configuration(tx, context.target_schema_id, context.target_profile_name, &contract, &mut operations, self.0).await?;
+        operations.push(BlueprintStep::Execute(DocumentOperation::Verify { format: self.0, contract }));
+        Ok(operations)
     }
 
-    async fn apply(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        phase: BlueprintImportPhase,
-        context: &BlueprintImportContext<'_>,
-        settings: &BlueprintSettings,
-    ) -> Result<BlueprintApplyResult, Status> {
-        let contract = self.decode(settings)?;
-        if phase == BlueprintImportPhase::BeforeTables {
-            crate::capabilities::runtime::configuration::activate_module(
-                tx,
-                crate::capabilities::contracts::ModuleContext {
-                    schema_id: context.target_schema_id,
-                    profile_name: context.target_profile_name,
-                    global: false,
-                },
-                self.0.module_id(),
-            )
-            .await?;
-            let rows = sqlx::query_as::<_, (String, i64)>(
-                "SELECT definition.table_name, definition.id FROM table_definitions definition
-                 JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-                 WHERE definition.schema_id = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
-            ).bind(context.target_schema_id).bind(self.0.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            return Ok(BlueprintApplyResult {
-                table_ids: rows.into_iter().map(|(name, id)| ((false, name), id)).collect(), ..Default::default()
-            });
+}
+
+#[derive(Serialize)]
+pub(crate) enum DocumentOperation {
+    Initialize { format: DocumentFormat },
+    Template { format: DocumentFormat, template: TemplateContract, resolution: TemplateResolution },
+    Enable { format: DocumentFormat, template: TemplateContract, enabled: EnabledTemplateContract },
+    Bind { format: DocumentFormat, template: TemplateContract, binding: InvoiceBindingContract },
+    Verify { format: DocumentFormat, contract: DocumentContract },
+}
+
+#[derive(Serialize)]
+pub(crate) enum TemplateResolution {
+    Create,
+    Reuse { template_id: i64, version_id: i64 },
+}
+
+impl BlueprintOperation for DocumentOperation {
+    fn phase(&self) -> BlueprintImportPhase {
+        match self { Self::Initialize { .. } => BlueprintImportPhase::BeforeTables, _ => BlueprintImportPhase::AfterTables }
+    }
+
+    fn action(&self) -> ActionRecord {
+        match self {
+            Self::Initialize { format } => action(BlueprintActionKind::Add, format!("profile/{}/configuration-tables", format.module_id()), "ensure document configuration tables"),
+            Self::Template { template, resolution, .. } => action(match resolution { TemplateResolution::Create => BlueprintActionKind::Create, TemplateResolution::Reuse { .. } => BlueprintActionKind::Reuse }, format!("template/{}/{}", template.name, template.source_sha256), "immutable document template version"),
+            Self::Enable { enabled, .. } => action(BlueprintActionKind::Add, format!("profile/enabled-template/{}", enabled.template_name), format!("enable for table '{}'", enabled.root_table)),
+            Self::Bind { binding, .. } => action(BlueprintActionKind::Add, format!("profile/binding/{}/{}", binding.template_name, binding.field_path), format!("bind '{}.{}'", binding.table, binding.column)),
+            Self::Verify { format, .. } => action(BlueprintActionKind::Reuse, format!("profile/{}/verification", format.module_id()), "verify imported document configuration"),
         }
-        if phase != BlueprintImportPhase::AfterTables {
-            return Ok(BlueprintApplyResult::default());
+    }
+
+    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+        match self {
+            Self::Initialize { format } => {
+                crate::capabilities::runtime::configuration::activate_module(
+                    tx,
+                    crate::capabilities::contracts::ModuleContext {
+                        schema_id: context.target_schema_id,
+                        profile_name: context.target_profile_name,
+                        global: false,
+                    },
+                    format.module_id(),
+                ).await?;
+                let rows = sqlx::query_as::<_, (String, i64)>(
+                    "SELECT definition.table_name, definition.id FROM table_definitions definition
+                     JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+                     WHERE definition.schema_id = $1 AND binding.owner_module = $2 AND definition.deleted = FALSE",
+                ).bind(context.target_schema_id).bind(format.module_id()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+                return Ok(BlueprintApplyResult {
+                    table_ids: rows.into_iter().map(|(name, id)| ((false, name), id)).collect(), ..Default::default()
+                });
+            }
+            Self::Template { format, template, resolution } => return execute_template(tx, *format, template, resolution).await,
+            Self::Enable { format, template, enabled } => {
+                let ids = resolve_template_ids(tx, *format, template).await?;
+                apply_enabled_templates(tx, context.target_schema_id, std::slice::from_ref(enabled), context.table_ids, &ids).await?;
+            }
+            Self::Bind { format, template, binding } => {
+                let ids = resolve_template_ids(tx, *format, template).await?;
+                apply_invoice_bindings(tx, context.target_schema_id, std::slice::from_ref(binding), context.table_ids, &ids).await?;
+            }
+            Self::Verify { format, contract } => {
+                super::tables::reindex_configuration(tx, context.target_profile_name).await?;
+                let create_ids = context.tables.iter().filter(|table| !table.global && table.create)
+                    .map(|table| context.table_id(table)).collect::<Result<HashSet<_>, _>>()?;
+                let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
+                    tx, context.target_schema_id, &create_ids, *format,
+                ).await?;
+                let mut actual = DocumentContract { templates, enabled_templates, invoice_bindings };
+                let mut expected = contract.clone();
+                normalize_contract(&mut actual);
+                normalize_contract(&mut expected);
+                if actual != expected {
+                    return Err(Status::failed_precondition("Imported document templates or bindings failed final contract verification"));
+                }
+            }
         }
-        self.0
-            .require_on(&mut **tx, context.target_profile_name)
-            .await?;
-        let (template_ids, templates_created, templates_reused) =
-            apply_templates(tx, &contract.templates, self.0).await?;
-        apply_enabled_templates(
-            tx,
-            context.target_schema_id,
-            &contract,
-            context.table_ids,
-            &template_ids,
-        )
-        .await?;
-        apply_invoice_bindings(
-            tx,
-            context.target_schema_id,
-            &contract,
-            context.table_ids,
-            &template_ids,
-        )
-        .await?;
-        super::tables::reindex_configuration(tx, context.target_profile_name).await?;
-        let create_ids = context
-            .tables
-            .iter()
-            .filter(|table| !table.global && table.create)
-            .map(|table| context.table_id(table))
-            .collect::<Result<HashSet<_>, _>>()?;
-        let (templates, enabled_templates, invoice_bindings) = load_template_contracts(
-            tx,
-            context.target_schema_id,
-            &create_ids,
-            self.0,
-        )
-        .await?;
-        let mut actual = DocumentContract {
-            templates,
-            enabled_templates,
-            invoice_bindings,
-        };
-        let mut expected = contract;
-        normalize_contract(&mut actual);
-        normalize_contract(&mut expected);
-        if actual != expected {
-            return Err(Status::failed_precondition(
-                "Imported document templates or bindings failed final contract verification",
-            ));
-        }
-        Ok(BlueprintApplyResult {
-            templates_created,
-            templates_reused,
-            ..Default::default()
-        })
+        Ok(BlueprintApplyResult::default())
     }
 }
 
@@ -239,7 +220,7 @@ fn normalize_contract(contract: &mut DocumentContract) {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct DocumentContract {
+pub(crate) struct DocumentContract {
     templates: Vec<TemplateContract>,
     enabled_templates: Vec<EnabledTemplateContract>,
     invoice_bindings: Vec<InvoiceBindingContract>,
@@ -247,7 +228,7 @@ struct DocumentContract {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct TemplateContract {
+pub(crate) struct TemplateContract {
     name: String,
     input_table_name: String,
     source_code: String,
@@ -257,7 +238,7 @@ struct TemplateContract {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct EnabledTemplateContract {
+pub(crate) struct EnabledTemplateContract {
     template_name: String,
     template_source_sha256: String,
     root_table: String,
@@ -266,7 +247,7 @@ struct EnabledTemplateContract {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-struct InvoiceBindingContract {
+pub(crate) struct InvoiceBindingContract {
     template_name: String,
     template_source_sha256: String,
     field_path: String,
@@ -659,187 +640,142 @@ async fn load_template_contracts(
 async fn plan_templates(
     tx: &mut Transaction<'_, Postgres>,
     blueprint: &DocumentContract,
-    actions: &mut Vec<ActionRecord>,
+    operations: &mut Vec<BlueprintStep<DocumentOperation>>,
     format: DocumentFormat,
+    installed: bool,
 ) -> Result<(), Status> {
     for template in &blueprint.templates {
-        let existing = sqlx::query_as::<_, (i64, String)>(
-            "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
-        ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?;
-        let Some((template_id, input_table_name)) = existing else {
-            actions.push(action(
-                BlueprintActionKind::Create,
-                format!("template/{}", template.name),
-                "template and tested source version are missing",
-            ));
-            continue;
-        };
-        if input_table_name != template.input_table_name {
-            actions.push(action(
-                BlueprintActionKind::Conflict,
-                format!("template/{}", template.name),
-                "input-table contract differs",
-            ));
-            continue;
-        }
-        let same = sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS (SELECT 1 FROM document_template_versions
-               WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4)"#,
-        ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
-            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
-        actions.push(if same {
-            action(
-                BlueprintActionKind::Reuse,
-                format!("template/{}/{}", template.name, template.source_sha256),
-                "identical immutable source exists",
-            )
-        } else {
-            action(
-                BlueprintActionKind::Conflict,
-                format!("template/{}", template.name),
-                "a template with this name exists but the tested source version differs",
-            )
-        });
+        let existing = if installed {
+            sqlx::query_as::<_, (i64, String)>(
+                "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2",
+            ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template"))?
+        } else { None };
+        let resolution = if let Some((template_id, input)) = existing {
+            let version_id = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM document_template_versions WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4 ORDER BY version LIMIT 1",
+            ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
+                .fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect destination template version"))?;
+            if let Some(version_id) = version_id.filter(|_| input == template.input_table_name) {
+                TemplateResolution::Reuse { template_id, version_id }
+            } else {
+                operations.push(BlueprintStep::Conflict { resource: format!("template/{}", template.name), detail: "input-table contract or tested source version differs".into() });
+                continue;
+            }
+        } else { TemplateResolution::Create };
+        operations.push(BlueprintStep::Execute(DocumentOperation::Template { format, template: template.clone(), resolution }));
     }
     Ok(())
 }
 
-async fn plan_enabled_templates(
+async fn plan_document_configuration(
     tx: &mut Transaction<'_, Postgres>,
-    schema_id: i64,
+    schema_id: Option<i64>,
     target: &str,
     blueprint: &DocumentContract,
-    actions: &mut Vec<ActionRecord>,
+    operations: &mut Vec<BlueprintStep<DocumentOperation>>,
     format: DocumentFormat,
 ) -> Result<(), Status> {
-    if blueprint.enabled_templates.is_empty() {
-        return Ok(());
-    }
-    let has_table = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
-    ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
-        .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?;
-    if !has_table {
-        return Ok(());
-    }
-    let table_ids = sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE")
-        .bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let (_, _, existing_bindings) = load_template_contracts(tx, schema_id, &table_ids.into_iter().collect(), format).await?;
+    let has_table = if let Some(schema_id) = schema_id {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system')",
+        ).bind(schema_id).bind(crate::documents::ENABLED_DOCUMENT_TEMPLATES_TABLE_NAME)
+            .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect destination enabled templates"))?
+    } else { false };
+    let existing_bindings = if has_table {
+        let table_ids = sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE")
+            .bind(schema_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        load_template_contracts(tx, schema_id.expect("existing profile"), &table_ids.into_iter().collect(), format).await?.2
+    } else { Vec::new() };
     for binding in &existing_bindings {
-        if blueprint.templates.iter().any(|template| template.name == binding.template_name)
-            && !blueprint.invoice_bindings.contains(binding) {
-            actions.push(action(BlueprintActionKind::Conflict, format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), "existing document field binding differs"));
+        if blueprint.templates.iter().any(|template| template.name == binding.template_name) && !blueprint.invoice_bindings.contains(binding) {
+            operations.push(BlueprintStep::Conflict { resource: format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), detail: "existing document field binding differs".into() });
         }
     }
+    let template = |name: &str, hash: &str| blueprint.templates.iter().find(|template| common::alias::canonical_table_name(&template.name) == common::alias::canonical_table_name(name) && template.source_sha256 == hash)
+        .cloned().ok_or_else(|| Status::invalid_argument("Document operation references a missing template version"));
     for enabled in &blueprint.enabled_templates {
-        let existing = sqlx::query_as::<_, (String, String, String)>(
-            r#"SELECT root.table_name, enabled.input_table_name, version.source_sha256
-               FROM enabled_document_templates enabled
-               JOIN table_definitions root ON root.id = enabled.root_table_definition_id
-               JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
-               WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))"#,
-        ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await
-            .map_err(internal("Failed to inspect enabled template collision"))?;
+        let existing = if has_table {
+            sqlx::query_as::<_, (String, String, String)>(
+                "SELECT root.table_name, enabled.input_table_name, version.source_sha256 FROM enabled_document_templates enabled
+                 JOIN table_definitions root ON root.id = enabled.root_table_definition_id
+                 JOIN document_template_versions version ON version.id = enabled.applied_template_version_id
+                 WHERE enabled.schema_id = $2 AND lower(btrim(enabled.template_name)) = lower(btrim($1))",
+            ).bind(&enabled.template_name).bind(schema_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to inspect enabled template collision"))?
+        } else { None };
+        let resource = format!("profile/{target}/enabled-template/{}", enabled.template_name);
         if let Some((root, input, hash)) = existing {
-            let same = root == enabled.root_table && input == enabled.input_table_name
-                && hash == enabled.template_source_sha256;
-            actions.push(action(
-                if same { BlueprintActionKind::Reuse } else { BlueprintActionKind::Conflict },
-                format!("profile/{target}/enabled-template/{}", enabled.template_name),
-                if same { "identical template version and table family are enabled" }
-                else { "enabled template version or table family differs" },
-            ));
+            operations.push(if root == enabled.root_table && input == enabled.input_table_name && hash == enabled.template_source_sha256 {
+                BlueprintStep::Reuse { resource, detail: "identical template version and table family are enabled".into() }
+            } else { BlueprintStep::Conflict { resource, detail: "enabled template version or table family differs".into() } });
+        } else {
+            operations.push(BlueprintStep::Execute(DocumentOperation::Enable { format, template: template(&enabled.template_name, &enabled.template_source_sha256)?, enabled: enabled.clone() }));
+        }
+    }
+    for binding in &blueprint.invoice_bindings {
+        if existing_bindings.contains(binding) {
+            operations.push(BlueprintStep::Reuse { resource: format!("profile/{target}/binding/{}/{}", binding.template_name, binding.field_path), detail: "identical document field binding exists".into() });
+        } else {
+            operations.push(BlueprintStep::Execute(DocumentOperation::Bind { format, template: template(&binding.template_name, &binding.template_source_sha256)?, binding: binding.clone() }));
         }
     }
     Ok(())
 }
 
-async fn apply_templates(
+async fn execute_template(
     tx: &mut Transaction<'_, Postgres>,
-    templates: &[TemplateContract],
     format: DocumentFormat,
-) -> Result<(HashMap<(String, String), (i64, i64)>, i32, i32), Status> {
-    let mut ids = HashMap::new();
-    let mut created = 0;
-    let mut reused = 0;
-    for template in templates {
-        if digest(template.source_code.as_bytes()) != template.source_sha256 {
-            return Err(Status::invalid_argument(format!(
-                "Document template '{}' has an invalid source checksum",
-                template.name
-            )));
+    template: &TemplateContract,
+    resolution: &TemplateResolution,
+) -> Result<BlueprintApplyResult, Status> {
+    match resolution {
+        TemplateResolution::Reuse { template_id, version_id } => {
+            let exists = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM document_template_versions WHERE id = $1 AND template_id = $2)",
+            ).bind(version_id).bind(template_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if !exists { return Err(Status::failed_precondition("Planned document template version disappeared")); }
+            Ok(BlueprintApplyResult { templates_reused: 1, ..Default::default() })
         }
-        let existing = sqlx::query_as::<_, (i64, String)>(
-            "SELECT id, input_table_name FROM document_templates WHERE canonical_template_name = lower(btrim($1)) AND format = $2 FOR UPDATE",
-        ).bind(&template.name).bind(format).fetch_optional(&mut **tx).await.map_err(internal("Failed to lock imported template"))?;
-        let template_existed = existing.is_some();
-        let template_id = match existing {
-            Some((id, input)) if input == template.input_table_name => id,
-            Some(_) => return Err(Status::failed_precondition(format!("Document template '{}' changed after preflight", template.name))),
-            None => {
-                sqlx::query(
-                    "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
-                ).bind(&template.name).bind(&template.input_table_name).bind(format).fetch_one(&mut **tx).await
-                    .map_err(internal("Failed to create imported template"))?.get("id")
-            }
-        };
-        let existing_version = sqlx::query_scalar::<_, i64>(
-            r#"SELECT id FROM document_template_versions
-               WHERE template_id = $1 AND source_sha256 = $2 AND source_code = $3 AND renderer_version = $4
-               ORDER BY version LIMIT 1"#,
-        ).bind(template_id).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
-            .fetch_optional(&mut **tx).await.map_err(internal("Failed to resolve imported template version"))?;
-        let version_id = if let Some(id) = existing_version {
-            reused += 1;
-            id
-        } else if template_existed {
-            return Err(Status::failed_precondition(format!(
-                "Document template '{}' changed after preflight",
-                template.name
-            )));
-        } else {
-            let next_version: i32 = sqlx::query_scalar(
-                "SELECT COALESCE(MAX(version), 0)::INT + 1 FROM document_template_versions WHERE template_id = $1",
-            ).bind(template_id).fetch_one(&mut **tx).await.map_err(internal("Failed to allocate imported template version"))?;
-            let id = sqlx::query(
-                r#"INSERT INTO document_template_versions
-                   (template_id, version, source_code, source_sha256, renderer_version, created_by)
-                   VALUES ($1,$2,$3,$4,$5,NULL) RETURNING id"#,
-            )
-            .bind(template_id)
-            .bind(next_version)
-            .bind(&template.source_code)
-            .bind(&template.source_sha256)
-            .bind(&template.renderer_version)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(internal("Failed to create imported template version"))?
-            .get("id");
-            created += 1;
-            id
-        };
-        ids.insert(
-            (
-                common::alias::canonical_table_name(&template.name),
-                template.source_sha256.clone(),
-            ),
-            (template_id, version_id),
-        );
+        TemplateResolution::Create => {
+            let template_id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO document_templates (template_name, input_table_name, format, created_by) VALUES ($1, $2, $3, NULL) RETURNING id",
+            ).bind(&template.name).bind(&template.input_table_name).bind(format).fetch_one(&mut **tx).await.map_err(internal("Failed to create imported template"))?;
+            sqlx::query(
+                "INSERT INTO document_template_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, 1, $2, $3, $4, NULL)",
+            ).bind(template_id).bind(&template.source_code).bind(&template.source_sha256).bind(&template.renderer_version)
+                .execute(&mut **tx).await.map_err(internal("Failed to create imported template version"))?;
+            Ok(BlueprintApplyResult { templates_created: 1, ..Default::default() })
+        }
     }
-    Ok((ids, created, reused))
+}
+
+async fn resolve_template_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    format: DocumentFormat,
+    template: &TemplateContract,
+) -> Result<HashMap<(String, String), (i64, i64)>, Status> {
+    let ids = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT template.id, version.id FROM document_templates template
+         JOIN document_template_versions version ON version.template_id = template.id
+         WHERE template.canonical_template_name = lower(btrim($1)) AND template.format = $2
+           AND version.source_sha256 = $3 AND version.source_code = $4 AND version.renderer_version = $5
+         ORDER BY version.version LIMIT 1",
+    ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::failed_precondition("Planned document template version is missing"))?;
+    Ok(HashMap::from([((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), ids)]))
 }
 
 async fn apply_enabled_templates(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-    blueprint: &DocumentContract,
+    enabled_templates: &[EnabledTemplateContract],
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
-    if blueprint.enabled_templates.is_empty() {
+    if enabled_templates.is_empty() {
         return Ok(());
     }
-    for enabled in &blueprint.enabled_templates {
+    for enabled in enabled_templates {
         let (template_id, version_id) = template_ids
             .get(&(
                 common::alias::canonical_table_name(&enabled.template_name),
@@ -862,11 +798,11 @@ async fn apply_enabled_templates(
 async fn apply_invoice_bindings(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-    blueprint: &DocumentContract,
+    invoice_bindings: &[InvoiceBindingContract],
     table_ids: &HashMap<(bool, String), i64>,
     template_ids: &HashMap<(String, String), (i64, i64)>,
 ) -> Result<(), Status> {
-    for binding in &blueprint.invoice_bindings {
+    for binding in invoice_bindings {
         let (_, version_id) = template_ids
             .get(&(
                 common::alias::canonical_table_name(&binding.template_name),
@@ -1022,4 +958,30 @@ async fn copied_table_id(
         .bind(schema_id).bind(common::alias::canonical_table_name(name)).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to resolve copied document table"))?
         .ok_or_else(|| Status::failed_precondition(format!("Copy the document's required table '{name}' into the destination profile as well")))
+}
+
+
+#[cfg(test)]
+mod operation_tests {
+    use super::*;
+
+    #[test]
+    fn reused_template_version_identity_is_part_of_the_serialized_operation() {
+        let template = TemplateContract {
+            name: "Invoice".into(), input_table_name: "invoice".into(), source_code: "Invoice".into(),
+            source_sha256: digest(b"Invoice"), renderer_version: "test".into(),
+        };
+        let operation = |version_id| BlueprintStep::Execute(DocumentOperation::Template {
+            format: DocumentFormat::PlainText, template: template.clone(),
+            resolution: TemplateResolution::Reuse { template_id: 10, version_id },
+        });
+        let first = operation(11);
+        let replacement = operation(12);
+        assert_eq!(serde_json::to_value(first.action()).unwrap(), serde_json::to_value(replacement.action()).unwrap());
+        assert_ne!(serde_json::to_value(first).unwrap(), serde_json::to_value(replacement).unwrap());
+        let create = DocumentOperation::Template { format: DocumentFormat::PlainText, template, resolution: TemplateResolution::Create };
+        assert_eq!(create.action().action, BlueprintActionKind::Create);
+        assert!(create.phase() == BlueprintImportPhase::AfterTables);
+        assert!(DocumentOperation::Initialize { format: DocumentFormat::PlainText }.phase() == BlueprintImportPhase::BeforeTables);
+    }
 }

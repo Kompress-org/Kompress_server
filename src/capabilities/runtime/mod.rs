@@ -15,7 +15,7 @@ mod state;
 use super::contracts::*;
 
 pub(crate) use bindings::{ModuleValueBinding, ValueBindings};
-pub(crate) use blueprints::ModuleBlueprint;
+pub(crate) use blueprints::{ModuleBlueprint, ModuleImportPlan};
 pub(crate) use builtins::registry;
 pub(crate) use configuration::ModuleScope;
 pub(crate) use conversion::ModuleConversion;

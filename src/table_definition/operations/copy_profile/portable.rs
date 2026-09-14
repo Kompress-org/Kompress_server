@@ -1,4 +1,5 @@
-use crate::capabilities::contracts::BlueprintActionKind;
+use crate::capabilities::contracts::{BlueprintActionKind, BlueprintOperation, BlueprintStep};
+use crate::capabilities::runtime::ModuleImportPlan;
 #[cfg(test)]
 use common::money::MoneyRounding;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
@@ -54,10 +55,52 @@ enum TableImportOperation {
 }
 
 struct Plan {
+    enable_modules: Vec<EnableModuleOperation>,
+    modules: Vec<ModuleImportPlan>,
+    module_tables: Vec<BlueprintStep<ModuleTableOperation>>,
     tables: Vec<TableImportOperation>,
     actions: Vec<ActionRecord>,
     can_import: bool,
     hash: String,
+}
+
+#[derive(Serialize)]
+struct EnableModuleOperation { module: String }
+
+impl EnableModuleOperation {
+    fn action(&self, target: &str) -> ActionRecord {
+        action(BlueprintActionKind::Enable, format!("profile/{target}/module/{}", self.module), "enable imported profile module")
+    }
+
+    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, target: &str) -> Result<(), Status> {
+        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+            .bind(target).bind(&self.module).execute(&mut **tx).await.map_err(internal("Failed to import module selection"))?;
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+struct ModuleTableOperation {
+    configuration: crate::catalog::module_tables::processing::ModuleTableConfiguration,
+    existing: bool,
+}
+
+impl BlueprintOperation for ModuleTableOperation {
+    fn phase(&self) -> crate::capabilities::BlueprintImportPhase { crate::capabilities::BlueprintImportPhase::AfterTables }
+
+    fn action(&self) -> ActionRecord {
+        action(if self.existing { BlueprintActionKind::Reuse } else { BlueprintActionKind::Create },
+            format!("module-table/{}/{}", self.configuration.module, self.configuration.table),
+            "restore module table presentation and processing configuration")
+    }
+
+    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, context: &crate::capabilities::BlueprintImportContext<'_>) -> Result<crate::capabilities::BlueprintApplyResult, Status> {
+        let installed = crate::catalog::module_tables::processing::export_configurations(tx, context.target_schema_id).await?;
+        if !installed.iter().any(|configuration| configuration == &self.configuration) {
+            crate::catalog::module_tables::processing::restore_configuration(tx, context.target_profile_name, context.target_schema_id, &self.configuration).await?;
+        }
+        Ok(crate::capabilities::BlueprintApplyResult::default())
+    }
 }
 
 struct ApplyStats {
@@ -144,7 +187,7 @@ pub async fn import_profile_blueprint(
     if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
         return Err(Status::failed_precondition("Blueprint import plan changed; review a new preflight before importing"));
     }
-    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan.tables).await?;
+    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
     schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
@@ -690,12 +733,9 @@ async fn plan_in_tx(
     for module in &blueprint.modules { if !module_ids.contains(module) { module_ids.push(module.clone()); } }
     let prospective = crate::capabilities::registry().selected(&module_ids)?;
     let mut actions = Vec::new();
-    for module in &blueprint.modules {
-        if !current.contains(module) { actions.push(action(BlueprintActionKind::Enable, format!("profile/{target}/module/{module}"), "enable imported profile module")); }
-    }
-    actions.extend(prospective.plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
-        target_schema_id, target_profile_name: target, tables: &blueprint.tables, profile_settings: &blueprint.profile.settings,
-    }, &blueprint.profile.settings).await?);
+    let enable_modules = blueprint.modules.iter().filter(|module| !current.contains(module))
+        .map(|module| EnableModuleOperation { module: module.clone() }).collect::<Vec<_>>();
+    actions.extend(enable_modules.iter().map(|operation| operation.action(target)));
     match target_schema_id {
         Some(_) => {
             actions.push(action(BlueprintActionKind::Reuse, format!("profile/{target}"), "destination profile exists"));
@@ -749,25 +789,31 @@ async fn plan_in_tx(
         table_operations.push(operation);
     }
 
+    let created_tables = blueprint.tables.iter().zip(&table_operations)
+        .filter_map(|(table, operation)| matches!(operation, TableImportOperation::Create).then_some(table)).collect::<Vec<_>>();
+    let modules = prospective.plan_profile_blueprint(tx, &crate::capabilities::BlueprintPlanContext {
+        target_schema_id, target_profile_name: target, tables: &blueprint.tables,
+        created_tables: &created_tables, profile_settings: &blueprint.profile.settings,
+    }, &blueprint.profile.settings).await?;
+    actions.extend(modules.iter().flat_map(ModuleImportPlan::actions));
     let installed = match target_schema_id {
         Some(id) => crate::catalog::module_tables::processing::export_configurations(tx, id).await?,
         None => Vec::new(),
     };
-    for expected in &blueprint.module_tables {
+    let module_tables = blueprint.module_tables.iter().map(|expected| {
         let existing = installed.iter().find(|table| table.module == expected.module && table.table == expected.table);
-        actions.push(action(match existing {
-            Some(actual) if actual == expected => BlueprintActionKind::Reuse,
-            Some(_) => BlueprintActionKind::Conflict,
-            None => BlueprintActionKind::Create,
-        }, format!("profile/{target}/module-table/{}/{}", expected.module, expected.table),
-            "module table presentation and processing configuration"));
-    }
-
+        if existing.is_some_and(|actual| actual != expected) {
+            BlueprintStep::Conflict { resource: format!("profile/{target}/module-table/{}/{}", expected.module, expected.table), detail: "module table presentation or processing configuration differs".into() }
+        } else {
+            BlueprintStep::Execute(ModuleTableOperation { configuration: expected.clone(), existing: existing.is_some() })
+        }
+    }).collect::<Vec<_>>();
+    actions.extend(module_tables.iter().map(BlueprintStep::action));
     let can_import = actions.iter().all(|item| item.action != BlueprintActionKind::Conflict);
     let action_hash = plan_hash(blueprint, target, &actions)?;
-    let operations = serde_json::to_vec(&(action_hash, &table_operations)).map_err(crate::error::internal)?;
+    let operations = serde_json::to_vec(&(action_hash, &table_operations, &enable_modules, &modules, &module_tables)).map_err(crate::error::internal)?;
     let hash = digest(&operations);
-    Ok(Plan { tables: table_operations, actions, can_import, hash })
+    Ok(Plan { tables: table_operations, enable_modules, modules, module_tables, actions, can_import, hash })
 }
 
 fn plan_hash(blueprint: &Blueprint, target: &str, actions: &[ActionRecord]) -> Result<String, Status> {
@@ -941,19 +987,16 @@ async fn apply_blueprint(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     blueprint: &Blueprint,
-    operations: &[TableImportOperation],
+    plan: &Plan,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
-    for module in &blueprint.modules {
-        sqlx::query("INSERT INTO profile_modules (scope_name, module_id) VALUES ($1, $2) ON CONFLICT DO NOTHING")
-            .bind(target).bind(module).execute(&mut **tx).await.map_err(internal("Failed to import module selection"))?;
-    }
-    let initial = crate::capabilities::registry().apply_profile_blueprint(
+    for operation in &plan.enable_modules { operation.execute(tx, target).await?; }
+    let initial = crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::BeforeTables,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target, target_is_new,
-            tables: &blueprint.tables, created_tables: &[], table_ids: &HashMap::new(),
-        }, &blueprint.profile.settings,
+            target_schema_id, target_profile_name: target,
+            tables: &blueprint.tables, table_ids: &HashMap::new(),
+        }, &plan.modules,
     ).await?;
     let mut ids = initial.table_ids;
     crate::capabilities::runtime::configuration::activate_profile(tx, target_schema_id, target).await?;
@@ -976,7 +1019,7 @@ async fn apply_blueprint(
     let mut globals_reused = 0;
     let mut tables_created = 0;
     let mut actually_created = Vec::new();
-    for (table, operation) in blueprint.tables.iter().zip(operations) {
+    for (table, operation) in blueprint.tables.iter().zip(&plan.tables) {
         let id = match operation {
             TableImportOperation::Create => {
                 let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
@@ -999,12 +1042,12 @@ async fn apply_blueprint(
         let mappings = column_mappings(&table.columns)?;
         create_physical_table(tx, if table.global { GLOBAL_SCHEMA_NAME } else { target }, &table.name, &mappings, id).await?;
     }
-    crate::capabilities::registry().apply_profile_blueprint(
+    crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::TablesCreated,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target, target_is_new,
-            tables: &blueprint.tables, created_tables: &actually_created, table_ids: &ids,
-        }, &blueprint.profile.settings,
+            target_schema_id, target_profile_name: target,
+            tables: &blueprint.tables, table_ids: &ids,
+        }, &plan.modules,
     ).await?;
 
     for table in &actually_created {
@@ -1053,12 +1096,12 @@ async fn apply_blueprint(
         }
     }
 
-    let completed = crate::capabilities::registry().apply_profile_blueprint(
+    let completed = crate::capabilities::registry().execute_profile_blueprint(
         tx, crate::capabilities::BlueprintImportPhase::AfterTables,
         &crate::capabilities::BlueprintImportContext {
-            target_schema_id, target_profile_name: target, target_is_new,
-            tables: &blueprint.tables, created_tables: &actually_created, table_ids: &ids,
-        }, &blueprint.profile.settings,
+            target_schema_id, target_profile_name: target,
+            tables: &blueprint.tables, table_ids: &ids,
+        }, &plan.modules,
     ).await?;
 
     for table in &actually_created {
@@ -1067,7 +1110,7 @@ async fn apply_blueprint(
         insert_scripts(tx, schema_id, id, &table.scripts).await?;
     }
 
-    for (table, operation) in blueprint.tables.iter().zip(operations) {
+    for (table, operation) in blueprint.tables.iter().zip(&plan.tables) {
         if let TableImportOperation::Reuse { id, validations, scripts } = operation {
             insert_validations(tx, *id, validations).await?;
             let schema_id = if table.global { global_schema_id.expect("global schema exists") } else { target_schema_id };
@@ -1076,11 +1119,12 @@ async fn apply_blueprint(
     }
 
 
-    let installed = crate::catalog::module_tables::processing::export_configurations(tx, target_schema_id).await?;
-    for configuration in &blueprint.module_tables {
-        if !installed.contains(configuration) {
-            crate::catalog::module_tables::processing::restore_configuration(tx, target, target_schema_id, configuration).await?;
-        }
+    for operation in &plan.module_tables {
+        operation.execute(tx, crate::capabilities::BlueprintImportPhase::AfterTables,
+            &crate::capabilities::BlueprintImportContext {
+                target_schema_id, target_profile_name: target,
+                tables: &blueprint.tables, table_ids: &ids,
+            }).await?;
     }
 
 

@@ -583,3 +583,59 @@ async fn global_profile_selection_is_independent_of_local_profiles_and_defaults(
     assert!(set_configuration(&db, global).await.unwrap().selected_modules.is_empty());
     assert!(for_profile(&pool, "global").await.unwrap().ids().is_empty());
 }
+
+
+#[sqlx::test(migrations = false)]
+async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{
+        ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
+        PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
+    };
+    setup(&pool).await;
+    crate::db::migrate(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    let mut configuration = request("first", &["accounting", "exchange_rates"]);
+    configuration.accounting_currency = "EUR".into();
+    set_configuration(&db, configuration).await.unwrap();
+    crate::modules::exchange_rates::application::settings::add_currency_source(&pool, "first", "USD", "ecb", true).await.unwrap();
+    crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+        profile_name: "first".into(), table_name: "notes".into(),
+        columns: vec![ColumnDefinition { name: "Note".into(), field_type: "text".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let blueprint = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: "first".into(), table_names: vec!["notes".into()],
+    }).await.unwrap();
+    let plan_request = PlanProfileBlueprintImportRequest { target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json.clone() };
+    let plan = crate::table_definition::plan_profile_blueprint_import(&db, plan_request.clone()).await.unwrap();
+    assert!(plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.resource == "profile-currency-source/USD/ecb" && action.action == "add"));
+    let mut import = ImportProfileBlueprintRequest {
+        target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json,
+        expected_plan_sha256: plan.plan_sha256,
+    };
+    crate::table_definition::import_profile_blueprint(&db, import.clone()).await.unwrap();
+    assert_eq!(crate::table_definition::import_profile_blueprint(&db, import.clone()).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let plan = crate::table_definition::plan_profile_blueprint_import(&db, plan_request).await.unwrap();
+    assert!(plan.can_import);
+    assert!(plan.actions.iter().any(|action| action.resource == "profile-currency-source/USD/ecb" && action.action == "reuse"));
+    sqlx::query("DELETE FROM exchange_rate_coverage WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD'")
+        .execute(&pool).await.unwrap();
+    import.expected_plan_sha256 = plan.plan_sha256;
+    crate::table_definition::import_profile_blueprint(&db, import).await.unwrap();
+    let coverage: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM exchange_rate_coverage WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD')")
+        .fetch_one(&pool).await.unwrap();
+    assert!(coverage);
+    let defaults: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM profile_foreign_currency_source_defaults defaults JOIN schemas profile ON profile.id = defaults.schema_id WHERE profile.name = 'imported' AND defaults.foreign_currency = 'USD' AND defaults.source_id = 'ecb'",
+    ).fetch_one(&pool).await.unwrap();
+    assert_eq!(defaults, 1);
+    let source: serde_json::Value = serde_json::from_str(&crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: "first".into(), table_names: vec!["notes".into()],
+    }).await.unwrap().blueprint_json).unwrap();
+    let restored: serde_json::Value = serde_json::from_str(&crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: "imported".into(), table_names: vec!["notes".into()],
+    }).await.unwrap().blueprint_json).unwrap();
+    assert_eq!(source["profile"], restored["profile"]);
+    assert_eq!(source["module_tables"], restored["module_tables"]);
+}

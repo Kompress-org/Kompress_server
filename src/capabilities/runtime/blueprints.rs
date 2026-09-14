@@ -4,6 +4,8 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::*;
+use crate::capabilities::contracts::{BlueprintOperation, BlueprintStep};
+use serde::Serialize;
 
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
@@ -16,6 +18,46 @@ pub(crate) enum ModuleBlueprint {
     ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
     DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
     DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
+}
+
+#[derive(Serialize)]
+pub(crate) enum ModuleImportPlan {
+    Accounting(Vec<BlueprintStep<<<AccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    ExchangeRates(Vec<BlueprintStep<<<ExchangeRatesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    DocumentsTypst(Vec<BlueprintStep<<<TypstCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    DocumentsText(Vec<BlueprintStep<<<TextCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+}
+
+impl ModuleImportPlan {
+    pub(crate) fn actions(&self) -> Vec<BlueprintAction> {
+        match self {
+            Self::Accounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::ExchangeRates(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => steps.iter().map(BlueprintStep::action).collect(),
+        }
+    }
+
+    async fn execute(&self, tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+        async fn execute_steps<T: BlueprintOperation>(steps: &[BlueprintStep<T>], tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
+            let mut result = BlueprintApplyResult::default();
+            for step in steps {
+                let applied = step.execute(tx, phase, context).await?;
+                result.templates_created += applied.templates_created;
+                result.templates_reused += applied.templates_reused;
+                for (key, id) in applied.table_ids {
+                    if result.table_ids.insert(key, id).is_some() {
+                        return Err(crate::error::internal("Duplicate module table operation"));
+                    }
+                }
+            }
+            Ok(result)
+        }
+        match self {
+            Self::Accounting(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::ExchangeRates(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => execute_steps(steps, tx, phase, context).await,
+        }
+    }
 }
 
 impl ModuleBlueprint {
@@ -195,45 +237,15 @@ impl ModuleBlueprint {
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<Vec<BlueprintAction>, Status> {
-        match self {
-            Self::Accounting(module) => {
-                ProfileBlueprint::plan(module, tx, context, settings).await
-            }
-            Self::ExchangeRates(module) => {
-                ProfileBlueprint::plan(module, tx, context, settings).await
-            }
-            Self::DocumentsTypst(module) => {
-                ProfileBlueprint::plan(module, tx, context, settings).await
-            }
-            Self::DocumentsText(module) => {
-                ProfileBlueprint::plan(module, tx, context, settings).await
-            }
-        }
+    ) -> Result<ModuleImportPlan, Status> {
+        Ok(match self {
+            Self::Accounting(module) => ModuleImportPlan::Accounting(module.plan(tx, context, settings).await?),
+            Self::ExchangeRates(module) => ModuleImportPlan::ExchangeRates(module.plan(tx, context, settings).await?),
+            Self::DocumentsTypst(module) => ModuleImportPlan::DocumentsTypst(module.plan(tx, context, settings).await?),
+            Self::DocumentsText(module) => ModuleImportPlan::DocumentsText(module.plan(tx, context, settings).await?),
+        })
     }
 
-    pub(crate) async fn apply(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        phase: BlueprintImportPhase,
-        context: &BlueprintImportContext<'_>,
-        settings: &BlueprintSettings,
-    ) -> Result<BlueprintApplyResult, Status> {
-        match self {
-            Self::Accounting(module) => {
-                ProfileBlueprint::apply(module, tx, phase, context, settings).await
-            }
-            Self::ExchangeRates(module) => {
-                ProfileBlueprint::apply(module, tx, phase, context, settings).await
-            }
-            Self::DocumentsTypst(module) => {
-                ProfileBlueprint::apply(module, tx, phase, context, settings).await
-            }
-            Self::DocumentsText(module) => {
-                ProfileBlueprint::apply(module, tx, phase, context, settings).await
-            }
-        }
-    }
 }
 
 fn owned_settings(
@@ -477,51 +489,35 @@ impl CapabilityRegistry {
         tx: &mut Transaction<'_, Postgres>,
         context: &BlueprintPlanContext<'_>,
         settings: &BlueprintSettings,
-    ) -> Result<Vec<BlueprintAction>, Status> {
+    ) -> Result<Vec<ModuleImportPlan>, Status> {
         self.validate_profile_blueprint(settings)?;
-        let selected = self;
-        let mut actions = Vec::new();
-        for provider in selected.blueprints() {
+        let mut plans = Vec::new();
+        for provider in self.blueprints() {
             let owned = owned_settings(&provider, settings);
-            if owned.is_empty() { continue; }
-            actions.extend(
-                provider
-                    .plan(tx, context, &owned)
-                    .await?,
-            );
+            if !owned.is_empty() { plans.push(provider.plan(tx, context, &owned).await?); }
         }
-        Ok(actions)
+        Ok(plans)
     }
 
-    pub(crate) async fn apply_profile_blueprint(
+    pub(crate) async fn execute_profile_blueprint(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         phase: BlueprintImportPhase,
         context: &BlueprintImportContext<'_>,
-        settings: &BlueprintSettings,
+        plans: &[ModuleImportPlan],
     ) -> Result<BlueprintApplyResult, Status> {
-        let selected = super::selection::for_profile_on(&mut **tx, context.target_profile_name).await?;
-        selected.validate_profile_blueprint(settings)?;
         let mut result = BlueprintApplyResult::default();
-        for provider in selected.blueprints() {
-            let owned = owned_settings(&provider, settings);
-            if owned.is_empty() { continue; }
-            let applied = provider.apply(tx, phase, context, &owned).await?;
+        for plan in plans {
+            let applied = plan.execute(tx, phase, context).await?;
             result.templates_created += applied.templates_created;
             result.templates_reused += applied.templates_reused;
             for ((global, name), id) in applied.table_ids {
                 let name = common::alias::canonical_table_name(&name);
-                if phase != BlueprintImportPhase::BeforeTables
-                    || global
-                    || (!self.is_provisioned_blueprint_table(global, &name) && !provider
-                        .provisioned_local_tables()
-                        .iter()
-                        .any(|owned| common::alias::canonical_table_name(owned) == name))
+                if phase != BlueprintImportPhase::BeforeTables || global
+                    || !self.is_provisioned_blueprint_table(global, &name)
                     || result.table_ids.insert((global, name), id).is_some()
                 {
-                    return Err(crate::error::internal(
-                        "Capability returned an invalid provisioned blueprint table",
-                    ));
+                    return Err(crate::error::internal("Capability returned an invalid provisioned blueprint table"));
                 }
             }
         }
