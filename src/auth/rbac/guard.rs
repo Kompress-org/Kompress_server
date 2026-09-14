@@ -115,8 +115,8 @@ fn unknown_table(profile: &str, table: &str) -> Status {
     ))
 }
 
-async fn table_definition_object(
-    pool: &PgPool,
+async fn table_definition_object<'e>(
+    pool: impl sqlx::PgExecutor<'e>,
     table_definition_id: i64,
 ) -> Result<Option<String>, Status> {
     let resolved = sqlx::query_as::<_, (String, String)>(
@@ -355,4 +355,19 @@ pub fn may_read_any_in_profile(role: &str, profile: &str) -> Result<bool, Status
     // should filter instead of relying on it.
     enforce(role, &profile_object(profile), action::READ)
         .map_err(|e| crate::error::internal(e.to_string()))
+}
+
+/// Authorize a catalogue without acquiring another connection while a report holds a transaction.
+pub(crate) async fn authorize_catalogue_read_on(
+    connection: &mut sqlx::PgConnection,
+    role: &str,
+    id: i64,
+) -> Result<(), Status> {
+    let object = table_definition_object(connection, id).await?
+        .ok_or_else(|| Status::permission_denied("The source account catalogue is no longer accessible"))?;
+    if enforce(role, &object, action::READ).map_err(crate::error::internal)? {
+        Ok(())
+    } else {
+        Err(denied(role, &object, action::READ))
+    }
 }

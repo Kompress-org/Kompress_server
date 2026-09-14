@@ -20,7 +20,7 @@ impl AccountBalanceSide {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "debit" => Some(Self::Debit),
             "credit" => Some(Self::Credit),
@@ -84,7 +84,7 @@ impl StatementClass {
         }
     }
 
-    fn parse(value: &str) -> Option<Self> {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
             "A" => Some(Self::Assets),
             "P" => Some(Self::EquityAndLiabilities),

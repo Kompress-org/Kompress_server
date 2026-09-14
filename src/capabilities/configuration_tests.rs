@@ -42,7 +42,8 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
     let mut selection = request("first", &modules);
     selection.accounting_currency = "EUR".into();
     let pending = set_configuration(&db, selection.clone()).await.unwrap();
-    assert_eq!(pending.data_access_requests.len(), 1);
+    assert_eq!(pending.data_access_requests.len(), 3);
+    assert!(pending.data_access_requests.iter().all(|request| !request.granted));
     assert!(!pending.data_access_requests[0].granted);
     async fn read(pool: &sqlx::PgPool, profile: &str) -> Result<(), tonic::Status> {
         let mut tx = pool.begin().await.unwrap();

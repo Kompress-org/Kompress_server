@@ -70,3 +70,5 @@ pub use roles::{
     ADMIN, BUILT_IN_ROLES, GUEST, RoleKind, STRUCTURAL_ROLES, SUPERADMIN, is_structural, kind_of,
     outranks, rank,
 };
+
+pub(crate) use guard::authorize_catalogue_read_on;

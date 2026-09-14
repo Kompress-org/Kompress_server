@@ -1,0 +1,482 @@
+//! Typed accounting exports. Classification is resolved from field types and
+//! physical columns, never catalogue aliases or account-number conventions.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff_sqlx::ToSqlx;
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::capabilities::runtime::{Module, data_access};
+use crate::column_types::money::IsoMoney;
+use crate::column_types::stored_money::read_money;
+use crate::modules::accounting::AccountPath;
+use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
+use crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation;
+use crate::modules::accounting::data_exports::{REPORT_ACCOUNT_METADATA, REPORT_CLOSING_ACTIVITY};
+use crate::modules::accounting::periods::lifecycle::parse_accounting_date;
+use crate::modules::accounting::relations::resolve_accounting_relations_in_transaction;
+
+use super::PeriodSnapshot;
+use common::proto::komp_ac::accounting::{AccountingPeriod, TechnicalClosingJournal, TechnicalClosingKind};
+
+#[derive(Clone, Debug)]
+pub(crate) struct ClosingJournal {
+    pub(crate) id: i64,
+    pub(crate) kind: TechnicalClosingKind,
+    pub(crate) account: Vec<String>,
+}
+
+impl ClosingJournal {
+    pub(crate) fn parse(value: &TechnicalClosingJournal) -> Result<Self, Status> {
+        let kind = TechnicalClosingKind::try_from(value.kind)
+            .map_err(|_| Status::invalid_argument("Unknown technical closing kind"))?;
+        if value.journal_id <= 0 || kind == TechnicalClosingKind::Unspecified {
+            return Err(Status::invalid_argument("A positive journal ID and technical closing kind are required"));
+        }
+        let account = AccountPath::parse(&value.closing_account).map_err(Status::invalid_argument)?;
+        Ok(Self { id: value.journal_id, kind, account: account.segments().to_vec() })
+    }
+
+    pub(crate) fn to_proto(&self) -> TechnicalClosingJournal {
+        TechnicalClosingJournal { journal_id: self.id, kind: self.kind.into(),
+            closing_account: AccountPath::from_segments(self.account.clone()).expect("validated account").as_external() }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct AccountMetadata {
+    pub(crate) denomination_currency: String,
+    pub(crate) statement_class: Option<StatementClass>,
+    pub(crate) balance_side: Option<AccountBalanceSide>,
+}
+
+pub(crate) struct ReportingInput {
+    pub(crate) snapshot: PeriodSnapshot,
+    pub(crate) periods: Vec<AccountingPeriod>,
+    pub(crate) catalogue_id: i64,
+    pub(crate) catalogue_name: String,
+    pub(crate) metadata: BTreeMap<Vec<String>, AccountMetadata>,
+    pub(crate) closing_activity: BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
+}
+
+pub(crate) async fn report_catalogue<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    profile: &str,
+) -> Result<(i64, String, String), Status> {
+    sqlx::query_as(
+        r#"SELECT definition.id, definition.table_name, account_column.physical_name
+           FROM profile_account_definitions catalogue
+           JOIN schemas profile ON profile.id = catalogue.schema_id
+           JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
+           JOIN table_definition_columns account_column ON account_column.id = catalogue.account_column_id
+           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+    )
+    .bind(profile)
+    .fetch_optional(executor)
+    .await
+    .map_err(crate::error::internal)?
+    .ok_or_else(|| Status::failed_precondition("Financial statements require an account catalogue"))
+}
+
+pub(crate) async fn load_reporting_input_on(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: Module,
+    profile: &str,
+    period_id: i64,
+    first_period_id: i64,
+    closing_journals: &[ClosingJournal],
+) -> Result<ReportingInput, Status> {
+    let belongs: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM accounting_periods period
+               JOIN schemas profile ON profile.id = period.schema_id
+               WHERE period.id = $1 AND profile.name = $2
+           )"#,
+    )
+    .bind(period_id)
+    .bind(profile)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if !belongs {
+        return Err(Status::not_found(
+            "Accounting period was not found in this profile",
+        ));
+    }
+    let (snapshot, periods) = super::period_snapshot::load_period_range_on(
+        tx, requester, profile, first_period_id, period_id,
+    ).await?;
+    data_access::require_on(tx, requester, profile, REPORT_ACCOUNT_METADATA.id()).await?;
+    let (catalogue_id, catalogue_name, account_column) =
+        report_catalogue(&mut **tx, profile).await?;
+    let columns: Vec<(String, String)> = sqlx::query_as(
+        r#"SELECT LOWER(field_type), physical_name FROM table_definition_columns
+           WHERE table_definition_id = $1 AND LOWER(field_type) = ANY($2)"#,
+    )
+    .bind(catalogue_id)
+    .bind(&["account_statement_class", "account_balance_side"])
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let class_column = optional_column(&columns, "account_statement_class")?;
+    let side_column = optional_column(&columns, "account_balance_side")?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT ledger.full_path, ledger.denomination_currency,
+                  {class_column} AS statement_class, {side_column} AS balance_side
+           FROM {ledger} ledger
+           LEFT JOIN {profile}.{catalogue} source ON source.{account_column} = ledger.id AND source.deleted = FALSE
+           WHERE ledger.deleted = FALSE
+           ORDER BY ledger.full_path"#,
+        ledger = tracking.table(), profile = quote(profile), catalogue = quote(&catalogue_name),
+        account_column = quote(&account_column),
+    ))).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let mut metadata = BTreeMap::new();
+    for row in rows {
+        let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
+        let class: Option<String> = row
+            .try_get("statement_class")
+            .map_err(crate::error::internal)?;
+        let side: Option<String> = row
+            .try_get("balance_side")
+            .map_err(crate::error::internal)?;
+        let value = AccountMetadata {
+            denomination_currency: row
+                .try_get("denomination_currency")
+                .map_err(crate::error::internal)?,
+            statement_class: parse_optional(
+                class.as_deref(),
+                StatementClass::parse,
+                &path,
+                "account_statement_class",
+            )?,
+            balance_side: parse_optional(
+                side.as_deref(),
+                AccountBalanceSide::parse,
+                &path,
+                "account_balance_side",
+            )?,
+        };
+        let segments = AccountPath::parse(&path)
+            .map_err(crate::error::internal)?
+            .segments()
+            .to_vec();
+        if metadata.insert(segments, value).is_some() {
+            return Err(Status::failed_precondition(format!(
+                "Multiple active account catalogue rows for '{path}'"
+            )));
+        }
+    }
+    let closing_activity =
+        load_closing_activity(tx, requester, &snapshot, &metadata, closing_journals).await?;
+    Ok(ReportingInput {
+        snapshot,
+        periods,
+        catalogue_id,
+        catalogue_name,
+        metadata,
+        closing_activity,
+    })
+}
+
+fn optional_column(columns: &[(String, String)], field_type: &str) -> Result<String, Status> {
+    let mut matches = columns.iter().filter(|(kind, _)| kind == field_type);
+    let column = matches.next();
+    if matches.next().is_some() {
+        return Err(Status::failed_precondition(format!(
+            "Account catalogue has multiple {field_type} columns; keep one authoritative column"
+        )));
+    }
+    Ok(column
+        .map(|(_, name)| format!("source.{}", quote(name)))
+        .unwrap_or_else(|| "NULL::text".into()))
+}
+
+fn parse_optional<T>(
+    value: Option<&str>,
+    parse: impl FnOnce(&str) -> Option<T>,
+    account: &str,
+    field: &str,
+) -> Result<Option<T>, Status> {
+    match value {
+        None | Some("") => Ok(None),
+        Some(value) => parse(value).map(Some).ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Account '{account}' has invalid {field}: '{value}'"
+            ))
+        }),
+    }
+}
+
+async fn load_closing_activity(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: Module,
+    snapshot: &PeriodSnapshot,
+    metadata: &BTreeMap<Vec<String>, AccountMetadata>,
+    selections: &[ClosingJournal],
+) -> Result<BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>, Status> {
+    let ids: Vec<i64> = selections.iter().map(|s| s.id).collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    if ids.iter().any(|id| *id <= 0) || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(Status::invalid_argument(
+            "Closing journal IDs must be positive and unique",
+        ));
+    }
+    let profile = &snapshot.period.profile_name;
+    data_access::require_on(tx, requester, profile, REPORT_CLOSING_ACTIVITY.id()).await?;
+    let relations = resolve_accounting_relations_in_transaction(tx, profile).await?;
+    let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
+    let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM {} journal
+           WHERE journal.id = ANY($1) AND journal.accounting_date BETWEEN $2 AND $3
+             AND journal.closed_at IS NOT NULL AND journal.accounting_date = $3"#,
+        relations.general_ledger(),
+    )))
+    .bind(&ids)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if count != ids.len() as i64 {
+        return Err(Status::failed_precondition(
+            "Every selected closing journal must be closed, belong to this profile, and be dated at the report end",
+        ));
+    }
+    let generated: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM accounting_revaluation_runs run
+               JOIN schemas profile ON profile.id = run.schema_id
+               WHERE profile.name = $1
+                 AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))
+           )"#,
+    ).bind(profile).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if generated {
+        return Err(Status::failed_precondition("Currency revaluation and its reversals must remain in financial reports"));
+    }
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT journal.id, account.full_path, journal.currency,
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
+           FROM {} line
+           JOIN {} journal ON journal.id = line.journal_entry_id
+           JOIN {} account ON account.id = line.account_ref
+           WHERE journal.id = ANY($1) AND line.deleted = FALSE
+           GROUP BY journal.id, account.full_path, journal.currency"#,
+        relations.journal_lines(),
+        relations.general_ledger(),
+        tracking.table(),
+    )))
+    .bind(&ids)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut journals: BTreeMap<i64, BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>> = BTreeMap::new();
+    for row in rows {
+        let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
+        if currency != snapshot.currency {
+            return Err(Status::failed_precondition(
+                "Selected closing journal uses a different bookkeeping currency",
+            ));
+        }
+        let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
+        let segments = AccountPath::parse(&path)
+            .map_err(crate::error::internal)?
+            .segments()
+            .to_vec();
+        let amounts = (
+            read_money(&row, "debit", &currency)?,
+            read_money(&row, "credit", &currency)?,
+        );
+        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        if journals.entry(id).or_default().insert(segments, amounts).is_some() {
+            return Err(crate::error::internal("Duplicate closing activity account"));
+        }
+    }
+    let mut activity = BTreeMap::new();
+    for selection in selections {
+        let rows = journals.get(&selection.id).ok_or_else(|| Status::failed_precondition("Empty technical closing journal"))?;
+        validate_closing_journal(selection, rows, metadata, selections)?;
+        for (path, &(debit, credit)) in rows {
+            let zero = crate::column_types::money::money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
+            let entry = activity.entry(path.clone()).or_insert((zero, zero));
+            entry.0 = crate::column_types::money::add_money(entry.0, debit).map_err(crate::error::internal)?;
+            entry.1 = crate::column_types::money::add_money(entry.1, credit).map_err(crate::error::internal)?;
+        }
+    }
+    Ok(activity)
+}
+
+fn validate_closing_journal(
+    selection: &ClosingJournal,
+    rows: &BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
+    metadata: &BTreeMap<Vec<String>, AccountMetadata>,
+    selections: &[ClosingJournal],
+) -> Result<(), Status> {
+    let class = |path: &Vec<String>| metadata.get(path).and_then(|m| m.statement_class);
+    let control = class(&selection.account);
+    let valid_control = match selection.kind {
+        TechnicalClosingKind::IncomeTransfer => control.is_none() || control == Some(StatementClass::EquityAndLiabilities),
+        TechnicalClosingKind::BalanceTransfer => control.is_none(),
+        TechnicalClosingKind::Unspecified => false,
+    };
+    if !valid_control || !rows.contains_key(&selection.account) || rows.len() < 2 {
+        return Err(Status::failed_precondition("Technical closing requires its declared closing account and transferred accounts; income closing uses an unclassified or equity account, balance closing an unclassified account"));
+    }
+    for path in rows.keys().filter(|p| **p != selection.account) {
+        let valid = match selection.kind {
+            TechnicalClosingKind::IncomeTransfer => matches!(class(path), Some(StatementClass::Expenses | StatementClass::Revenue)),
+            TechnicalClosingKind::BalanceTransfer => matches!(class(path), Some(StatementClass::Assets | StatementClass::EquityAndLiabilities))
+                || selections.iter().any(|s| s.kind == TechnicalClosingKind::IncomeTransfer && s.account == *path),
+            TechnicalClosingKind::Unspecified => false,
+        };
+        if !valid {
+            return Err(Status::failed_precondition("Selected journal contains activity outside its technical closing purpose"));
+        }
+    }
+    Ok(())
+}
+
+fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+pub(crate) async fn lock_report_period_on(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: Module,
+    profile: &str,
+    period_id: i64,
+    first_period_id: i64,
+) -> Result<(), Status> {
+    data_access::require_on(
+        tx,
+        requester,
+        profile,
+        super::super::data_exports::PERIOD_BALANCES.id(),
+    )
+    .await?;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        r#"SELECT period.id FROM accounting_periods period
+           JOIN schemas profile ON profile.id = period.schema_id
+           JOIN accounting_periods first ON first.id = $3 AND first.schema_id = profile.id
+           JOIN accounting_periods last ON last.id = $1 AND last.schema_id = profile.id
+           WHERE profile.name = $2 AND period.period_start >= first.period_start
+             AND period.period_end <= last.period_end
+           ORDER BY period.period_start FOR SHARE OF period"#,
+    )
+    .bind(period_id)
+    .bind(profile)
+    .bind(if first_period_id == 0 { period_id } else { first_period_id })
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if ids.is_empty() { return Err(Status::not_found("Accounting period range was not found in this profile")); }
+    Ok(())
+}
+
+pub(crate) async fn current_report_period_on(
+    tx: &mut Transaction<'_, Postgres>,
+    requester: Module,
+    profile: &str,
+    period_id: i64,
+) -> Result<Option<common::proto::komp_ac::accounting::AccountingPeriod>, Status> {
+    data_access::require_on(
+        tx,
+        requester,
+        profile,
+        super::super::data_exports::PERIOD_BALANCES.id(),
+    )
+    .await?;
+    let exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM accounting_periods period
+               JOIN schemas profile ON profile.id = period.schema_id
+               WHERE period.id = $1 AND profile.name = $2
+           )"#,
+    )
+    .bind(period_id)
+    .bind(profile)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if !exists {
+        return Ok(None);
+    }
+    super::super::periods::lifecycle::load_period(&mut **tx, period_id)
+        .await
+        .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_uses_physical_columns_and_rejects_ambiguity() {
+        let columns = vec![("account_statement_class".into(), "renamed\"physical".into())];
+        assert_eq!(
+            optional_column(&columns, "account_statement_class").unwrap(),
+            "source.\"renamed\"\"physical\""
+        );
+        assert_eq!(
+            optional_column(&columns, "account_balance_side").unwrap(),
+            "NULL::text"
+        );
+        let mut duplicate = columns.clone();
+        duplicate.push(("account_statement_class".into(), "other".into()));
+        assert_eq!(
+            optional_column(&duplicate, "account_statement_class")
+                .unwrap_err()
+                .code(),
+            tonic::Code::FailedPrecondition
+        );
+    }
+
+    #[test]
+    fn unknown_classification_is_not_silently_missing() {
+        assert!(parse_optional(Some("X"), StatementClass::parse, "a", "class").is_err());
+        assert_eq!(
+            parse_optional(Some("A"), StatementClass::parse, "a", "class").unwrap(),
+            Some(StatementClass::Assets)
+        );
+        assert_eq!(
+            parse_optional(None, StatementClass::parse, "a", "class").unwrap(),
+            None
+        );
+    }
+    #[test]
+    fn ordinary_currency_gain_and_loss_cannot_be_declared_technical_closing() {
+        use crate::column_types::money::money_from_decimal;
+        use rust_decimal::Decimal;
+        let money = |n| money_from_decimal(Decimal::from(n), "EUR").unwrap();
+        let metadata: BTreeMap<_, _> = [
+            ("asset", StatementClass::Assets), ("gain", StatementClass::Revenue),
+            ("loss", StatementClass::Expenses), ("capital", StatementClass::EquityAndLiabilities),
+        ].into_iter().map(|(path, class)| (vec![path.into()], AccountMetadata {
+            denomination_currency: "EUR".into(), statement_class: Some(class), balance_side: None,
+        })).collect();
+        let gain = BTreeMap::from([(vec!["asset".into()], (money(50), money(0))), (vec!["gain".into()], (money(0), money(50)))]);
+        for control in ["asset", "gain", "capital"] {
+            let selection = ClosingJournal { id: 1, kind: TechnicalClosingKind::IncomeTransfer, account: vec![control.into()] };
+            assert!(validate_closing_journal(&selection, &gain, &metadata, &[]).is_err());
+        }
+        let loss = BTreeMap::from([(vec!["loss".into()], (money(50), money(0))), (vec!["asset".into()], (money(0), money(50)))]);
+        for control in ["asset", "loss", "capital"] {
+            for kind in [TechnicalClosingKind::IncomeTransfer, TechnicalClosingKind::BalanceTransfer] {
+                let selection = ClosingJournal { id: 1, kind, account: vec![control.into()] };
+                assert!(validate_closing_journal(&selection, &loss, &metadata, &[]).is_err());
+            }
+        }
+        let transfer = BTreeMap::from([(vec!["gain".into()], (money(50), money(0))), (vec!["capital".into()], (money(0), money(50)))]);
+        let selection = ClosingJournal { id: 2, kind: TechnicalClosingKind::IncomeTransfer, account: vec!["capital".into()] };
+        validate_closing_journal(&selection, &transfer, &metadata, &[]).unwrap();
+        let selection = ClosingJournal { kind: TechnicalClosingKind::BalanceTransfer, ..selection };
+        assert!(validate_closing_journal(&selection, &transfer, &metadata, &[]).is_err());
+    }
+
+}

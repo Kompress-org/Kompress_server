@@ -30,7 +30,7 @@ pub async fn get_trial_balance(
     build_trial_balance(snapshot)
 }
 
-fn build_trial_balance(
+pub(super) fn build_trial_balance(
     mut snapshot: PeriodSnapshot,
 ) -> Result<GetTrialBalanceResponse, Status> {
     snapshot.balances.sort_by(|left, right| {
@@ -53,6 +53,16 @@ fn build_trial_balance(
     };
     let mut rows = Vec::with_capacity(snapshot.balances.len());
 
+    for balance in super::statements::direct_balances(&snapshot.balances)?.values() {
+        let (opening_debit, opening_credit) = split_signed_balance(balance.opening_balance)?;
+        let (closing_debit, closing_credit) = split_signed_balance(balance.closing_balance)?;
+        add_amount(&mut totals.opening_debit, opening_debit)?;
+        add_amount(&mut totals.opening_credit, opening_credit)?;
+        add_amount(&mut totals.period_debit, balance.period_debit)?;
+        add_amount(&mut totals.period_credit, balance.period_credit)?;
+        add_amount(&mut totals.closing_debit, closing_debit)?;
+        add_amount(&mut totals.closing_credit, closing_credit)?;
+    }
     for balance in snapshot.balances {
         if balance.currency != snapshot.currency {
             return Err(crate::error::internal(format!(
@@ -80,14 +90,6 @@ fn build_trial_balance(
         let (opening_debit, opening_credit) = split_signed_balance(opening)?;
         let (closing_debit, closing_credit) = split_signed_balance(closing)?;
 
-        if balance.account_segments.len() == 1 {
-            add_amount(&mut totals.opening_debit, opening_debit)?;
-            add_amount(&mut totals.opening_credit, opening_credit)?;
-            add_amount(&mut totals.period_debit, debit)?;
-            add_amount(&mut totals.period_credit, credit)?;
-            add_amount(&mut totals.closing_debit, closing_debit)?;
-            add_amount(&mut totals.closing_credit, closing_credit)?;
-        }
 
         rows.push(TrialBalanceRow {
             account: path.as_external(),
@@ -248,4 +250,19 @@ mod tests {
         let error = build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![row])).unwrap_err();
         assert_eq!(error.code(), tonic::Code::Internal);
     }
+    #[test]
+    fn opposing_child_balances_are_not_netted_out_of_totals() {
+        let report = build_trial_balance(snapshot(AccountingPeriodStatus::Closed, vec![
+            balance(&["accounts"], 0, 100, 100, 0),
+            balance(&["accounts", "debit"], 0, 100, 0, 100),
+            balance(&["accounts", "credit"], 0, 0, 100, -100),
+        ])).unwrap();
+        let totals = report.totals.unwrap();
+        assert_eq!(totals.closing_debit, "100");
+        assert_eq!(totals.closing_credit, "100");
+        assert_eq!(totals.period_debit, "100");
+        assert_eq!(totals.period_credit, "100");
+        assert_eq!(report.rows[0].closing_debit, "0");
+    }
+
 }

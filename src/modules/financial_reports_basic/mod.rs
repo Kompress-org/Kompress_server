@@ -1,4 +1,6 @@
 mod trial_balance;
+mod statements;
+pub mod grpc;
 
 pub use trial_balance::get_trial_balance;
 
@@ -6,7 +8,11 @@ use crate::capabilities::contracts::{Capability, DataExportId, ModuleContext};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-const REQUESTED_DATA: &[DataExportId] = &[crate::modules::accounting::data_exports::PERIOD_BALANCES.id()];
+const REQUESTED_DATA: &[DataExportId] = &[
+    crate::modules::accounting::data_exports::PERIOD_BALANCES.id(),
+    crate::modules::accounting::data_exports::REPORT_ACCOUNT_METADATA.id(),
+    crate::modules::accounting::data_exports::REPORT_CLOSING_ACTIVITY.id(),
+];
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReportsCapability;
@@ -27,6 +33,10 @@ impl Capability for ReportsCapability {
 
     fn requested_data(&self) -> &'static [DataExportId] {
         REQUESTED_DATA
+    }
+
+    fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
+        Some(sqlx::migrate!("./migrations/modules/financial_reports_basic"))
     }
 
     async fn activate(

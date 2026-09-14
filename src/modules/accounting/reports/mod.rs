@@ -5,3 +5,7 @@
 
 mod period_snapshot;
 pub(crate) use period_snapshot::{AccountBalance, PeriodSnapshot, load_period_snapshot};
+
+mod statement_source;
+pub(crate) use statement_source::{AccountMetadata, ClosingJournal, ReportingInput, load_reporting_input_on, report_catalogue};
+pub(crate) use statement_source::{current_report_period_on, lock_report_period_on};

@@ -34,7 +34,7 @@ impl Capability for AccountingCapability {
     }
 
     fn exposed_data(&self) -> &'static [crate::capabilities::contracts::DataExport] {
-        &[super::data_exports::PERIOD_BALANCES]
+        &[super::data_exports::PERIOD_BALANCES, super::data_exports::REPORT_ACCOUNT_METADATA, super::data_exports::REPORT_CLOSING_ACTIVITY]
     }
 
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> {

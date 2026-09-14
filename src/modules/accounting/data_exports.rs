@@ -14,3 +14,16 @@ pub(crate) const PERIOD_BALANCES: DataExport = DataExport::new(
         ),
     ],
 );
+
+
+pub(crate) const REPORT_ACCOUNT_METADATA: DataExport = DataExport::new(
+    DataExportId::new("accounting", "report_account_metadata", 1),
+    "account catalogue identities, statement classifications, expected balance sides, and denomination currencies",
+    &[("sk", "účtový rozvrh, zaradenie do výkazov, očakávané strany zostatkov a meny účtov")],
+);
+
+pub(crate) const REPORT_CLOSING_ACTIVITY: DataExport = DataExport::new(
+    DataExportId::new("accounting", "report_closing_activity", 1),
+    "account movements of explicitly selected closing journals for financial reports",
+    &[("sk", "obraty účtov z výslovne vybraných uzávierkových účtovných zápisov")],
+);

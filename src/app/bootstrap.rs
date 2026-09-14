@@ -2,6 +2,7 @@ use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::modules::accounting::grpc::AccountingServiceImpl;
+use crate::modules::financial_reports_basic::grpc::FinancialReportsService;
 use crate::analytics::{
     AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl, AnalyticsServiceServer,
 };
@@ -28,6 +29,7 @@ use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
     accounting::accounting_server::AccountingServer, auth::auth_service_server::AuthServiceServer,
+    accounting::financial_reports_server::FinancialReportsServer,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
     ecb::ecb_service_server::EcbServiceServer,
@@ -136,6 +138,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
+    let financial_reports_service = FinancialReportsService { db_pool: db_pool.clone() };
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -198,6 +201,7 @@ pub async fn run_server(
             ),
         )
         .add_service(auth_layer.wrap(AccountingServer::new(accounting_service)))
+        .add_service(auth_layer.wrap(FinancialReportsServer::new(financial_reports_service)))
         .add_service(auth_layer.wrap(TableScriptServer::new(table_script_service)))
         // The one service without the layer: Register and Login must be
         // reachable without a token, so its authenticated calls authenticate
