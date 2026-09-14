@@ -1358,7 +1358,7 @@ mod tests {
             columns_json: serde_json::json!([]), indexes_json: serde_json::json!([]),
             row_display_columns: Vec::new(), default_currency: None, columns: Vec::new(), links: Vec::new(),
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
-            settings: serde_json::from_value(serde_json::json!({ "accounting": null, "accounting_transfer": null })).unwrap(),
+            settings: Default::default(),
         }
     }
 
@@ -1378,16 +1378,17 @@ mod tests {
         let original = blueprint(vec![table("orders", true)]);
         let mut serialized = serde_json::to_value(&original).unwrap();
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["tables"][0]["accounting"] = serde_json::Value::Null;
+        serialized["tables"][0]["accounting_transfer"] = serde_json::Value::Null;
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0].as_object_mut().unwrap().remove("accounting");
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0].as_object_mut().unwrap().remove("accounting_transfer");
-        let mut without_settings = original.clone();
-        without_settings.tables[0].settings.clear();
-        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), without_settings);
+        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0]["unknown_setting"] = true.into();
         assert!(parse_blueprint(&serialized.to_string()).is_err());
         let json = serde_json::to_string(&original).unwrap();
-        let duplicate_table = json.replacen("\"accounting\":null", "\"accounting\":null,\"accounting\":null", 1);
+        let duplicate_table = json.replacen("\"columns_json\":", "\"accounting\":null,\"accounting\":null,\"columns_json\":", 1);
         assert!(parse_blueprint(&duplicate_table).is_err());
         let duplicate_profile = json.replacen("\"enabled_rate_sources\":[]", "\"enabled_rate_sources\":[],\"enabled_rate_sources\":[]", 1);
         assert!(parse_blueprint(&duplicate_profile).is_err());

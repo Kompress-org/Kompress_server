@@ -25,7 +25,9 @@ struct CurrencySettings {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TableSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
     accounting: Option<AccountingContract>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     accounting_transfer: Option<AccountingTransferContract>,
 }
 
