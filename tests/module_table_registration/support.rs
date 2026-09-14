@@ -41,6 +41,7 @@ pub(super) fn module_scope(profile: &str) -> Option<td::ModuleScope> {
 
 pub(super) async fn configure(db: &DatabaseContext, actor: Uuid, profile: &str, modules: &[&str]) -> Result<td::ModuleConfiguration, tonic::Status> {
     TableDefinitionService::new(db.clone()).set_module_configuration(request(actor, td::SetModuleConfigurationRequest {
+        data_access_updates: Vec::new(),
         scope: module_scope(profile), enabled_modules: modules.iter().map(|name| (*name).into()).collect(),
         accounting_currency: String::new(),
     })).await.map(tonic::Response::into_inner)

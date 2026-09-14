@@ -2,6 +2,7 @@ mod bindings;
 mod blueprints;
 mod builtins;
 pub(crate) mod configuration;
+pub(crate) mod data_access;
 mod conversion;
 mod definitions;
 mod dispatch;

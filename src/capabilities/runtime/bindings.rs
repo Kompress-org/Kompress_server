@@ -11,6 +11,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 
 use std::sync::Arc;
 
@@ -97,6 +98,7 @@ pub(crate) enum ModuleValueBinding {
     ExchangeRates(<ExchangeRatesCapability as Capability>::ValueBinding),
     DocumentsTypst(<TypstCapability as Capability>::ValueBinding),
     DocumentsText(<TextCapability as Capability>::ValueBinding),
+    FinancialReports(<ReportsCapability as Capability>::ValueBinding),
 }
 
 impl ModuleValueBinding {
@@ -106,6 +108,7 @@ impl ModuleValueBinding {
             Self::ExchangeRates(module) => ValueBinding::add_input_names(module, names),
             Self::DocumentsTypst(module) => ValueBinding::add_input_names(module, names),
             Self::DocumentsText(module) => ValueBinding::add_input_names(module, names),
+            Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
         }
     }
 
@@ -115,6 +118,7 @@ impl ModuleValueBinding {
             Self::ExchangeRates(module) => ValueBinding::expose_name(module, name),
             Self::DocumentsTypst(module) => ValueBinding::expose_name(module, name),
             Self::DocumentsText(module) => ValueBinding::expose_name(module, name),
+            Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
         }
     }
 
@@ -138,6 +142,9 @@ impl ModuleValueBinding {
             Self::DocumentsText(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
+            Self::FinancialReports(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
         }
     }
 
@@ -158,6 +165,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::DocumentsText(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::FinancialReports(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
         }
@@ -206,6 +216,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::DocumentsText(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::FinancialReports(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

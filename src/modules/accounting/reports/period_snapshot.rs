@@ -10,13 +10,13 @@ use crate::modules::accounting::periods::lifecycle::{load_period, parse_accounti
 use crate::modules::accounting::periods::{CalculatedAccountBalance, calculate_period_balances};
 use crate::modules::accounting::relations::resolve_accounting_relations_in_transaction;
 
-pub(super) struct AccountBalance {
-    pub(super) account_segments: Vec<String>,
-    pub(super) currency: String,
-    pub(super) opening_balance: IsoMoney,
-    pub(super) period_debit: IsoMoney,
-    pub(super) period_credit: IsoMoney,
-    pub(super) closing_balance: IsoMoney,
+pub(crate) struct AccountBalance {
+    pub(crate) account_segments: Vec<String>,
+    pub(crate) currency: String,
+    pub(crate) opening_balance: IsoMoney,
+    pub(crate) period_debit: IsoMoney,
+    pub(crate) period_credit: IsoMoney,
+    pub(crate) closing_balance: IsoMoney,
 }
 
 impl From<CalculatedAccountBalance> for AccountBalance {
@@ -32,16 +32,17 @@ impl From<CalculatedAccountBalance> for AccountBalance {
     }
 }
 
-pub(super) struct PeriodSnapshot {
-    pub(super) period: AccountingPeriod,
-    pub(super) currency: String,
-    pub(super) balances: Vec<AccountBalance>,
+pub(crate) struct PeriodSnapshot {
+    pub(crate) period: AccountingPeriod,
+    pub(crate) currency: String,
+    pub(crate) balances: Vec<AccountBalance>,
 }
 
 /// Closed periods read their immutable snapshot. Open periods calculate a
 /// repeatable-read preview from closed journals without persisting it.
-pub(super) async fn load_period_snapshot(
+pub(crate) async fn load_period_snapshot(
     db_pool: &PgPool,
+    requester: crate::capabilities::runtime::Module,
     period_id: i64,
 ) -> Result<PeriodSnapshot, Status> {
     if period_id <= 0 {
@@ -59,6 +60,10 @@ pub(super) async fn load_period_snapshot(
         })?;
 
     let period = load_period(&mut *tx, period_id).await?;
+    crate::capabilities::runtime::data_access::require_on(
+        &mut tx, requester, &period.profile_name,
+        crate::capabilities::contracts::DataPermission::AccountingPeriodBalances,
+    ).await?;
     let status = AccountingPeriodStatus::try_from(period.status).map_err(|_| {
         crate::error::internal(format!("Accounting period {period_id} has an invalid status"))
     })?;

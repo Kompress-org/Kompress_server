@@ -65,6 +65,9 @@ async fn check_module(pool: PgPool, module_id: &str) {
         .await
         .unwrap();
     let db = DatabaseContext::uncached(pool.clone());
+    let selected = registry().selected(&[module_id.to_string()]).unwrap();
+    let enabled_modules = std::iter::once(module_id.to_string()).chain(selected.entries[0].requested_data().iter()
+        .map(|permission| permission.provider().to_string())).collect::<Vec<_>>();
     let mut catalogs = Vec::new();
     for profile in ["contract_first", "contract_second"] {
         if profile == "contract_second" {
@@ -77,11 +80,12 @@ async fn check_module(pool: PgPool, module_id: &str) {
         configuration::set_configuration(
             &db,
             SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 accounting_currency: String::new(),
                 scope: Some(ModuleScope {
                     target: Some(module_scope::Target::ProfileName(profile.to_string())),
                 }),
-                enabled_modules: vec![module_id.to_string()],
+                enabled_modules: enabled_modules.clone(),
             },
         )
         .await
@@ -128,4 +132,4 @@ macro_rules! module_storage_contract_tests {
     };
 }
 
-module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text);
+module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic);

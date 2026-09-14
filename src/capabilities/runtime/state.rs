@@ -11,6 +11,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
+use crate::modules::financial_reports_basic::ReportsCapability;
 
 use std::sync::Arc;
 
@@ -41,6 +42,7 @@ pub(crate) enum ModuleDefinition {
     ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::DefinitionState>),
     DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::DefinitionState>),
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
+    FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::DefinitionState>),
 }
 
 impl std::fmt::Debug for ModuleDefinition {
@@ -50,6 +52,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+            Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
         }
     }
 }
@@ -59,6 +62,7 @@ pub(crate) enum ModuleWriteState {
     ExchangeRates(ExchangeRatesCapability, Option<<ExchangeRatesCapability as Capability>::WriteState>),
     DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::WriteState>),
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
+    FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::WriteState>),
 }
 
 impl std::fmt::Debug for ModuleWriteState {
@@ -68,6 +72,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+            Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
         }
     }
 }
@@ -77,6 +82,7 @@ pub(crate) enum ModuleWriteOutput {
     ExchangeRates(ExchangeRatesCapability, <ExchangeRatesCapability as Capability>::WriteOutput),
     DocumentsTypst(TypstCapability, <TypstCapability as Capability>::WriteOutput),
     DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
+    FinancialReports(ReportsCapability, <ReportsCapability as Capability>::WriteOutput),
 }
 
 impl std::fmt::Debug for ModuleWriteOutput {
@@ -86,6 +92,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::ExchangeRates(_, _) => formatter.write_str("ExchangeRates"),
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
+            Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
         }
     }
 }
@@ -97,6 +104,7 @@ impl ModuleDefinition {
             Self::ExchangeRates(module, _) => module.id(),
             Self::DocumentsTypst(module, _) => module.id(),
             Self::DocumentsText(module, _) => module.id(),
+            Self::FinancialReports(module, _) => module.id(),
         }
     }
 
@@ -106,6 +114,7 @@ impl ModuleDefinition {
             Self::ExchangeRates(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::DocumentsTypst(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::FinancialReports(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
         }
     }
 
@@ -115,6 +124,7 @@ impl ModuleDefinition {
             Self::ExchangeRates(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::DocumentsTypst(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::FinancialReports(module, state) => Capability::column_policy(module, column, state.as_ref()),
         }
     }
 
@@ -130,6 +140,7 @@ impl ModuleDefinition {
             Self::ExchangeRates(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::DocumentsTypst(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::FinancialReports(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
         }
     }
 }
@@ -141,6 +152,7 @@ impl ModuleWriteState {
             Self::ExchangeRates(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::DocumentsTypst(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::FinancialReports(module, state) => Capability::storage_error(module, error, state.as_ref()),
         }
     }
 }
@@ -152,6 +164,7 @@ impl ModuleWriteOutput {
             Self::ExchangeRates(module, state) => Capability::decorate_response(module, state, response),
             Self::DocumentsTypst(module, state) => Capability::decorate_response(module, state, response),
             Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
+            Self::FinancialReports(module, state) => Capability::decorate_response(module, state, response),
         }
     }
 }

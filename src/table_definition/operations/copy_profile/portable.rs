@@ -732,6 +732,7 @@ async fn plan_in_tx(
     let mut module_ids = current.ids().into_iter().map(str::to_string).collect::<Vec<_>>();
     for module in &blueprint.modules { if !module_ids.contains(module) { module_ids.push(module.clone()); } }
     let prospective = crate::capabilities::registry().selected(&module_ids)?;
+    prospective.validate_data_dependencies()?;
     let mut actions = Vec::new();
     let enable_modules = blueprint.modules.iter().filter(|module| !current.contains(module))
         .map(|module| EnableModuleOperation { module: module.clone() }).collect::<Vec<_>>();

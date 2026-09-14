@@ -49,6 +49,7 @@ async fn invalid_configuration_requests_preserve_both_profiles(pool: PgPool) {
     ];
     for (scope, modules, expected) in cases {
         let error = service.set_module_configuration(request(admin, td::SetModuleConfigurationRequest {
+            data_access_updates: Vec::new(),
             scope, enabled_modules: modules.into_iter().map(str::to_string).collect(), accounting_currency: String::new(),
         })).await.unwrap_err();
         assert_eq!(error.code(), expected, "{error}");

@@ -9,10 +9,11 @@ use common::proto::komp_ac::accounting::{
 };
 use server::modules::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
-    get_trial_balance, list_period_balances, post_journal, reopen_accounting_period,
+    list_period_balances, post_journal, reopen_accounting_period,
     reopen_journal,
 };
 use std::time::Duration;
+use server::modules::financial_reports_basic::get_trial_balance;
 use tokio::time::timeout;
 use tonic::Code;
 use uuid::Uuid;
@@ -21,6 +22,20 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
+    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
+    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile_name.clone())) });
+    let current = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest { scope: scope.clone() }))
+        .await.unwrap().into_inner();
+    let mut selected = current.selected_modules;
+    selected.push("financial_reports_basic".into());
+    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
+        scope, enabled_modules: selected, accounting_currency: String::new(),
+        data_access_updates: vec![td::ModuleDataAccessUpdate {
+            requesting_module: "financial_reports_basic".into(), permission: td::ModuleDataPermission::AccountingPeriodBalances.into(),
+            decision: td::ModuleDataAccessDecision::Allow.into(),
+        }],
+    })).await.unwrap();
     for account in ["221", "311", "311/105/11", "604"] {
         ensure_account(
             &pool,
@@ -53,6 +68,31 @@ fn balanced_lines() -> Vec<JournalLineInput> {
             conversion_options: None,
         },
     ]
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn trial_balance_data_access_can_be_revoked_without_blocking_accounting_balances() {
+    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
+    let (pool, profile) = setup_accounting_db().await;
+    let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile.clone(), period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(),
+        period_end: String::new(), previous_period_id: None,
+    }).await.unwrap();
+    get_trial_balance(&pool, GetTrialBalanceRequest { period_id: period.id }).await.unwrap();
+    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile)) });
+    let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
+    let configuration = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest { scope: scope.clone() }))
+        .await.unwrap().into_inner();
+    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
+        scope, enabled_modules: configuration.selected_modules, accounting_currency: String::new(),
+        data_access_updates: vec![td::ModuleDataAccessUpdate {
+            requesting_module: "financial_reports_basic".into(), permission: td::ModuleDataPermission::AccountingPeriodBalances.into(),
+            decision: td::ModuleDataAccessDecision::Revoke.into(),
+        }],
+    })).await.unwrap();
+    assert_eq!(get_trial_balance(&pool, GetTrialBalanceRequest { period_id: period.id }).await.unwrap_err().code(), Code::PermissionDenied);
+    list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id }).await.unwrap();
 }
 
 #[tokio::test]

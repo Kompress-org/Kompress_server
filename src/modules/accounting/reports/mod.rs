@@ -4,4 +4,4 @@
 //! source is shared so predvaha, súvaha, and výsledovka cannot drift apart.
 
 mod period_snapshot;
-pub mod trial_balance;
+pub(crate) use period_snapshot::{AccountBalance, PeriodSnapshot, load_period_snapshot};

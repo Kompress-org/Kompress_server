@@ -265,6 +265,7 @@ async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_defa
         let error = crate::capabilities::runtime::configuration::set_configuration(
             &crate::db::DatabaseContext::uncached(pool.clone()),
             common::proto::komp_ac::table_definition::SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 scope: Some(common::proto::komp_ac::table_definition::ModuleScope {
                     target: Some(common::proto::komp_ac::table_definition::module_scope::Target::ProfileName(name.into())),
                 }),

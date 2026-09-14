@@ -25,6 +25,7 @@ impl CapabilityRegistry {
             .map_err(|error| crate::error::internal(format!("Failed to load module scopes: {error}")))?;
         for (schema_id, profile_name) in scopes {
             let selected = super::selection::for_profile_on(&mut **tx, &profile_name).await?;
+            selected.validate_data_dependencies()?;
             let context = super::ModuleContext {
                 schema_id,
                 profile_name: &profile_name,

@@ -7,6 +7,7 @@ static MODULES: &[Module] = &[
     Module::ExchangeRates(ExchangeRatesCapability),
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),
     Module::DocumentsText(crate::modules::documents_text::TextCapability),
+    Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
 ];
 
 pub(crate) fn registry() -> CapabilityRegistry {

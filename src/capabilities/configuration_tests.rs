@@ -14,6 +14,7 @@ fn scope(name: &str) -> Option<ProtoScope> {
 
 fn request(name: &str, modules: &[&str]) -> SetModuleConfigurationRequest {
     SetModuleConfigurationRequest {
+        data_access_updates: Vec::new(),
         accounting_currency: String::new(),
         scope: scope(name),
         enabled_modules: modules.iter().map(|id| (*id).into()).collect(),
@@ -28,6 +29,88 @@ async fn setup(pool: &sqlx::PgPool) {
     .execute(pool)
     .await
     .unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate, ModuleDataPermission};
+    use super::contracts::DataPermission;
+    use super::runtime::{Module, data_access};
+    setup(&pool).await;
+    let db = DatabaseContext::uncached(pool.clone());
+    let modules = ["accounting", "financial_reports_basic"];
+    let mut selection = request("first", &modules);
+    selection.accounting_currency = "EUR".into();
+    let pending = set_configuration(&db, selection.clone()).await.unwrap();
+    assert_eq!(pending.data_access_requests.len(), 1);
+    assert!(!pending.data_access_requests[0].granted);
+    async fn read(pool: &sqlx::PgPool, profile: &str) -> Result<(), tonic::Status> {
+        let mut tx = pool.begin().await.unwrap();
+        let result = data_access::require_on(&mut tx,
+            Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
+            profile, DataPermission::AccountingPeriodBalances).await;
+        tx.rollback().await.unwrap();
+        result
+    }
+    assert_eq!(read(&pool, "first").await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    let update = |decision: ModuleDataAccessDecision| ModuleDataAccessUpdate {
+        requesting_module: "financial_reports_basic".into(), permission: ModuleDataPermission::AccountingPeriodBalances.into(),
+        decision: decision.into(),
+    };
+    selection.data_access_updates = vec![update(ModuleDataAccessDecision::Allow)];
+    assert!(set_configuration(&db, selection.clone()).await.unwrap().data_access_requests[0].granted);
+    read(&pool, "first").await.unwrap();
+    read(&pool, "first").await.unwrap();
+    selection.data_access_updates.clear();
+    assert!(set_configuration(&db, selection.clone()).await.unwrap().data_access_requests[0].granted);
+
+    set_configuration(&db, request("second", &["accounting"])).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    copy_selection(&mut tx, "first", "second").await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(read(&pool, "second").await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    selection.data_access_updates = vec![update(ModuleDataAccessDecision::Revoke)];
+    assert!(!set_configuration(&db, selection.clone()).await.unwrap().data_access_requests[0].granted);
+    assert_eq!(read(&pool, "first").await.unwrap_err().code(), tonic::Code::PermissionDenied);
+
+    selection.data_access_updates = vec![update(ModuleDataAccessDecision::Allow)];
+    set_configuration(&db, selection.clone()).await.unwrap();
+    set_configuration(&db, request("first", &["accounting"])).await.unwrap();
+    selection.data_access_updates.clear();
+    assert!(!set_configuration(&db, selection).await.unwrap().data_access_requests[0].granted);
+    assert_eq!(read(&pool, "first").await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    let mut defaults = request("global", &modules);
+    defaults.data_access_updates = vec![update(ModuleDataAccessDecision::Allow)];
+    assert_eq!(set_configuration(&db, defaults).await.unwrap_err().code(), tonic::Code::InvalidArgument);
+    let mut missing = request("future", &modules);
+    missing.data_access_updates = vec![update(ModuleDataAccessDecision::Allow)];
+    assert_eq!(set_configuration(&db, missing).await.unwrap_err().code(), tonic::Code::NotFound);
+}
+
+#[test]
+fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
+    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate, ModuleDataPermission};
+    let selected = super::registry().selected(&["accounting".into(), "financial_reports_basic".into()]).unwrap();
+    let valid = ModuleDataAccessUpdate {
+        requesting_module: "financial_reports_basic".into(), permission: ModuleDataPermission::AccountingPeriodBalances.into(),
+        decision: ModuleDataAccessDecision::Allow.into(),
+    };
+    assert!(super::runtime::data_access::parse_updates(vec![valid.clone()], &selected).is_ok());
+    for invalid in [
+        ModuleDataAccessUpdate { requesting_module: "accounting".into(), ..valid.clone() },
+        ModuleDataAccessUpdate { requesting_module: "unknown".into(), ..valid.clone() },
+        ModuleDataAccessUpdate { permission: 0, ..valid.clone() },
+        ModuleDataAccessUpdate { permission: 999, ..valid.clone() },
+        ModuleDataAccessUpdate { decision: 0, ..valid.clone() },
+        ModuleDataAccessUpdate { decision: 999, ..valid.clone() },
+    ] {
+        assert!(super::runtime::data_access::parse_updates(vec![invalid], &selected).is_err());
+    }
+    assert!(super::runtime::data_access::parse_updates(vec![valid.clone(), valid.clone()], &selected).is_err());
+    let without_reports = super::registry().selected(&["accounting".into()]).unwrap();
+    assert!(super::runtime::data_access::parse_updates(vec![valid], &without_reports).is_err());
+    let without_provider = super::registry().selected(&["financial_reports_basic".into()]).unwrap();
+    assert!(without_provider.validate_data_dependencies().is_err());
 }
 
 #[test]

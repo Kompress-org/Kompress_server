@@ -272,6 +272,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
             }, &indexer).await.is_err());
             let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
             let error = service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 accounting_currency: String::new(),
                 scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(target)) }), enabled_modules: vec![],
             })).await.unwrap_err();
@@ -406,6 +407,7 @@ async fn shared_documents_isolate_profiles_using_the_same_template() {
     test_support::enable_profile_modules(&pool, &empty, &["documents_text"]).await;
     let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
     service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
+        data_access_updates: Vec::new(),
         accounting_currency: String::new(),
         scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(empty.clone())) }),
         enabled_modules: vec![],

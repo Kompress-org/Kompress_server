@@ -24,7 +24,7 @@ use crate::modules::accounting::{
     correct_journal,
     ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
     get_journal,
-    get_profile_approval, get_trial_balance, list_accounting_periods,
+    get_profile_approval, list_accounting_periods,
     list_opening_balance_accounts, list_period_balances, list_unbalanced_journals,
     map_opening_balance_account,
     post_journal_for_actor, reopen_accounting_period, search_journals,
@@ -398,7 +398,7 @@ impl Accounting for AccountingServiceImpl {
             rbac::action::READ,
         )
         .await?;
-        let response = get_trial_balance(&self.db_pool, request.into_inner()).await?;
+        let response = crate::modules::financial_reports_basic::get_trial_balance(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

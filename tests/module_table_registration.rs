@@ -83,6 +83,7 @@ async fn set_modules(
         .set_module_configuration(request(
             actor,
             td::SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 accounting_currency: String::new(),
                 scope: Some(td::ModuleScope {
                     target: Some(td::module_scope::Target::ProfileName(profile.into())),
@@ -2670,6 +2671,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     for (profile, amount) in [("first", "12.50"), ("second", "31.25")] {
         let configuration = TableDefinitionService::new(db.clone()).set_module_configuration(request(
             admin, td::SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 scope: Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.into())) }),
                 enabled_modules: vec!["documents_text".into(), "accounting".into()],
                 accounting_currency: "EUR".into(),

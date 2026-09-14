@@ -61,7 +61,13 @@ async fn configuration(
         ).bind(name).fetch_optional(&mut *executor).await.map_err(crate::error::internal)?
             .flatten().unwrap_or_default(),
     };
+    let schema_id = match scope {
+        ModuleScope::Defaults => None,
+        ModuleScope::Profile(name) => sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(name).fetch_optional(&mut *executor).await.map_err(crate::error::internal)?,
+    };
     Ok(ModuleConfiguration {
+        data_access_requests: super::data_access::requests(executor, schema_id).await?,
         accounting_currency,
         scope: Some(scope.to_proto()),
         available_modules: registry().ids().into_iter().map(str::to_string).collect(),
@@ -148,9 +154,14 @@ pub(crate) async fn set_configuration(
         Some(crate::column_types::money::normalize_currency_code(&request.accounting_currency)?)
     };
     let selected = registry().selected(&request.enabled_modules)?;
+    selected.validate_data_dependencies()?;
+    let access_updates = super::data_access::parse_updates(request.data_access_updates, &selected)?;
     let profile_name = match &scope {
         ModuleScope::Profile(name) => name,
         ModuleScope::Defaults => {
+            if !access_updates.is_empty() {
+                return Err(Status::invalid_argument("Module data access must be approved separately for each profile"));
+            }
             let mut tx = db.begin().await.map_err(crate::error::internal)?;
             lock_configuration(&mut tx).await?;
             sqlx::query("DELETE FROM module_defaults")
@@ -219,6 +230,7 @@ pub(crate) async fn set_configuration(
         })?;
     }
     let current = for_profile_on(&mut tx, profile_name).await?;
+    super::data_access::apply_updates(&mut tx, schema_id, &current, &access_updates).await?;
     let context = ModuleContext {
         schema_id,
         profile_name: profile_name,
@@ -329,6 +341,7 @@ pub(crate) async fn activate_profile(
     profile_name: &str,
 ) -> Result<(), Status> {
     let selected = for_profile_on(&mut **tx, profile_name).await?;
+    selected.validate_data_dependencies()?;
     let context = ModuleContext {
         schema_id,
         profile_name,
@@ -384,6 +397,7 @@ pub(crate) async fn copy_selection(
         })?;
     }
     let current = for_profile_on(&mut **tx, target_profile).await?;
+    current.validate_data_dependencies()?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(target_profile)
         .fetch_one(&mut **tx)

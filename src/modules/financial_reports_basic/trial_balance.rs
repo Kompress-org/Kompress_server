@@ -10,7 +10,7 @@ use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtra
 use sqlx::PgPool;
 use tonic::Status;
 
-use super::period_snapshot::{PeriodSnapshot, load_period_snapshot};
+use crate::modules::accounting::reports::{PeriodSnapshot, load_period_snapshot};
 use crate::modules::accounting::AccountPath;
 
 struct TrialBalanceAmounts {
@@ -26,7 +26,7 @@ pub async fn get_trial_balance(
     db_pool: &PgPool,
     request: GetTrialBalanceRequest,
 ) -> Result<GetTrialBalanceResponse, Status> {
-    let snapshot = load_period_snapshot(db_pool, request.period_id).await?;
+    let snapshot = load_period_snapshot(db_pool, crate::capabilities::runtime::Module::FinancialReports(super::ReportsCapability), request.period_id).await?;
     build_trial_balance(snapshot)
 }
 
@@ -139,7 +139,7 @@ fn decimal_text(amount: IsoMoney) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::period_snapshot::AccountBalance;
+    use crate::modules::accounting::reports::AccountBalance;
     use common::proto::komp_ac::accounting::{
         AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType,
     };

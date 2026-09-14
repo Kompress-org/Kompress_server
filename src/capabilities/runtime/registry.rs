@@ -69,6 +69,17 @@ impl CapabilityRegistry {
         Ok(selected)
     }
 
+    pub(crate) fn validate_data_dependencies(&self) -> Result<(), Status> {
+        for module in &self.entries {
+            for permission in module.requested_data() {
+                if !self.contains(permission.provider()) {
+                    return Err(Status::failed_precondition(format!("Module '{}' requires '{}' to be enabled", module.id(), permission.provider())));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn document_format(&self) -> Result<Option<crate::documents::DocumentFormat>, Status> {
         let mut formats = self.entries.iter().filter_map(|entry| entry.document_format());
         let format = formats.next();

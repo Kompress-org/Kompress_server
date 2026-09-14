@@ -478,6 +478,7 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
     }
     service
         .set_module_configuration(superadmin_request(SetModuleConfigurationRequest {
+                data_access_updates: Vec::new(),
                 accounting_currency: String::new(),
             scope,
             enabled_modules,
