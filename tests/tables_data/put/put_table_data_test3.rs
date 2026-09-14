@@ -276,7 +276,7 @@ async fn create_financial_update_table(
 
 #[fixture]
 async fn advanced_data_type_test_context() -> AdvancedDataTypeTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("adv_dtype_profile_{}", unique_id);
     let table_name = format!("adv_dtype_table_{}", unique_id);
@@ -292,7 +292,7 @@ async fn advanced_data_type_test_context() -> AdvancedDataTypeTestContext {
 
 #[fixture]
 async fn foreign_key_update_test_context() -> ForeignKeyUpdateTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("fk_update_profile_{}", unique_id);
     let category_table = format!("category_upd_{}", unique_id);
@@ -312,7 +312,7 @@ async fn foreign_key_update_test_context() -> ForeignKeyUpdateTestContext {
 
 #[fixture]
 async fn integer_robustness_test_context() -> IntegerRobustnessTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("int_robust_profile_{}", unique_id);
     let mixed_table = format!("mixed_int_table_{}", unique_id);
@@ -333,7 +333,7 @@ async fn integer_robustness_test_context() -> IntegerRobustnessTestContext {
 
 #[fixture]
 async fn financial_update_test_context() -> FinancialUpdateTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("financial_upd_profile_{}", unique_id);
     let table_name = format!("invoices_upd_{}", unique_id);

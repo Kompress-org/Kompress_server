@@ -1,6 +1,6 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
-use crate::common::{resolve_db_column_name, setup_test_db};
+use crate::common::{resolve_db_column_name, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
     GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
@@ -15,7 +15,7 @@ use tonic;
 
 #[fixture]
 async fn pool() -> DatabaseContext {
-    setup_test_db().await
+    setup_isolated_db().await
 }
 
 #[fixture]

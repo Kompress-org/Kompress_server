@@ -1,5 +1,5 @@
 use server::db::DatabaseContext;
-use crate::common::{setup_test_db, superadmin_request, test_profile_name};
+use crate::common::{setup_isolated_db, superadmin_request, test_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use common::proto::komp_ac::table_validation::{
@@ -32,7 +32,7 @@ fn unique_table_name() -> String {
 }
 
 async fn setup_validation_table() -> ValidationTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let table_name = unique_table_name();
     let profile_name = test_profile_name(&pool).await;
 
@@ -86,6 +86,18 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
         db: ctx.pool.clone(),
     };
 
+    let error = TableValidationService::update_field_validation(
+        &svc,
+        superadmin_request(UpdateFieldValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            validation: Some(FieldValidation::default()),
+            update_mask: None,
+        }),
+    ).await.expect_err("an omitted update mask must be rejected");
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+
     let update_response = TableValidationService::update_field_validation(
         &svc,
         superadmin_request(UpdateFieldValidationRequest {
@@ -128,7 +140,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
                 required: true,
                 locked: false,
             }),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }),
     )
     .await
@@ -200,7 +212,7 @@ async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly(
             table_name: ctx.table_name.clone(),
             data_key: "status".into(),
             validation: Some(validation),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }),
     )
     .await
@@ -313,7 +325,7 @@ async fn replace_table_validation_removes_omitted_fields() {
                     required: false,
                     locked: false,
                 }),
-                update_mask: None,
+                update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
             }),
         )
         .await
@@ -406,7 +418,7 @@ async fn update_field_validation_rejects_unknown_column() {
                 required: false,
                 locked: false,
             }),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }),
     )
     .await

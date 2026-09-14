@@ -1,8 +1,8 @@
 use server::db::DatabaseContext;
-use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest, CorrectJournalRequest,
-    ConfigureAccountingPeriodRequest, EnsureAccountRequest, GenerateAccountingTransferRequest,
+    ConfigureAccountingPeriodRequest, GenerateAccountingTransferRequest,
     JournalLineCorrection, JournalLineInput, JournalSide, ListOpeningBalanceAccountsRequest,
     ListPeriodBalancesRequest, MapOpeningBalanceAccountRequest, OpeningBalanceStatus,
     PostJournalRequest, ReopenAccountingPeriodRequest, UnmapOpeningBalanceAccountRequest,
@@ -176,9 +176,9 @@ async fn post_closed_in_currency(
         .map(|line| line.account.as_str())
         .collect::<std::collections::BTreeSet<_>>()
     {
-        ensure_account(
+        create_account_fixture(
             pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.to_string(),
                 account: account.to_string(),
                 denomination_currency: currency.to_string(),
@@ -227,9 +227,9 @@ async fn post_closed_journal(
         .map(|line| line.account.as_str())
         .collect::<std::collections::BTreeSet<_>>()
     {
-        ensure_account(
+        create_account_fixture(
             pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.to_string(),
                 account: account.to_string(),
                 denomination_currency: "EUR".to_string(),
@@ -353,9 +353,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         accountant_id,
     )
     .await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: source_profile.clone(),
             account: ["321".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -385,9 +385,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         accountant_id,
     )
     .await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: target_profile.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -395,9 +395,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("second target account must exist");
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: target_profile.clone(),
             account: ["315".to_string(), "CZK".to_string()].join("/"),
             denomination_currency: "CZK".to_string(),
@@ -514,9 +514,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     assert_eq!(june.current_balance, "8500");
     assert_eq!(june.status, i32::from(OpeningBalanceStatus::Final));
 
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: target_profile.clone(),
             account: ["602".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -622,9 +622,9 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         accountant_id,
     )
     .await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -791,9 +791,9 @@ async fn unmapped_source_balances_report_value_left_behind() {
         accountant_id,
     )
     .await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -987,9 +987,9 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     assert_eq!(source_receivable.closing_quantity, "26000");
 
     for account in ["311", "602"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: target_profile.clone(),
                 account: [account.to_string()].join("/"),
                 denomination_currency: "CZK".to_string(),
@@ -1119,9 +1119,9 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .expect("source period must close");
 
     for account in ["311", "602"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: target_profile.clone(),
                 account: [account.to_string()].join("/"),
                 denomination_currency: "CZK".to_string(),
@@ -1293,9 +1293,9 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         accountant_id,
     )
     .await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -1544,9 +1544,9 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     .await
     .expect("mapping administrator must exist");
     for account in ["311", "315", "316", "602"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.clone(),
                 account: account.to_string(),
                 denomination_currency: "EUR".to_string(),

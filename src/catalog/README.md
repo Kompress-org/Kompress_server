@@ -301,8 +301,7 @@ A reported feature describes table support, not user permission or a guarantee
 that every request is valid. Column restrictions, locks, existing data and RBAC
 still apply. New operations need an explicit backend check and a regression test.
 
-The existing `catalog_managed` field keeps its previous meaning for old clients.
-The feature list is additive, and older clients need no changes. It is derived
+The feature list is derived
 from current metadata and module policy, not stored as another configuration
 snapshot. Profile overrides do not grant physical schema-editing capabilities.
 

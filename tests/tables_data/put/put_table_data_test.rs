@@ -13,7 +13,7 @@ use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::post_table_data;
 // The put_table_data handler is the function we are testing.
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, resolve_db_column_names, setup_test_db};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
 use futures;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
@@ -190,7 +190,7 @@ struct TestContext {
 
 #[fixture]
 async fn test_context() -> TestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("test_profile_{}", unique_id);
     let table_name = format!("adresar_test_{}", unique_id);
@@ -354,7 +354,7 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_update_text_named_telefon_has_no_legacy_length_limit(
+async fn test_update_text_named_telefon_has_no_name_based_length_limit(
     #[future] test_context: TestContext,
 ) {
     // Arrange
@@ -664,7 +664,7 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
 #[tokio::test]
 #[parallel(db)]
 async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("phone_alias_profile_{unique_id}");
     let table_name = format!("phone_alias_table_{unique_id}");

@@ -78,11 +78,24 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
     let table_id = create_table(&pool, &profile_name).await;
     let obsolete = column(&pool, table_id, "obsolete").await;
 
+    let error = put_table_definition(
+        &pool,
+        PutTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            remove_column_ids: vec![obsolete.0],
+            expected_row_version: 1,
+            ..Default::default()
+        },
+    ).await.expect_err("an empty destination name must be rejected");
+    assert_eq!(error.code(), Code::InvalidArgument);
+
     let response = put_table_definition(
         &pool,
         PutTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
+            new_table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
             add_columns: vec![ColumnDefinition {
                 name: "note".to_string(),
@@ -253,6 +266,7 @@ async fn put_rejects_a_table_with_even_one_physical_row_and_rolls_back_every_cha
         PutTableDefinitionRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
+            new_table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
             add_columns: vec![text_column("note")],
             expected_row_version: 1,
@@ -294,6 +308,7 @@ async fn put_rejects_a_stale_definition_revision() {
         PutTableDefinitionRequest {
             profile_name,
             table_name: "orders".to_string(),
+            new_table_name: "orders".to_string(),
             remove_column_ids: vec![obsolete.0],
             expected_row_version: 1,
             ..Default::default()

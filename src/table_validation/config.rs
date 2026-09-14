@@ -110,7 +110,7 @@ pub fn default_field_validation(
 
 /// Deserialize the stored JSONB config into the canonical typed model.
 ///
-/// No legacy fallback is performed here. Stored config must match the current
+/// Stored config must match the current
 /// `FieldValidation` schema exactly.
 pub fn deserialize_field_validation(
     data_key: String,

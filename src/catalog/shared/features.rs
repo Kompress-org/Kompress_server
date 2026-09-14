@@ -49,10 +49,6 @@ impl CatalogFeatures {
         }
     }
 
-    pub(crate) fn catalog_managed(&self) -> bool {
-        self.catalog_managed
-    }
-
     pub(crate) fn supports(&self, feature: CatalogFeature) -> bool {
         match feature {
             CatalogFeature::Unspecified => false,
@@ -165,7 +161,6 @@ mod tests {
         let mut policy = CatalogFeatures::new(ManagedTableKind::System, "feature_fixture", None);
         policy.bound_storage = true;
         policy.catalog_managed = true;
-        assert!(policy.catalog_managed());
         assert!(policy.supports(CatalogFeature::WriteRows));
         assert!(policy.supports(CatalogFeature::Validation));
         assert!(policy.supports(CatalogFeature::ColumnRequired));
@@ -179,31 +174,4 @@ mod tests {
         assert!(!policy.supports(CatalogFeature::DeleteRows));
     }
 
-    #[test]
-    fn feature_field_is_additive_for_existing_clients_and_responses() {
-        use common::proto::komp_ac::table_definition::TableDetail;
-        #[derive(Clone, PartialEq, prost::Message)]
-        struct OldTableDetail {
-            #[prost(string, tag = "1")]
-            name: String,
-            #[prost(bool, tag = "14")]
-            catalog_managed: bool,
-        }
-        let current = TableDetail {
-            name: "rows".into(), catalog_managed: true,
-            catalog_features: vec![CatalogFeature::WriteRows as i32],
-            ..Default::default()
-        };
-        let old = OldTableDetail::decode(current.encode_to_vec().as_slice()).unwrap();
-        assert_eq!(old.name, current.name);
-        assert!(old.catalog_managed);
-        let decoded = TableDetail::decode(old.encode_to_vec().as_slice()).unwrap();
-        assert!(decoded.catalog_managed);
-        assert!(decoded.catalog_features.is_empty());
-        let mut old_json = serde_json::to_value(&current).unwrap();
-        old_json.as_object_mut().unwrap().remove("catalog_features");
-        let decoded: TableDetail = serde_json::from_value(old_json).unwrap();
-        assert!(decoded.catalog_managed);
-        assert!(decoded.catalog_features.is_empty());
-    }
 }

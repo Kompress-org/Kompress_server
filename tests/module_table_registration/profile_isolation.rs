@@ -486,7 +486,7 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
             required: true,
             allowed_values: Some(validation::AllowedValues { values: vec!["first".into(), "first changed".into()], ..Default::default() }),
             ..Default::default()
-        }), update_mask: None,
+        }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
     })).await.unwrap();
     let update = |index: usize, profile: &str, value: &str| data::PutTableDataRequest {
         profile_name: profile.into(), table_name: "entries".into(), id: entries[index].inserted_id,

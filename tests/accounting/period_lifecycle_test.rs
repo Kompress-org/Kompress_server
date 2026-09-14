@@ -1,9 +1,9 @@
 use server::db::DatabaseContext;
-use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    EnsureAccountRequest, GetTrialBalanceRequest, JournalLineInput, JournalSide,
+    GetTrialBalanceRequest, JournalLineInput, JournalSide,
     ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
     ReopenJournalRequest,
 };
@@ -39,9 +39,9 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
         }],
     })).await.unwrap();
     for account in ["221", "311", "311/105/11", "604"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.clone(),
                 account: account.to_string(),
                 denomination_currency: "EUR".to_string(),
@@ -96,7 +96,7 @@ async fn trial_balance_data_access_can_be_revoked_without_blocking_accounting_ba
         }],
     })).await.unwrap();
     assert_eq!(get_trial_balance(&pool, GetTrialBalanceRequest { period_id: period.id }).await.unwrap_err().code(), Code::PermissionDenied);
-    list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id }).await.unwrap();
+    list_period_balances(&pool, ListPeriodBalancesRequest { period_id: period.id, preview_revaluation: false }).await.unwrap();
 }
 
 #[tokio::test]

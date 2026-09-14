@@ -1,6 +1,6 @@
 use server::db::DatabaseContext;
 // tests/tables_data/handlers/post_table_data_test.rs
-use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
@@ -198,7 +198,7 @@ struct TestContext {
 // Fixtures
 #[fixture]
 async fn test_context() -> TestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("test_profile_{}", unique_id);
     let table_name = format!("adresar_test_{}", unique_id);
@@ -520,7 +520,7 @@ async fn test_create_table_data_minimal_request(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_create_table_data_text_named_telefon_has_no_legacy_length_limit(
+async fn test_create_table_data_text_named_telefon_has_no_name_based_length_limit(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
 ) {

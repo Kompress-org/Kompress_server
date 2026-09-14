@@ -247,12 +247,6 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> Dat
     pool
 }
 
-/// Compatibility alias for the old function name
-/// This allows existing tests to continue working without modification
-pub async fn setup_test_db() -> DatabaseContext {
-    setup_isolated_db().await
-}
-
 pub async fn test_profile_name(pool: &DatabaseContext) -> String {
     sqlx::query_scalar("SELECT name FROM schemas WHERE description = $1")
         .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
@@ -580,11 +574,15 @@ pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
     }
 }
 
-/// Compatibility fixture for tests of downstream accounting behavior.
-/// Production creates accounts by posting rows to the dynamic account catalogue.
-pub async fn ensure_account(
+pub struct AccountFixture {
+    pub profile_name: String,
+    pub account: String,
+    pub denomination_currency: String,
+}
+
+pub async fn create_account_fixture(
     pool: &DatabaseContext,
-    request: common::proto::komp_ac::accounting::EnsureAccountRequest,
+    request: AccountFixture,
 ) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
     use common::proto::komp_ac::tables_data::PostTableDataRequest;
     use prost_types::{Value, value::Kind};
@@ -604,36 +602,6 @@ pub async fn ensure_account(
     } else {
         request.denomination_currency.to_ascii_uppercase()
     };
-
-    if let Ok(id) = server::modules::accounting::resolve_external_account_id(
-        pool,
-        &request.profile_name,
-        &request.account,
-        &denomination_currency,
-    )
-    .await
-        && has_active_account_row(pool, &request.profile_name, id).await?
-    {
-        return load_test_account(pool, &request.profile_name, id, &request.account).await;
-    }
-
-    // The path already exists, but in another denomination. Preserve the old
-    // fixture's conflict semantics instead of trying to insert a duplicate row.
-    if denomination_currency != profile_currency
-        && let Ok(id) = server::modules::accounting::resolve_external_account_id(
-            pool,
-            &request.profile_name,
-            &request.account,
-            &profile_currency,
-        )
-        .await
-        && has_active_account_row(pool, &request.profile_name, id).await?
-    {
-        return Err(tonic::Status::failed_precondition(format!(
-            "Account '{}' already exists in another currency",
-            request.account
-        )));
-    }
 
     let mut data = HashMap::from([(
         "account".to_string(),
@@ -665,40 +633,6 @@ pub async fn ensure_account(
     )
     .await?;
     load_test_account(pool, &request.profile_name, id, &request.account).await
-}
-
-async fn has_active_account_row(
-    pool: &DatabaseContext,
-    profile_name: &str,
-    account_id: i64,
-) -> Result<bool, tonic::Status> {
-    let (table_name, physical_name) = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT definition.table_name, column_definition.physical_name
-           FROM profile_account_definitions account_definition
-           JOIN schemas profile ON profile.id = account_definition.schema_id
-           JOIN table_definitions definition
-             ON definition.id = account_definition.table_definition_id
-           JOIN table_definition_columns column_definition
-             ON column_definition.id = account_definition.account_column_id
-           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
-    )
-    .bind(profile_name)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| tonic::Status::internal(error.to_string()))?;
-    let source = format!(
-        "\"{}\".\"{}\"",
-        profile_name.replace('"', "\"\""),
-        table_name.replace('"', "\"\"")
-    );
-    let column = format!("\"{}\"", physical_name.replace('"', "\"\""));
-    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {source} WHERE {column} = $1 AND deleted = FALSE)"
-    )))
-    .bind(account_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|error| tonic::Status::internal(error.to_string()))
 }
 
 async fn load_test_account(

@@ -1,5 +1,5 @@
 use server::db::DatabaseContext;
-use crate::common::{resolve_db_column_name, setup_test_db, test_profile_name};
+use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, GetProfileDetailsRequest, LinkedValueDefinition,
     MoneyRounding, PostTableDefinitionRequest, SetColumnRequiredRequest,
@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 #[fixture]
 async fn pool() -> DatabaseContext {
-    setup_test_db().await
+    setup_isolated_db().await
 }
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -427,6 +427,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     server::table_definition::put_table_definition(&pool,
         common::proto::komp_ac::table_definition::PutTableDefinitionRequest {
             profile_name: profile.clone(), table_name: "empty_orders".into(),
+            new_table_name: "empty_orders".into(),
             expected_row_version: empty.row_version,
             remove_column_ids: vec![empty.column_behaviors["address"].column_id],
             ..Default::default()

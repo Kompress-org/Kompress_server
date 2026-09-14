@@ -628,7 +628,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }))
         .await
         .expect_err("the public API must reject a real column name");
@@ -649,7 +649,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }))
         .await
         .expect("the API should accept the alias");
@@ -726,7 +726,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
                 required: true,
                 locked: false,
             }),
-            update_mask: None,
+            update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         }))
         .await
         .expect_err("the old alias must stop working immediately");

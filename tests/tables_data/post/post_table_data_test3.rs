@@ -157,7 +157,7 @@ async fn create_foreign_key_test_tables(pool: &DatabaseContext, profile_name: &s
 
 #[fixture]
 async fn data_type_test_context() -> DataTypeTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("dtype_profile_{}", unique_id);
     let table_name = format!("dtype_table_{}", unique_id);
@@ -170,7 +170,7 @@ async fn data_type_test_context() -> DataTypeTestContext {
 
 #[fixture]
 async fn foreign_key_test_context() -> ForeignKeyTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("fk_profile_{}", unique_id);
     let category_table = format!("category_{}", unique_id);

@@ -47,6 +47,5 @@ Useful checks:
 ```bash
 bash -n simulation/bootstrap_erp.sh
 bash -n simulation/seed_demo_data.sh
-bash -n simulation/simulate_activity.sh
 bash -n simulation/run_simulation.sh
 ```

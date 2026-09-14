@@ -167,7 +167,7 @@ async fn test_column_name_with_id_suffix_is_accepted(#[future] pool: DatabaseCon
         accounting_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
-        columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "legacy_order_id".into(),
+        columns: vec![ColumnDefinition { linked_value: None, required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "previous_order_id".into(),
             field_type: "int".into(),
             currency: String::new(),
         }],

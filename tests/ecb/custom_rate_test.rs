@@ -7,7 +7,7 @@ use server::modules::exchange_rates::preview_direct_conversion;
 use server::currency_conversion::{self, ConversionContext, ConversionRequest, ConversionTarget, RecordReference};
 use server::db::DatabaseContext;
 use common::proto::komp_ac::accounting::{
-    EnsureAccountRequest, JournalLineInput, JournalSide, PostJournalRequest,
+    JournalLineInput, JournalSide, PostJournalRequest,
 };
 use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
@@ -36,7 +36,7 @@ use std::collections::HashMap;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 
 const FRIDAY: (i16, i8, i8) = (2026, 7, 3);
 const MONDAY: (i16, i8, i8) = (2026, 7, 6);
@@ -84,7 +84,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();
     for account in ["valuation", "gain", "loss"] {
-        ensure_account(&pool, EnsureAccountRequest { profile_name: profile_name.clone(), account: account.into(), denomination_currency: "EUR".into() }).await.unwrap();
+        create_account_fixture(&pool, crate::common::AccountFixture { profile_name: profile_name.clone(), account: account.into(), denomination_currency: "EUR".into() }).await.unwrap();
     }
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
     for account in ["bank-czk", "funding-czk"] {
@@ -776,7 +776,7 @@ async fn composite_unique_rate_key_allows_deleted_duplicates_and_guards_restorat
         date(FRIDAY),
         "USD",
         dec!(1.10),
-        "legacy copy",
+        "duplicate copy",
     )
     .await;
     delete_custom_rate(&pool, &profile_name, first.inserted_id, first.row_revision).await;
@@ -1096,9 +1096,9 @@ async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64
 #[tokio::test]
 async fn two_postings_on_one_day_can_use_different_rates() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: "501".to_string(),
             denomination_currency: "USD".to_string(),
@@ -1154,9 +1154,9 @@ async fn two_postings_on_one_day_can_use_different_rates() {
 #[tokio::test]
 async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: "501".to_string(),
             denomination_currency: "USD".to_string(),

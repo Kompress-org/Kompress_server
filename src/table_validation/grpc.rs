@@ -119,6 +119,7 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpdateFieldValidationResponse>, Status> {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
+        let update_mask = req.update_mask.as_ref().ok_or_else(|| Status::invalid_argument("Field validation update_mask is required"))?;
 
         let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
@@ -149,8 +150,8 @@ impl TableValidationService for TableValidationSvc {
                 )));
             }
 
-            let required_selected = req.update_mask.as_ref().is_none_or(|mask| mask.paths.iter().any(|path| path == "required"));
-            let validation = if let Some(update_mask) = req.update_mask {
+            let required_selected = update_mask.paths.iter().any(|path| path == "required");
+            let validation = {
                 let current_config = sqlx::query(
                     r#"SELECT validation.config
                        FROM table_validation_rules validation
@@ -174,8 +175,6 @@ impl TableValidationService for TableValidationSvc {
                     None => empty_field_validation(stored_data_key.clone()),
                 };
                 apply_field_validation_patch(current, validation, &update_mask.paths)?
-            } else {
-                validation
             };
 
             let validation = validate_and_normalize_field_validation(

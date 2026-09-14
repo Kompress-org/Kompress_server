@@ -182,7 +182,7 @@ async fn create_performance_stress_table(
 
 #[fixture]
 async fn comprehensive_integer_test_context() -> ComprehensiveIntegerTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("comp_int_profile_{}", unique_id);
 
@@ -192,7 +192,7 @@ async fn comprehensive_integer_test_context() -> ComprehensiveIntegerTestContext
 
 #[fixture]
 async fn advanced_decimal_test_context() -> AdvancedDecimalTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("adv_decimal_profile_{}", unique_id);
     let table_name = format!("advanced_decimals_{}", unique_id);
@@ -208,7 +208,7 @@ async fn advanced_decimal_test_context() -> AdvancedDecimalTestContext {
 
 #[fixture]
 async fn performance_test_context() -> PerformanceTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("perf_profile_{}", unique_id);
     let stress_table = format!("stress_table_{}", unique_id);

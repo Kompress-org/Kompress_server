@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::accounting::EnsureAccountRequest;
 use common::proto::komp_ac::search::{
     ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
 };
@@ -24,7 +23,7 @@ use tonic::Request;
 use uuid::Uuid;
 
 use crate::common::{
-    SingleColumnAliasChange, ensure_account, provision_accounting, resolve_db_column_name,
+    SingleColumnAliasChange, create_account_fixture, provision_accounting, resolve_db_column_name,
     set_single_column_alias, setup_isolated_db, test_profile_name, unique_profile_name,
 };
 
@@ -388,9 +387,9 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     )
     .await
     .unwrap();
-    ensure_account(
+    create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile.clone(),
             account: "501100".to_string(),
             denomination_currency: "EUR".to_string(),
@@ -509,9 +508,9 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
     .unwrap();
 
     for account_path in ["501100", "501/100"] {
-        let account = ensure_account(
+        let account = create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile.clone(),
                 account: account_path.to_string(),
                 denomination_currency: "EUR".to_string(),

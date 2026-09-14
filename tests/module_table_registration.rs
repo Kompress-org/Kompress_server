@@ -1220,14 +1220,13 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
         profile_name: "first".into(),
     })).await.unwrap().into_inner();
     let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    for (name, writable, structure, legacy_flag) in [
-        ("notes", true, true, false),
-        ("feature_managed", true, false, true),
-        ("feature_readonly", false, false, false),
+    for (name, writable, structure) in [
+        ("notes", true, true),
+        ("feature_managed", true, false),
+        ("feature_readonly", false, false),
     ] {
         let detail = details.tables.iter().find(|table| table.name == name).unwrap();
         let has = |feature: Feature| detail.catalog_features.contains(&(feature as i32));
-        assert_eq!(detail.catalog_managed, legacy_flag);
         assert_eq!(has(Feature::WriteRows), writable);
         assert_eq!(has(Feature::ColumnRequired), writable);
         assert_eq!(has(Feature::RowDisplayColumns), writable);
@@ -2033,7 +2032,7 @@ async fn module_configuration_requirement_changes_validate_profile_rows_and_roll
     let service = server::table_validation::grpc::TableValidationSvc { db: db.clone() };
     let update = |alias: &str, required| validation::UpdateFieldValidationRequest {
         profile_name: "first".into(), table_name: "requirement_checks".into(), data_key: alias.into(),
-        validation: Some(validation::FieldValidation { required, ..Default::default() }), update_mask: None,
+        validation: Some(validation::FieldValidation { required, ..Default::default() }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
     };
     assert!(service.update_field_validation(request(admin, update("value", true))).await.is_err());
     assert!(service.update_field_validation(request(admin, update("fixed", false))).await.is_err());
@@ -2192,7 +2191,7 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     server::table_validation::grpc::TableValidationSvc { db: db.clone() }
         .update_field_validation(request(admin, UpdateFieldValidationRequest {
             profile_name: "second".into(), table_name: "entries".into(), data_key: "Token".into(),
-            validation: Some(FieldValidation { required: true, ..Default::default() }), update_mask: None,
+            validation: Some(FieldValidation { required: true, ..Default::default() }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
         })).await.unwrap();
     let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), data: managed_row("second", targets[1]),

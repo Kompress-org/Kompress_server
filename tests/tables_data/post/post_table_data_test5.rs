@@ -88,7 +88,7 @@ async fn create_integer_robustness_tables(pool: &DatabaseContext, profile_name: 
 
 #[fixture]
 async fn integer_robustness_context() -> IntegerRobustnessTestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("int_robust_profile_{}", unique_id);
     

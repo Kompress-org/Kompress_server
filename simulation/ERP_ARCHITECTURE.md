@@ -23,5 +23,4 @@ remain server-owned; the scripts only use the public table-definition and table-
 APIs.
 
 The profile uses EUR and the `ecb` rate source, although this compact example only
-posts EUR values. `simulate_activity.sh` remains as a compatibility alias for
-`seed_demo_data.sh`.
+posts EUR values.

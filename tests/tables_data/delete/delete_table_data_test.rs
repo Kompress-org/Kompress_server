@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc}; // Corrected import
 
 // Common imports from other modules
-use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
@@ -87,7 +87,7 @@ async fn db_columns_for(
 
 #[fixture]
 async fn pool() -> DatabaseContext {
-    setup_test_db().await
+    setup_isolated_db().await
 }
 
 #[fixture]
@@ -219,7 +219,7 @@ struct AdvancedDeleteContext {
 
 #[fixture]
 async fn advanced_delete_context() -> AdvancedDeleteContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("adv_del_profile_{}", unique_id);
     let category_table = format!("categories_adv_del_{}", unique_id);

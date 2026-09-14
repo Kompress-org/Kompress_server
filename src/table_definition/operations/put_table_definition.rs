@@ -63,12 +63,8 @@ pub async fn put_table_definition(
         ));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
-    let rename_requested = !request.new_table_name.is_empty();
-    let new_table_name = if !rename_requested {
-        table_name.clone()
-    } else {
-        validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?
-    };
+    let new_table_name = validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?;
+    let rename_requested = new_table_name != table_name;
     crate::capabilities::registry().validate_table_rename(&new_table_name)?;
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(

@@ -7,12 +7,7 @@ ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/komp_ac-erp-tokens}"
 authenticate_erp_users() {
   umask 077
   mkdir -p "$ERP_TOKEN_DIR"
-  # Older local databases may already have a password on admin. The seeded
-  # superadmin remains passwordless and has the same structural permissions
-  # needed by this fixture, so use it as a safe compatibility fallback.
-  if ! login_and_store "admin" "admin.bearer" "" 2>/dev/null; then
-    login_and_store "superadmin" "admin.bearer" ""
-  fi
+  login_and_store "admin" "admin.bearer" ""
   # The fixture loader needs bulk-import authority. Keep that token separate
   # from the admin token used for definitions and role administration.
   login_and_store "superadmin" "importer.bearer" ""

@@ -65,7 +65,7 @@ async fn create_financial_table(
 // A new test context fixture for our financial table
 #[fixture]
 async fn decimal_test_context() -> TestContext {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_unique_id();
     let profile_name = format!("decimal_profile_{}", unique_id);
     let table_name = format!("invoices_{}", unique_id);

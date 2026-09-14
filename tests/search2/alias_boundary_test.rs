@@ -286,7 +286,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
 
 #[tokio::test]
 #[parallel(db)]
-async fn legacy_search_omits_row_and_link_version_columns() {
+async fn search_omits_row_and_link_version_columns() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name();
     for (table_name, columns) in [
@@ -354,7 +354,7 @@ async fn legacy_search_omits_row_and_link_version_columns() {
             version_scope: 0,
         }))
         .await
-        .expect("internal version columns must not break legacy search")
+        .expect("internal version columns must not break search")
         .into_inner();
 
     assert_eq!(response.hits.len(), 1);

@@ -1,11 +1,11 @@
 use server::modules::accounting::post_accounting_table_data_idempotent_for_timezone;
 use server::db::DatabaseContext;
 use crate::common::{
-    SingleColumnAliasChange, ensure_account, provision_accounting, set_single_column_alias,
+    SingleColumnAliasChange, create_account_fixture, provision_accounting, set_single_column_alias,
     setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
-    CloseJournalRequest, CorrectJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest,
+    CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
     GetJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
     ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
     SoftDeleteJournalLineRequest,
@@ -63,9 +63,9 @@ async fn provision_test_accounting(pool: &DatabaseContext, profile_name: &str) {
 
 async fn define_accounts(pool: &DatabaseContext, profile_name: &str, currency: &str, accounts: &[&str]) {
     for account in accounts {
-        ensure_account(
+        create_account_fixture(
             pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.to_string(),
                 account: (*account).to_string(),
                 denomination_currency: currency.to_string(),
@@ -129,9 +129,9 @@ async fn import_ecb_rate(pool: &DatabaseContext, rate_date: Date, currency: &str
 
 async fn create_accounting_table(pool: &DatabaseContext, profile_name: &str, table_name: &str) {
     for account in ["311", "604"] {
-        ensure_account(
+        create_account_fixture(
             pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.to_string(),
                 account: [account.to_string()].join("/"),
                 denomination_currency: String::new(),
@@ -385,9 +385,9 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     let profile_name = test_profile_name(&pool).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
-    let created = ensure_account(
+    let created = create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: ["311".to_string()].join("/"),
             denomination_currency: String::new(),
@@ -438,55 +438,14 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
 
 #[tokio::test]
 #[serial]
-async fn an_account_path_cannot_be_recreated_in_another_currency() {
-    let pool = setup_accounting_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    ensure_account(
-        &pool,
-        EnsureAccountRequest {
-            profile_name: profile_name.clone(),
-            account: "311/1".to_string(),
-            denomination_currency: "EUR".to_string(),
-        },
-    )
-    .await
-    .expect("the first account path must be created");
-
-    let error = ensure_account(
-        &pool,
-        EnsureAccountRequest {
-            profile_name: profile_name.clone(),
-            account: "311/1".to_string(),
-            denomination_currency: "CZK".to_string(),
-        },
-    )
-    .await
-    .expect_err("the same account path must not identify another currency");
-    assert_eq!(error.code(), Code::FailedPrecondition);
-
-    let leaf_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*)
-           FROM (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) leaf
-           JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) parent ON parent.id = leaf.parent_account_id
-           WHERE parent.segment = '311' AND leaf.segment = '1'"#,
-        profile_name, profile_name
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("the account hierarchy must remain readable");
-    assert_eq!(leaf_count, 1);
-}
-
-#[tokio::test]
-#[serial]
 async fn table_data_uses_account_strings_for_post_put_and_get() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     create_accounting_table(&pool, &profile_name, "account_boundary_rows").await;
     for account in ["311/10", "311/20"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.clone(),
                 account: account.to_string(),
                 denomination_currency: "EUR".to_string(),
@@ -675,9 +634,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let account = ensure_account(
+    let account = create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: ["221".to_string(), "CZK".to_string()].join("/"),
             denomination_currency: "CZK".to_string(),
@@ -854,9 +813,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
 async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
-    let account = ensure_account(
+    let account = create_account_fixture(
         &pool,
-        EnsureAccountRequest {
+        crate::common::AccountFixture {
             profile_name: profile_name.clone(),
             account: "221/CZK".to_string(),
             denomination_currency: "CZK".to_string(),
@@ -955,9 +914,9 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     for account in ["311", "604"] {
-        ensure_account(
+        create_account_fixture(
             &pool,
-            EnsureAccountRequest {
+            crate::common::AccountFixture {
                 profile_name: profile_name.clone(),
                 account: account.to_string(),
                 denomination_currency: "EUR".to_string(),

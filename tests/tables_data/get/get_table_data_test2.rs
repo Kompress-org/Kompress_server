@@ -398,7 +398,7 @@ async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) ->
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_complete_record_all_types() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -456,7 +456,7 @@ async fn test_retrieve_complete_record_all_types() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_sparse_record_null_handling() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -500,7 +500,7 @@ async fn test_retrieve_sparse_record_null_handling() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_edge_case_values() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -547,7 +547,7 @@ async fn test_retrieve_edge_case_values() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_record_with_foreign_keys() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("fk_get_schema_{}", unique_id);
 
@@ -587,7 +587,7 @@ async fn test_retrieve_record_with_foreign_keys() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_product_with_single_foreign_key() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("fk_get_schema_{}", unique_id);
 
@@ -620,7 +620,7 @@ async fn test_retrieve_product_with_single_foreign_key() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_category_no_foreign_keys() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("fk_get_schema_{}", unique_id);
 
@@ -660,7 +660,7 @@ async fn test_retrieve_category_no_foreign_keys() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_large_text_fields() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("large_get_schema_{}", unique_id);
 
@@ -695,7 +695,7 @@ async fn test_retrieve_large_text_fields() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_unicode_content() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("large_get_schema_{}", unique_id);
 
@@ -728,7 +728,7 @@ async fn test_retrieve_unicode_content() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_concurrent_retrieval_operations() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -789,7 +789,7 @@ async fn test_concurrent_retrieval_operations() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_nonexistent_record() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -814,7 +814,7 @@ async fn test_retrieve_nonexistent_record() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_from_nonexistent_table() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -839,7 +839,7 @@ async fn test_retrieve_from_nonexistent_table() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_from_nonexistent_schema() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
 
     let request = GetTableDataRequest {
         profile_name: "nonexistent_schema".into(),
@@ -856,7 +856,7 @@ async fn test_retrieve_from_nonexistent_schema() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_with_database_connection_error() {
-    let closed_pool = setup_test_db().await;
+    let closed_pool = setup_isolated_db().await;
     closed_pool.close().await;
 
     let request = GetTableDataRequest {
@@ -878,7 +878,7 @@ async fn test_retrieve_with_database_connection_error() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_record_at_boundaries() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -917,7 +917,7 @@ async fn test_retrieve_record_at_boundaries() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieve_deleted_record() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("deleted_test_{}", unique_id);
     let table_name = format!("test_table_{}", unique_id);
@@ -982,7 +982,7 @@ async fn test_retrieve_deleted_record() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_rapid_sequential_retrievals() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -1027,7 +1027,7 @@ async fn test_rapid_sequential_retrievals() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_retrieval_with_high_concurrency() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -1086,7 +1086,7 @@ async fn test_retrieval_with_high_concurrency() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_all_expected_columns_present() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);
@@ -1137,7 +1137,7 @@ async fn test_all_expected_columns_present() {
 #[tokio::test]
 #[parallel(db)]
 async fn test_data_type_consistency_across_retrievals() {
-    let pool = setup_test_db().await;
+    let pool = setup_isolated_db().await;
     let unique_id = generate_test_id();
     let schema_name = format!("data_get_schema_{}", unique_id);
     let table_name = format!("data_get_table_{}", unique_id);

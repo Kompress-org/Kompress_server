@@ -1,5 +1,5 @@
 use server::db::DatabaseContext;
-use crate::common::{load_display_to_physical_map, setup_test_db, test_profile_name};
+use crate::common::{load_display_to_physical_map, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
@@ -77,7 +77,7 @@ struct AnalyticsHarness {
 impl AnalyticsHarness {
     async fn start() -> Self {
         dotenvy::from_filename(".env_test").ok();
-        let pool = setup_test_db().await;
+        let pool = setup_isolated_db().await;
         let profile_name = test_profile_name(&pool).await;
         let table_name = unique_table_name();
         create_runtime_table(&pool, &profile_name, &table_name).await;
