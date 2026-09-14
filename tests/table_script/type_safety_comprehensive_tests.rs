@@ -379,15 +379,8 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
         description: description.to_string(),
     };
 
-    let result = post_table_script(&pool, request).await;
-    assert!(result.is_err(), "{}", description);
-
-    let error_message = result.unwrap_err().to_string();
-    assert!(
-        error_message.contains("system column") || error_message.contains("cannot override"),
-        "Error should mention system column: {}",
-        error_message
-    );
+    let error = post_table_script(&pool, request).await.expect_err(description);
+    assert_eq!(error.code(), tonic::Code::InvalidArgument, "{}", description);
 }
 
 #[tokio::test]

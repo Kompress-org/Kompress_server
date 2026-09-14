@@ -142,6 +142,26 @@ fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
     ]
 }
 
+async fn create_accounts(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    currency: &str,
+    accounts: &[&str],
+) {
+    for account in accounts {
+        create_account_fixture(
+            pool,
+            crate::common::AccountFixture {
+                profile_name: profile_name.to_string(),
+                account: (*account).to_string(),
+                denomination_currency: currency.to_string(),
+            },
+        )
+        .await
+        .expect("journal account must be defined through the dynamic ACCOUNT table");
+    }
+}
+
 async fn post_closed(
     pool: &DatabaseContext,
     profile_name: &str,
@@ -171,22 +191,6 @@ async fn post_closed_in_currency(
     lines: Vec<JournalLineInput>,
     accountant_id: Uuid,
 ) {
-    for account in lines
-        .iter()
-        .map(|line| line.account.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        create_account_fixture(
-            pool,
-            crate::common::AccountFixture {
-                profile_name: profile_name.to_string(),
-                account: account.to_string(),
-                denomination_currency: currency.to_string(),
-            },
-        )
-        .await
-        .expect("journal account must be defined through the dynamic ACCOUNT table");
-    }
     let journal = post_journal_for_actor(
         pool,
         PostJournalRequest {
@@ -222,22 +226,6 @@ async fn post_closed_journal(
     lines: Vec<JournalLineInput>,
     accountant_id: Uuid,
 ) -> common::proto::komp_ac::accounting::Journal {
-    for account in lines
-        .iter()
-        .map(|line| line.account.as_str())
-        .collect::<std::collections::BTreeSet<_>>()
-    {
-        create_account_fixture(
-            pool,
-            crate::common::AccountFixture {
-                profile_name: profile_name.to_string(),
-                account: account.to_string(),
-                denomination_currency: "EUR".to_string(),
-            },
-        )
-        .await
-        .expect("journal account must exist");
-    }
     let journal = post_journal_for_actor(
         pool,
         PostJournalRequest {
@@ -344,6 +332,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("source year must be configured");
+    create_accounts(&pool, &source_profile, "EUR", &["311", "602"]).await;
     post_closed(
         &pool,
         &source_profile,
@@ -376,6 +365,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("target year must reference the source year");
+    create_accounts(&pool, &target_profile, "EUR", &["221", "311"]).await;
     post_closed(
         &pool,
         &target_profile,
@@ -613,6 +603,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     )
     .await
     .expect("February must follow January");
+    create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -657,6 +648,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     )
     .await
     .expect("January must close");
+    create_accounts(&pool, &profile_name, "EUR", &["221"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -767,6 +759,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     )
     .await
     .expect("February must follow January");
+    create_accounts(&pool, &profile_name, "EUR", &["311/10", "602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -947,6 +940,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     )
     .await
     .expect("source year must configure");
+    create_accounts(&pool, &source_profile, "CZK", &["311", "602"]).await;
     post_closed_in_currency(
         &pool,
         &source_profile,
@@ -1096,6 +1090,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     )
     .await
     .expect("source period must configure");
+    create_accounts(&pool, &source_profile, "CZK", &["311", "602"]).await;
     post_closed_in_currency(
         &pool,
         &source_profile,
@@ -1260,6 +1255,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("February must follow January");
+    create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -1269,6 +1265,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         accountant_id,
     )
     .await;
+    create_accounts(&pool, &profile_name, "EUR", &["311/10", "604"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -1405,6 +1402,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     )
     .await
     .expect("February must configure");
+    create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
     let journal = post_closed_journal(
         &pool,
         &profile_name,

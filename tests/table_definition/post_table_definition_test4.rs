@@ -47,8 +47,8 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: DatabaseContext) {
     let response = result.unwrap();
     assert!(response.success);
 
-    assert!(response.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"));
-    assert!(response.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
 
     let profile_name = test_profile_name(&pool).await;
     assert!(response.sql.contains(&format!(

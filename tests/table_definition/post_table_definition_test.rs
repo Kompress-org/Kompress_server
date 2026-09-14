@@ -293,7 +293,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: Data
     // Assert
     assert!(response.success);
     assert!(response.sql.contains(&format!(
-        "\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES \"{}\".\"customers\"(id)",
+        "CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES \"{}\".\"customers\"(id)",
         test_profile_name(&pool).await
     )));
     assert!(

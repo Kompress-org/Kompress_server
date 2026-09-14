@@ -202,8 +202,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: DatabaseContex
     assert!(result.is_ok());
     let response = result.unwrap();
 
-    assert!(response.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"));
-    assert!(response.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
 }
 
 #[rstest]

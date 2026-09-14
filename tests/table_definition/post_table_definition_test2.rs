@@ -299,8 +299,8 @@ async fn test_nullable_and_multiple_links(#[future] pool: DatabaseContext) {
         .await
         .expect("Failed to create orders table");
 
-    assert!(resp.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"), "{:?}", resp.sql);
-    assert!(resp.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"), "{:?}", resp.sql);
+    assert!(resp.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"), "{:?}", resp.sql);
+    assert!(resp.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"), "{:?}", resp.sql);
 
     // Check database-level nullability for optional FK
     let is_nullable: String = sqlx::query_scalar::<_, Option<String>>(
@@ -380,8 +380,8 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) 
         row_display_columns: Vec::new(),
     };
     let response = post_table_definition(&pool, req).await.unwrap();
-    assert!(response.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"));
-    assert!(response.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES"));
+    assert!(response.sql.contains("CONSTRAINT \"fk_2\" FOREIGN KEY (\"2\") REFERENCES"));
 }
 
 // 9) Self‐referential FK: link child back to same‐profile parent.
@@ -429,7 +429,7 @@ async fn test_self_referential_link(#[future] pool: DatabaseContext) {
     assert!(
         resp.sql
             .contains(&format!(
-                "\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES \"{}\".\"selfref\"(id)",
+                "CONSTRAINT \"fk_1\" FOREIGN KEY (\"1\") REFERENCES \"{}\".\"selfref\"(id)",
                 test_profile_name(&pool).await
             )),
         "{:?}",
