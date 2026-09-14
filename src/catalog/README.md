@@ -287,7 +287,7 @@ The exposure tests also reject invalid catalog-write declarations.
 The core migration `20260908071000_create_table_storage_bindings.sql` must be
 applied by normal server startup before registration.
 
-Automatic search tracking also requires core migration `20260908170000_track_exposed_table_search.sql`.
+Automatic search tracking also requires core migration `20260914211827_track_exposed_table_search.sql`.
 
 ### Public catalog features
 
