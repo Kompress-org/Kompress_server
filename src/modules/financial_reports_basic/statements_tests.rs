@@ -278,7 +278,8 @@ fn unbalanced_or_open_reports_can_be_previewed_but_not_finalized() {
     source.snapshot.period.status = AccountingPeriodStatus::Open.into();
     source.snapshot.period.closed_at.clear();
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
-    assert!(report.issues.is_empty());
+    assert_eq!(report.issues.len(), 1);
+    assert_eq!(report.issues[0].kind, i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod));
     assert!(require_finalizable(&report).is_err());
 }
 

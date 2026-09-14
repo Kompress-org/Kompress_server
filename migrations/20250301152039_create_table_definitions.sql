@@ -65,6 +65,7 @@ CREATE TABLE table_definitions (
     default_currency TEXT,
     row_display_columns TEXT[] NOT NULL DEFAULT '{}'
         CHECK (NOT ('id' = ANY (row_display_columns))),
+    module_row_display_columns_override TEXT[],
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     -- Set only on tables generated as part of a template family (an invoice

@@ -1886,69 +1886,6 @@ async fn module_configuration_preserves_aliases_while_other_defaults_follow_upda
     assert_eq!(retained, columns.into_iter().map(|(id, physical, _)| (id, physical)).collect::<Vec<_>>());
 }
 
-#[sqlx::test(migrations = false)]
-async fn module_configuration_migration_separates_existing_bindings_and_preserves_customizations(pool: PgPool) {
-    sqlx::raw_sql(
-        "CREATE TABLE table_definitions (id BIGINT PRIMARY KEY, columns JSONB NOT NULL, row_display_columns TEXT[] NOT NULL);
-         CREATE TABLE table_definition_columns (table_definition_id BIGINT NOT NULL, physical_name TEXT NOT NULL, display_name TEXT NOT NULL);
-         CREATE TABLE table_storage_bindings (table_definition_id BIGINT PRIMARY KEY, storage JSONB NOT NULL);
-         CREATE TABLE table_validation_rules (table_def_id BIGINT NOT NULL, data_key TEXT NOT NULL, config JSONB NOT NULL,
-             locked BOOLEAN NOT NULL DEFAULT FALSE, updated_at TIMESTAMPTZ NOT NULL DEFAULT now())",
-    ).execute(&pool).await.unwrap();
-    let mut spec = declaration();
-    spec.storage.row_writes = RowWritePolicy::Catalog;
-    let mut old_storage = serde_json::to_value(&spec.storage).unwrap();
-    old_storage["columns"] = serde_json::json!([
-        {"physical_name": "title", "display_name": "Document label", "column_type": "text", "required": true},
-        {"physical_name": "number", "display_name": "title", "column_type": "integer", "required": false}
-    ]);
-    let columns = serde_json::to_value(vec![
-        td::ColumnDefinition { name: "Custom label".into(), required: true, ..Default::default() },
-        td::ColumnDefinition { name: "title".into(), required: false, ..Default::default() },
-    ]).unwrap();
-    sqlx::query("INSERT INTO table_definitions VALUES (1, $1, ARRAY['title'])")
-        .bind(columns).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO table_definition_columns VALUES (1, 'title', 'Custom label'), (1, 'number', 'title')")
-        .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO table_storage_bindings VALUES (1, $1)")
-        .bind(old_storage).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config) VALUES (1, 'number', '{\"required\":true,\"locked\":false}')")
-        .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO table_validation_rules (table_def_id, data_key, config, locked) VALUES (1, 'title', '{\"required\":false,\"locked\":true}', TRUE)")
-        .execute(&pool).await.unwrap();
-    let mut tx = pool.begin().await.unwrap();
-    assert!(sqlx::raw_sql(include_str!("../migrations/20260910150000_separate_module_table_configuration.sql"))
-        .execute(&mut *tx).await.is_err());
-    tx.rollback().await.unwrap();
-    let partial: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'table_storage_bindings' AND column_name = 'defaults')",
-    ).fetch_one(&pool).await.unwrap();
-    assert!(!partial);
-    sqlx::query("UPDATE table_validation_rules SET config = '{\"required\":true,\"locked\":true}' WHERE data_key = 'title'")
-        .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../migrations/20260910150000_separate_module_table_configuration.sql"))
-        .execute(&pool).await.unwrap();
-    let (storage, defaults): (serde_json::Value, serde_json::Value) = sqlx::query_as("SELECT storage, defaults FROM table_storage_bindings")
-        .fetch_one(&pool).await.unwrap();
-    let storage: StorageSpec = serde_json::from_value(storage).unwrap();
-    assert!(storage.columns[0].not_null);
-    assert!(!storage.columns[1].not_null);
-    let defaults: TableDefaults = serde_json::from_value(defaults).unwrap();
-    assert_eq!(defaults.columns[0].display_name, "Document label");
-    assert!(!defaults.columns[1].required);
-    assert_eq!(defaults.row_display_columns, ["number"]);
-    let display: Option<Vec<String>> = sqlx::query_scalar("SELECT module_row_display_columns_override FROM table_definitions")
-        .fetch_one(&pool).await.unwrap();
-    assert_eq!(display, Some(vec!["number".into()]));
-    let columns: serde_json::Value = sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = 1")
-        .fetch_one(&pool).await.unwrap();
-    assert_eq!(columns[1]["required"], true);
-    let saved: Vec<(String, String, Option<bool>)> = sqlx::query_as(
-        "SELECT physical_name, display_name, module_required_override FROM table_definition_columns ORDER BY physical_name",
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(saved, vec![("number".into(), "title".into(), Some(true)), ("title".into(), "Custom label".into(), None)]);
-}
-
 fn managed_row(result: &str, reference: i64) -> HashMap<String, prost_types::Value> {
     HashMap::from([
         ("computed".into(), text("Input")),

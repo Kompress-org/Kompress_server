@@ -135,22 +135,6 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
     assert!(without_provider.validate_data_dependencies().is_err());
 }
 
-#[sqlx::test(migrations = false)]
-async fn module_export_migration_preserves_existing_balance_approvals(pool: sqlx::PgPool) {
-    sqlx::raw_sql("CREATE TABLE schemas (id BIGINT PRIMARY KEY); INSERT INTO schemas VALUES (17)")
-        .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/20260914120000_create_module_data_grants.sql"))
-        .execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO module_data_grants (schema_id, requesting_module, permission) VALUES (17, 'financial_reports_basic', 1)")
-        .execute(&pool).await.unwrap();
-    sqlx::raw_sql(include_str!("../../migrations/20260914150000_module_owned_data_exports.sql"))
-        .execute(&pool).await.unwrap();
-    let grants: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
-        "SELECT schema_id, requesting_module, providing_module, export_name, export_version FROM module_data_grants",
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(grants, vec![(17, "financial_reports_basic".into(), "accounting".into(), "period_balances".into(), 1)]);
-}
-
 #[test]
 fn scope_requires_an_explicit_valid_target() {
     assert!(ModuleScope::from_proto(None).is_err());

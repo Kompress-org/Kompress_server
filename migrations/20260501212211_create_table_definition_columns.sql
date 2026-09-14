@@ -10,6 +10,7 @@ CREATE TABLE table_definition_columns (
     currency TEXT,
     hidden_from_forms BOOLEAN NOT NULL DEFAULT FALSE,
     invoice_template_managed BOOLEAN NOT NULL DEFAULT FALSE,
+    module_required_override BOOLEAN,
     generated_from_physical_column TEXT,
     generated_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
