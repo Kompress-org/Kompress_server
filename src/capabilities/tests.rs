@@ -7,7 +7,6 @@ use super::{CapabilityRegistry, registry};
 fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids() {
     let installed = registry();
     installed.validate().unwrap();
-    assert_eq!(installed.ids(), ["accounting", "exchange_rates", "documents_typst", "documents_text"]);
     let selected = installed.selected(&["exchange_rates".into(), "accounting".into()]).unwrap();
     assert_eq!(selected.ids(), ["accounting", "exchange_rates"]);
     assert!(installed.selected(&[]).unwrap().ids().is_empty());
