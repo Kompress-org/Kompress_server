@@ -230,7 +230,10 @@ fn post_request_hash(
 
 enum IncomingRow {
     Public(HashMap<String, prost_types::Value>),
-    Physical(crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>),
+    Import {
+        data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+        display_columns: Vec<String>,
+    },
 }
 
 async fn post_table_data_with_script_engine(
@@ -286,6 +289,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
     profile_name: &str,
     table_name: &str,
     data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
+    display_columns: Vec<String>,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     user_timezone: &str,
@@ -297,7 +301,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
         db_pool,
         profile_name.to_string(),
         table_name.to_string(),
-        IncomingRow::Physical(data),
+        IncomingRow::Import { data, display_columns },
         indexer_tx,
         script_engine_caches,
         false,
@@ -325,8 +329,8 @@ async fn post_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
-    link_display_cache: Option<&mut LinkDisplayCache>,
-    external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    mut link_display_cache: Option<&mut LinkDisplayCache>,
+    mut external_transaction: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -362,11 +366,24 @@ async fn post_table_data_attempt(
     let value_bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
+    let mut import_display_columns = None;
     let mut data = match input {
-        IncomingRow::Physical(data) => data,
+        IncomingRow::Import { data, display_columns } => {
+            import_display_columns = Some(display_columns);
+            data
+        },
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
             data, &column_names, &["deleted"],
         )?,
+    };
+    let import_assertions = if import_display_columns.is_some() {
+        let transaction = external_transaction.as_deref_mut()
+            .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
+        Some(super::link_projections::take_import_assertions(
+            transaction, table_def.id, &mut data,
+        ).await?)
+    } else {
+        None
     };
     validate_user_maintained_system_table_write(
         &table_name,
@@ -461,6 +478,29 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
     ).await?;
+
+    if let Some(mut display_columns) = import_display_columns {
+        let account_binding = crate::modules::accounting::value_binding::load_account_binding(
+            db_pool, table_def.id,
+        ).await?;
+        if let Some(binding) = account_binding {
+            display_columns.retain(|name| name != binding.physical_name());
+        }
+        super::link_display::resolve_import_link_display_values(
+            db_pool,
+            table_def.id,
+            &display_columns,
+            &mut data,
+            link_display_cache.as_deref_mut(),
+        ).await?;
+        if let Some(assertions) = import_assertions {
+            let transaction = external_transaction.as_deref_mut()
+                .ok_or_else(|| crate::error::internal("Import requires a transaction"))?;
+            super::link_projections::verify_import_assertions(
+                transaction, table_def.id, &data, assertions,
+            ).await?;
+        }
+    }
 
     // A link may arrive as the name its target displays rows under rather than
     // as that row's id. This runs after the account binding, which resolves its

@@ -279,11 +279,13 @@ pub(crate) async fn resolve_writes_with_versions(
 /// each exactly matches the PostgreSQL text of the value the selected target
 /// row would project. Ordinary writes never call this function and continue to
 /// reject projection columns as read-only.
-pub(crate) async fn verify_import_assertions(
+pub(crate) struct ImportAssertions(Vec<(ProjectionMetadata, ProtoValue, String, String)>);
+
+pub(crate) async fn take_import_assertions(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     data: &mut PhysicalRow<ProtoValue>,
-) -> Result<(), Status> {
+) -> Result<ImportAssertions, Status> {
     let links = load_links(tx, table_definition_id).await?;
     let mut asserted = Vec::new();
     for link in links {
@@ -293,6 +295,16 @@ pub(crate) async fn verify_import_assertions(
             }
         }
     }
+    Ok(ImportAssertions(asserted))
+}
+
+pub(crate) async fn verify_import_assertions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    data: &PhysicalRow<ProtoValue>,
+    assertions: ImportAssertions,
+) -> Result<(), Status> {
+    let ImportAssertions(asserted) = assertions;
     if asserted.is_empty() {
         return Ok(());
     }

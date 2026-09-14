@@ -239,46 +239,16 @@ async fn apply_rows_in_transaction(
     let mut responses = Vec::with_capacity(rows.len());
     let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
     let mut link_display_cache = LinkDisplayCache::new();
-    let mut table_definition_ids = HashMap::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let mut data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
-        let table_definition_id = match table_definition_ids.get(table_name) {
-            Some(id) => *id,
-            None => {
-                let id = crate::catalog::shared::table_resolution::resolve_visible_table(
-                    &mut **transaction,
-                    profile_name,
-                    table_name,
-                )
-                .await?
-                .table_definition_id;
-                table_definition_ids.insert(table_name.clone(), id);
-                id
-            }
-        };
-        crate::tables_data::operations::link_display::resolve_import_link_display_values(
-            pool,
-            table_definition_id,
-            &row.link_display_columns,
-            &mut data,
-            Some(&mut link_display_cache),
-        )
-        .await
-        .map_err(|status| import_row_failure(status, row_index))?;
-        crate::tables_data::operations::link_projections::verify_import_assertions(
-            &mut *transaction,
-            table_definition_id,
-            &mut data,
-        )
-        .await
-        .map_err(|status| import_row_failure(status, row_index))?;
+        let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
         let response = insert_table_data_row_in_transaction(
             pool,
             &mut *transaction,
             profile_name,
             table_name,
             data,
+            row.link_display_columns.clone(),
             indexer_tx,
             Some(&mut script_engine_caches),
             user_timezone,

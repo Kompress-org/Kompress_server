@@ -74,7 +74,15 @@ pub async fn get_table_import_descriptor(
     .map_err(|error| crate::error::internal(format!("Import script requirements lookup failed: {error}")))?
     .into_iter()
     .collect::<HashSet<_>>();
-    let links = load_links(db_pool, resolved.table_definition_id).await?;
+    let mut links = load_links(db_pool, resolved.table_definition_id).await?;
+    let account_binding = crate::modules::accounting::value_binding::load_account_binding(
+        db_pool, resolved.table_definition_id,
+    ).await?;
+    for mapping in &mappings {
+        if account_binding.as_ref().is_some_and(|binding| binding.physical_name() == mapping.physical_name) {
+            links.remove(&mapping.id);
+        }
+    }
 
     let fields = structure
         .columns
@@ -82,6 +90,9 @@ pub async fn get_table_import_descriptor(
         .map(|column| {
             let system = is_system_column(&column.name);
             let mapping = mappings_by_name.get(column.name.as_str()).copied();
+            let account_path = mapping.is_some_and(|mapping| account_binding.as_ref()
+                .is_some_and(|binding| binding.physical_name() == mapping.physical_name));
+            let storage_type = if account_path { "TEXT".to_string() } else { column.data_type };
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
                 .unwrap_or_else(|| system_logical_type(&column.name).to_string());
@@ -98,14 +109,14 @@ pub async fn get_table_import_descriptor(
                 writable,
                 accepts_null,
                 &logical_type,
-                &column.data_type,
+                &storage_type,
                 links.contains_key(&column.column_id),
             );
             ImportFieldDescriptor {
                 column_id: column.column_id,
                 name: column.name,
                 logical_type,
-                storage_type: column.data_type,
+                storage_type,
                 writable,
                 required,
                 may_omit: writable && (!required || deleted),
