@@ -32,7 +32,9 @@ async fn setup_accounting_db() -> (DatabaseContext, String) {
     service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
         scope, enabled_modules: selected, accounting_currency: String::new(),
         data_access_updates: vec![td::ModuleDataAccessUpdate {
-            requesting_module: "financial_reports_basic".into(), permission: td::ModuleDataPermission::AccountingPeriodBalances.into(),
+            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
+                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
+            }),
             decision: td::ModuleDataAccessDecision::Allow.into(),
         }],
     })).await.unwrap();
@@ -87,7 +89,9 @@ async fn trial_balance_data_access_can_be_revoked_without_blocking_accounting_ba
     service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
         scope, enabled_modules: configuration.selected_modules, accounting_currency: String::new(),
         data_access_updates: vec![td::ModuleDataAccessUpdate {
-            requesting_module: "financial_reports_basic".into(), permission: td::ModuleDataPermission::AccountingPeriodBalances.into(),
+            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
+                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
+            }),
             decision: td::ModuleDataAccessDecision::Revoke.into(),
         }],
     })).await.unwrap();

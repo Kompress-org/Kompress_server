@@ -70,10 +70,12 @@ impl CapabilityRegistry {
     }
 
     pub(crate) fn validate_data_dependencies(&self) -> Result<(), Status> {
+        let exports = super::data_exports::ExportRegistry::installed(&super::registry())?;
         for module in &self.entries {
-            for permission in module.requested_data() {
-                if !self.contains(permission.provider()) {
-                    return Err(Status::failed_precondition(format!("Module '{}' requires '{}' to be enabled", module.id(), permission.provider())));
+            for requested in module.requested_data() {
+                let export = exports.get(*requested)?;
+                if !self.contains(export.id().provider()) {
+                    return Err(Status::failed_precondition(format!("Module '{}' requires '{}' to be enabled", module.id(), export.id().provider())));
                 }
             }
         }

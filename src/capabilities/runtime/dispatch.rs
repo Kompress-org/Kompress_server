@@ -24,7 +24,17 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    pub(crate) fn requested_data(&self) -> &'static [DataPermission] {
+    pub(crate) fn exposed_data(&self) -> &'static [DataExport] {
+        match self {
+            Self::Accounting(module) => module.exposed_data(),
+            Self::ExchangeRates(module) => module.exposed_data(),
+            Self::DocumentsTypst(module) => module.exposed_data(),
+            Self::DocumentsText(module) => module.exposed_data(),
+            Self::FinancialReports(module) => module.exposed_data(),
+        }
+    }
+
+    pub(crate) fn requested_data(&self) -> &'static [DataExportId] {
         match self {
             Self::Accounting(module) => module.requested_data(),
             Self::ExchangeRates(module) => module.requested_data(),

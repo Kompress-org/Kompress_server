@@ -67,7 +67,7 @@ async fn check_module(pool: PgPool, module_id: &str) {
     let db = DatabaseContext::uncached(pool.clone());
     let selected = registry().selected(&[module_id.to_string()]).unwrap();
     let enabled_modules = std::iter::once(module_id.to_string()).chain(selected.entries[0].requested_data().iter()
-        .map(|permission| permission.provider().to_string())).collect::<Vec<_>>();
+        .map(|export| export.provider().to_string())).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>();
     let mut catalogs = Vec::new();
     for profile in ["contract_first", "contract_second"] {
         if profile == "contract_second" {

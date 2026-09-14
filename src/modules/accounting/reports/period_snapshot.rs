@@ -62,7 +62,7 @@ pub(crate) async fn load_period_snapshot(
     let period = load_period(&mut *tx, period_id).await?;
     crate::capabilities::runtime::data_access::require_on(
         &mut tx, requester, &period.profile_name,
-        crate::capabilities::contracts::DataPermission::AccountingPeriodBalances,
+        super::super::data_exports::PERIOD_BALANCES.id(),
     ).await?;
     let status = AccountingPeriodStatus::try_from(period.status).map_err(|_| {
         crate::error::internal(format!("Accounting period {period_id} has an invalid status"))

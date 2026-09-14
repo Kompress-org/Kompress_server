@@ -2,9 +2,11 @@ mod trial_balance;
 
 pub use trial_balance::get_trial_balance;
 
-use crate::capabilities::contracts::{Capability, DataPermission, ModuleContext};
+use crate::capabilities::contracts::{Capability, DataExportId, ModuleContext};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
+
+const REQUESTED_DATA: &[DataExportId] = &[crate::modules::accounting::data_exports::PERIOD_BALANCES.id()];
 
 #[derive(Clone, Copy)]
 pub(crate) struct ReportsCapability;
@@ -23,8 +25,8 @@ impl Capability for ReportsCapability {
         "financial_reports_basic"
     }
 
-    fn requested_data(&self) -> &'static [DataPermission] {
-        &[DataPermission::AccountingPeriodBalances]
+    fn requested_data(&self) -> &'static [DataExportId] {
+        REQUESTED_DATA
     }
 
     async fn activate(

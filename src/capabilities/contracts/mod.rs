@@ -13,7 +13,7 @@ pub(crate) use bindings::ValueBinding;
 pub(crate) use blueprint::*;
 pub(crate) use blueprint_contract::*;
 pub(crate) use capability::Capability;
-pub(crate) use data_access::DataPermission;
+pub(crate) use data_access::{DataExport, DataExportId};
 pub(crate) use context::*;
 pub(crate) use definition::*;
 pub(crate) use index_projection::{IndexProjection, IndexProjections};

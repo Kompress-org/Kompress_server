@@ -33,8 +33,8 @@ async fn setup(pool: &sqlx::PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool) {
-    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate, ModuleDataPermission};
-    use super::contracts::DataPermission;
+    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate};
+    use crate::modules::accounting::data_exports::PERIOD_BALANCES;
     use super::runtime::{Module, data_access};
     setup(&pool).await;
     let db = DatabaseContext::uncached(pool.clone());
@@ -48,17 +48,27 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
         let mut tx = pool.begin().await.unwrap();
         let result = data_access::require_on(&mut tx,
             Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
-            profile, DataPermission::AccountingPeriodBalances).await;
+            profile, PERIOD_BALANCES.id()).await;
         tx.rollback().await.unwrap();
         result
     }
     assert_eq!(read(&pool, "first").await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    sqlx::query(
+        "INSERT INTO module_data_grants (schema_id, requesting_module, providing_module, export_name, export_version)
+         SELECT id, 'financial_reports_basic', provider, 'period_balances', version
+         FROM schemas CROSS JOIN (VALUES ('accounting', 2::BIGINT), ('exchange_rates', 1::BIGINT)) AS unrelated(provider, version)
+         WHERE name = 'first'",
+    ).execute(&pool).await.unwrap();
+    assert_eq!(read(&pool, "first").await.unwrap_err().code(), tonic::Code::PermissionDenied);
     let update = |decision: ModuleDataAccessDecision| ModuleDataAccessUpdate {
-        requesting_module: "financial_reports_basic".into(), permission: ModuleDataPermission::AccountingPeriodBalances.into(),
+        requesting_module: "financial_reports_basic".into(), export_id: Some(crate::modules::accounting::data_exports::PERIOD_BALANCES.id().to_proto()),
         decision: decision.into(),
     };
     selection.data_access_updates = vec![update(ModuleDataAccessDecision::Allow)];
     assert!(set_configuration(&db, selection.clone()).await.unwrap().data_access_requests[0].granted);
+    let grants: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM module_data_grants")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(grants, 1, "Saving removes grants for undeclared exports and old versions");
     read(&pool, "first").await.unwrap();
     read(&pool, "first").await.unwrap();
     selection.data_access_updates.clear();
@@ -89,18 +99,29 @@ async fn module_data_grants_are_explicit_scoped_and_revocable(pool: sqlx::PgPool
 
 #[test]
 fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
-    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate, ModuleDataPermission};
+    use common::proto::komp_ac::table_definition::{ModuleDataAccessDecision, ModuleDataAccessUpdate};
     let selected = super::registry().selected(&["accounting".into(), "financial_reports_basic".into()]).unwrap();
     let valid = ModuleDataAccessUpdate {
-        requesting_module: "financial_reports_basic".into(), permission: ModuleDataPermission::AccountingPeriodBalances.into(),
+        requesting_module: "financial_reports_basic".into(), export_id: Some(crate::modules::accounting::data_exports::PERIOD_BALANCES.id().to_proto()),
         decision: ModuleDataAccessDecision::Allow.into(),
     };
     assert!(super::runtime::data_access::parse_updates(vec![valid.clone()], &selected).is_ok());
     for invalid in [
         ModuleDataAccessUpdate { requesting_module: "accounting".into(), ..valid.clone() },
         ModuleDataAccessUpdate { requesting_module: "unknown".into(), ..valid.clone() },
-        ModuleDataAccessUpdate { permission: 0, ..valid.clone() },
-        ModuleDataAccessUpdate { permission: 999, ..valid.clone() },
+        ModuleDataAccessUpdate { export_id: None, ..valid.clone() },
+        ModuleDataAccessUpdate { export_id: Some(common::proto::komp_ac::table_definition::ModuleDataExportId {
+            version: 0, ..valid.export_id.clone().unwrap()
+        }), ..valid.clone() },
+        ModuleDataAccessUpdate { export_id: Some(common::proto::komp_ac::table_definition::ModuleDataExportId {
+            version: 2, ..valid.export_id.clone().unwrap()
+        }), ..valid.clone() },
+        ModuleDataAccessUpdate { export_id: Some(common::proto::komp_ac::table_definition::ModuleDataExportId {
+            providing_module: "exchange_rates".into(), ..valid.export_id.clone().unwrap()
+        }), ..valid.clone() },
+        ModuleDataAccessUpdate { export_id: Some(common::proto::komp_ac::table_definition::ModuleDataExportId {
+            name: "unregistered".into(), ..valid.export_id.clone().unwrap()
+        }), ..valid.clone() },
         ModuleDataAccessUpdate { decision: 0, ..valid.clone() },
         ModuleDataAccessUpdate { decision: 999, ..valid.clone() },
     ] {
@@ -111,6 +132,22 @@ fn module_data_permissions_reject_invalid_or_undeclared_decisions() {
     assert!(super::runtime::data_access::parse_updates(vec![valid], &without_reports).is_err());
     let without_provider = super::registry().selected(&["financial_reports_basic".into()]).unwrap();
     assert!(without_provider.validate_data_dependencies().is_err());
+}
+
+#[sqlx::test(migrations = false)]
+async fn module_export_migration_preserves_existing_balance_approvals(pool: sqlx::PgPool) {
+    sqlx::raw_sql("CREATE TABLE schemas (id BIGINT PRIMARY KEY); INSERT INTO schemas VALUES (17)")
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/20260914120000_create_module_data_grants.sql"))
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO module_data_grants (schema_id, requesting_module, permission) VALUES (17, 'financial_reports_basic', 1)")
+        .execute(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!("../../migrations/20260914150000_module_owned_data_exports.sql"))
+        .execute(&pool).await.unwrap();
+    let grants: Vec<(i64, String, String, String, i64)> = sqlx::query_as(
+        "SELECT schema_id, requesting_module, providing_module, export_name, export_version FROM module_data_grants",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(grants, vec![(17, "financial_reports_basic".into(), "accounting".into(), "period_balances".into(), 1)]);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod account_values;
 pub(crate) mod capability;
+pub(crate) mod data_exports;
 pub(crate) mod value_binding;
 pub(crate) mod index_projection;
 mod public_projection;
