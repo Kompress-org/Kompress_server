@@ -12,6 +12,7 @@ pub mod list_column_types;
 pub mod link_column_projection;
 pub mod post_table_definition;
 pub mod put_table_definition;
+mod replace_empty_definition;
 pub mod set_column_presentation;
 pub mod set_column_option_aliases;
 pub mod set_column_form_visibility;

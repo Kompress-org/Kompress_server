@@ -4,7 +4,7 @@ use crate::table_definition::managed_table::ManagedTableKind;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, PutTableDefinitionRequest, PutTableDefinitionResponse,
+    AddTableColumnsRequest, ColumnDefinition, EmptyTableDefinition, PutTableDefinitionRequest, PutTableDefinitionResponse,
 };
 use sqlx::{FromRow, Postgres, Transaction};
 use tonic::Status;
@@ -32,6 +32,7 @@ struct StoredColumn {
     id: i64,
     physical_name: String,
     display_name: String,
+    field_type: String,
     generated_from_physical_column: Option<String>,
 }
 
@@ -47,7 +48,7 @@ enum PreparedPutAdditions {
     WithProjections(AddTableColumnsRequest),
 }
 
-/// Atomically removes columns and appends columns to an empty dynamic table.
+/// Atomically edits an empty dynamic table, optionally replacing its full column order.
 ///
 /// Removal is identity-based. In particular, aliases are presentation and are
 /// never interpreted as column identity. The physical table is locked before
@@ -56,6 +57,15 @@ pub async fn put_table_definition(
     db_pool: &DatabaseContext,
     request: PutTableDefinitionRequest,
 ) -> Result<PutTableDefinitionResponse, Status> {
+    let mut request = request;
+    if let Some(replacement) = &request.replacement {
+        if !request.remove_column_ids.is_empty() || !request.add_columns.is_empty() {
+            return Err(Status::invalid_argument(
+                "A replacement definition cannot be combined with column additions or removals",
+            ));
+        }
+        request.add_columns = super::replace_empty_definition::new_columns(replacement)?;
+    }
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -74,6 +84,7 @@ pub async fn put_table_definition(
     if request.remove_column_ids.is_empty()
         && request.add_columns.is_empty()
         && !rename_requested
+        && request.replacement.is_none()
     {
         return Err(Status::invalid_argument(
             "At least one column must be added or removed, or the table must be renamed",
@@ -137,6 +148,7 @@ pub async fn put_table_definition(
         request.expected_row_version,
         request.remove_column_ids,
         prepared_additions,
+        request.replacement,
     )
     .await?;
     schema_change.commit(tx).await.map_err(|error| {
@@ -152,8 +164,9 @@ async fn execute_put(
     new_table_name: &str,
     rename_requested: bool,
     expected_row_version: i64,
-    remove_column_ids: Vec<i64>,
+    mut remove_column_ids: Vec<i64>,
     prepared_additions: Option<PreparedPutAdditions>,
+    replacement: Option<EmptyTableDefinition>,
 ) -> Result<PutTableDefinitionResponse, Status> {
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         &mut **tx,
@@ -199,6 +212,14 @@ async fn execute_put(
         &stored_table_name,
     )?;
 
+    let replacement_plan = match replacement {
+        Some(definition) => {
+            let plan = super::replace_empty_definition::prepare(tx, table.id, definition).await?;
+            remove_column_ids = plan.removed_column_ids.clone();
+            Some(plan)
+        }
+        None => None,
+    };
     let mut sql_statements = Vec::new();
     if !remove_column_ids.is_empty() {
         sql_statements.push(
@@ -230,6 +251,10 @@ async fn execute_put(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
             })?;
+    }
+
+    if let Some(plan) = replacement_plan {
+        super::replace_empty_definition::apply_order(tx, table.id, plan).await?;
     }
 
     if rename_requested && new_table_name != stored_table_name {
@@ -410,7 +435,7 @@ async fn remove_columns(
     remove_column_ids: &[i64],
 ) -> Result<String, Status> {
     let columns = sqlx::query_as::<_, StoredColumn>(
-        r#"SELECT id, physical_name, display_name, generated_from_physical_column
+        r#"SELECT id, physical_name, display_name, field_type, generated_from_physical_column
            FROM table_definition_columns
            WHERE table_definition_id = $1
            ORDER BY ordinal"#,
@@ -472,15 +497,38 @@ async fn remove_columns(
         if remove_ids.contains(&projection.source_column_id)
             && !remove_ids.contains(&projection.output_column_id)
         {
-            return Err(Status::failed_precondition(
-                "A column projected into another table cannot be removed until the projection is removed",
-            ));
+            let column = by_id[&projection.source_column_id];
+            return Err(Status::failed_precondition(format!(
+                "Column '{}' is projected into another table. Add a replacement column of type '{}' and redirect or remove the projection before removing this column",
+                column.display_name, column.field_type,
+            )));
         }
     }
 
     reject_managed_or_scripted_columns(tx, table.id, &remove_ids).await?;
 
     let removed = remove_ids.iter().map(|id| by_id[id]).collect::<Vec<_>>();
+    let physical_names = removed.iter().map(|column| column.physical_name.clone()).collect::<Vec<_>>();
+    let incoming = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT constraint_meta.conname::text, attribute.attname::text
+           FROM pg_constraint constraint_meta
+           JOIN pg_attribute attribute ON attribute.attrelid = constraint_meta.confrelid
+             AND attribute.attnum = ANY(constraint_meta.confkey)
+           JOIN pg_class relation ON relation.oid = attribute.attrelid
+           JOIN pg_namespace schema ON schema.oid = relation.relnamespace
+           WHERE constraint_meta.contype = 'f' AND schema.nspname = $1 AND relation.relname = $2
+             AND attribute.attname::text = ANY($3::text[])
+           ORDER BY constraint_meta.conname LIMIT 1"#,
+    ).bind(schema_name).bind(table_name).bind(&physical_names)
+        .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    if let Some((constraint, physical)) = incoming {
+        let column = removed.iter().find(|column| column.physical_name == physical)
+            .ok_or_else(|| crate::error::internal("Referenced removal column is missing"))?;
+        return Err(Status::failed_precondition(format!(
+            "Column '{}' is referenced by foreign key '{constraint}'. Add a replacement column of type '{}' with a compatible unique key, then redirect this link before removing the original column",
+            column.display_name, column.field_type,
+        )));
+    }
     crate::capabilities::registry().remove_columns(
         tx, table.id, &removed.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(),
     ).await?;
@@ -536,7 +584,15 @@ async fn remove_columns(
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Column removal failed: {error}")))?;
+        .map_err(|error| {
+            if error.as_database_error().and_then(|error| error.code()).as_deref() == Some("2BP01") {
+                Status::failed_precondition(
+                    "A database object depends on a removed column. Add a compatible replacement and redirect or remove the dependency before removing the original column",
+                )
+            } else {
+                crate::error::internal(format!("Column removal failed: {error}"))
+            }
+        })?;
 
     crate::catalog::shared::entries::remove_catalog_columns(tx, table.id, &physical_columns).await?;
     sqlx::query(
@@ -584,7 +640,7 @@ async fn reject_managed_or_scripted_columns(
     .map_err(|error| crate::error::internal(format!("Script dependency lookup failed: {error}")))?;
     if scripted {
         return Err(Status::failed_precondition(
-            "Columns cannot be removed while table scripts depend on this table",
+            "Columns cannot be removed while table scripts depend on this table. Add replacement columns of the required types and update the scripts and their dependencies first",
         ));
     }
     Ok(())
