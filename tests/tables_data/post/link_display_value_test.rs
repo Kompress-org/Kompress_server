@@ -880,3 +880,47 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
     .expect("child rows must be countable");
     assert_eq!(count, 0);
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes() {
+    let context = tables_displayed_by_name().await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool).await.unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(&context.pool,
+        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+            profile_name: context.profile_name.clone(), table_name: CHILD_TABLE.into(),
+        },
+    ).await.unwrap();
+    let field = descriptor.fields.iter().find(|field| field.name == LINK_ALIAS).unwrap();
+    assert!(!field.required);
+    assert!(field.accepts_null);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let service = TablesDataService { db_pool: context.pool.clone(), indexer_tx };
+    let import_id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+        profile_name: context.profile_name.clone(),
+    })).await.unwrap().into_inner().import_id;
+    let mut rows = Vec::new();
+    for display in [false, true] {
+        for value in [None, Some(Value { kind: Some(Kind::NullValue(0)) }), Some(Value { kind: None })] {
+            let mut data = HashMap::from([("label".to_string(), text(&format!("optional {}", rows.len())))]);
+            if let Some(value) = value {
+                data.insert(LINK_ALIAS.into(), value);
+            }
+            rows.push(TableDataImportRow {
+                data,
+                link_display_columns: if display { vec![LINK_ALIAS.into()] } else { Vec::new() },
+                account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32,
+            });
+        }
+    }
+    service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
+        import_id: import_id.clone(), table_name: CHILD_TABLE.into(), rows,
+        expected_table_revision: descriptor.table_revision,
+    })).await.unwrap();
+    let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
+        import_id,
+    })).await.unwrap().into_inner();
+    assert_eq!(committed.inserted_rows, 6);
+}

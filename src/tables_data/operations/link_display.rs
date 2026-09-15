@@ -174,6 +174,9 @@ pub(crate) async fn resolve_import_link_display_values(
         let Some(value) = data.get(link_name) else {
             continue;
         };
+        if matches!(&value.kind, None | Some(Kind::NullValue(_))) {
+            continue;
+        }
         let Some(Kind::StringValue(label)) = &value.kind else {
             return Err(Status::invalid_argument(format!(
                 "Link '{link_name}' display value must be text"
