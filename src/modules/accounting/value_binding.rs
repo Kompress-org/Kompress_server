@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use common::proto::komp_ac::tables_data::ImportAccountMatch;
 use prost_types::{Value, value::Kind};
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
@@ -15,6 +16,10 @@ pub(crate) struct AccountBinding {
 }
 
 impl AccountBinding {
+    pub(crate) fn is_reference(&self) -> bool {
+        !self.defines_account
+    }
+
     pub(crate) fn physical_name(&self) -> &str {
         &self.physical_name
     }
@@ -96,14 +101,40 @@ pub(crate) async fn load_account_binding(
     .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))
 }
 
+#[derive(Debug, PartialEq)]
+enum AccountInput {
+    Path(String),
+    Id(i64),
+}
+
+impl AccountInput {
+    fn parse(value: Value, mode: ImportAccountMatch, field: &str) -> Result<Self, Status> {
+        let text = match value.kind {
+            None | Some(Kind::NullValue(_)) => return Err(Status::invalid_argument(format!("'{field}' cannot be null"))),
+            Some(Kind::StringValue(text)) => text,
+            _ => return Err(Status::invalid_argument(format!("'{field}' must be text"))),
+        };
+        match mode {
+            ImportAccountMatch::Path => Ok(Self::Path(text)),
+            ImportAccountMatch::Id => text.parse::<i64>().ok().filter(|id| *id > 0)
+                .map(Self::Id)
+                .ok_or_else(|| Status::invalid_argument(format!("'{field}' must be a positive account ID"))),
+        }
+    }
+}
+
 pub(crate) async fn resolve_account_input(
     db_pool: &PgPool,
     profile_name: &str,
     table_definition_id: i64,
     binding: Option<&AccountBinding>,
     account_required: bool,
+    account_match: ImportAccountMatch,
     data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
+    if account_match == ImportAccountMatch::Id && !binding.is_some_and(AccountBinding::is_reference) {
+        return Err(Status::invalid_argument("Account ID matching requires an account reference column"));
+    }
     let Some(binding) = binding else {
         return Ok(());
     };
@@ -119,50 +150,36 @@ pub(crate) async fn resolve_account_input(
         }
         return Ok(());
     };
-    let resolved = match value.kind {
-        None | Some(Kind::NullValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "'{}' cannot be null",
-                binding.public_name
-            )));
+    let account = AccountInput::parse(value, account_match, &binding.public_name)?;
+    let currency = crate::modules::accounting::accounting_reference_currency(
+        db_pool,
+        table_definition_id,
+    )
+    .await?
+    .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
+    let account_id = match account {
+        AccountInput::Path(account) => crate::modules::accounting::resolve_external_account_id(
+            db_pool, profile_name, &account, &currency,
+        ).await,
+        AccountInput::Id(account_id) => super::accounts::tracking::validate_account_id(
+            db_pool, profile_name, account_id, &currency,
+        ).await,
+    }
+    .map_err(|mut status| {
+        let missing_account = status
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .is_some_and(|reason| reason == common::grpc_error::ACCOUNT_NOT_FOUND_REASON);
+        if missing_account {
+            status.metadata_mut().insert_bin(
+                common::grpc_error::ACCOUNT_FIELD_METADATA_KEY,
+                tonic::metadata::MetadataValue::from_bytes(binding.public_name.as_bytes()),
+            );
         }
-        Some(Kind::StringValue(account)) => {
-            let currency = crate::modules::accounting::accounting_reference_currency(
-                db_pool,
-                table_definition_id,
-            )
-            .await?
-            .ok_or_else(|| crate::error::internal("Accounting table has no account currency"))?;
-            let account_id = crate::modules::accounting::resolve_external_account_id(
-                db_pool,
-                profile_name,
-                &account,
-                &currency,
-            )
-            .await
-            .map_err(|mut status| {
-                let missing_account = status
-                    .metadata()
-                    .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
-                    .is_some_and(|reason| reason == common::grpc_error::ACCOUNT_NOT_FOUND_REASON);
-                if missing_account {
-                    status.metadata_mut().insert_bin(
-                        common::grpc_error::ACCOUNT_FIELD_METADATA_KEY,
-                        tonic::metadata::MetadataValue::from_bytes(binding.public_name.as_bytes()),
-                    );
-                }
-                status
-            })?;
-            Value {
-                kind: Some(Kind::StringValue(account_id.to_string())),
-            }
-        }
-        _ => {
-            return Err(Status::invalid_argument(format!(
-                "'{}' must be a slash-delimited string",
-                binding.public_name
-            )));
-        }
+        status
+    })?;
+    let resolved = Value {
+        kind: Some(Kind::StringValue(account_id.to_string())),
     };
     data.insert(binding.physical_name.clone(), resolved);
     Ok(())
@@ -240,6 +257,28 @@ mod tests {
     use super::*;
     use crate::capabilities::ValueBindings;
     use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
+
+    #[test]
+    fn account_input_mode_distinguishes_numeric_paths_from_ids() {
+        let value = || Value { kind: Some(Kind::StringValue("1015".into())) };
+        assert_eq!(AccountInput::parse(value(), ImportAccountMatch::Path, "Account").unwrap(), AccountInput::Path("1015".into()));
+        assert_eq!(AccountInput::parse(value(), ImportAccountMatch::Id, "Account").unwrap(), AccountInput::Id(1015));
+        let path = Value { kind: Some(Kind::StringValue("221/20/1".into())) };
+        assert_eq!(AccountInput::parse(path, ImportAccountMatch::Path, "Renamed account").unwrap(), AccountInput::Path("221/20/1".into()));
+    }
+
+    #[test]
+    fn account_id_input_requires_a_positive_exact_i64() {
+        for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
+            let value = Value { kind: Some(Kind::StringValue(invalid.into())) };
+            assert_eq!(AccountInput::parse(value, ImportAccountMatch::Id, "Account").unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
+        for kind in [Kind::NumberValue(1015.0), Kind::NullValue(0), Kind::BoolValue(true)] {
+            assert!(AccountInput::parse(Value { kind: Some(kind) }, ImportAccountMatch::Id, "Account").is_err());
+        }
+        let value = Value { kind: Some(Kind::StringValue(i64::MAX.to_string())) };
+        assert_eq!(AccountInput::parse(value, ImportAccountMatch::Id, "Account").unwrap(), AccountInput::Id(i64::MAX));
+    }
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {
         ValueBindings::new(vec![crate::capabilities::runtime::ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {

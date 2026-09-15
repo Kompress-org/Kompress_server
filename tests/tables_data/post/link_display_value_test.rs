@@ -597,7 +597,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         let mut data = HashMap::new();
         data.insert("label".to_string(), text(label));
         data.insert(LINK_ALIAS.to_string(), text(link));
-        TableDataImportRow { data, link_display_columns: Vec::new() }
+        TableDataImportRow { data, account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new() }
     };
     let display_row = |label: &str, link: &str| {
         let mut row = row(label, link);
@@ -777,7 +777,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
             ("label".to_string(), text("one")),
             (LINK_ALIAS.to_string(), text("aaa")),
         ]),
-        link_display_columns: Vec::new(),
+        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
     };
 
     let stale_revision = import_contract_revision(

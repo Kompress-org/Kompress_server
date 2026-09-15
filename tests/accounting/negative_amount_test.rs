@@ -161,7 +161,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
-        link_display_columns: Vec::new(),
+        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
@@ -761,7 +761,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("debit".to_string(), text_value(debit)),
             ("credit".to_string(), text_value(credit)),
         ]),
-        link_display_columns: Vec::new(),
+        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
@@ -911,4 +911,119 @@ async fn a_closed_period_freezes_negative_activity_totals() {
     assert_eq!(cash.closing_balance, "-1000");
 
     pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
+    use common::proto::komp_ac::tables_data::{AbortTableDataImportRequest, ImportAccountMatch};
+    use server::modules::accounting::resolve_external_account_id;
+
+    async fn import_one(
+        service: &TablesDataService,
+        actor: Uuid,
+        profile: &str,
+        revision: i64,
+        row: TableDataImportRow,
+    ) -> Result<(), tonic::Status> {
+        let id = service.begin_table_data_import(import_request(actor, BeginTableDataImportRequest {
+            profile_name: profile.into(),
+        })).await?.into_inner().import_id;
+        let result = async {
+            service.stage_table_data_import(import_request(actor, StageTableDataImportRequest {
+                import_id: id.clone(), table_name: "account_imports".into(), rows: vec![row],
+                expected_table_revision: revision,
+            })).await?;
+            service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
+                import_id: id.clone(),
+            })).await?;
+            Ok(())
+        }.await;
+        if result.is_err() {
+            service.abort_table_data_import(import_request(actor, AbortTableDataImportRequest { import_id: id })).await?;
+        }
+        result
+    }
+
+    let (pool, profile) = setup_accounting_db(&["221/20/1"]).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(128);
+    let account_id = resolve_external_account_id(&pool, &profile, "221/20/1", "EUR").await.unwrap();
+    let numeric_path = account_id.to_string();
+    for (path, currency, deleted) in [
+        (numeric_path.as_str(), "EUR", false), ("900", "USD", false), ("901", "EUR", true),
+    ] {
+        post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "chart_of_accounts".into(),
+            data: std::collections::HashMap::from([
+                ("code".into(), text_value(path)), ("Account currency".into(), text_value(currency)),
+                ("deleted".into(), bool_value(deleted)),
+            ]),
+        }, &indexer_tx).await.unwrap();
+    }
+    let usd_id = resolve_external_account_id(&pool, &profile, "900", "USD").await.unwrap();
+    let inactive_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '901'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    let parent_id: i64 = sqlx::query_scalar(
+        "SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = '221'",
+    ).bind(&profile).fetch_one(&pool).await.unwrap();
+    let foreign_profile = format!("other_{}", Uuid::new_v4().simple());
+    crate::common::provision_accounting(&pool, &foreign_profile).await;
+    let foreign = crate::common::create_account_fixture(&pool, crate::common::AccountFixture {
+        profile_name: foreign_profile, account: "221/20/1".into(), denomination_currency: "EUR".into(),
+    }).await.unwrap();
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "account_imports".into(), accounting_currency: "EUR".into(),
+        rate_source_id: "ecb".into(), foreign_currencies: vec!["USD".into(), "CZK".into()],
+        columns: vec![ColumnDefinition { name: "accounting".into(), field_type: "accounting".into(), currency: "EUR".into(), ..Default::default() }],
+        row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    let descriptor = server::table_structure::get_table_import_descriptor(&pool,
+        common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+            profile_name: profile.clone(), table_name: "account_imports".into(),
+        },
+    ).await.unwrap();
+    let account_field = descriptor.fields.iter().find(|field| field.name == "account").unwrap();
+    assert!(account_field.account_reference);
+    assert!(account_field.link.is_none());
+    assert_eq!(account_field.storage_type, "TEXT");
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
+    let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
+    let row = |name: &str, value: &str, mode: ImportAccountMatch| TableDataImportRow {
+        data: std::collections::HashMap::from([
+            ("name".into(), text_value(name)), ("tax_point_date".into(), text_value("2026-01-15")),
+            ("account".into(), text_value(value)), ("debit".into(), text_value("10")), ("credit".into(), text_value("0")),
+        ]),
+        link_display_columns: Vec::new(), account_match: mode as i32,
+    };
+    for (index, (value, mode, expected)) in [
+        ("221/20/1", ImportAccountMatch::Path, "221/20/1"),
+        (numeric_path.as_str(), ImportAccountMatch::Id, "221/20/1"),
+        (numeric_path.as_str(), ImportAccountMatch::Path, numeric_path.as_str()),
+    ].into_iter().enumerate() {
+        import_one(&service, actor, &profile, descriptor.table_revision, row(&format!("MODE{index}"), value, mode)).await.unwrap();
+        let imported = get_table_data_by_position(&pool, GetTableDataByPositionRequest {
+            profile_name: profile.clone(), table_name: "account_imports".into(), position: index as i32 + 1,
+            navigation_mode: RowNavigationMode::Position as i32, ..Default::default()
+        }).await.unwrap();
+        assert_eq!(imported.data["account"], expected);
+    }
+    for (id, expected) in [
+        (foreign.id, Code::NotFound), (inactive_id, Code::NotFound), (parent_id, Code::NotFound),
+        (usd_id, Code::FailedPrecondition), (i64::MAX, Code::NotFound),
+    ] {
+        let error = import_one(&service, actor, &profile, descriptor.table_revision,
+            row("REJECTED", &id.to_string(), ImportAccountMatch::Id),
+        ).await.unwrap_err();
+        assert_eq!(error.code(), expected);
+    }
+    let mut invalid = row("INVALID", &numeric_path, ImportAccountMatch::Id);
+    invalid.account_match = 99;
+    assert_eq!(import_one(&service, actor, &profile, descriptor.table_revision, invalid).await.unwrap_err().code(), Code::InvalidArgument);
+    let count = get_table_data_count(&pool, GetTableDataCountRequest {
+        profile_name: profile, table_name: "account_imports".into(),
+    }).await.unwrap();
+    assert_eq!(count.count, 3);
 }

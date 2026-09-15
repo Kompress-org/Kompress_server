@@ -290,7 +290,7 @@ impl MoneyFixture {
             import_id: import_id.into(), table_name: TABLE.into(),
             expected_table_revision: descriptor.table_revision,
             rows: rows.into_iter().map(|data| TableDataImportRow {
-                data, link_display_columns: Vec::new(),
+                data, account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
             }).collect(),
         })).await.map(|_| ())
     }

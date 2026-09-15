@@ -327,6 +327,7 @@ impl Capability for AccountingCapability {
             input.table.table_definition_id,
             binding.as_ref(),
             input.mutation == RowMutation::Insert,
+            input.account_match,
             input.data,
         )
         .await

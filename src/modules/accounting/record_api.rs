@@ -132,6 +132,7 @@ mod tests {
         let names = ColumnNames::default();
         let mut data = PhysicalRow::from_storage(std::collections::HashMap::new());
         let mut input = RowInput {
+            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
             table, mutation: RowMutation::Insert, columns: &[], names: &names,
             data: &mut data, options: Some(options.values()),
         };

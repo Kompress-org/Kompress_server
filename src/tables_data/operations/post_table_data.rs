@@ -233,6 +233,7 @@ enum IncomingRow {
     Import {
         data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
         display_columns: Vec<String>,
+        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch,
     },
 }
 
@@ -290,6 +291,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
     table_name: &str,
     data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
     display_columns: Vec<String>,
+    account_match: common::proto::komp_ac::tables_data::ImportAccountMatch,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     user_timezone: &str,
@@ -301,7 +303,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
         db_pool,
         profile_name.to_string(),
         table_name.to_string(),
-        IncomingRow::Import { data, display_columns },
+        IncomingRow::Import { data, display_columns, account_match },
         indexer_tx,
         script_engine_caches,
         false,
@@ -367,8 +369,10 @@ async fn post_table_data_attempt(
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut import_display_columns = None;
+    let mut account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::Path;
     let mut data = match input {
-        IncomingRow::Import { data, display_columns } => {
+        IncomingRow::Import { data, display_columns, account_match: mode } => {
+            account_match = mode;
             import_display_columns = Some(display_columns);
             data
         },
@@ -470,6 +474,7 @@ async fn post_table_data_attempt(
     crate::capabilities::registry().row_input(
         db_pool,
         &mut crate::capabilities::RowInput {
+            account_match,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
             columns: &stored_columns,
@@ -572,6 +577,7 @@ async fn post_table_data_attempt(
     let capability_state = crate::capabilities::registry().prepare_write(
         &mut *tx,
         &mut crate::capabilities::RowInput {
+            account_match,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
             columns: &stored_columns,

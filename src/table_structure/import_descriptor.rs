@@ -92,6 +92,7 @@ pub async fn get_table_import_descriptor(
             let mapping = mappings_by_name.get(column.name.as_str()).copied();
             let account_path = mapping.is_some_and(|mapping| account_binding.as_ref()
                 .is_some_and(|binding| binding.physical_name() == mapping.physical_name));
+            let account_reference = account_path && account_binding.as_ref().is_some_and(|binding| binding.is_reference());
             let storage_type = if account_path { "TEXT".to_string() } else { column.data_type };
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
@@ -105,13 +106,16 @@ pub async fn get_table_import_descriptor(
                     || script_targets.contains(&column.name));
             let deleted = column.name == "deleted";
             let accepts_null = writable && !required && !deleted;
-            let accepted_value_kinds = accepted_value_kinds(
+            let mut accepted_value_kinds = accepted_value_kinds(
                 writable,
                 accepts_null,
                 &logical_type,
                 &storage_type,
                 links.contains_key(&column.column_id),
             );
+            if writable && account_reference {
+                accepted_value_kinds.push(ImportValueKind::IntegerString as i32);
+            }
             ImportFieldDescriptor {
                 column_id: column.column_id,
                 name: column.name,
@@ -126,6 +130,7 @@ pub async fn get_table_import_descriptor(
                 generated_from: column.generated_from,
                 link: links.get(&column.column_id).cloned(),
                 accepted_value_kinds,
+                account_reference,
             }
         })
         .collect();

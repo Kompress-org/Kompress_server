@@ -38,12 +38,25 @@ mod tests {
     use prost::Message;
 
     #[test]
+    fn staged_rows_preserve_explicit_account_matching_modes() {
+        use common::proto::komp_ac::tables_data::{ImportAccountMatch, TableDataImportRow};
+        for mode in [ImportAccountMatch::Path, ImportAccountMatch::Id] {
+            let row = TableDataImportRow {
+                account_match: mode as i32,
+                ..Default::default()
+            };
+            assert_eq!(decode_row(&encode_row(&row)).unwrap().account_match, mode as i32);
+        }
+        assert!(ImportAccountMatch::try_from(99).is_err());
+    }
+
+    #[test]
     fn stored_import_rows_require_the_physical_name_format() {
         let row = common::proto::komp_ac::tables_data::TableDataImportRow {
             data: std::collections::HashMap::from([("1".to_string(), prost_types::Value {
                 kind: Some(prost_types::value::Kind::StringValue("value".to_string())),
             })]),
-            link_display_columns: Vec::new(),
+            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
         };
         assert_eq!(decode_row(&encode_row(&row)).unwrap(), row);
         assert_eq!(decode_row(&row.encode_to_vec()).unwrap_err().code(), tonic::Code::FailedPrecondition);

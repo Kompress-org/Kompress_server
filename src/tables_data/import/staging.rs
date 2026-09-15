@@ -168,12 +168,25 @@ pub(crate) async fn stage(
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
     crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
         .add_input_names(&mut column_names)?;
+    let account_binding = crate::modules::accounting::value_binding::load_account_binding(
+        &mut *transaction, resolved.table_definition_id,
+    ).await?;
     let rows = rows.into_iter().map(|mut row| {
+        let account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::try_from(row.account_match)
+            .map_err(|_| Status::invalid_argument("Invalid account matching mode"))?;
+        if account_match == common::proto::komp_ac::tables_data::ImportAccountMatch::Id
+            && !account_binding.as_ref().is_some_and(|binding| binding.is_reference())
+        {
+            return Err(Status::invalid_argument("Account ID matching requires an account reference column"));
+        }
         row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
         let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();
         row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
             display_columns, &column_names, &[],
         )?.into_inner().into_keys().collect();
+        if account_binding.as_ref().is_some_and(|binding| row.link_display_columns.iter().any(|name| name == binding.physical_name())) {
+            return Err(Status::invalid_argument("Account references must use account matching, not link display matching"));
+        }
         Ok(row)
     }).collect::<Result<Vec<_>, Status>>()?;
 

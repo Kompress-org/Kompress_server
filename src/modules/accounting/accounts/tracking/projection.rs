@@ -254,6 +254,40 @@ pub async fn resolve_external_account_id(
     Ok(account_id)
 }
 
+pub(crate) async fn validate_account_id(
+    db_pool: &PgPool,
+    profile_name: &str,
+    account_id: i64,
+    denomination_currency: &str,
+) -> Result<i64, Status> {
+    let currency = normalize_currency_code(denomination_currency)?;
+    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
+        db_pool, profile_name,
+    ).await?
+    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    let source = format!("{}.{}", quote_identifier(profile_name), quote_identifier(&source_table));
+    let stored_currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account.denomination_currency
+           FROM {} account
+           JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE
+           WHERE account.id = $1 AND account.deleted = FALSE"#,
+        accounts.table(),
+        quote_identifier(&source_column),
+    )))
+    .bind(account_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to validate account ID: {error}")))?
+    .ok_or_else(|| Status::not_found(format!(
+        "Account ID '{account_id}' is not defined by an active ACCOUNT row in profile '{profile_name}'"
+    )))?;
+    if stored_currency != currency {
+        return Err(Status::failed_precondition(format!("Account ID '{account_id}' does not accept {currency}")));
+    }
+    Ok(account_id)
+}
+
 pub async fn external_account_for_id(
     db_pool: &PgPool,
     profile_name: &str,

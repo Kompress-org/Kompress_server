@@ -296,6 +296,7 @@ async fn put_table_data_attempt(
     crate::capabilities::registry().row_input(
         db_pool,
         &mut crate::capabilities::RowInput {
+            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
             columns: &stored_columns,
@@ -523,6 +524,7 @@ async fn put_table_data_attempt(
     let capability_state = crate::capabilities::registry().prepare_write(
         &mut tx,
         &mut crate::capabilities::RowInput {
+            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
             columns: &stored_columns,

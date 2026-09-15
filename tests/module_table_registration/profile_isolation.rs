@@ -187,7 +187,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
             expected_revision: row.row_revision, data: values.clone(),
         })).await.unwrap_err().code(), Code::InvalidArgument);
         assert_eq!(fixture.stage(fixture.admin, &import_id, "first", "entries", vec![data::TableDataImportRow {
-            data: values, link_display_columns: Vec::new(),
+            data: values, account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
         }]).await.unwrap_err().code(), Code::InvalidArgument);
         assert_eq!(fixture.snapshot("first").await, before[0]);
         assert_eq!(fixture.snapshot("second").await, before[1]);
@@ -279,7 +279,7 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
     }
     let import_id = fixture.begin_import(fixture.admin, "first").await;
     fixture.stage(fixture.admin, &import_id, "first", "entries", vec![data::TableDataImportRow {
-        data: values("Same label"), link_display_columns: vec!["Reference".into()],
+        data: values("Same label"), account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: vec!["Reference".into()],
     }]).await.unwrap();
     let committed = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id,
@@ -302,7 +302,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     fixture.entry("second", second.inserted_id, "Second existing").await;
     let first_import = fixture.begin_import(fixture.admin, "first").await;
     let second_import = fixture.begin_import(fixture.admin, "second").await;
-    let imported = |reference| data::TableDataImportRow { data: managed_row("Imported", reference), link_display_columns: Vec::new() };
+    let imported = |reference| data::TableDataImportRow { data: managed_row("Imported", reference), account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new() };
     fixture.stage(fixture.admin, &first_import, "first", "entries", vec![imported(first.inserted_id), imported(second.inserted_id)]).await.unwrap();
     fixture.stage(fixture.admin, &second_import, "second", "entries", vec![imported(second.inserted_id)]).await.unwrap();
     let staged_before: Vec<Vec<u8>> = sqlx::query_scalar("SELECT row_payload FROM table_data_import_staged_rows WHERE import_id = $1 ORDER BY ordinal")
@@ -341,7 +341,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let first = fixture.target("first", "First target").await;
     let second = fixture.target("second", "Second target").await;
     let admin_import = fixture.begin_import(fixture.admin, "second").await;
-    let row = |reference| data::TableDataImportRow { data: managed_row("Imported", reference), link_display_columns: Vec::new() };
+    let row = |reference| data::TableDataImportRow { data: managed_row("Imported", reference), account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new() };
     fixture.stage(fixture.admin, &admin_import, "second", "entries", vec![row(second.inserted_id)]).await.unwrap();
     assert_eq!(fixture.stage(writer, &admin_import, "second", "entries", vec![row(first.inserted_id)]).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(fixture.rows.commit_table_data_import(request(writer, data::CommitTableDataImportRequest {
