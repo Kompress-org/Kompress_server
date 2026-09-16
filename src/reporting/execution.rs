@@ -469,6 +469,7 @@ impl ReportingServiceImpl {
                 let parameters = dashboard_parameters(dashboard);
                 let values =
                     parameters::resolve(&parameters, &request.filters, actor.today, true)?;
+                parameters::validate_period(dashboard, &values, dashboard.panels.iter().any(|panel| panel.dataset_id == request.dataset_id))?;
                 let defaults = parameters::resolve(&parameters, &[], actor.today, true)?;
                 if !actor
                     .capabilities(&definition)?

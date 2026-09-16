@@ -188,6 +188,42 @@ pub(super) fn resolve(
         .collect()
 }
 
+pub(super) fn validate_period(
+    dashboard: &ReportDashboardDefinition,
+    values: &HashMap<String, Parameter>,
+    required: bool,
+) -> Result<(), Status> {
+    let Some(period) = &dashboard.period else { return Ok(()); };
+    let value = |key: &str| values.get(key).and_then(|parameter| parameter.values.first());
+    let missing = || Status::invalid_argument("Choose a valid report period");
+    match period.selection.as_ref().ok_or_else(missing)? {
+        report_period::Selection::DateRange(range) => {
+            let boundary: ReportPeriodBoundary = enum_value(range.end_boundary, "period end boundary")
+                .map_err(Status::invalid_argument)?;
+            match (value(&range.start_filter), value(&range.end_filter)) {
+                (Some(Scalar::Date(start)), Some(Scalar::Date(end))) => {
+                    if start > end || (boundary == ReportPeriodBoundary::Exclusive && start == end) {
+                        return Err(Status::invalid_argument("The report period ends before it starts"));
+                    }
+                }
+                _ if required => return Err(missing()),
+                _ => {}
+            }
+        }
+        report_period::Selection::AccountingPeriodFilter(key) => {
+            if required && !matches!(value(key), Some(Scalar::Integer(id)) if *id > 0) {
+                return Err(missing());
+            }
+        }
+        report_period::Selection::AsOfFilter(key) => {
+            if required && !matches!(value(key), Some(Scalar::Date(_))) {
+                return Err(missing());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn validate_defaults(definition: &ReportDefinition, today: Date) -> Result<(), Status> {
     let parameters = match definition.content.as_ref() {
         Some(report_definition::Content::Dataset(dataset)) => dataset.parameters.clone(),
@@ -263,6 +299,30 @@ pub(super) fn sql_values(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_period_requires_dates_and_respects_the_end_boundary() {
+        let definition = |boundary: ReportPeriodBoundary| ReportDashboardDefinition {
+            period: Some(ReportPeriod {
+                date_basis: "Posting date".into(),
+                selection: Some(report_period::Selection::DateRange(ReportDateRange {
+                    start_filter: "from".into(), end_filter: "to".into(), end_boundary: boundary.into(),
+                })),
+            }),
+            ..Default::default()
+        };
+        let values = |start: &str, end: &str| HashMap::from([
+            ("from".into(), Parameter { kind: ReportDataType::Date, multiple: false, values: vec![Scalar::Date(start.parse().unwrap())] }),
+            ("to".into(), Parameter { kind: ReportDataType::Date, multiple: false, values: vec![Scalar::Date(end.parse().unwrap())] }),
+        ]);
+        assert!(validate_period(&definition(ReportPeriodBoundary::Inclusive), &values("2026-08-01", "2026-08-01"), true).is_ok());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Exclusive), &values("2026-08-01", "2026-08-01"), true).is_err());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Exclusive), &values("2026-08-01", "2026-09-01"), true).is_ok());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Inclusive), &values("2026-09-01", "2026-08-01"), true).is_err());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Inclusive), &HashMap::new(), true).is_err());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Inclusive), &HashMap::new(), false).is_ok());
+        assert!(validate_period(&definition(ReportPeriodBoundary::Unspecified), &HashMap::new(), false).is_err());
+    }
 
     fn parameter() -> ReportParameter {
         ReportParameter {

@@ -198,6 +198,7 @@ mod tests {
                         ..Default::default()
                     }],
                     filters: vec![ReportDashboardFilter {
+                        primary: false,
                         parameter: Some(ReportParameter {
                             key: "region".into(),
                             label: "Region".into(),
