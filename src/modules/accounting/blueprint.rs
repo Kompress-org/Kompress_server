@@ -303,7 +303,9 @@ async fn plan(
         .fetch_one(&mut **tx)
         .await
         .map_err(internal("Failed to inspect destination profile"))?;
-        if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
+        if target.is_none() {
+            operations.push(BlueprintStep::Execute(AccountingOperation::SetCurrency { currency: source.accounting_currency.clone() }));
+        } else if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
             operations.push(BlueprintStep::Conflict {
                 resource: format!("profile/{}/accounting_currency", context.target_profile_name),
                 detail: format!("source requires {:?}, destination has {:?}", source.accounting_currency, target),

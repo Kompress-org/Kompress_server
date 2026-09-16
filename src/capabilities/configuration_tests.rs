@@ -711,6 +711,22 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     let blueprint = crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
         profile_name: "first".into(), table_names: vec!["notes".into()],
     }).await.unwrap();
+    let existing_plan = crate::table_definition::plan_profile_blueprint_import(&db, PlanProfileBlueprintImportRequest {
+        target_profile_name: "second".into(), blueprint_json: blueprint.blueprint_json.clone(),
+    }).await.unwrap();
+    assert!(existing_plan.can_import);
+    crate::table_definition::import_profile_blueprint(&db, ImportProfileBlueprintRequest {
+        target_profile_name: "second".into(), blueprint_json: blueprint.blueprint_json.clone(),
+        expected_plan_sha256: existing_plan.plan_sha256,
+    }).await.unwrap();
+    let existing: serde_json::Value = serde_json::from_str(&crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
+        profile_name: "second".into(), table_names: vec!["notes".into()],
+    }).await.unwrap().blueprint_json).unwrap();
+    let exported: serde_json::Value = serde_json::from_str(&blueprint.blueprint_json).unwrap();
+    assert_eq!(existing["modules"], exported["modules"]);
+    assert_eq!(existing["profile"]["accounting_currency"], exported["profile"]["accounting_currency"]);
+    assert_eq!(existing["profile"]["foreign_currency_sources"], exported["profile"]["foreign_currency_sources"]);
+    assert_eq!(existing["profile"]["foreign_currency_defaults"], exported["profile"]["foreign_currency_defaults"]);
     let plan_request = PlanProfileBlueprintImportRequest { target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json.clone() };
     let plan = crate::table_definition::plan_profile_blueprint_import(&db, plan_request.clone()).await.unwrap();
     assert!(plan.can_import);

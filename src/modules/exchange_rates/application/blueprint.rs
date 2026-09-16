@@ -58,9 +58,8 @@ impl ProfileBlueprint for RateBlueprint {
             let accounting = if let Some(id) = context.target_schema_id {
                 sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE id = $1")
                     .bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?
-            } else {
-                context.profile_settings.get("accounting_currency").and_then(serde_json::Value::as_str).map(str::to_owned)
-            };
+            } else { None };
+            let accounting = accounting.or_else(|| context.profile_settings.get("accounting_currency").and_then(serde_json::Value::as_str).map(str::to_owned));
             let accounting = super::CurrencyCode::from_stored_code(accounting.as_deref()
                 .ok_or_else(|| Status::failed_precondition("Currency sources require an accounting currency"))?)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
