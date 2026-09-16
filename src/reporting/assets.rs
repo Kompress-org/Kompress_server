@@ -92,6 +92,7 @@ impl ReportingServiceImpl {
             id: Uuid,
             kind: i32,
             definition: Json<ReportDefinition>,
+            datasets: Json<Vec<ReportDatasetSnapshot>>,
             draft_revision: i64,
             published_version: i64,
             archived: bool,
@@ -101,6 +102,7 @@ impl ReportingServiceImpl {
         let rows: Vec<Listing> = sqlx::query_as(
             "SELECT asset.id, asset.kind,
                 CASE WHEN $2 THEN asset.draft ELSE version.definition END AS definition,
+                CASE WHEN $2 THEN '[]'::jsonb ELSE version.datasets END AS datasets,
                 asset.draft_revision, asset.published_version, asset.archived, asset.updated_at::text AS updated_at
             FROM analytics_report_assets asset
             LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id AND version.version = asset.published_version
@@ -111,9 +113,15 @@ impl ReportingServiceImpl {
             .fetch_all(&self.pool).await.map_err(store::database_error)?;
         let mut assets = vec![];
         for row in rows {
-            let capabilities = actor.capabilities(&row.definition)?;
-            if !actor.manage && !capabilities.contains(&ReportCapability::View) {
-                continue;
+            if !actor.manage {
+                if !matches!(row.definition.content.as_ref(), Some(report_definition::Content::Dashboard(_))) {
+                    continue;
+                }
+                match self.require_source_access(actor, &request.profile_name, &row.definition, &row.datasets).await {
+                    Ok(()) => (),
+                    Err(error) if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition) => continue,
+                    Err(error) => return Err(error),
+                }
             }
             let asset = store::Asset {
                 id: row.id,
@@ -160,7 +168,7 @@ impl ReportingServiceImpl {
                 )
             }
             ReportReadMode::Published => {
-                let version = store::published(&self.pool, &asset, actor).await?;
+                let version = self.published_report(actor, &reference.profile_name, &asset).await?;
                 store::document(
                     &asset,
                     version.definition.0,

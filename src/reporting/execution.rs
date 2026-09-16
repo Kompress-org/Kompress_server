@@ -229,6 +229,38 @@ impl ReportingServiceImpl {
         result.map_err(|error: Status| Status::new(error.code(), format!("SQL · {}: {}", dataset.title, error.message())))
     }
 
+    pub(super) async fn require_source_access(
+        &self,
+        actor: &Actor,
+        profile: &str,
+        definition: &ReportDefinition,
+        snapshots: &[ReportDatasetSnapshot],
+    ) -> Result<(), Status> {
+        match definition.content.as_ref() {
+            Some(report_definition::Content::Dataset(dataset)) => {
+                actor.require_manage()?;
+                self.describe_dataset(actor, profile, dataset).await
+            }
+            Some(report_definition::Content::Dashboard(dashboard)) => {
+                // Planning uses only the caller's readable catalog and never scans rows.
+                for id in reporting::referenced_datasets(dashboard) {
+                    let dataset = snapshots.iter().find(|snapshot| snapshot.dataset_id == id)
+                        .and_then(|snapshot| snapshot.definition.as_ref())
+                        .ok_or_else(|| Status::failed_precondition("A report query is missing"))?;
+                    self.describe_dataset(actor, profile, dataset).await.map_err(|error| {
+                        match error.code() {
+                            tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition | tonic::Code::PermissionDenied =>
+                                Status::permission_denied("This report requires source data that is not available to your account"),
+                            _ => error,
+                        }
+                    })?;
+                }
+                Ok(())
+            }
+            None => Err(Status::failed_precondition("Missing report definition")),
+        }
+    }
+
     pub(super) async fn validate_publication(
         &self,
         actor: &Actor,
@@ -245,7 +277,6 @@ impl ReportingServiceImpl {
                 self.describe_dataset(actor, profile, dataset).await?;
             }
             report_definition::Content::Dashboard(dashboard) => {
-                self.validate_grants(dashboard).await?;
                 for snapshot in snapshots {
                     let dataset = snapshot.definition.as_ref().ok_or_else(|| {
                         Status::failed_precondition("A dataset snapshot is missing")
@@ -280,7 +311,7 @@ impl ReportingServiceImpl {
                                     },
                                 )
                                 .await?;
-                                let target = store::published(&self.pool, &target, actor).await?;
+                                let target = self.published_report(actor, profile, &target).await?;
                                 let Some(report_definition::Content::Dashboard(target)) =
                                     target.definition.0.content
                                 else {
@@ -439,7 +470,7 @@ impl ReportingServiceImpl {
                     .await?,
             )
         } else {
-            let version = store::published(&self.pool, &asset, actor).await?;
+            let version = self.published_report(actor, &reference.profile_name, &asset).await?;
             if request.version != asset.published_version as u64 {
                 return Err(Status::failed_precondition(
                     "The published report changed. Refresh it before requesting data.",
@@ -448,12 +479,6 @@ impl ReportingServiceImpl {
             (version.definition.0, version.datasets.0)
         };
         reporting::validate_definition(&definition).map_err(Status::failed_precondition)?;
-        let required = match purpose {
-            ReportExecutionPurpose::Export => ReportCapability::Export,
-            ReportExecutionPurpose::Drill => ReportCapability::Drill,
-            _ => ReportCapability::View,
-        };
-        actor.require(&definition, required)?;
         let (dataset, values) = match definition
             .content
             .as_ref()
@@ -485,55 +510,6 @@ impl ReportingServiceImpl {
                 let values =
                     parameters::resolve(&parameters, &request.filters, actor.today, true)?;
                 parameters::validate_period(dashboard, &values, dashboard.panels.iter().any(|panel| panel.dataset_id == request.dataset_id))?;
-                let defaults = parameters::resolve(&parameters, &[], actor.today, true)?;
-                if !actor
-                    .capabilities(&definition)?
-                    .contains(&ReportCapability::Filter)
-                    && values != defaults
-                {
-                    if purpose != ReportExecutionPurpose::Drill
-                        && purpose != ReportExecutionPurpose::Export
-                    {
-                        return Err(Status::permission_denied(
-                            "Changing report filters is not allowed",
-                        ));
-                    }
-                    actor.require(&definition, ReportCapability::Drill)?;
-                    let action = dashboard
-                        .panels
-                        .iter()
-                        .find(|panel| panel.id == request.panel_id)
-                        .and_then(|panel| panel.actions.get(request.action_index as usize))
-                        .and_then(|action| action.target.as_ref())
-                        .ok_or_else(|| Status::permission_denied("Unknown report action"))?;
-                    if !matches!(action, report_panel_action::Target::Filter(_)) {
-                        return Err(Status::permission_denied(
-                            "This action does not filter the report",
-                        ));
-                    }
-                    let allowed: HashSet<_> = dashboard
-                        .panels
-                        .iter()
-                        .flat_map(|panel| &panel.actions)
-                        .filter_map(|action| match &action.target {
-                            Some(report_panel_action::Target::Filter(action)) => Some(action),
-                            _ => None,
-                        })
-                        .flat_map(|action| {
-                            action
-                                .bindings
-                                .iter()
-                                .map(|binding| binding.filter_key.as_str())
-                        })
-                        .collect();
-                    if values.iter().any(|(key, value)| {
-                        defaults.get(key) != Some(value) && !allowed.contains(key.as_str())
-                    }) {
-                        return Err(Status::permission_denied(
-                            "The action cannot change those filters",
-                        ));
-                    }
-                }
                 self.validate_lookups(
                     actor,
                     &reference.profile_name,

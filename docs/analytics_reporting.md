@@ -3,8 +3,8 @@
 ## Scope and implementation status
 
 The intended product is an administrator-configurable reporting framework embedded in
-`client-gui2`. Administrators maintain datasets, dashboard layouts, filters, actions,
-and grants in the database. Published dashboards run without changing application
+`client-gui2`. Administrators maintain datasets, dashboard layouts, filters and actions
+in the database. Published dashboards run without changing application
 source or recompiling the client. New framework capabilities still require development.
 
 The current implementation includes:
@@ -14,7 +14,7 @@ The current implementation includes:
   optimistic revisions, archive/restore operations, and per-user personal views.
 - An authenticated reporting service registered beside the existing analytics service.
 - DataFusion named parameter binding, schema validation, source-table authorization,
-  report capability checks, lookup validation, and bounded streaming results.
+  lookup validation, and bounded streaming results.
 - Shared authenticated client methods and Tauri commands for reporting operations.
 - Typed query results preserving nulls, integer strings, decimal strings and column types.
 - An ECharts adapter and a React report panel with chart/table switching, KPI display,
@@ -23,7 +23,7 @@ The current implementation includes:
   filter inputs, lookup choices, personal layouts/views, refresh, row actions and CSV export.
 - Exact decimal display/sorting helpers and task-specific unit tests.
 
-The `client-gui2` report designer provides SQL, Charts, User controls and Access
+The `client-gui2` report designer provides SQL, Charts and User controls
 tabs, complete definition text editing/import/export, duplication and history.
 Reports can own named queries through `ReportDashboardDefinition.queries`; these
 queries are saved and published atomically with the report. See
@@ -96,18 +96,21 @@ incomplete. A KPI or gauge cannot present a truncated result as a single total.
 
 ## Authorization
 
-Management uses `struct:analytics` / `manage`. Structural administrators manage
-reports; dashboard grants separately control View, Filter, Drill, Export and Customize
-for roles (including inherited roles) or users. Grants require View.
+Management uses `struct:analytics` / `manage`. Structural administrators create,
+edit and publish reports. There are no report-specific grants or capabilities.
 
-Execution checks both report capabilities and the current permissions on source
-tables. Export queries restrict the available catalog to exportable tables. Report
-grants do not grant access to otherwise inaccessible source data. Viewer documents
-omit embedded query definitions, dataset SQL and grant subjects. Personal views are scoped to the authenticated
-owner and cannot be used to gain filter or management capabilities.
+Published report listing and opening plan the charts' and filter lookups' queries
+against the caller's readable catalog without scanning rows. Reports whose required
+sources are unavailable are omitted from ordinary users' lists and cannot be opened.
+Filtering, detail actions and personal layouts need no separate report permission.
+Execution rechecks source access; export queries restrict the catalog to exportable
+tables, and destination records retain their existing data authorization.
 
-When the server is built without DataFusion, metadata endpoints remain available,
-but publishing and execution return an explicit unsupported-feature response.
+Viewer documents omit embedded query definitions and dataset SQL. Personal views
+remain scoped to their authenticated owner and never grant management or data access.
+
+Without DataFusion, administrators can still manage draft metadata; source access
+verification, publishing and execution return an unsupported-feature response.
 
 ## Verification
 

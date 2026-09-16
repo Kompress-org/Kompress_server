@@ -10,7 +10,6 @@ fn validate_view(
     definition: &ReportDefinition,
     view: &ReportPersonalView,
 ) -> Result<(), Status> {
-    actor.require(definition, ReportCapability::Customize)?;
     let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content else {
         return Err(Status::invalid_argument(
             "Personal views require a dashboard",
@@ -47,11 +46,7 @@ fn validate_view(
         .iter()
         .filter_map(|filter| filter.parameter.clone())
         .collect();
-    let values = parameters::resolve(&declarations, &view.filters, actor.today, false)?;
-    let defaults = parameters::resolve(&declarations, &[], actor.today, true)?;
-    if values != defaults {
-        actor.require(definition, ReportCapability::Filter)?;
-    }
+    parameters::resolve(&declarations, &view.filters, actor.today, false)?;
     Ok(())
 }
 
@@ -62,7 +57,7 @@ impl ReportingServiceImpl {
         reference: ReportAssetRef,
     ) -> Result<GetReportPersonalViewsResponse, Status> {
         let asset = store::load(&self.pool, &reference).await?;
-        store::published(&self.pool, &asset, actor).await?;
+        self.published_report(actor, &reference.profile_name, &asset).await?;
         let views = sqlx::query_scalar::<_, Json<ReportPersonalView>>(
             "SELECT definition FROM analytics_report_personal_views
             WHERE asset_id = $1 AND user_id = $2 ORDER BY updated_at DESC, id",
@@ -89,7 +84,7 @@ impl ReportingServiceImpl {
             .view
             .ok_or_else(|| Status::invalid_argument("A personal view is required"))?;
         let asset = store::load(&self.pool, &reference).await?;
-        let published = store::published(&self.pool, &asset, actor).await?;
+        let published = self.published_report(actor, &reference.profile_name, &asset).await?;
         if view.report_version != asset.published_version as u64 {
             return Err(Status::failed_precondition(
                 "Refresh the report before saving a personal view",
@@ -151,8 +146,7 @@ impl ReportingServiceImpl {
             .asset
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
         let asset = store::load(&self.pool, &reference).await?;
-        let published = store::published(&self.pool, &asset, actor).await?;
-        actor.require(&published.definition, ReportCapability::Customize)?;
+        self.published_report(actor, &reference.profile_name, &asset).await?;
         let mut tx = self.pool.begin().await.map_err(store::database_error)?;
         let current = store::lock(&mut tx, &reference).await?;
         if current.archived || current.published_version != asset.published_version {
@@ -185,7 +179,6 @@ mod tests {
         let actor = Actor {
             id: Uuid::new_v4(),
             role: "accountant".into(),
-            roles: HashSet::from(["accountant".into()]),
             manage: false,
             today: jiff::civil::Date::new(2026, 9, 16).unwrap(),
         };
@@ -209,13 +202,6 @@ mod tests {
                         }),
                         targets: vec![],
                     }],
-                    grants: vec![ReportGrant {
-                        subject: Some(report_grant::Subject::Role("accountant".into())),
-                        capabilities: vec![
-                            ReportCapability::View.into(),
-                            ReportCapability::Customize.into(),
-                        ],
-                    }],
                     ..Default::default()
                 },
             )),
@@ -235,8 +221,8 @@ mod tests {
     }
 
     #[test]
-    fn customization_does_not_grant_permission_to_change_filters() {
-        let (actor, mut definition, mut view) = fixture();
+    fn personal_views_can_change_filters_without_separate_report_permissions() {
+        let (actor, definition, mut view) = fixture();
         assert!(validate_view(&actor, &definition, &view).is_ok());
         view.filters.push(ReportParameterBinding {
             key: "region".into(),
@@ -244,17 +230,6 @@ mod tests {
                 value: Some(report_scalar::Value::Text("west".into())),
             }],
         });
-        assert_eq!(
-            validate_view(&actor, &definition, &view)
-                .unwrap_err()
-                .code(),
-            tonic::Code::PermissionDenied
-        );
-        if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
-            dashboard.grants[0]
-                .capabilities
-                .push(ReportCapability::Filter.into());
-        }
         assert!(validate_view(&actor, &definition, &view).is_ok());
     }
 
