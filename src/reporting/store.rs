@@ -149,6 +149,7 @@ pub(super) fn document(
     if !actor.manage {
         if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
             dashboard.grants.clear();
+            dashboard.queries.clear();
         }
         for snapshot in &mut datasets {
             if let Some(definition) = &mut snapshot.definition {
@@ -163,4 +164,34 @@ pub(super) fn document(
         profile_name: profile,
         version,
     })
+}
+
+#[cfg(test)]
+mod authoring_tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn viewer_documents_remove_embedded_sql_and_grants_but_keep_result_metadata() {
+        let query = ReportDatasetDefinition { sql: "SELECT private_amount FROM private_table".into(),
+            columns: vec![ReportDatasetColumn { key: "amount".into(), label: "Amount".into(), ..Default::default() }],
+            ..Default::default() };
+        let definition = ReportDefinition { schema_version: 1, content: Some(report_definition::Content::Dashboard(
+            ReportDashboardDefinition { title: "Sales".into(), queries: vec![ReportQuery { key: "sales".into(), definition: Some(query.clone()) }],
+                grants: vec![ReportGrant { subject: Some(report_grant::Subject::Role("viewer".into())), capabilities: vec![ReportCapability::View.into()] }],
+                ..Default::default() }
+        )) };
+        let asset = Asset { id: Uuid::new_v4(), schema_id: 1, kind: ReportAssetKind::Dashboard.into(), draft: Json(definition.clone()),
+            draft_revision: 1, published_version: 1, archived: false, updated_at: String::new() };
+        let actor = Actor { id: Uuid::new_v4(), role: "viewer".into(), roles: HashSet::from(["viewer".into()]), manage: false,
+            today: jiff::civil::Date::new(2026, 9, 16).unwrap() };
+        let result = document(&asset, definition, vec![ReportDatasetSnapshot { dataset_id: "sales".into(), version: 0, definition: Some(query) }],
+            &actor, "profile".into(), 1).unwrap();
+        let Some(report_definition::Content::Dashboard(dashboard)) = result.definition.unwrap().content else { panic!("Expected dashboard"); };
+        assert!(dashboard.queries.is_empty());
+        assert!(dashboard.grants.is_empty());
+        let dataset = result.datasets[0].definition.as_ref().unwrap();
+        assert!(dataset.sql.is_empty());
+        assert_eq!(dataset.columns[0].key, "amount");
+    }
 }

@@ -225,6 +225,18 @@ pub(super) fn validate_period(
 }
 
 pub(super) fn validate_defaults(definition: &ReportDefinition, today: Date) -> Result<(), Status> {
+    if let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content {
+        let controls = dashboard.filters.iter().filter_map(|filter| filter.parameter.clone()).collect::<Vec<_>>();
+        validate_period(dashboard, &resolve(&controls, &[], today, true)?, false)?;
+        for query in &dashboard.queries {
+            if let Some(dataset) = &query.definition {
+                validate_defaults(&ReportDefinition {
+                    schema_version: definition.schema_version,
+                    content: Some(report_definition::Content::Dataset(dataset.clone())),
+                }, today).map_err(|error| Status::new(error.code(), format!("Query '{}': {}", query.key, error.message())))?;
+            }
+        }
+    }
     let parameters = match definition.content.as_ref() {
         Some(report_definition::Content::Dataset(dataset)) => dataset.parameters.clone(),
         Some(report_definition::Content::Dashboard(dashboard)) => dashboard

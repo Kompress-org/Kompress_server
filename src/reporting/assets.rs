@@ -18,9 +18,17 @@ impl ReportingServiceImpl {
         let mut ids: Vec<_> = reporting::referenced_datasets(dashboard)
             .into_iter()
             .collect();
+        ids.extend(dashboard.queries.iter().map(|query| query.key.as_str()));
         ids.sort_unstable();
+        ids.dedup();
         let mut snapshots = Vec::with_capacity(ids.len());
         for id in ids {
+            if let Some(query) = dashboard.queries.iter().find(|query| query.key == id) {
+                snapshots.push(ReportDatasetSnapshot {
+                    dataset_id: query.key.clone(), version: 0, definition: query.definition.clone(),
+                });
+                continue;
+            }
             let reference = ReportAssetRef {
                 profile_name: profile.into(),
                 asset_id: id.into(),
@@ -50,9 +58,13 @@ impl ReportingServiceImpl {
                 .map(|reference| reference.version)
                 .filter(|version| *version != 0)
                 .unwrap_or(asset.published_version as u64);
-            let version = store::version(&self.pool, &asset, selected_version).await?;
+            let version = match store::version(&self.pool, &asset, selected_version).await {
+                Err(error) if !strict && matches!(error.code(), tonic::Code::NotFound | tonic::Code::InvalidArgument) => continue,
+                other => other?,
+            };
             let Some(report_definition::Content::Dataset(dataset)) = version.definition.0.content
             else {
+                if !strict { continue; }
                 return Err(Status::failed_precondition(
                     "A dashboard dataset reference points to a dashboard",
                 ));
@@ -188,11 +200,7 @@ impl ReportingServiceImpl {
         let definition = request
             .definition
             .ok_or_else(|| Status::invalid_argument("A definition is required"))?;
-        reporting::validate_definition(&definition).map_err(Status::invalid_argument)?;
-        parameters::validate_defaults(&definition, actor.today)?;
-        if let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content {
-            self.validate_grants(dashboard).await?;
-        }
+        reporting::validate_draft(&definition).map_err(Status::invalid_argument)?;
         let kind = reporting::asset_kind(&definition).map_err(Status::invalid_argument)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
         if reference.asset_id.is_empty() {
@@ -224,6 +232,32 @@ impl ReportingServiceImpl {
             },
         )
         .await
+    }
+
+    pub(super) async fn validate_report(
+        &self,
+        actor: &Actor,
+        request: ValidateReportRequest,
+    ) -> Result<ReportAsset, Status> {
+        actor.require_manage()?;
+        let reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let original = store::load(&self.pool, &reference).await?;
+        store::check_revision(&original, request.expected_revision)?;
+        if original.archived {
+            return Err(Status::failed_precondition(
+                "Restore this asset before publishing",
+            ));
+        }
+        reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
+        parameters::validate_defaults(&original.draft, actor.today)?;
+        let snapshots = self
+            .snapshots(&reference.profile_name, &original.draft, true)
+            .await?;
+        self.validate_publication(actor, &reference.profile_name, &original.draft, &snapshots)
+            .await?;
+        store::document(&original, original.draft.0.clone(), snapshots, actor, reference.profile_name, 0)
     }
 
     pub(super) async fn publish(
@@ -318,7 +352,8 @@ impl ReportingServiceImpl {
         let version = store::version(&self.pool, &asset, request.version).await?;
         let mut definition = version.definition.0;
         if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
-            dashboard.dataset_versions = version.datasets.0.into_iter().map(|snapshot| {
+            dashboard.dataset_versions = version.datasets.0.into_iter()
+                .filter(|snapshot| !dashboard.queries.iter().any(|query| query.key == snapshot.dataset_id)).map(|snapshot| {
                 ReportDatasetVersionRef { dataset_id: snapshot.dataset_id, version: snapshot.version }
             }).collect();
         }

@@ -228,6 +228,24 @@ impl AnalyticsEngine {
         })
     }
 
+    /// Plan against the authorized catalog without starting a physical query or reading rows.
+    pub async fn describe_query_with_parameters(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        parameters: HashMap<String, datafusion::scalar::ScalarValue>,
+    ) -> Result<datafusion::arrow::datatypes::SchemaRef, AnalyticsError> {
+        validate_read_only_query(sql)?;
+        let _permit = self.concurrency.acquire().await.map_err(|_| {
+            AnalyticsError::Unavailable("Analytics execution is shutting down".into())
+        })?;
+        tokio::time::timeout(QUERY_TIMEOUT, async {
+            let context = self.build_context(profile_name, tables).await?;
+            describe_in_context(&context, sql, parameters).await
+        }).await.map_err(|_| AnalyticsError::DeadlineExceeded("Report validation timed out".into()))?
+    }
+
     async fn build_context(
         &self,
         profile_name: &str,
@@ -276,6 +294,17 @@ impl AnalyticsEngine {
         context.register_catalog(ANALYTICS_CATALOG, Arc::new(catalog));
         Ok(context)
     }
+}
+
+async fn describe_in_context(
+    context: &SessionContext,
+    sql: &str,
+    parameters: HashMap<String, datafusion::scalar::ScalarValue>,
+) -> Result<datafusion::arrow::datatypes::SchemaRef, AnalyticsError> {
+    validate_read_only_query(sql)?;
+    let dataframe = context.sql(sql).await.map_err(map_query_error)?;
+    let dataframe = dataframe.with_param_values(parameters).map_err(map_query_error)?;
+    Ok(dataframe.schema().inner().clone())
 }
 
 fn alias_view(
@@ -473,6 +502,43 @@ mod tests {
     use std::collections::HashMap;
     use datafusion::prelude::SessionContext;
     use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct SchemaOnlyTable;
+
+    #[tonic::async_trait]
+    impl datafusion::catalog::TableProvider for SchemaOnlyTable {
+        fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
+            Arc::new(Schema::new(vec![Field::new("amount", DataType::Int64, false)]))
+        }
+
+        fn table_type(&self) -> datafusion::logical_expr::TableType {
+            datafusion::logical_expr::TableType::Base
+        }
+
+        async fn scan(
+            &self,
+            _state: &dyn datafusion::catalog::Session,
+            _projection: Option<&Vec<usize>>,
+            _filters: &[datafusion::logical_expr::Expr],
+            _limit: Option<usize>,
+        ) -> datafusion::common::Result<Arc<dyn datafusion::physical_plan::ExecutionPlan>> {
+            panic!("Report configuration validation must never scan records")
+        }
+    }
+
+    #[tokio::test]
+    async fn report_validation_binds_parameters_and_checks_columns_without_scanning() {
+        let context = SessionContext::new();
+        context.register_table("sales", Arc::new(SchemaOnlyTable)).unwrap();
+        let values = HashMap::from([("minimum".into(), datafusion::scalar::ScalarValue::Int64(Some(10)))]);
+        let schema = super::describe_in_context(&context,
+            "SELECT SUM(amount) AS total FROM sales WHERE amount >= CAST($minimum AS BIGINT)", values).await.unwrap();
+        assert_eq!(schema.field(0).name(), "total");
+        assert_eq!(schema.field(0).data_type(), &DataType::Int64);
+        assert!(super::describe_in_context(&context, "SELECT missing FROM sales", HashMap::new()).await.is_err());
+        assert!(super::describe_in_context(&context, "DELETE FROM sales", HashMap::new()).await.is_err());
+    }
 
     #[test]
     fn accepts_selects_and_ctes() {

@@ -56,10 +56,9 @@ fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
 }
 
 fn check_schema(
-    query: &PreparedAnalyticsQuery,
+    schema: &datafusion::arrow::datatypes::Schema,
     dataset: &ReportDatasetDefinition,
 ) -> Result<(), Status> {
-    let schema = query.schema();
     if schema.fields().len() != dataset.columns.len() {
         return Err(Status::failed_precondition(
             "Query result columns no longer match the saved dataset. Review its definition.",
@@ -208,8 +207,26 @@ impl ReportingServiceImpl {
             )
             .await
             .map_err(analytics_status)?;
-        check_schema(&prepared, dataset)?;
+        check_schema(prepared.schema().as_ref(), dataset)?;
         Ok(prepared)
+    }
+
+    async fn describe_dataset(
+        &self,
+        actor: &Actor,
+        profile: &str,
+        dataset: &ReportDatasetDefinition,
+    ) -> Result<(), Status> {
+        let result = async {
+            validate_sql(dataset)?;
+            let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
+            let tables = self.analytics.readable_catalog(&actor.role, profile).await?;
+            let schema = self.analytics.runtime.describe_with_parameters(
+                profile, &tables, &dataset.sql, parameters::sql_values(values)?,
+            ).await.map_err(analytics_status)?;
+            check_schema(schema.as_ref(), dataset)
+        }.await;
+        result.map_err(|error: Status| Status::new(error.code(), format!("SQL · {}: {}", dataset.title, error.message())))
     }
 
     pub(super) async fn validate_publication(
@@ -225,9 +242,7 @@ impl ReportingServiceImpl {
             .ok_or_else(|| Status::invalid_argument("A definition is required"))?
         {
             report_definition::Content::Dataset(dataset) => {
-                let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
-                self.prepare_dataset(actor, profile, dataset, values, false)
-                    .await?;
+                self.describe_dataset(actor, profile, dataset).await?;
             }
             report_definition::Content::Dashboard(dashboard) => {
                 self.validate_grants(dashboard).await?;
@@ -235,9 +250,9 @@ impl ReportingServiceImpl {
                     let dataset = snapshot.definition.as_ref().ok_or_else(|| {
                         Status::failed_precondition("A dataset snapshot is missing")
                     })?;
-                    let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
-                    self.prepare_dataset(actor, profile, dataset, values, false)
-                        .await?;
+                    self.describe_dataset(actor, profile, dataset).await.map_err(|error| {
+                        Status::new(error.code(), format!("Query '{}': {}", snapshot.dataset_id, error.message()))
+                    })?;
                 }
                 for panel in &dashboard.panels {
                     for action in &panel.actions {

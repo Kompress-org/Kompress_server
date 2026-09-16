@@ -74,6 +74,16 @@ impl AnalyticsRuntime {
             .await
     }
 
+    pub async fn describe_with_parameters(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+    ) -> Result<datafusion::arrow::datatypes::SchemaRef, AnalyticsError> {
+        self.engine.describe_query_with_parameters(profile_name, tables, sql, parameters).await
+    }
+
     pub async fn execute_with_parameters(
         &self,
         profile_name: &str,

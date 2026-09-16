@@ -23,17 +23,21 @@ The current implementation includes:
   filter inputs, lookup choices, personal layouts/views, refresh, row actions and CSV export.
 - Exact decimal display/sorting helpers and task-specific unit tests.
 
-The framework is **not yet ready for use**. The following work remains:
+The `client-gui2` report designer provides SQL, Charts, User controls and Access
+tabs, complete definition text editing/import/export, duplication and history.
+Reports can own named queries through `ReportDashboardDefinition.queries`; these
+queries are saved and published atomically with the report. See
+[`client-gui2/docs/report-authoring.md`](../../client-gui2/docs/report-authoring.md).
 
-- Build the visual dataset/dashboard administrator editors, preview/publish/history,
-  dataset version selection, permissions editing, and definition import/export.
-- Verify the mounted viewer, filters, lookup dependencies, saved layouts, permissions,
-  actions and export against a running server. Obsolete UI requests are ignored and
-  queued work stops; already-running native requests currently finish under server limits.
-- Complete localization, integration tests and end-to-end verification.
+`Validate` checks a saved draft and plans its SQL against the authorized catalog
+without starting a physical query or fetching result rows. Publication repeats
+these checks. Only an explicit preview or viewer execution starts the query.
+Draft saving accepts incomplete SQL and bindings but enforces the typed envelope,
+size limit and domain enums. Strict validation remains mandatory for publication.
 
-The viewer is now mounted under Analytics. The administrator designer is still
-missing, so the complete runtime authoring workflow is not yet available.
+Build, mounted UI and server integration verification remain outstanding under
+the repository's execution restrictions. Schema validation cannot establish
+business correctness, row-dependent chart constraints or another user's access.
 
 ## Data and version model
 
@@ -99,7 +103,7 @@ for roles (including inherited roles) or users. Grants require View.
 Execution checks both report capabilities and the current permissions on source
 tables. Export queries restrict the available catalog to exportable tables. Report
 grants do not grant access to otherwise inaccessible source data. Viewer documents
-omit dataset SQL and grant subjects. Personal views are scoped to the authenticated
+omit embedded query definitions, dataset SQL and grant subjects. Personal views are scoped to the authenticated
 owner and cannot be used to gain filter or management capabilities.
 
 When the server is built without DataFusion, metadata endpoints remain available,

@@ -35,6 +35,16 @@ impl ReportingService for ReportingServiceImpl {
             .map(Response::new)
     }
 
+    async fn validate(
+        &self,
+        request: Request<ValidateReportRequest>,
+    ) -> Result<Response<ReportAsset>, Status> {
+        let actor = self.actor(&request).await?;
+        ReportingServiceImpl::validate_report(self, &actor, request.into_inner())
+            .await
+            .map(Response::new)
+    }
+
     async fn publish(
         &self,
         request: Request<PublishReportRequest>,
