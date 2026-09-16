@@ -21,6 +21,7 @@ pub mod modules;
 pub mod currency_conversion;
 pub mod error;
 pub mod quantity_ledger;
+pub mod reporting;
 pub mod script_support;
 pub mod search;
 pub mod steel;

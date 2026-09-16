@@ -8,6 +8,7 @@ use crate::analytics::{
 };
 use crate::auth::grpc::AuthServiceImpl;
 use crate::auth::middleware::AuthLayer;
+use crate::reporting::{ReportingServiceImpl, ReportingServiceServer};
 use crate::db::{DatabaseConfig, DatabaseMode};
 use crate::documents::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
@@ -175,6 +176,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
+    let reporting_service = ReportingServiceImpl::new(db_pool.clone(), analytics_service.clone());
     // Every service below AuthService is wrapped in this. It verifies the bearer
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
@@ -218,6 +220,7 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
+        .add_service(auth_layer.wrap(ReportingServiceServer::new(reporting_service)))
         .add_service(reflection_service)
         .serve_with_shutdown(addr, shutdown_signal())
         .await;

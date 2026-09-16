@@ -1,0 +1,131 @@
+# Configurable analytics reporting
+
+## Scope and implementation status
+
+The intended product is an administrator-configurable reporting framework embedded in
+`client-gui2`. Administrators maintain datasets, dashboard layouts, filters, actions,
+and grants in the database. Published dashboards run without changing application
+source or recompiling the client. New framework capabilities still require development.
+
+The current implementation includes:
+
+- Typed reporting protobuf contracts and generated Rust bindings/descriptors.
+- Profile-scoped draft storage, immutable publication versions, dataset snapshots,
+  optimistic revisions, archive/restore operations, and per-user personal views.
+- An authenticated reporting service registered beside the existing analytics service.
+- DataFusion named parameter binding, schema validation, source-table authorization,
+  report capability checks, lookup validation, and bounded streaming results.
+- Shared authenticated client methods and Tauri commands for reporting operations.
+- Typed query results preserving nulls, integer strings, decimal strings and column types.
+- An ECharts adapter and a React report panel with chart/table switching, KPI display,
+  row selection for actions, pagination, loading/error states and truncation notices.
+- A mounted dashboard library and viewer with profile/user/server isolation, typed
+  filter inputs, lookup choices, personal layouts/views, refresh, row actions and CSV export.
+- Exact decimal display/sorting helpers and task-specific unit tests.
+
+The framework is **not yet ready for use**. The following work remains:
+
+- Build the visual dataset/dashboard administrator editors, preview/publish/history,
+  dataset version selection, permissions editing, and definition import/export.
+- Verify the mounted viewer, filters, lookup dependencies, saved layouts, permissions,
+  actions and export against a running server. Obsolete UI requests are ignored and
+  queued work stops; already-running native requests currently finish under server limits.
+- Complete localization, integration tests and end-to-end verification.
+
+The viewer is now mounted under Analytics. The administrator designer is still
+missing, so the complete runtime authoring workflow is not yet available.
+
+## Data and version model
+
+`common/proto/analytics.proto` defines `ReportingService`. Definitions use schema
+version 1 and contain either a dataset or a dashboard. Persisted definitions use
+protobuf-generated Rust serde shapes: for example, `content: { "Dataset": ... }`,
+`value: { "Decimal": "123.45" }`, and `subject: { "Role": "accountant" }`.
+Enum fields use their protobuf integer discriminants. Unknown and unspecified enum
+values are rejected at the boundary.
+
+Migration `20260916090000_create_analytics_reports.sql` adds:
+
+- `analytics_report_assets`: editable drafts, revision counters and publication pointers.
+- `analytics_report_versions`: immutable definitions and dataset snapshots.
+- `analytics_report_personal_views`: owner-scoped filter/layout preferences and revisions.
+
+Draft changes do not alter the current publication. Publishing a dashboard snapshots
+each referenced dataset version. An explicit version pins that dataset; version zero
+selects its latest publication at dashboard publish time. Restoring an old dashboard
+copies its pinned dataset versions into the new draft so that republishing retains
+its original queries.
+
+Viewer executions carry the published dashboard version. A changed publication
+requires a refresh instead of mixing an old layout with a new definition. Preview
+executions carry the saved draft revision and require management permission.
+
+## Query parameters and precision
+
+Dataset SQL uses existing analytics table and column aliases. Values are supplied
+through DataFusion's named parameter API, never through SQL text substitution.
+Declare each placeholder and cast parameters when SQL needs an explicit type:
+
+```sql
+SELECT customer, SUM(amount) AS total
+FROM invoices
+WHERE invoice_date >= CAST($from_date AS DATE)
+GROUP BY customer
+```
+
+This example assumes those public aliases exist in the selected profile. `from_date`
+is a Date parameter. Result columns must match the dataset's declared names and types.
+Chart aggregation belongs in the query; duplicate category/series rows are rejected
+by the adapter instead of being silently combined or overwritten.
+
+Integer values cross native IPC as strings. Decimal results retain their server
+representation and Arrow column metadata. Only chart coordinates use approximate
+JavaScript numbers. Table values, numeric sorting and exact tooltips avoid converting
+exact decimals through JavaScript floating point. Display rounding does not change
+source values. Currency columns require a denomination, either fixed or supplied by
+another result column.
+
+Queries retain existing analytics concurrency, timeout and row limits. The native
+collector additionally limits accumulated results to 10,000 rows and 32 MiB and
+requires the final stream completion message. Truncated results must remain visibly
+incomplete. A KPI or gauge cannot present a truncated result as a single total.
+
+## Authorization
+
+Management uses `struct:analytics` / `manage`. Structural administrators manage
+reports; dashboard grants separately control View, Filter, Drill, Export and Customize
+for roles (including inherited roles) or users. Grants require View.
+
+Execution checks both report capabilities and the current permissions on source
+tables. Export queries restrict the available catalog to exportable tables. Report
+grants do not grant access to otherwise inaccessible source data. Viewer documents
+omit dataset SQL and grant subjects. Personal views are scoped to the authenticated
+owner and cannot be used to gain filter or management capabilities.
+
+When the server is built without DataFusion, metadata endpoints remain available,
+but publishing and execution return an explicit unsupported-feature response.
+
+## Verification
+
+The newly written artifact-free client tests can be run with:
+
+```sh
+node --test --experimental-strip-types client-gui2/src/lib/reporting/charts.test.ts client-gui2/src/lib/reporting/numbers.test.ts client-gui2/src/lib/reporting/runtime.test.ts
+```
+
+They cover exact amounts, formatting and sorting, chart families, original row
+identity after sorting, null policy, duplicate categories, signed-value handling,
+incomplete gauge results, exact filter/action identities, timezone defaults, obsolete
+request suppression and CSV handling. They do not cover mounted React UI or server behavior.
+
+Rust tests were added in `komp-app/src/analytics.rs` and `server/src/reporting/`.
+They have not been run: repository instructions prohibit builds and pre-existing
+checks, and cache reuse for these targets/features has not been established.
+The relevant test filters are `analytics::tests` for package `komp-app` and
+`reporting::` for package `server`; execution/parameter binding tests require the
+existing DataFusion-enabled configuration. Use the project's existing cached
+feature, profile and target selections when running them.
+
+Database integration coverage, client type validation and end-to-end UI verification
+remain necessary before completion. No migration, server, watcher or application
+instance has been started by this implementation work.

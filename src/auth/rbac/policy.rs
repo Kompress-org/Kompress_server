@@ -42,7 +42,7 @@ m = g(r.sub, p.sub) && keyMatch(r.obj, p.obj) && r.act == p.act
 
 /// Structural areas an admin manages. Backup remains deliberately absent: it
 /// includes deployment data beyond the table rows admins can read and export.
-const ADMIN_AREAS: [&str; 7] = [
+const ADMIN_AREAS: [&str; 8] = [
     area::PROFILE,
     area::TABLE,
     area::SCRIPT,
@@ -50,6 +50,7 @@ const ADMIN_AREAS: [&str; 7] = [
     area::ROLE,
     area::USER,
     area::ACCOUNTING,
+    area::ANALYTICS,
 ];
 
 /// superadmin inherits everything admin holds, then adds backups and direct

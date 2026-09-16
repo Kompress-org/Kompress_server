@@ -1,0 +1,377 @@
+use super::{ReportingServiceImpl, authorization::Actor, parameters, store};
+use common::proto::komp_ac::analytics::*;
+use common::reporting::{self, enum_value};
+use sqlx::types::Json;
+use tonic::Status;
+use uuid::Uuid;
+
+impl ReportingServiceImpl {
+    pub(super) async fn snapshots(
+        &self,
+        profile: &str,
+        definition: &ReportDefinition,
+        strict: bool,
+    ) -> Result<Vec<ReportDatasetSnapshot>, Status> {
+        let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content else {
+            return Ok(vec![]);
+        };
+        let mut ids: Vec<_> = reporting::referenced_datasets(dashboard)
+            .into_iter()
+            .collect();
+        ids.sort_unstable();
+        let mut snapshots = Vec::with_capacity(ids.len());
+        for id in ids {
+            let reference = ReportAssetRef {
+                profile_name: profile.into(),
+                asset_id: id.into(),
+            };
+            let asset = match store::load(&self.pool, &reference).await {
+                Err(error)
+                    if !strict
+                        && matches!(
+                            error.code(),
+                            tonic::Code::NotFound | tonic::Code::InvalidArgument
+                        ) =>
+                {
+                    continue;
+                }
+                other => other?,
+            };
+            if asset.archived || asset.published_version == 0 {
+                if !strict {
+                    continue;
+                }
+                return Err(Status::failed_precondition(
+                    "Publish each dataset before publishing a dashboard that uses it",
+                ));
+            }
+            let selected_version = dashboard.dataset_versions.iter()
+                .find(|reference| reference.dataset_id == id)
+                .map(|reference| reference.version)
+                .filter(|version| *version != 0)
+                .unwrap_or(asset.published_version as u64);
+            let version = store::version(&self.pool, &asset, selected_version).await?;
+            let Some(report_definition::Content::Dataset(dataset)) = version.definition.0.content
+            else {
+                return Err(Status::failed_precondition(
+                    "A dashboard dataset reference points to a dashboard",
+                ));
+            };
+            snapshots.push(ReportDatasetSnapshot {
+                dataset_id: id.into(),
+                version: selected_version,
+                definition: Some(dataset),
+            });
+        }
+        if strict {
+            reporting::validate_dashboard_datasets(dashboard, &snapshots)
+                .map_err(Status::invalid_argument)?;
+        }
+        Ok(snapshots)
+    }
+
+    pub(super) async fn list_assets(
+        &self,
+        actor: &Actor,
+        request: ListReportAssetsRequest,
+    ) -> Result<ListReportAssetsResponse, Status> {
+        #[derive(sqlx::FromRow)]
+        struct Listing {
+            id: Uuid,
+            kind: i32,
+            definition: Json<ReportDefinition>,
+            draft_revision: i64,
+            published_version: i64,
+            archived: bool,
+            updated_at: String,
+        }
+        let schema_id = store::profile_id(&self.pool, &request.profile_name).await?;
+        let rows: Vec<Listing> = sqlx::query_as(
+            "SELECT asset.id, asset.kind,
+                CASE WHEN $2 THEN asset.draft ELSE version.definition END AS definition,
+                asset.draft_revision, asset.published_version, asset.archived, asset.updated_at::text AS updated_at
+            FROM analytics_report_assets asset
+            LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id AND version.version = asset.published_version
+            WHERE asset.schema_id = $1 AND ($2 OR version.version IS NOT NULL)
+                AND (NOT asset.archived OR $3)
+            ORDER BY asset.updated_at DESC, asset.id",
+        ).bind(schema_id).bind(actor.manage).bind(actor.manage && request.include_archived)
+            .fetch_all(&self.pool).await.map_err(store::database_error)?;
+        let mut assets = vec![];
+        for row in rows {
+            let capabilities = actor.capabilities(&row.definition)?;
+            if !actor.manage && !capabilities.contains(&ReportCapability::View) {
+                continue;
+            }
+            let asset = store::Asset {
+                id: row.id,
+                schema_id,
+                kind: row.kind,
+                draft: row.definition,
+                draft_revision: row.draft_revision,
+                published_version: row.published_version,
+                archived: row.archived,
+                updated_at: row.updated_at,
+            };
+            assets.push(store::summary(&asset, &asset.draft, actor)?);
+        }
+        Ok(ListReportAssetsResponse {
+            assets,
+            can_manage: actor.manage,
+        })
+    }
+
+    pub(super) async fn get_asset(
+        &self,
+        actor: &Actor,
+        request: GetReportAssetRequest,
+    ) -> Result<ReportAsset, Status> {
+        let reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let mode: ReportReadMode =
+            enum_value(request.mode, "report read mode").map_err(Status::invalid_argument)?;
+        let asset = store::load(&self.pool, &reference).await?;
+        match mode {
+            ReportReadMode::Draft => {
+                actor.require_manage()?;
+                let snapshots = self
+                    .snapshots(&reference.profile_name, &asset.draft, false)
+                    .await?;
+                store::document(
+                    &asset,
+                    asset.draft.0.clone(),
+                    snapshots,
+                    actor,
+                    reference.profile_name,
+                    0,
+                )
+            }
+            ReportReadMode::Published => {
+                let version = store::published(&self.pool, &asset, actor).await?;
+                store::document(
+                    &asset,
+                    version.definition.0,
+                    version.datasets.0,
+                    actor,
+                    reference.profile_name,
+                    asset.published_version as u64,
+                )
+            }
+            ReportReadMode::Version => {
+                actor.require_manage()?;
+                let version = store::version(&self.pool, &asset, request.version).await?;
+                store::document(
+                    &asset,
+                    version.definition.0,
+                    version.datasets.0,
+                    actor,
+                    reference.profile_name,
+                    request.version,
+                )
+            }
+            ReportReadMode::Unspecified => {
+                Err(Status::invalid_argument("A report read mode is required"))
+            }
+        }
+    }
+
+    pub(super) async fn save_draft(
+        &self,
+        actor: &Actor,
+        request: SaveReportDraftRequest,
+    ) -> Result<ReportAsset, Status> {
+        actor.require_manage()?;
+        let mut reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let definition = request
+            .definition
+            .ok_or_else(|| Status::invalid_argument("A definition is required"))?;
+        reporting::validate_definition(&definition).map_err(Status::invalid_argument)?;
+        parameters::validate_defaults(&definition, actor.today)?;
+        if let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content {
+            self.validate_grants(dashboard).await?;
+        }
+        let kind = reporting::asset_kind(&definition).map_err(Status::invalid_argument)?;
+        let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
+        if reference.asset_id.is_empty() {
+            if request.expected_revision != 0 {
+                return Err(store::conflict());
+            }
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO analytics_report_assets (id, schema_id, kind, draft, draft_revision, created_by, updated_by) VALUES ($1, $2, $3, $4, 1, $5, $5)")
+                .bind(id).bind(schema_id).bind(i32::from(kind)).bind(Json(definition)).bind(actor.id)
+                .execute(&self.pool).await.map_err(store::database_error)?;
+            reference.asset_id = id.to_string();
+        } else {
+            let changed = sqlx::query(
+                "UPDATE analytics_report_assets SET draft = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
+                WHERE id = $3 AND schema_id = $4 AND kind = $5 AND draft_revision = $6 AND archived = FALSE",
+            ).bind(Json(definition)).bind(actor.id).bind(store::uuid(&reference.asset_id)?).bind(schema_id)
+                .bind(i32::from(kind)).bind(store::revision(request.expected_revision)?)
+                .execute(&self.pool).await.map_err(store::database_error)?;
+            if changed.rows_affected() != 1 {
+                return Err(store::conflict());
+            }
+        }
+        self.get_asset(
+            actor,
+            GetReportAssetRequest {
+                asset: Some(reference),
+                mode: ReportReadMode::Draft.into(),
+                version: 0,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn publish(
+        &self,
+        actor: &Actor,
+        request: PublishReportRequest,
+    ) -> Result<ReportAsset, Status> {
+        actor.require_manage()?;
+        let reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let original = store::load(&self.pool, &reference).await?;
+        store::check_revision(&original, request.expected_revision)?;
+        if original.archived {
+            return Err(Status::failed_precondition(
+                "Restore this asset before publishing",
+            ));
+        }
+        reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
+        parameters::validate_defaults(&original.draft, actor.today)?;
+        let snapshots = self
+            .snapshots(&reference.profile_name, &original.draft, true)
+            .await?;
+        self.validate_publication(actor, &reference.profile_name, &original.draft, &snapshots)
+            .await?;
+        let mut tx = self.pool.begin().await.map_err(store::database_error)?;
+        let asset = store::lock(&mut tx, &reference).await?;
+        store::check_revision(&asset, request.expected_revision)?;
+        let next_version = asset
+            .published_version
+            .checked_add(1)
+            .ok_or_else(|| Status::resource_exhausted("Report version limit reached"))?;
+        sqlx::query("INSERT INTO analytics_report_versions (asset_id, version, definition, datasets, created_by) VALUES ($1, $2, $3, $4, $5)")
+            .bind(asset.id).bind(next_version).bind(&asset.draft).bind(Json(snapshots)).bind(actor.id)
+            .execute(&mut *tx).await.map_err(store::database_error)?;
+        sqlx::query("UPDATE analytics_report_assets SET published_version = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now() WHERE id = $3")
+            .bind(next_version).bind(actor.id).bind(asset.id).execute(&mut *tx).await.map_err(store::database_error)?;
+        tx.commit().await.map_err(store::database_error)?;
+        self.get_asset(
+            actor,
+            GetReportAssetRequest {
+                asset: Some(reference),
+                mode: ReportReadMode::Published.into(),
+                version: 0,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn list_versions(
+        &self,
+        actor: &Actor,
+        reference: ReportAssetRef,
+    ) -> Result<ListReportVersionsResponse, Status> {
+        actor.require_manage()?;
+        let asset = store::load(&self.pool, &reference).await?;
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            version: i64,
+            definition: Json<ReportDefinition>,
+            created_at: String,
+            created_by: String,
+        }
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT version.version, version.definition, version.created_at::text AS created_at, actor.username AS created_by
+            FROM analytics_report_versions version JOIN users actor ON actor.id = version.created_by
+            WHERE version.asset_id = $1 ORDER BY version.version DESC",
+        ).bind(asset.id).fetch_all(&self.pool).await.map_err(store::database_error)?;
+        Ok(ListReportVersionsResponse {
+            versions: rows
+                .into_iter()
+                .map(|row| ReportVersionSummary {
+                    version: row.version as u64,
+                    title: reporting::title(&row.definition).into(),
+                    created_at: row.created_at,
+                    created_by: row.created_by,
+                })
+                .collect(),
+        })
+    }
+
+    pub(super) async fn restore_draft(
+        &self,
+        actor: &Actor,
+        request: RestoreReportDraftRequest,
+    ) -> Result<ReportAsset, Status> {
+        actor.require_manage()?;
+        let reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let asset = store::load(&self.pool, &reference).await?;
+        let version = store::version(&self.pool, &asset, request.version).await?;
+        let mut definition = version.definition.0;
+        if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
+            dashboard.dataset_versions = version.datasets.0.into_iter().map(|snapshot| {
+                ReportDatasetVersionRef { dataset_id: snapshot.dataset_id, version: snapshot.version }
+            }).collect();
+        }
+        self.save_draft(
+            actor,
+            SaveReportDraftRequest {
+                asset: Some(reference),
+                expected_revision: request.expected_revision,
+                definition: Some(definition),
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn set_archived(
+        &self,
+        actor: &Actor,
+        request: SetReportArchivedRequest,
+    ) -> Result<ReportAsset, Status> {
+        actor.require_manage()?;
+        let reference = request
+            .asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
+        let changed = sqlx::query(
+            "UPDATE analytics_report_assets SET archived = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
+            WHERE id = $3 AND schema_id = $4 AND draft_revision = $5",
+        ).bind(request.archived).bind(actor.id).bind(store::uuid(&reference.asset_id)?).bind(schema_id).bind(store::revision(request.expected_revision)?)
+            .execute(&self.pool).await.map_err(store::database_error)?;
+        if changed.rows_affected() != 1 {
+            return Err(store::conflict());
+        }
+        self.get_asset(
+            actor,
+            GetReportAssetRequest {
+                asset: Some(reference),
+                mode: ReportReadMode::Draft.into(),
+                version: 0,
+            },
+        )
+        .await
+    }
+
+    #[cfg(not(feature = "datafusion"))]
+    async fn validate_publication(
+        &self,
+        _actor: &Actor,
+        _profile: &str,
+        _definition: &ReportDefinition,
+        _snapshots: &[ReportDatasetSnapshot],
+    ) -> Result<(), Status> {
+        Err(Status::unimplemented(
+            "Publishing analytics reports requires the datafusion feature",
+        ))
+    }
+}

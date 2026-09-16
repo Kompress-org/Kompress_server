@@ -13,6 +13,7 @@ pub mod area {
     pub const ROLE: &str = "struct:role";
     pub const USER: &str = "struct:user";
     pub const ACCOUNTING: &str = "struct:accounting";
+    pub const ANALYTICS: &str = "struct:analytics";
     pub const BACKUP: &str = "struct:backup";
 }
 

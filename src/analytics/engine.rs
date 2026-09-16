@@ -112,6 +112,10 @@ impl PreparedAnalyticsQuery {
         &self.columns
     }
 
+    pub fn schema(&self) -> datafusion::arrow::datatypes::SchemaRef {
+        self.stream.schema()
+    }
+
     /// Maximum number of rows this stream will return.
     pub fn max_rows(&self) -> usize {
         self.max_rows
@@ -163,6 +167,17 @@ impl AnalyticsEngine {
         sql: &str,
         requested_max_rows: u32,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        self.prepare_query_with_parameters(profile_name, tables, sql, requested_max_rows, HashMap::new()).await
+    }
+
+    pub async fn prepare_query_with_parameters(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        requested_max_rows: u32,
+        parameters: HashMap<String, datafusion::scalar::ScalarValue>,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
         validate_read_only_query(sql)?;
         let max_rows = normalize_max_rows(requested_max_rows)?;
         let permit = Arc::clone(&self.concurrency)
@@ -184,6 +199,7 @@ impl AnalyticsEngine {
                 AnalyticsError::DeadlineExceeded("Analytics query planning timed out".to_string())
             })?
             .map_err(map_query_error)?;
+        let dataframe = dataframe.with_param_values(parameters).map_err(map_query_error)?;
         let columns = dataframe
             .schema()
             .fields()
@@ -350,7 +366,7 @@ fn ensure_unique_public_name(
     }
 }
 
-fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
+pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
     if sql.trim().is_empty() {
         return Err(AnalyticsError::InvalidArgument(
             "SQL query cannot be empty".to_string(),

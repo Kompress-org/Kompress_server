@@ -35,7 +35,7 @@ const MAX_RESULT_BATCH_ROWS: usize = 256;
 /// creating a generated gRPC client or converting Arrow results to protobuf.
 #[derive(Clone)]
 pub struct AnalyticsServiceImpl {
-    runtime: AnalyticsRuntime,
+    pub(crate) runtime: AnalyticsRuntime,
 }
 
 impl AnalyticsServiceImpl {
@@ -46,7 +46,7 @@ impl AnalyticsServiceImpl {
     /// The catalog a role may actually see. A missing profile is reported as
     /// missing; a profile whose tables are all out of reach is reported as a
     /// refusal, naming the role, so neither case is left to guesswork.
-    async fn readable_catalog(
+    pub(crate) async fn readable_catalog(
         &self,
         role: &str,
         profile_name: &str,
@@ -136,7 +136,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
     }
 }
 
-fn analytics_status(error: AnalyticsError) -> Status {
+pub(crate) fn analytics_status(error: AnalyticsError) -> Status {
     let message = error.to_string();
     match error {
         AnalyticsError::InvalidArgument(_) => Status::invalid_argument(message),
@@ -189,7 +189,7 @@ fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
     }
 }
 
-async fn stream_query(
+pub(crate) async fn stream_query(
     mut prepared: PreparedAnalyticsQuery,
     sender: mpsc::Sender<Result<AnalyticsResultBatch, Status>>,
 ) {

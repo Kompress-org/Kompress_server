@@ -73,4 +73,17 @@ impl AnalyticsRuntime {
             .prepare_query(profile_name, tables, sql, requested_max_rows)
             .await
     }
+
+    pub async fn execute_with_parameters(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        requested_max_rows: u32,
+        parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        self.engine
+            .prepare_query_with_parameters(profile_name, tables, sql, requested_max_rows, parameters)
+            .await
+    }
 }

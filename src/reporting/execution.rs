@@ -1,0 +1,573 @@
+use super::{
+    ReportingServiceImpl,
+    authorization::Actor,
+    parameters::{self, Parameter, Scalar},
+    store,
+};
+use crate::analytics::{PreparedAnalyticsQuery, grpc::analytics_status};
+use crate::auth::rbac;
+use common::proto::komp_ac::analytics::*;
+use common::reporting::{self, enum_value};
+use datafusion::arrow::array::Array;
+use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::util::display::array_value_to_string;
+use datafusion::sql::parser::{DFParser, Statement};
+use datafusion::sql::sqlparser::ast::{Expr, Value, Visit, Visitor};
+use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Status;
+
+fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
+    crate::analytics::engine::validate_read_only_query(&dataset.sql).map_err(analytics_status)?;
+    struct Parameters(HashSet<String>);
+    impl Visitor for Parameters {
+        type Break = ();
+        fn pre_visit_expr(&mut self, expression: &Expr) -> ControlFlow<Self::Break> {
+            if let Expr::Value(value) = expression {
+                if let Value::Placeholder(name) = &value.value {
+                    self.0.insert(name.clone());
+                }
+            }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut found = Parameters(HashSet::new());
+    let statements = DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {})
+        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    for statement in statements {
+        if let Statement::Statement(statement) = statement {
+            let _ = statement.visit(&mut found);
+        }
+    }
+    let declared: HashSet<_> = dataset
+        .parameters
+        .iter()
+        .map(|parameter| format!("${}", parameter.key))
+        .collect();
+    if found.0 != declared {
+        return Err(Status::invalid_argument(
+            "SQL placeholders must match the dataset's named parameters exactly",
+        ));
+    }
+    Ok(())
+}
+
+fn check_schema(
+    query: &PreparedAnalyticsQuery,
+    dataset: &ReportDatasetDefinition,
+) -> Result<(), Status> {
+    let schema = query.schema();
+    if schema.fields().len() != dataset.columns.len() {
+        return Err(Status::failed_precondition(
+            "Query result columns no longer match the saved dataset. Review its definition.",
+        ));
+    }
+    let mut names = HashSet::new();
+    for field in schema.fields() {
+        if !names.insert(field.name()) {
+            return Err(Status::failed_precondition(
+                "Query columns need unique aliases",
+            ));
+        }
+        let column = dataset
+            .columns
+            .iter()
+            .find(|column| &column.key == field.name())
+            .ok_or_else(|| {
+                Status::failed_precondition(format!("Unexpected query column '{}'", field.name()))
+            })?;
+        let kind: ReportDataType =
+            enum_value(column.data_type, "column type").map_err(Status::failed_precondition)?;
+        let valid = match kind {
+            ReportDataType::Text => matches!(
+                field.data_type(),
+                DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+            ),
+            ReportDataType::Integer => field.data_type().is_integer(),
+            ReportDataType::Decimal => {
+                field.data_type().is_integer()
+                    || matches!(
+                        field.data_type(),
+                        DataType::Decimal128(_, _) | DataType::Decimal256(_, _)
+                    )
+            }
+            ReportDataType::Date => {
+                matches!(field.data_type(), DataType::Date32 | DataType::Date64)
+            }
+            ReportDataType::Timestamp => matches!(field.data_type(), DataType::Timestamp(_, _)),
+            ReportDataType::Boolean => matches!(field.data_type(), DataType::Boolean),
+            ReportDataType::Unspecified => false,
+        };
+        if !valid {
+            return Err(Status::failed_precondition(format!(
+                "Query column '{}' has a different type than its dataset definition",
+                column.key
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn dashboard_parameters(dashboard: &ReportDashboardDefinition) -> Vec<ReportParameter> {
+    dashboard
+        .filters
+        .iter()
+        .filter_map(|filter| filter.parameter.clone())
+        .collect()
+}
+
+fn bind_dataset(
+    dataset_id: &str,
+    dataset: &ReportDatasetDefinition,
+    dashboard: &ReportDashboardDefinition,
+    values: &HashMap<String, Parameter>,
+    actor: &Actor,
+) -> Result<HashMap<String, Parameter>, Status> {
+    let mut bound = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
+    for filter in &dashboard.filters {
+        let parameter = filter
+            .parameter
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("Missing dashboard parameter"))?;
+        let value = values
+            .get(&parameter.key)
+            .ok_or_else(|| Status::invalid_argument("Missing filter value"))?;
+        if filter.targets.iter().any(|target| target.dataset_id == dataset_id) {
+            parameters::validate_value(parameter, value, false)?;
+        }
+        for target in filter
+            .targets
+            .iter()
+            .filter(|target| target.dataset_id == dataset_id)
+        {
+            let declaration = dataset
+                .parameters
+                .iter()
+                .find(|parameter| parameter.key == target.parameter_key)
+                .ok_or_else(|| Status::failed_precondition("Unknown dataset parameter"))?;
+            parameters::validate_value(declaration, value, false)?;
+            bound.insert(target.parameter_key.clone(), value.clone());
+        }
+    }
+    for declaration in &dataset.parameters {
+        let value = bound
+            .get(&declaration.key)
+            .ok_or_else(|| Status::invalid_argument("Missing dataset parameter"))?;
+        parameters::validate_value(declaration, value, false)?;
+    }
+    Ok(bound)
+}
+
+impl ReportingServiceImpl {
+    async fn prepare_dataset(
+        &self,
+        actor: &Actor,
+        profile: &str,
+        dataset: &ReportDatasetDefinition,
+        values: HashMap<String, Parameter>,
+        export: bool,
+    ) -> Result<PreparedAnalyticsQuery, Status> {
+        validate_sql(dataset)?;
+        let readable = self
+            .analytics
+            .readable_catalog(&actor.role, profile)
+            .await?;
+        let tables = if export {
+            let mut tables = vec![];
+            for table in readable {
+                match rbac::authorize_table_for_role(
+                    &self.pool,
+                    &actor.role,
+                    profile,
+                    &table.table_name,
+                    rbac::action::EXPORT,
+                )
+                .await
+                {
+                    Ok(()) => tables.push(table),
+                    Err(error) if error.code() == tonic::Code::PermissionDenied => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            tables
+        } else {
+            readable
+        };
+        let prepared = self
+            .analytics
+            .runtime
+            .execute_with_parameters(
+                profile,
+                &tables,
+                &dataset.sql,
+                dataset.max_rows,
+                parameters::sql_values(values)?,
+            )
+            .await
+            .map_err(analytics_status)?;
+        check_schema(&prepared, dataset)?;
+        Ok(prepared)
+    }
+
+    pub(super) async fn validate_publication(
+        &self,
+        actor: &Actor,
+        profile: &str,
+        definition: &ReportDefinition,
+        snapshots: &[ReportDatasetSnapshot],
+    ) -> Result<(), Status> {
+        match definition
+            .content
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("A definition is required"))?
+        {
+            report_definition::Content::Dataset(dataset) => {
+                let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
+                self.prepare_dataset(actor, profile, dataset, values, false)
+                    .await?;
+            }
+            report_definition::Content::Dashboard(dashboard) => {
+                self.validate_grants(dashboard).await?;
+                for snapshot in snapshots {
+                    let dataset = snapshot.definition.as_ref().ok_or_else(|| {
+                        Status::failed_precondition("A dataset snapshot is missing")
+                    })?;
+                    let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
+                    self.prepare_dataset(actor, profile, dataset, values, false)
+                        .await?;
+                }
+                for panel in &dashboard.panels {
+                    for action in &panel.actions {
+                        match &action.target {
+                            Some(report_panel_action::Target::Record(action)) => {
+                                if rbac::resolve_table_object(
+                                    &self.pool,
+                                    profile,
+                                    &action.table_name,
+                                )
+                                .await?
+                                .is_none()
+                                {
+                                    return Err(Status::invalid_argument(
+                                        "Record action refers to an unknown table",
+                                    ));
+                                }
+                            }
+                            Some(report_panel_action::Target::Dashboard(action)) => {
+                                let target = store::load(
+                                    &self.pool,
+                                    &ReportAssetRef {
+                                        profile_name: profile.into(),
+                                        asset_id: action.dashboard_id.clone(),
+                                    },
+                                )
+                                .await?;
+                                let target = store::published(&self.pool, &target, actor).await?;
+                                let Some(report_definition::Content::Dashboard(target)) =
+                                    target.definition.0.content
+                                else {
+                                    return Err(Status::invalid_argument(
+                                        "Dashboard action refers to a dataset",
+                                    ));
+                                };
+                                let source = snapshots
+                                    .iter()
+                                    .find(|snapshot| snapshot.dataset_id == panel.dataset_id)
+                                    .and_then(|snapshot| snapshot.definition.as_ref())
+                                    .ok_or_else(|| {
+                                        Status::invalid_argument("Action dataset is missing")
+                                    })?;
+                                for binding in &action.bindings {
+                                    let field = source
+                                        .columns
+                                        .iter()
+                                        .find(|column| column.key == binding.column_key)
+                                        .ok_or_else(|| {
+                                            Status::invalid_argument("Action field is missing")
+                                        })?;
+                                    if !target
+                                        .filters
+                                        .iter()
+                                        .filter_map(|filter| filter.parameter.as_ref())
+                                        .any(|parameter| {
+                                            parameter.key == binding.filter_key
+                                                && parameter.data_type == field.data_type
+                                        })
+                                    {
+                                        return Err(Status::invalid_argument(
+                                            "Dashboard action filter does not match its source field",
+                                        ));
+                                    }
+                                }
+                            }
+                            _ => (),
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn validate_lookups(
+        &self,
+        actor: &Actor,
+        profile: &str,
+        dashboard: &ReportDashboardDefinition,
+        snapshots: &[ReportDatasetSnapshot],
+        values: &HashMap<String, Parameter>,
+        dataset_id: &str,
+    ) -> Result<(), Status> {
+        for filter in &dashboard.filters {
+            if !filter.targets.iter().any(|target| target.dataset_id == dataset_id) {
+                continue;
+            }
+            let Some(parameter) = &filter.parameter else {
+                continue;
+            };
+            let Some(lookup) = &parameter.lookup else {
+                continue;
+            };
+            let selected = values
+                .get(&parameter.key)
+                .ok_or_else(|| Status::invalid_argument("Missing selection value"))?;
+            if selected
+                .values
+                .iter()
+                .all(|value| matches!(value, Scalar::Null))
+            {
+                continue;
+            }
+            let dataset = snapshots
+                .iter()
+                .find(|snapshot| snapshot.dataset_id == lookup.dataset_id)
+                .and_then(|snapshot| snapshot.definition.as_ref())
+                .ok_or_else(|| Status::failed_precondition("Lookup dataset is missing"))?;
+            let bound = bind_dataset(&lookup.dataset_id, dataset, dashboard, values, actor)?;
+            let mut query = self
+                .prepare_dataset(actor, profile, dataset, bound, false)
+                .await?;
+            let index = query
+                .schema()
+                .index_of(&lookup.value_field)
+                .map_err(|error| Status::failed_precondition(error.to_string()))?;
+            let mut choices = Vec::new();
+            while let Some(batch) = query.next_batch().await.map_err(analytics_status)? {
+                let array = batch.column(index);
+                for row in 0..batch.num_rows() {
+                    if array.is_null(row) {
+                        continue;
+                    }
+                    let text = array_value_to_string(array, row)
+                        .map_err(|error| crate::error::internal(error.to_string()))?;
+                    let value = match selected.kind {
+                        ReportDataType::Text => report_scalar::Value::Text(text),
+                        ReportDataType::Integer => report_scalar::Value::Integer(text),
+                        ReportDataType::Decimal => report_scalar::Value::Decimal(text),
+                        ReportDataType::Date => report_scalar::Value::Date(text),
+                        ReportDataType::Timestamp => report_scalar::Value::Timestamp(text),
+                        ReportDataType::Boolean => {
+                            report_scalar::Value::Boolean(text.parse().map_err(|_| {
+                                Status::failed_precondition("Invalid boolean lookup value")
+                            })?)
+                        }
+                        ReportDataType::Unspecified => {
+                            return Err(Status::failed_precondition("Unknown lookup type"));
+                        }
+                    };
+                    choices.push(parameters::parse_scalar(
+                        &ReportScalar { value: Some(value) },
+                        selected.kind,
+                    )?);
+                }
+            }
+            if query.truncated() {
+                return Err(Status::failed_precondition(
+                    "Lookup choices exceeded the dataset row limit; narrow the choice query",
+                ));
+            }
+            if selected
+                .values
+                .iter()
+                .any(|value| !matches!(value, Scalar::Null) && !choices.contains(value))
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Selection for '{}' is no longer available",
+                    parameter.label
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn execute_dataset(
+        &self,
+        actor: &Actor,
+        request: ExecuteReportDatasetRequest,
+    ) -> Result<ReceiverStream<Result<AnalyticsResultBatch, Status>>, Status> {
+        let reference = request
+            .asset
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let purpose: ReportExecutionPurpose =
+            enum_value(request.purpose, "execution purpose").map_err(Status::invalid_argument)?;
+        let asset = store::load(&self.pool, reference).await?;
+        let (definition, snapshots) = if purpose == ReportExecutionPurpose::Preview {
+            actor.require_manage()?;
+            store::check_revision(&asset, request.version)?;
+            (
+                asset.draft.0.clone(),
+                self.snapshots(&reference.profile_name, &asset.draft, true)
+                    .await?,
+            )
+        } else {
+            let version = store::published(&self.pool, &asset, actor).await?;
+            if request.version != asset.published_version as u64 {
+                return Err(Status::failed_precondition(
+                    "The published report changed. Refresh it before requesting data.",
+                ));
+            }
+            (version.definition.0, version.datasets.0)
+        };
+        reporting::validate_definition(&definition).map_err(Status::failed_precondition)?;
+        let required = match purpose {
+            ReportExecutionPurpose::Export => ReportCapability::Export,
+            ReportExecutionPurpose::Drill => ReportCapability::Drill,
+            _ => ReportCapability::View,
+        };
+        actor.require(&definition, required)?;
+        let (dataset, values) = match definition
+            .content
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition("Missing report definition"))?
+        {
+            report_definition::Content::Dataset(dataset) => {
+                actor.require_manage()?;
+                if !request.dataset_id.is_empty() && request.dataset_id != reference.asset_id {
+                    return Err(Status::invalid_argument(
+                        "Dataset reference does not match the requested asset",
+                    ));
+                }
+                (
+                    dataset,
+                    parameters::resolve(&dataset.parameters, &request.filters, actor.today, false)?,
+                )
+            }
+            report_definition::Content::Dashboard(dashboard) => {
+                reporting::validate_dashboard_datasets(dashboard, &snapshots)
+                    .map_err(Status::failed_precondition)?;
+                let dataset = snapshots
+                    .iter()
+                    .find(|snapshot| snapshot.dataset_id == request.dataset_id)
+                    .and_then(|snapshot| snapshot.definition.as_ref())
+                    .ok_or_else(|| {
+                        Status::permission_denied("This dataset is not part of the report")
+                    })?;
+                let parameters = dashboard_parameters(dashboard);
+                let values =
+                    parameters::resolve(&parameters, &request.filters, actor.today, true)?;
+                let defaults = parameters::resolve(&parameters, &[], actor.today, true)?;
+                if !actor
+                    .capabilities(&definition)?
+                    .contains(&ReportCapability::Filter)
+                    && values != defaults
+                {
+                    if purpose != ReportExecutionPurpose::Drill
+                        && purpose != ReportExecutionPurpose::Export
+                    {
+                        return Err(Status::permission_denied(
+                            "Changing report filters is not allowed",
+                        ));
+                    }
+                    actor.require(&definition, ReportCapability::Drill)?;
+                    let action = dashboard
+                        .panels
+                        .iter()
+                        .find(|panel| panel.id == request.panel_id)
+                        .and_then(|panel| panel.actions.get(request.action_index as usize))
+                        .and_then(|action| action.target.as_ref())
+                        .ok_or_else(|| Status::permission_denied("Unknown report action"))?;
+                    if !matches!(action, report_panel_action::Target::Filter(_)) {
+                        return Err(Status::permission_denied(
+                            "This action does not filter the report",
+                        ));
+                    }
+                    let allowed: HashSet<_> = dashboard
+                        .panels
+                        .iter()
+                        .flat_map(|panel| &panel.actions)
+                        .filter_map(|action| match &action.target {
+                            Some(report_panel_action::Target::Filter(action)) => Some(action),
+                            _ => None,
+                        })
+                        .flat_map(|action| {
+                            action
+                                .bindings
+                                .iter()
+                                .map(|binding| binding.filter_key.as_str())
+                        })
+                        .collect();
+                    if values.iter().any(|(key, value)| {
+                        defaults.get(key) != Some(value) && !allowed.contains(key.as_str())
+                    }) {
+                        return Err(Status::permission_denied(
+                            "The action cannot change those filters",
+                        ));
+                    }
+                }
+                self.validate_lookups(
+                    actor,
+                    &reference.profile_name,
+                    dashboard,
+                    &snapshots,
+                    &values,
+                    &request.dataset_id,
+                )
+                .await?;
+                (
+                    dataset,
+                    bind_dataset(&request.dataset_id, dataset, dashboard, &values, actor)?,
+                )
+            }
+        };
+        let query = self
+            .prepare_dataset(
+                actor,
+                &reference.profile_name,
+                dataset,
+                values,
+                purpose == ReportExecutionPurpose::Export,
+            )
+            .await?;
+        let (sender, receiver) = mpsc::channel(2);
+        tokio::spawn(crate::analytics::grpc::stream_query(query, sender));
+        Ok(ReceiverStream::new(receiver))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sql_parameters_are_parsed_as_syntax_and_must_all_be_used() {
+        let mut dataset = ReportDatasetDefinition {
+            sql: "SELECT CAST($amount AS DECIMAL(20, 2)) AS amount, '$fake' AS label".into(),
+            parameters: vec![ReportParameter {
+                key: "amount".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(validate_sql(&dataset).is_ok());
+        dataset.sql = "SELECT $unknown AS amount".into();
+        assert!(validate_sql(&dataset).is_err());
+        dataset.sql = "SELECT 1; DELETE FROM invoices".into();
+        assert!(validate_sql(&dataset).is_err());
+        dataset.sql = "SELECT 1 /* $amount */".into();
+        assert!(validate_sql(&dataset).is_err());
+    }
+}
