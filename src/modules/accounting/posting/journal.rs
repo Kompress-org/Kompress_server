@@ -34,7 +34,6 @@ use crate::modules::accounting::accounts::tracking::{
 };
 use crate::modules::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
-    utc_accounting_date,
 };
 use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, find_accounting_relations_in_transaction,
@@ -95,7 +94,7 @@ async fn post_journal_with_actor(
             validate_journal_description(&description)?;
             (
                 validate_journal_name(&journal_name)?,
-                resolve_create_accounting_date(&accounting_date)?,
+                Some(resolve_create_accounting_date(&accounting_date)?),
             )
         }
         Some(journal_id) => {
@@ -118,7 +117,7 @@ async fn post_journal_with_actor(
                     "Accounting date may only be supplied when creating a journal",
                 ));
             }
-            (String::new(), utc_accounting_date())
+            (String::new(), None)
         }
     };
 
@@ -128,6 +127,7 @@ async fn post_journal_with_actor(
     let accounting_currency = accounting_currency(&mut tx, &relations).await?;
     let (journal_id, posting_currency, transaction_date) = match journal_id {
         None => {
+            let create_accounting_date = create_accounting_date.ok_or_else(|| crate::error::internal("New journal has no accounting date"))?;
             ensure_accounting_date_mutable(&mut tx, relations.schema_id(), create_accounting_date)
                 .await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(

@@ -304,6 +304,22 @@ impl Capability for AccountingCapability {
                 input.names.alias(&column.name)?,
             )));
         }
+        if let Some(column) = input.columns.iter().find(|column| column.field_type == super::schema::TRANSFER_TARGET_PERIOD_TYPE) {
+            let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1")
+                .bind(input.table.schema_id).fetch_all(pool).await.map_err(crate::error::internal)?;
+            let [period_id] = periods.as_slice() else {
+                return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before entering opening balances"));
+            };
+            let value = prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(period_id.to_string())) };
+            let missing = match input.data.get(&column.name).and_then(|value| value.kind.as_ref()) {
+                None | Some(prost_types::value::Kind::NullValue(_)) => true,
+                Some(prost_types::value::Kind::StringValue(value)) => value.trim().is_empty(),
+                _ => false,
+            };
+            if input.mutation == RowMutation::Insert && missing {
+                input.data.insert(column.name.clone(), value);
+            }
+        }
         let logical_types = input
             .columns
             .iter()
@@ -372,6 +388,7 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        super::periods::balance_carry_forward::guard_transfer_write(tx, phase, context).await?;
         let record_id = || {
             context
                 .record_id

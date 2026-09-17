@@ -18,7 +18,7 @@ use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
     refresh_journal_totals, reserve_journal_line_id,
 };
-use crate::modules::accounting::periods::lifecycle::ensure_journal_period_mutable;
+use crate::modules::accounting::periods::lifecycle::{ensure_accounting_date_mutable, ensure_journal_period_mutable};
 use crate::modules::accounting::relations::{
     accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
 };
@@ -320,6 +320,7 @@ async fn resolve_mutable_journal(
     accounting_currency: &str,
     tax_point_date: Date,
 ) -> Result<i64, Status> {
+    ensure_accounting_date_mutable(tx, relations.schema_id(), tax_point_date).await?;
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
            VALUES ({profile_id}, $1, $2, '', $3)
@@ -372,7 +373,24 @@ async fn resolve_mutable_journal(
             journal_name, stored_currency, accounting_currency
         )));
     }
-    ensure_journal_period_mutable(tx, relations, journal_id).await?;
+    let stored_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
+    if stored_date != tax_point_date {
+        let has_lines = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_id = $1 AND deleted = FALSE)",
+            relations.journal_lines()
+        )))
+        .bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if has_lines {
+            return Err(Status::invalid_argument(format!(
+                "Document '{journal_name}' has other postings dated {stored_date}. All postings in a document must have the same accounting date. Use a separate document for {tax_point_date}",
+            )));
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {} SET accounting_date = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage()
+        )))
+        .bind(journal_id).bind(tax_point_date.to_sqlx()).bind(relations.schema_id())
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
     Ok(journal_id)
 }
 

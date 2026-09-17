@@ -8,7 +8,7 @@ use common::proto::komp_ac::accounting::{
     ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance,
     PeriodDenominationBalance, ProfileApproval, ReopenAccountingPeriodRequest,
 };
-use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use jiff::{ToSpan, civil::Date};
 use jiff_sqlx::ToSqlx;
 use crate::column_types::stored_money::read_money;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -35,80 +35,84 @@ pub async fn configure_accounting_period(
     })?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
-    ensure_profile_unapproved(&mut tx, relations.schema_id(), "extended with a new period").await?;
-
-    if let Some(previous_period_id) = request.previous_period_id {
-        if previous_period_id <= 0 {
-            return Err(Status::invalid_argument(
-                "previous_period_id must be positive when supplied",
+    ensure_profile_unapproved(&mut tx, relations.schema_id(), "configured").await?;
+    let existing = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, Option<i64>, String, PeriodStatus)>(
+        "SELECT id, period_start, period_end, previous_period_id, period_type, status FROM accounting_periods WHERE schema_id = $1 FOR UPDATE",
+    )
+    .bind(relations.schema_id())
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(period_row_error)?;
+    if existing.len() > 1 {
+        return Err(Status::failed_precondition(
+            "This profile has multiple accounting periods. Review its configuration before continuing; periods cannot be merged automatically",
+        ));
+    }
+    let existing_id = existing.first().map(|period| period.0);
+    if let Some((id, start, end, previous, kind, status)) = existing.first() {
+        if start.to_jiff() == period_start && end.to_jiff() == period_end
+            && *previous == request.previous_period_id && kind == period_type_code(period_type)
+        {
+            tx.commit().await.map_err(period_row_error)?;
+            return load_period(db_pool, *id).await;
+        }
+        let has_dependents = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE previous_period_id = $1)
+                 OR EXISTS (SELECT 1 FROM accounting_period_account_mappings WHERE target_period_id = $1)",
+        )
+        .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
+        let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {})", relations.general_ledger()
+        )))
+        .fetch_one(&mut *tx).await.map_err(period_row_error)?;
+        if *status != PeriodStatus::Open || has_dependents || has_journals
+            || super::balance_carry_forward::has_transfer_records(&mut tx, relations.schema_id(), *id).await?
+        {
+            return Err(Status::failed_precondition(
+                "Accounting dates and predecessor cannot change after this profile has postings, opening balances, a successor, or has been closed",
             ));
         }
+    }
+    if let Some(previous_period_id) = request.previous_period_id {
+        if previous_period_id <= 0 {
+            return Err(Status::invalid_argument("previous_period_id must be positive when supplied"));
+        }
         let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
-            r#"SELECT schema_id,
-                      period_end,
-                      EXISTS (
-                          SELECT 1
-                          FROM accounting_periods successor
-                          WHERE successor.previous_period_id = accounting_periods.id
-                      ) AS has_successor
-               FROM accounting_periods
-               WHERE id = $1
-               FOR UPDATE"#,
+            "SELECT schema_id, period_end,
+                    EXISTS (SELECT 1 FROM accounting_periods successor WHERE successor.previous_period_id = accounting_periods.id AND ($2::BIGINT IS NULL OR successor.id <> $2))
+             FROM accounting_periods WHERE id = $1 FOR UPDATE",
         )
-        .bind(previous_period_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to load previous period: {error}")))?;
-        let Some((previous_schema_id, previous_end, has_successor)) = previous else {
-            return Err(Status::not_found(format!(
-                "Previous period {previous_period_id} was not found"
-            )));
-        };
-        if has_successor {
-            return Err(Status::failed_precondition(format!(
-                "Previous period {previous_period_id} already has a successor"
-            )));
+        .bind(previous_period_id).bind(existing_id)
+        .fetch_optional(&mut *tx).await.map_err(period_row_error)?
+        .ok_or_else(|| Status::not_found(format!("Previous period {previous_period_id} was not found")))?;
+        if previous.0 == relations.schema_id() {
+            return Err(Status::failed_precondition("The previous accounting period must belong to another profile"));
         }
-        if previous_end.to_jiff().tomorrow().ok() != Some(period_start) {
-            return Err(Status::failed_precondition(format!(
-                "Period must start on the day after previous period {previous_period_id} ends"
-            )));
+        if previous.2 {
+            return Err(Status::failed_precondition("The selected previous profile already has a successor"));
         }
-        if previous_schema_id != relations.schema_id() {
-            let existing_period = sqlx::query_scalar::<_, i64>(
-                r#"SELECT id
-                   FROM accounting_periods
-                   WHERE schema_id = $1
-                   LIMIT 1"#,
-            )
-            .bind(relations.schema_id())
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to inspect target period chain: {error}"))
-            })?;
-            if let Some(existing_period) = existing_period {
-                return Err(Status::failed_precondition(format!(
-                    "Profile already belongs to accounting period chain {existing_period}"
-                )));
-            }
+        if previous.1.to_jiff().tomorrow().ok() != Some(period_start) {
+            return Err(Status::failed_precondition("This profile must start on the day after its predecessor ends"));
         }
-    } else {
-        let existing_root = sqlx::query_scalar::<_, i64>(
-            r#"SELECT id
-               FROM accounting_periods
-               WHERE schema_id = $1
-               LIMIT 1"#,
-        )
-        .bind(relations.schema_id())
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to inspect root period: {error}")))?;
-        if let Some(existing_root) = existing_root {
-            return Err(Status::failed_precondition(format!(
-                "Profile already has root accounting period {existing_root}"
-            )));
-        }
+    }
+    // Existing first-profile opening activity is retained. Other out-of-range
+    // journals must be resolved explicitly, never hidden by a new date range.
+    let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE accounting_date > $2 OR ($3 AND accounting_date < $1))",
+        relations.general_ledger()
+    )))
+    .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(request.previous_period_id.is_some())
+    .fetch_one(&mut *tx).await.map_err(period_row_error)?;
+    if outside {
+        return Err(Status::failed_precondition("Existing journal dates fall outside the requested profile dates; review those records before configuring the profile"));
+    }
+    if let Some(id) = existing_id {
+        sqlx::query("UPDATE accounting_periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
+            .bind(id).bind(period_start.to_sqlx()).bind(period_end.to_sqlx())
+            .bind(request.previous_period_id).bind(period_type_code(period_type))
+            .execute(&mut *tx).await.map_err(period_row_error)?;
+        tx.commit().await.map_err(period_row_error)?;
+        return load_period(db_pool, id).await;
     }
 
     let period_id = sqlx::query_scalar::<_, i64>(
@@ -215,6 +219,16 @@ pub async fn close_accounting_period(
     }
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
     let accounting_currency = accounting_currency(&mut tx, &relations).await?;
+
+    let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} WHERE accounting_date > $2 OR ($3 AND accounting_date < $1))",
+        relations.general_ledger()
+    )))
+    .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(previous_period_id.is_some())
+    .fetch_one(&mut *tx).await.map_err(period_row_error)?;
+    if outside {
+        return Err(Status::failed_precondition("This profile contains out-of-range journal dates. Review the source records before closing"));
+    }
 
     let open_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
@@ -678,27 +692,47 @@ pub(crate) async fn ensure_accounting_date_mutable(
     schema_id: i64,
     accounting_date: Date,
 ) -> Result<(), Status> {
-    lock_schema_periods_shared(tx, schema_id).await?;
-    let closed_period = sqlx::query_scalar::<_, i64>(
-        r#"SELECT id
-           FROM accounting_periods
-           WHERE schema_id = $1
-             AND status = 'closed'
-             AND $2 <= period_end
-           ORDER BY period_end DESC
-           LIMIT 1"#,
-    )
-    .bind(schema_id)
-    .bind(accounting_date.to_sqlx())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect closed periods: {error}")))?;
-    if let Some(period_id) = closed_period {
-        return Err(Status::failed_precondition(format!(
-            "Accounting date {accounting_date} is at or before closed period {period_id}"
+    ensure_profile_date_mutable(tx, schema_id, accounting_date, DateUse::Posting).await
+}
+
+#[derive(Clone, Copy)]
+enum DateUse {
+    Posting,
+    ExistingJournal,
+}
+
+fn validate_profile_date(date: Date, start: Date, end: Date, status: PeriodStatus, root: bool, usage: DateUse) -> Result<(), Status> {
+    if status != PeriodStatus::Open {
+        return Err(Status::failed_precondition("This accounting profile is closed for posting; reopen it before changing its records"));
+    }
+    // Previously recorded opening journals remain maintainable in the first
+    // profile. New ordinary postings must always be inside the profile range.
+    let historical_opening = root && matches!(usage, DateUse::ExistingJournal) && date < start;
+    if !historical_opening && (date < start || date > end) {
+        return Err(Status::invalid_argument(format!(
+            "Accounting date {date} is outside this profile's accounting dates {start} through {end}. Choose a date within this profile or open the appropriate profile",
         )));
     }
     Ok(())
+}
+
+async fn ensure_profile_date_mutable(
+    tx: &mut Transaction<'_, Postgres>, schema_id: i64, date: Date, usage: DateUse,
+) -> Result<(), Status> {
+    lock_schema_periods_shared(tx, schema_id).await?;
+    ensure_profile_unapproved(tx, schema_id, "changed").await?;
+    let periods = sqlx::query_as::<_, (jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus, Option<i64>)>(
+        "SELECT period_start, period_end, status, previous_period_id FROM accounting_periods WHERE schema_id = $1",
+    )
+    .bind(schema_id).fetch_all(&mut **tx).await.map_err(period_row_error)?;
+    let [(start, end, status, previous)] = periods.as_slice() else {
+        return Err(Status::failed_precondition(if periods.is_empty() {
+            "Set this profile's accounting dates before posting records"
+        } else {
+            "This profile has multiple accounting periods; review its configuration before posting"
+        }));
+    };
+    validate_profile_date(date, start.to_jiff(), end.to_jiff(), *status, previous.is_none(), usage)
 }
 
 pub(crate) async fn ensure_journal_period_mutable(
@@ -719,7 +753,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     .map_err(|error| crate::error::internal(format!("Failed to load journal accounting date: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?
     .to_jiff();
-    ensure_accounting_date_mutable(tx, relations.schema_id(), accounting_date).await?;
+    ensure_profile_date_mutable(tx, relations.schema_id(), accounting_date, DateUse::ExistingJournal).await?;
     Ok(accounting_date)
 }
 
@@ -796,15 +830,7 @@ pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Dat
 }
 
 pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<Date, Status> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        return Ok(utc_accounting_date());
-    }
-    parse_accounting_date(trimmed, "accounting_date")
-}
-
-pub(crate) fn utc_accounting_date() -> Date {
-    Timestamp::now().to_zoned(TimeZone::UTC).date()
+    parse_accounting_date(value, "accounting_date")
 }
 
 fn validate_period_id(period_id: i64) -> Result<(), Status> {
@@ -827,7 +853,7 @@ async fn period_schema_id(
         .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))
 }
 
-async fn lock_schema_periods_shared(
+pub(crate) async fn lock_schema_periods_shared(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<(), Status> {
@@ -977,6 +1003,53 @@ fn period_row_error(error: sqlx::Error) -> Status {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_dates_accept_late_entry_but_never_an_out_of_range_posting() {
+        let start = date(2001, 1, 1);
+        let end = date(2001, 1, 31);
+        for day in [start, date(2001, 1, 20), end] {
+            assert!(validate_profile_date(day, start, end, PeriodStatus::Open, true, DateUse::Posting).is_ok());
+        }
+        for day in [date(2000, 12, 31), date(2001, 2, 1), date(2001, 5, 20)] {
+            assert_eq!(validate_profile_date(day, start, end, PeriodStatus::Open, true, DateUse::Posting).unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
+        assert!(resolve_create_accounting_date("").is_err());
+        assert!(resolve_create_accounting_date("   ").is_err());
+    }
+
+    #[test]
+    fn closure_and_historical_openings_are_explicit_and_independent_of_today() {
+        let start = date(2001, 1, 1);
+        let end = date(2001, 1, 31);
+        let opening = date(2000, 12, 31);
+        assert!(validate_profile_date(opening, start, end, PeriodStatus::Open, true, DateUse::ExistingJournal).is_ok());
+        assert!(validate_profile_date(opening, start, end, PeriodStatus::Open, false, DateUse::ExistingJournal).is_err());
+        for usage in [DateUse::Posting, DateUse::ExistingJournal] {
+            for day in [opening, start, date(2001, 5, 20)] {
+                assert_eq!(validate_profile_date(day, start, end, PeriodStatus::Closed, true, usage).unwrap_err().code(), tonic::Code::FailedPrecondition);
+            }
+        }
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn a_profile_cannot_store_two_periods_but_adjacent_profiles_can_both_be_open(pool: PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        let first: i64 = sqlx::query_scalar("INSERT INTO schemas (name, accounting_currency) VALUES ('january_books', 'EUR') RETURNING id")
+            .fetch_one(&pool).await.unwrap();
+        let second: i64 = sqlx::query_scalar("INSERT INTO schemas (name, accounting_currency) VALUES ('february_books', 'EUR') RETURNING id")
+            .fetch_one(&pool).await.unwrap();
+        let january: i64 = sqlx::query_scalar("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type) VALUES ($1, '2001-01-01', '2001-01-31', 'month') RETURNING id")
+            .bind(first).fetch_one(&pool).await.unwrap();
+        let error = sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
+            .bind(first).bind(january).execute(&pool).await.unwrap_err();
+        assert_eq!(error.as_database_error().unwrap().constraint(), Some("accounting_periods_one_per_profile"));
+        sqlx::query("INSERT INTO accounting_periods (schema_id, period_start, period_end, period_type, previous_period_id) VALUES ($1, '2001-02-01', '2001-02-28', 'month', $2)")
+            .bind(second).bind(january).execute(&pool).await.unwrap();
+        let open: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_periods WHERE schema_id IN ($1, $2) AND status = 'open'")
+            .bind(first).bind(second).fetch_one(&pool).await.unwrap();
+        assert_eq!(open, 2);
+    }
 
     #[test]
     fn accounting_dates_require_iso_format() {

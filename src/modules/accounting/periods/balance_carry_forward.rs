@@ -112,9 +112,9 @@ struct TransferScript {
     script: String,
 }
 
-struct TransferOpenings {
-    book: Vec<ClosedBalanceRow>,
-    denomination: Vec<ClosedDenominationBalanceRow>,
+pub(super) struct TransferOpenings {
+    pub(super) book: Vec<ClosedBalanceRow>,
+    pub(super) denomination: Vec<ClosedDenominationBalanceRow>,
 }
 
 struct StoredTransferRow {
@@ -1026,7 +1026,10 @@ async fn account_aggregate_balances_with_completeness(
         }
 
         let Some(previous_period_id) = cursor.previous_period_id else {
-            open_periods.push((cursor, OpeningCarry::None));
+            let paths = known_account_paths(tx, &cursor).await?;
+            let initial = load_materialized_transfer_openings(tx, &cursor, None, &paths).await?;
+            if initial.is_some() { ensure_no_legacy_opening_activity(tx, &cursor).await?; }
+            open_periods.push((cursor, initial.map(OpeningCarry::Materialized).unwrap_or(OpeningCarry::None)));
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
@@ -1038,7 +1041,7 @@ async fn account_aggregate_balances_with_completeness(
         }
         let known_target_paths = known_account_paths(tx, &cursor).await?;
         if let Some(transfer) =
-            load_materialized_transfer_openings(tx, &cursor, &previous, &known_target_paths).await?
+            load_materialized_transfer_openings(tx, &cursor, Some(&previous), &known_target_paths).await?
         {
             open_periods.push((cursor, OpeningCarry::Materialized(transfer)));
             break;
@@ -1107,13 +1110,16 @@ async fn account_denomination_balances_with_completeness(
         }
 
         let Some(previous_period_id) = cursor.previous_period_id else {
-            open_periods.push((cursor, OpeningCarry::None));
+            let paths = known_account_paths(tx, &cursor).await?;
+            let initial = load_materialized_transfer_openings(tx, &cursor, None, &paths).await?;
+            if initial.is_some() { ensure_no_legacy_opening_activity(tx, &cursor).await?; }
+            open_periods.push((cursor, initial.map(OpeningCarry::Materialized).unwrap_or(OpeningCarry::None)));
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
         let known_target_paths = known_account_paths(tx, &cursor).await?;
         if let Some(transfer) =
-            load_materialized_transfer_openings(tx, &cursor, &previous, &known_target_paths).await?
+            load_materialized_transfer_openings(tx, &cursor, Some(&previous), &known_target_paths).await?
         {
             open_periods.push((cursor, OpeningCarry::Materialized(transfer)));
             break;
@@ -1933,10 +1939,83 @@ async fn ending_balance(
     Ok((balance, source_is_final))
 }
 
+pub(crate) async fn guard_transfer_write<O>(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: crate::capabilities::contracts::RowPhase,
+    context: &crate::capabilities::contracts::RowContext<'_, O>,
+) -> Result<(), Status> {
+    use crate::capabilities::contracts::{RowMutation, RowPhase};
+    let column = sqlx::query_scalar::<_, String>(
+        "SELECT target_period_physical_column FROM table_accounting_transfer_definitions WHERE table_definition_id = $1",
+    )
+    .bind(context.table.table_definition_id).fetch_optional(&mut **tx).await.map_err(row_error)?;
+    let Some(column) = column else { return Ok(()); };
+    super::lifecycle::lock_schema_periods_shared(tx, context.table.schema_id).await?;
+    super::lifecycle::ensure_profile_unapproved(tx, context.table.schema_id, "changed").await?;
+    let periods = sqlx::query_as::<_, (i64, PeriodStatus)>("SELECT id, status FROM accounting_periods WHERE schema_id = $1")
+        .bind(context.table.schema_id).fetch_all(&mut **tx).await.map_err(row_error)?;
+    let [(period_id, status)] = periods.as_slice() else {
+        return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before changing opening balances"));
+    };
+    if *status != PeriodStatus::Open {
+        return Err(Status::failed_precondition("This profile is closed; reopen it before changing opening balance records"));
+    }
+    if phase == RowPhase::AfterWrite && context.mutation != RowMutation::Delete {
+        let target = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+            "SELECT {} FROM {} WHERE id = $1", quote_identifier(&column), context.table.qualified_table
+        )))
+        .bind(context.record_id).fetch_one(&mut **tx).await.map_err(row_error)?;
+        if target != Some(*period_id) {
+            return Err(Status::invalid_argument("Opening balance records must target the accounting period of their own profile"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn has_transfer_records(tx: &mut Transaction<'_, Postgres>, schema_id: i64, period_id: i64) -> Result<bool, Status> {
+    let tables = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT profile.name, definition.table_name, transfer.target_period_physical_column
+         FROM table_accounting_transfer_definitions transfer
+         JOIN table_definitions definition ON definition.id = transfer.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE definition.schema_id = $1",
+    )
+    .bind(schema_id).fetch_all(&mut **tx).await.map_err(row_error)?;
+    for (profile, table, target) in tables {
+        let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {}.{} WHERE {} = $1)",
+            quote_identifier(&profile), quote_identifier(&table), quote_identifier(&target)
+        )))
+        .bind(period_id).fetch_one(&mut **tx).await.map_err(row_error)?;
+        if exists { return Ok(true); }
+    }
+    Ok(false)
+}
+
+async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, target: &PeriodContext) -> Result<(), Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
+    let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_id = journal.id WHERE journal.accounting_date < $1 AND line.deleted = FALSE)",
+        relations.general_ledger(), relations.journal_lines()
+    )))
+    .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
+    if exists {
+        return Err(Status::failed_precondition("This first profile already has historical opening postings. Review those Records before replacing them with opening balance records; the two sources cannot be combined implicitly"));
+    }
+    Ok(())
+}
+
+pub(super) async fn initial_openings(tx: &mut Transaction<'_, Postgres>, period_id: i64, paths: &BTreeSet<Vec<String>>) -> Result<Option<TransferOpenings>, Status> {
+    let target = load_period_context(tx, period_id).await?;
+    let opening = load_materialized_transfer_openings(tx, &target, None, paths).await?;
+    if opening.is_some() { ensure_no_legacy_opening_activity(tx, &target).await?; }
+    Ok(opening)
+}
+
 async fn load_materialized_transfer_openings(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
-    source: &PeriodContext,
+    source: Option<&PeriodContext>,
     known_target_paths: &BTreeSet<Vec<String>>,
 ) -> Result<Option<TransferOpenings>, Status> {
     let definitions = sqlx::query_as::<_, AccountingTransferDefinition>(
@@ -1974,7 +2053,8 @@ async fn load_materialized_transfer_openings(
     for definition in definitions {
         let rows = load_stored_transfer_rows(tx, &definition, target.id).await?;
         if rows.is_empty() {
-            if transfer_source_is_materialized(tx, &definition, source.id).await? {
+            if let Some(source) = source
+                && transfer_source_is_materialized(tx, &definition, source.id).await? {
                 return Err(Status::failed_precondition(format!(
                     "Source period {} is materialized in ACCOUNTING_TRANSFER table '{}.{}', but none of its rows target period {}",
                     source.id, definition.profile_name, definition.table_name, target.id
@@ -1994,7 +2074,16 @@ async fn load_materialized_transfer_openings(
         return Ok(None);
     };
 
-    let expected_rows = load_transfer_rows(tx, source).await?;
+    let expected_rows = if let Some(source) = source {
+        if source.status != PeriodStatus::Closed {
+            return Err(Status::failed_precondition(format!(
+                "Previous profile '{}' has been reopened. Opening balance records need review after it is closed again", source.profile_name
+            )));
+        }
+        load_transfer_rows(tx, source).await?
+    } else {
+        Vec::new()
+    };
     let expected = expected_rows
         .into_iter()
         .map(|row| (row.account_segments.clone(), row))
@@ -2097,7 +2186,7 @@ async fn load_materialized_transfer_openings(
                     "Accounting transfer row contains an incomplete automatic source",
                 ));
             }
-            if row.source_period_id != Some(source.id) {
+            if row.source_period_id != source.map(|period| period.id) {
                 return Err(crate::error::data_loss(
                     "Accounting transfer automatic source period was modified",
                 ));
@@ -2127,7 +2216,7 @@ async fn load_materialized_transfer_openings(
                     != expected_row.source_denomination_currency
             {
                 return Err(crate::error::data_loss(format!(
-                    "Accounting transfer automatic source values for {:?} were modified",
+                    "Opening balance records for {:?} no longer match the previous profile. Review their source balances in Records",
                     source_segments
                 )));
             }
@@ -2342,7 +2431,7 @@ pub(super) async fn period_opening_balances(
         )));
     }
     if let Some(transfer) =
-        load_materialized_transfer_openings(tx, &target, &previous, known_target_paths).await?
+        load_materialized_transfer_openings(tx, &target, Some(&previous), known_target_paths).await?
     {
         return Ok(transfer.book);
     }
@@ -2456,7 +2545,7 @@ pub(super) async fn period_opening_denomination_balances(
     }
     let previous = load_period_context(tx, previous_period_id).await?;
     if let Some(transfer) =
-        load_materialized_transfer_openings(tx, &target, &previous, known_target_paths).await?
+        load_materialized_transfer_openings(tx, &target, Some(&previous), known_target_paths).await?
     {
         return Ok(transfer.denomination);
     }

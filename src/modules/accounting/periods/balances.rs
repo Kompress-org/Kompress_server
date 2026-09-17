@@ -182,38 +182,47 @@ pub(crate) async fn calculate_period_balances(
             }
         }
         None => {
-            for (account_id, debit, credit) in
-                load_activity(tx, relations, ActivityRange::Before(period_start), currency).await?
-            {
-                let path = account_paths.get(&account_id).ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "Account {account_id} from opening activity is missing from the account hierarchy"
-                    ))
-                })?;
-                let opening = subtract_money(debit, credit).map_err(money_calculation_error)?;
-                add_opening_to_ancestors(&mut balances, path, opening)?;
-            }
-            for (account_id, debit, credit) in
-                load_denomination_activity(tx, relations, ActivityRange::Before(period_start))
-                    .await?
-            {
-                let path = account_paths.get(&account_id).ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "Account {account_id} from opening denomination activity is missing from the account hierarchy"
-                    ))
-                })?;
-                let denomination_currency = debit.currency().iso_alpha_code;
-                ensure_account_denomination(
-                    account_id,
-                    denomination_currency,
-                    &account_currencies,
-                )?;
-                if denomination_currency != currency {
-                    add_denomination_opening(
-                        &mut denomination_balances,
-                        path,
-                        subtract_money(debit, credit).map_err(money_calculation_error)?,
+            if let Some(initial) = super::balance_carry_forward::initial_openings(tx, period_id, &known_paths).await? {
+                for opening in initial.book {
+                    add_opening_at_path(&mut balances, &opening.account_segments, opening.balance)?;
+                }
+                for opening in initial.denomination {
+                    add_denomination_opening(&mut denomination_balances, &opening.account_segments, opening.balance)?;
+                }
+            } else {
+                for (account_id, debit, credit) in
+                    load_activity(tx, relations, ActivityRange::Before(period_start), currency).await?
+                {
+                    let path = account_paths.get(&account_id).ok_or_else(|| {
+                        crate::error::internal(format!(
+                            "Account {account_id} from opening activity is missing from the account hierarchy"
+                        ))
+                    })?;
+                    let opening = subtract_money(debit, credit).map_err(money_calculation_error)?;
+                    add_opening_to_ancestors(&mut balances, path, opening)?;
+                }
+                for (account_id, debit, credit) in
+                    load_denomination_activity(tx, relations, ActivityRange::Before(period_start))
+                        .await?
+                {
+                    let path = account_paths.get(&account_id).ok_or_else(|| {
+                        crate::error::internal(format!(
+                            "Account {account_id} from opening denomination activity is missing from the account hierarchy"
+                        ))
+                    })?;
+                    let denomination_currency = debit.currency().iso_alpha_code;
+                    ensure_account_denomination(
+                        account_id,
+                        denomination_currency,
+                        &account_currencies,
                     )?;
+                    if denomination_currency != currency {
+                        add_denomination_opening(
+                            &mut denomination_balances,
+                            path,
+                            subtract_money(debit, credit).map_err(money_calculation_error)?,
+                        )?;
+                    }
                 }
             }
         }

@@ -45,7 +45,8 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
     ColumnPresentation {
         required_capability: requires_conversion.then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
-        read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME,
+        read_only: context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
+            || context.logical_type == Some(super::schema::TRANSFER_TARGET_PERIOD_TYPE),
     }
 }
 
