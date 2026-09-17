@@ -39,7 +39,7 @@ pub use definition::{
 };
 pub use periods::{
     approve_profile, close_accounting_period, clone_accounting_transfer_definitions,
-    configure_accounting_period, generate_accounting_transfer, get_accounting_period,
+    configure_accounting_period, configure_closing_period, list_closing_periods, generate_accounting_transfer, get_accounting_period,
     get_profile_approval, list_accounting_periods, list_opening_balance_accounts,
     list_period_balances, map_opening_balance_account, register_accounting_transfer_definition,
     reopen_accounting_period, unmap_opening_balance_account,

@@ -349,7 +349,7 @@ async fn ensure_adjustment_empty(
     .await
     .map_err(db)?;
     let mut balance = crate::column_types::stored_money::read_money(&row, "total", &currency)?;
-    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM accounting_periods WHERE schema_id = $1 ORDER BY period_start LIMIT 1")
+    let first = sqlx::query("SELECT id, period_start, period_end, previous_period_id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL ORDER BY period_start LIMIT 1")
         .bind(schema_id)
         .fetch_optional(&mut **tx)
         .await
@@ -680,7 +680,7 @@ pub(crate) async fn calculate(
     currency: &str,
     actor: Option<Uuid>,
 ) -> Result<Vec<Valuation>, Status> {
-    let period_type = sqlx::query_scalar::<_, String>("SELECT period_type FROM accounting_periods WHERE id = $1")
+    let (period_type, financial_year_id) = sqlx::query_as::<_, (String, Option<i64>)>("SELECT period_type, financial_year_id FROM accounting_periods WHERE id = $1")
         .bind(period_id)
         .fetch_one(&mut **tx)
         .await
@@ -690,7 +690,7 @@ pub(crate) async fn calculate(
         .await?
         .into_iter()
         .filter(|rule| rule.period == RevaluationPeriod::Period
-            || period_type == common::proto::komp_ac::accounting::AccountingPeriodType::Year)
+            || (financial_year_id.is_none() && period_type == common::proto::komp_ac::accounting::AccountingPeriodType::Year))
         .collect::<Vec<_>>();
     if rules.is_empty() {
         return Ok(Vec::new());

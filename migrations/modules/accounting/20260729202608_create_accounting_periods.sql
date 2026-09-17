@@ -8,7 +8,10 @@ CREATE TABLE accounting_periods (
     period_type TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
     previous_period_id BIGINT REFERENCES accounting_periods(id),
+    financial_year_id BIGINT,
     UNIQUE (schema_id, id),
+    CONSTRAINT accounting_periods_financial_year_fk
+        FOREIGN KEY (schema_id, financial_year_id) REFERENCES accounting_periods(schema_id, id),
     closed_at TIMESTAMPTZ,
     closed_by UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -18,6 +21,8 @@ CREATE TABLE accounting_periods (
     -- instead of reading as zero.
     denomination_balances_frozen BOOLEAN NOT NULL DEFAULT FALSE,
     CHECK (period_end >= period_start),
+    CONSTRAINT accounting_periods_not_own_predecessor
+        CHECK (previous_period_id IS DISTINCT FROM id),
     CONSTRAINT accounting_periods_period_type
         CHECK (period_type IN ('month', 'year', 'partial')),
     CONSTRAINT accounting_periods_status
@@ -28,6 +33,7 @@ CREATE TABLE accounting_periods (
     ),
     CONSTRAINT accounting_periods_no_overlap EXCLUDE USING gist (
         schema_id WITH =,
+        (COALESCE(financial_year_id, 0)) WITH =,
         daterange(period_start, period_end, '[]') WITH &&
     )
 );
@@ -35,12 +41,16 @@ CREATE TABLE accounting_periods (
 CREATE INDEX accounting_periods_schema_start_idx
     ON accounting_periods (schema_id, period_start);
 
-CREATE UNIQUE INDEX accounting_periods_one_root_per_schema
+CREATE UNIQUE INDEX accounting_periods_one_financial_year_per_profile
     ON accounting_periods (schema_id)
+    WHERE financial_year_id IS NULL;
+
+CREATE UNIQUE INDEX accounting_periods_one_root_per_scope
+    ON accounting_periods (schema_id, COALESCE(financial_year_id, 0))
     WHERE previous_period_id IS NULL;
 
-CREATE UNIQUE INDEX accounting_periods_one_successor
-    ON accounting_periods (previous_period_id)
+CREATE UNIQUE INDEX accounting_periods_one_successor_per_scope
+    ON accounting_periods (previous_period_id, COALESCE(financial_year_id, 0))
     WHERE previous_period_id IS NOT NULL;
 
 -- Frozen per-account totals retain the root-to-leaf path so a closed period's

@@ -305,7 +305,7 @@ impl Capability for AccountingCapability {
             )));
         }
         if let Some(column) = input.columns.iter().find(|column| column.field_type == super::schema::TRANSFER_TARGET_PERIOD_TYPE) {
-            let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1")
+            let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
                 .bind(input.table.schema_id).fetch_all(pool).await.map_err(crate::error::internal)?;
             let [period_id] = periods.as_slice() else {
                 return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before entering opening balances"));

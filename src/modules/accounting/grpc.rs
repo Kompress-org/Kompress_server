@@ -2,7 +2,7 @@ use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    CorrectJournalRequest,
+    CorrectJournalRequest, ConfigureClosingPeriodRequest,
     EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
     GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
     GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
@@ -291,6 +291,25 @@ impl Accounting for AccountingServiceImpl {
         crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &request.get_ref().profile_name, "accounting").await?;
         let period = configure_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
+    }
+
+    async fn configure_closing_period(
+        &self,
+        request: Request<ConfigureClosingPeriodRequest>,
+    ) -> Result<Response<AccountingPeriod>, Status> {
+        authorize_accounting_setup(&self.db_pool, &request).await?;
+        let id = request.get_ref().financial_year_id;
+        let profile = profile_of_period(&self.db_pool, id).await?.ok_or_else(|| unknown_period(id))?;
+        crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile, "accounting").await?;
+        Ok(Response::new(super::periods::closing::configure_closing_period(&self.db_pool, request.into_inner()).await?))
+    }
+
+    async fn list_closing_periods(
+        &self,
+        request: Request<GetAccountingPeriodRequest>,
+    ) -> Result<Response<ListAccountingPeriodsResponse>, Status> {
+        authorize_period(&self.db_pool, &request, request.get_ref().period_id, rbac::action::READ).await?;
+        Ok(Response::new(super::periods::closing::list_closing_periods(&self.db_pool, request.into_inner().period_id).await?))
     }
 
     async fn close_accounting_period(

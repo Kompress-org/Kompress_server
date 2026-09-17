@@ -46,6 +46,22 @@ pub async fn post_after_insert(
     conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
+    post_source(tx, schema_id, table_definition_id, table_name, qualified_table, source_record_id,
+        source_row_revision, conversion_options, selected_by_user_id, None).await
+}
+
+async fn post_source(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    table_definition_id: i64,
+    table_name: &str,
+    qualified_table: &str,
+    source_record_id: i64,
+    source_row_revision: i64,
+    conversion_options: Option<CurrencyConversionOptions>,
+    selected_by_user_id: Option<Uuid>,
+    original_journal_id: Option<i64>,
+) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT accounting.name_physical_column,
                   accounting.account_physical_column,
@@ -107,6 +123,7 @@ pub async fn post_after_insert(
         &journal_name,
         &accounting_currency,
         tax_point_date,
+        original_journal_id,
     )
     .await?;
 
@@ -162,8 +179,13 @@ pub async fn repost_after_update(
         return Ok(None);
     }
 
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    let original_journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT journal_entry_id FROM {} WHERE source_table_definition_id = $1 AND source_record_id = $2 AND deleted = FALSE", relations.journal_lines()
+    )))
+    .bind(table_definition_id).bind(source_record_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
-    let posted_journal_id = post_after_insert(
+    let posted_journal_id = post_source(
         tx,
         schema_id,
         table_definition_id,
@@ -173,6 +195,7 @@ pub async fn repost_after_update(
         source_row_revision,
         conversion_options,
         selected_by_user_id,
+        original_journal_id,
     )
     .await?;
     Ok(posted_journal_id)
@@ -319,8 +342,19 @@ async fn resolve_mutable_journal(
     journal_name: &str,
     accounting_currency: &str,
     tax_point_date: Date,
+    original_journal_id: Option<i64>,
 ) -> Result<i64, Status> {
-    ensure_accounting_date_mutable(tx, relations.schema_id(), tax_point_date).await?;
+    let unchanged_journal = if let Some(id) = original_journal_id {
+        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1 AND journal_name = $2 AND accounting_date = $3)", relations.general_ledger()
+        )))
+        .bind(id).bind(journal_name).bind(tax_point_date.to_sqlx()).fetch_one(&mut **tx).await.map_err(crate::error::internal)?
+    } else { false };
+    if unchanged_journal {
+        ensure_journal_period_mutable(tx, relations, original_journal_id.ok_or_else(|| crate::error::internal("Missing original journal"))?).await?;
+    } else {
+        ensure_accounting_date_mutable(tx, relations.schema_id(), tax_point_date).await?;
+    }
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
            VALUES ({profile_id}, $1, $2, '', $3)
@@ -376,7 +410,7 @@ async fn resolve_mutable_journal(
     let stored_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
     if stored_date != tax_point_date {
         let has_lines = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_id = $1 AND deleted = FALSE)",
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE)",
             relations.journal_lines()
         )))
         .bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

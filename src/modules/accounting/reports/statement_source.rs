@@ -367,6 +367,8 @@ pub(crate) async fn lock_report_period_on(
            JOIN accounting_periods last ON last.id = $1 AND last.schema_id = profile.id
            WHERE profile.name = $2 AND period.period_start >= first.period_start
              AND period.period_end <= last.period_end
+             AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id
+             AND period.financial_year_id IS NOT DISTINCT FROM first.financial_year_id
            ORDER BY period.period_start FOR SHARE OF period"#,
     )
     .bind(period_id)

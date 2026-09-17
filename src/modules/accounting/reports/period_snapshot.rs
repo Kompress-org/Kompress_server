@@ -184,6 +184,8 @@ pub(crate) async fn load_period_range_on(
            JOIN accounting_periods last ON last.id = $3 AND last.schema_id = profile.id
            WHERE profile.name = $1 AND period.period_start >= first.period_start
              AND period.period_end <= last.period_end
+             AND first.financial_year_id IS NOT DISTINCT FROM last.financial_year_id
+             AND period.financial_year_id IS NOT DISTINCT FROM first.financial_year_id
            ORDER BY period.period_start"#,
     ).bind(profile).bind(first_id).bind(last_id).fetch_all(&mut **tx).await
         .map_err(crate::error::internal)?;

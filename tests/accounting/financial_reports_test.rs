@@ -69,6 +69,16 @@ async fn setup() -> (
     AccountingPeriod,
     FinancialReportsService,
 ) {
+    setup_with_period_type(AccountingPeriodType::Month).await
+}
+
+async fn setup_with_period_type(period_type: AccountingPeriodType) -> (
+    DatabaseContext,
+    String,
+    Uuid,
+    AccountingPeriod,
+    FinancialReportsService,
+) {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     enable_profile_modules(
@@ -151,7 +161,7 @@ async fn setup() -> (
         ConfigureAccountingPeriodRequest {
             profile_name: profile.clone(),
             period_start: "2027-01-01".into(),
-            period_type: AccountingPeriodType::Month.into(),
+            period_type: period_type.into(),
             period_end: String::new(),
             previous_period_id: None,
         },
@@ -656,11 +666,14 @@ async fn financial_reports_use_one_connection_for_preview_finalize_get_and_list(
 #[tokio::test]
 #[serial_test::serial]
 async fn financial_reports_combine_months_and_track_every_saved_period_generation() {
-    let (pool, profile, actor, first, service) = setup().await;
+    use server::modules::accounting::configure_closing_period;
+    let (pool, profile, actor, annual, service) = setup_with_period_type(AccountingPeriodType::Year).await;
+    let first = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
     close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: first.id, revaluation_preview: String::new() }, actor).await.unwrap();
-    let last = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
-        profile_name: profile.clone(), period_start: "2027-02-01".into(), period_type: AccountingPeriodType::Month.into(),
-        period_end: String::new(), previous_period_id: Some(first.id),
+    let last = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2027-02-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
     }).await.unwrap();
     let journal = post_journal(&pool, PostJournalRequest {
         profile_name: profile.clone(), currency: "EUR".into(), journal_name: "febsale".into(), accounting_date: "2027-02-28".into(),
@@ -670,6 +683,12 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
         ], ..Default::default()
     }).await.unwrap();
     close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: journal.id }, actor).await.unwrap();
+    let annual_preview = service.preview_financial_reports(superadmin_request(query(&profile, annual.id))).await.unwrap().into_inner();
+    assert_eq!(annual_preview.profit_and_loss.as_ref().unwrap().result, "350");
+    assert_eq!(annual_preview.source.as_ref().unwrap().periods.len(), 1);
+    let mut mixed = query(&profile, annual.id);
+    mixed.first_period_id = first.id;
+    assert!(service.preview_financial_reports(superadmin_request(mixed)).await.is_err());
     let mut request = query(&profile, last.id);
     request.first_period_id = first.id;
     let preview = service.preview_financial_reports(superadmin_request(request.clone())).await.unwrap().into_inner();

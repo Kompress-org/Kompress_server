@@ -225,8 +225,12 @@ pub async fn map_opening_balance_account(
     let source_segments = parsed_segments(&request.source_account, "source account")?;
     let target_segments = parsed_segments(&request.target_account, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
+    super::lifecycle::lock_schema_periods_shared(&mut tx, target.schema_id).await?;
+    let target = load_period_context(&mut tx, target.id).await?;
+    super::lifecycle::ensure_profile_unapproved(&mut tx, target.schema_id, "changed").await?;
+    lock_opening_balance_mappings(&mut tx, target.id).await?;
+    super::closing::ensure_openings_mutable(&mut tx, target.id).await?;
     ensure_target_is_mutable(&target)?;
     let source_period_id = target.previous_period_id.ok_or_else(|| {
         Status::failed_precondition("Target period has no configured previous period")
@@ -335,8 +339,12 @@ pub async fn unmap_opening_balance_account(
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let target_segments = parsed_segments(&request.target_account, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
+    super::lifecycle::lock_schema_periods_shared(&mut tx, target.schema_id).await?;
+    let target = load_period_context(&mut tx, target.id).await?;
+    super::lifecycle::ensure_profile_unapproved(&mut tx, target.schema_id, "changed").await?;
+    lock_opening_balance_mappings(&mut tx, target.id).await?;
+    super::closing::ensure_openings_mutable(&mut tx, target.id).await?;
     ensure_target_is_mutable(&target)?;
     let result = sqlx::query(
         r#"DELETE FROM accounting_period_account_mappings
@@ -360,7 +368,8 @@ pub async fn list_opening_balance_accounts(
     validate_period_id(request.target_period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    let target = load_period_context(&mut tx, request.target_period_id).await?;
+    let target_id = super::closing::opening_period_id(&mut tx, request.target_period_id).await?;
+    let target = load_period_context(&mut tx, target_id).await?;
     let rows = sqlx::query_scalar::<_, Vec<String>>(
         r#"SELECT target_account_segments
            FROM accounting_period_account_mappings
@@ -413,6 +422,7 @@ pub async fn generate_accounting_transfer(
         &request.table_name,
     )
     .await?;
+    super::closing::require_annual(&mut tx, request.source_period_id).await?;
     let source = load_period_context(&mut tx, request.source_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
     if source.status != PeriodStatus::Closed {
@@ -421,6 +431,11 @@ pub async fn generate_accounting_transfer(
             source.id
         )));
     }
+    super::lifecycle::lock_schema_periods_shared(&mut tx, target.schema_id).await?;
+    let target = load_period_context(&mut tx, target.id).await?;
+    super::lifecycle::ensure_profile_unapproved(&mut tx, target.schema_id, "changed").await?;
+    lock_opening_balance_mappings(&mut tx, target.id).await?;
+    super::closing::ensure_openings_mutable(&mut tx, target.id).await?;
     ensure_target_is_mutable(&target)?;
     if target.previous_period_id != Some(source.id) {
         return Err(Status::failed_precondition(format!(
@@ -649,6 +664,7 @@ async fn insert_transfer_rows(
     );
 
     for row in rows {
+        let target_period_id = row.target_period_id;
         let mut values = transfer_row_values(definition, source.id, row)?;
         let mut ledger_effects = Vec::new();
         for script in scripts
@@ -709,6 +725,9 @@ async fn insert_transfer_rows(
                 ))
             })?;
         validate_transfer_money(row)?;
+        if row.target_period_id != target_period_id {
+            return Err(Status::invalid_argument("Opening balance scripts must preserve the target financial year"));
+        }
         let inserted_id =
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_sql.clone()))
             .bind(source.id)
@@ -1540,6 +1559,7 @@ async fn load_account_mappings(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
 ) -> Result<Vec<(Vec<String>, Vec<String>)>, Status> {
+    let target_period_id = super::closing::opening_period_id(tx, target_period_id).await?;
     sqlx::query_as(
         r#"SELECT source_account_segments, target_account_segments
            FROM accounting_period_account_mappings
@@ -1952,11 +1972,12 @@ pub(crate) async fn guard_transfer_write<O>(
     let Some(column) = column else { return Ok(()); };
     super::lifecycle::lock_schema_periods_shared(tx, context.table.schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, context.table.schema_id, "changed").await?;
-    let periods = sqlx::query_as::<_, (i64, PeriodStatus)>("SELECT id, status FROM accounting_periods WHERE schema_id = $1")
+    let periods = sqlx::query_as::<_, (i64, PeriodStatus)>("SELECT id, status FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
         .bind(context.table.schema_id).fetch_all(&mut **tx).await.map_err(row_error)?;
     let [(period_id, status)] = periods.as_slice() else {
         return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before changing opening balances"));
     };
+    super::closing::ensure_openings_mutable(tx, *period_id).await?;
     if *status != PeriodStatus::Open {
         return Err(Status::failed_precondition("This profile is closed; reopen it before changing opening balance records"));
     }
@@ -1995,7 +2016,7 @@ pub(super) async fn has_transfer_records(tx: &mut Transaction<'_, Postgres>, sch
 async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, target: &PeriodContext) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
     let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_id = journal.id WHERE journal.accounting_date < $1 AND line.deleted = FALSE)",
+        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_entry_id = journal.id WHERE journal.accounting_date < $1 AND line.deleted = FALSE)",
         relations.general_ledger(), relations.journal_lines()
     )))
     .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
@@ -2006,6 +2027,7 @@ async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, t
 }
 
 pub(super) async fn initial_openings(tx: &mut Transaction<'_, Postgres>, period_id: i64, paths: &BTreeSet<Vec<String>>) -> Result<Option<TransferOpenings>, Status> {
+    let period_id = super::closing::opening_period_id(tx, period_id).await?;
     let target = load_period_context(tx, period_id).await?;
     let opening = load_materialized_transfer_openings(tx, &target, None, paths).await?;
     if opening.is_some() { ensure_no_legacy_opening_activity(tx, &target).await?; }
@@ -2018,6 +2040,9 @@ async fn load_materialized_transfer_openings(
     source: Option<&PeriodContext>,
     known_target_paths: &BTreeSet<Vec<String>>,
 ) -> Result<Option<TransferOpenings>, Status> {
+    let opening_id = super::closing::opening_period_id(tx, target.id).await?;
+    let opening_target = load_period_context(tx, opening_id).await?;
+    let target = &opening_target;
     let definitions = sqlx::query_as::<_, AccountingTransferDefinition>(
         r#"SELECT definition.id AS table_definition_id,
                   definition.schema_id, profile.name AS profile_name,
@@ -2417,6 +2442,7 @@ pub(super) async fn period_opening_balances(
     previous_period_id: i64,
     known_target_paths: &BTreeSet<Vec<String>>,
 ) -> Result<Vec<ClosedBalanceRow>, Status> {
+    let target_period_id = super::closing::opening_period_id(tx, target_period_id).await?;
     let target = load_period_context(tx, target_period_id).await?;
     if target.schema_id != target_schema_id {
         return Err(crate::error::internal(format!(
@@ -2537,6 +2563,7 @@ pub(super) async fn period_opening_denomination_balances(
     previous_period_id: i64,
     known_target_paths: &BTreeSet<Vec<String>>,
 ) -> Result<Vec<ClosedDenominationBalanceRow>, Status> {
+    let target_period_id = super::closing::opening_period_id(tx, target_period_id).await?;
     let target = load_period_context(tx, target_period_id).await?;
     if target.schema_id != target_schema_id {
         return Err(crate::error::internal(format!(

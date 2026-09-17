@@ -1173,6 +1173,22 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     assert_eq!(generated.generated_row_count, 2);
 
     set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
+    let internal = server::modules::accounting::configure_closing_period(&pool,
+        common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest {
+            financial_year_id: target_period.id, period_start: "2030-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+        },
+    ).await.unwrap();
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: internal.id, revaluation_preview: String::new(),
+    }, accountant_id).await.unwrap();
+    let internal_snapshot = list_period_balances(&pool, ListPeriodBalancesRequest {
+        period_id: internal.id, preview_revaluation: false,
+    }).await.unwrap();
+    assert_eq!(internal_snapshot.balances.iter().find(|row| row.account == "311").unwrap().opening_balance, "1000");
+    assert_eq!(internal_snapshot.denomination_balances.iter().find(|row| row.account == "311").unwrap().opening_quantity, "25000");
+    assert_eq!(reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: source_period.id }, accountant_id).await.unwrap_err().code(), Code::FailedPrecondition);
+
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
