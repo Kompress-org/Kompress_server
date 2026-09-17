@@ -1477,6 +1477,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     correct_journal(
         &pool,
         CorrectJournalRequest {
+            tax_point_date: "2027-01-15".into(),
             profile_name: profile_name.clone(),
             journal_id: journal.id,
             corrections: journal.lines.iter().map(replacement).collect(),

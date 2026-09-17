@@ -126,7 +126,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     )
     .await
     .expect("journal in open period must post");
-    assert_eq!(journal.accounting_date, "2027-01-15");
+    assert!(journal.accounting_period_id > 0);
 
     let period = configure_accounting_period(
         &pool,
@@ -288,7 +288,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     )
     .await
     .expect("posting outside the closed period must succeed");
-    assert_eq!(february.accounting_date, "2027-02-01");
+    assert!(february.accounting_period_id > 0);
 }
 
 #[tokio::test]
@@ -1058,7 +1058,7 @@ async fn posting_waits_for_concurrent_period_reopen_and_observes_open_state() {
         .expect("posting must resume after reopen")
         .expect("posting task must complete")
         .expect("posting must observe the committed open period");
-    assert_eq!(posted.accounting_date, "2027-01-15");
+    assert_eq!(posted.accounting_period_id, period.id);
 }
 
 #[tokio::test]
@@ -1268,4 +1268,34 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
     reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: february.id }, actor).await.unwrap();
     reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: january.id }, actor).await.unwrap();
     reopen_journal(&pool, ReopenJournalRequest { profile_name: profile, journal_id: january_journal.id }).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn journal_stores_the_configured_annual_period_for_different_posting_dates() {
+    let (pool, profile) = setup_accounting_db().await;
+    let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile.clone(), period_start: "2017-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
+    }).await.unwrap();
+    let journal = post_journal(&pool, PostJournalRequest {
+        profile_name: profile.clone(), journal_id: None, journal_name: "7107".into(),
+        currency: "EUR".into(), description: String::new(), lines: balanced_lines(), accounting_date: "2017-12-06".into(),
+    }).await.unwrap();
+    let appended = post_journal(&pool, PostJournalRequest {
+        profile_name: profile.clone(), journal_id: Some(journal.id), journal_name: String::new(),
+        currency: String::new(), description: String::new(), lines: balanced_lines(), accounting_date: "2017-12-15".into(),
+    }).await.unwrap();
+    assert_eq!(appended.id, journal.id);
+    assert_eq!(appended.accounting_period_id, period.id);
+    assert_eq!(appended.period_start, "2017-01-01");
+    assert_eq!(appended.period_end, "2017-12-31");
+    assert_eq!(appended.lines.len(), 4);
+    let stored: i64 = sqlx::query_scalar("SELECT accounting_period_id FROM general_ledger WHERE id = $1")
+        .bind(journal.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, period.id);
+    let has_date: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'general_ledger' AND column_name = 'accounting_date')",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!has_date);
 }

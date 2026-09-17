@@ -16,7 +16,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "closed", "open", "total", "denomination_balance",
         ]).display_by("full_path"),
         ExposedTable::shared("general_ledger").columns([
-            "journal_name", "currency", "description", "accounting_date",
+            "journal_name", "currency", "description", "accounting_period_id",
             "total_debit", "total_credit", "active_line_count", "balance",
             "closed", "closed_at", "closed_by",
         ]).display_by("journal_name"),

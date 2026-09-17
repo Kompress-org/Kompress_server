@@ -1,7 +1,6 @@
 //! Automatic posting for the accounting workflow.
 
 use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -18,7 +17,7 @@ use super::journal::{
     MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
     refresh_journal_totals, reserve_journal_line_id,
 };
-use crate::modules::accounting::periods::lifecycle::{ensure_accounting_date_mutable, ensure_journal_period_mutable};
+use crate::modules::accounting::periods::lifecycle::{resolve_accounting_period, ensure_journal_period_mutable};
 use crate::modules::accounting::relations::{
     accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
 };
@@ -344,19 +343,12 @@ async fn resolve_mutable_journal(
     tax_point_date: Date,
     original_journal_id: Option<i64>,
 ) -> Result<i64, Status> {
-    let unchanged_journal = if let Some(id) = original_journal_id {
-        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1 AND journal_name = $2 AND accounting_date = $3)", relations.general_ledger()
-        )))
-        .bind(id).bind(journal_name).bind(tax_point_date.to_sqlx()).fetch_one(&mut **tx).await.map_err(crate::error::internal)?
-    } else { false };
-    if unchanged_journal {
-        ensure_journal_period_mutable(tx, relations, original_journal_id.ok_or_else(|| crate::error::internal("Missing original journal"))?).await?;
-    } else {
-        ensure_accounting_date_mutable(tx, relations.schema_id(), tax_point_date).await?;
+    let period_id = resolve_accounting_period(tx, relations.schema_id(), tax_point_date).await?;
+    if let Some(id) = original_journal_id {
+        ensure_journal_period_mutable(tx, relations, id).await?;
     }
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
+        r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id)
            VALUES ({profile_id}, $1, $2, '', $3)
            ON CONFLICT (schema_id, journal_name) DO NOTHING
            RETURNING id"#,
@@ -365,7 +357,7 @@ async fn resolve_mutable_journal(
     )))
     .bind(journal_name)
     .bind(accounting_currency)
-    .bind(tax_point_date.to_sqlx())
+    .bind(period_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to create accounting journal: {error}")))?;
@@ -407,8 +399,8 @@ async fn resolve_mutable_journal(
             journal_name, stored_currency, accounting_currency
         )));
     }
-    let stored_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
-    if stored_date != tax_point_date {
+    let stored_period_id = ensure_journal_period_mutable(tx, relations, journal_id).await?;
+    if stored_period_id != period_id {
         let has_lines = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE)",
             relations.journal_lines()
@@ -416,13 +408,13 @@ async fn resolve_mutable_journal(
         .bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_lines {
             return Err(Status::invalid_argument(format!(
-                "Document '{journal_name}' has other postings dated {stored_date}. All postings in a document must have the same accounting date. Use a separate document for {tax_point_date}",
+                "Document '{journal_name}' belongs to accounting period {stored_period_id}, but date {tax_point_date} belongs to period {period_id}. Use a separate document for a different accounting period",
             )));
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET accounting_date = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage()
+            "UPDATE {} SET accounting_period_id = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage()
         )))
-        .bind(journal_id).bind(tax_point_date.to_sqlx()).bind(relations.schema_id())
+        .bind(journal_id).bind(period_id).bind(relations.schema_id())
         .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(journal_id)

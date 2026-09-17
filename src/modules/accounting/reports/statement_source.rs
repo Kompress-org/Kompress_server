@@ -232,8 +232,8 @@ async fn load_closing_activity(
     let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM {} journal
-           WHERE journal.id = ANY($1) AND journal.accounting_date BETWEEN $2 AND $3
-             AND journal.closed_at IS NOT NULL AND journal.accounting_date = $3"#,
+           WHERE journal.id = ANY($1) AND journal.period_start >= $2 AND journal.period_end <= $3
+             AND journal.closed_at IS NOT NULL AND journal.period_end = $3"#,
         relations.general_ledger(),
     )))
     .bind(&ids)

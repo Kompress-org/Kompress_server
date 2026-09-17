@@ -13,7 +13,6 @@ use crate::currency_conversion::CurrencyConversionOptions;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::HashSet;
@@ -33,7 +32,7 @@ use crate::modules::accounting::accounts::tracking::{
     load_account_full_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
 use crate::modules::accounting::periods::lifecycle::{
-    ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
+    resolve_accounting_period, ensure_journal_period_mutable, resolve_create_accounting_date,
 };
 use crate::modules::accounting::relations::{
     AccountingRelations, accounting_currency, find_accounting_relations_in_transaction,
@@ -112,12 +111,7 @@ async fn post_journal_with_actor(
                     "Journal name may only be supplied when creating a journal",
                 ));
             }
-            if !accounting_date.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "Accounting date may only be supplied when creating a journal",
-                ));
-            }
-            (String::new(), None)
+            (String::new(), Some(resolve_create_accounting_date(&accounting_date)?))
         }
     };
 
@@ -128,10 +122,9 @@ async fn post_journal_with_actor(
     let (journal_id, posting_currency, transaction_date) = match journal_id {
         None => {
             let create_accounting_date = create_accounting_date.ok_or_else(|| crate::error::internal("New journal has no accounting date"))?;
-            ensure_accounting_date_mutable(&mut tx, relations.schema_id(), create_accounting_date)
-                .await?;
+            let period_id = resolve_accounting_period(&mut tx, relations.schema_id(), create_accounting_date).await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date)
+                r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id)
                    VALUES ({profile_id}, $1, $2, $3, $4)
                    RETURNING id"#,
                 relations.general_ledger_storage(),
@@ -140,7 +133,7 @@ async fn post_journal_with_actor(
             .bind(&journal_name)
             .bind(&accounting_currency)
             .bind(&description)
-            .bind(create_accounting_date.to_sqlx())
+            .bind(period_id)
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
@@ -148,8 +141,11 @@ async fn post_journal_with_actor(
         }
         Some(journal_id) => {
             let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
-            let accounting_date =
-                ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+            let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+            let accounting_date = create_accounting_date.ok_or_else(|| Status::invalid_argument("A posting date is required"))?;
+            if resolve_accounting_period(&mut tx, relations.schema_id(), accounting_date).await? != period_id {
+                return Err(Status::invalid_argument("The posting date belongs to a different accounting period than the journal"));
+            }
             if journal_currency != accounting_currency {
                 return Err(Status::failed_precondition(format!(
                     "Journal {} uses {}, but the profile accounting currency is {}",
@@ -484,7 +480,7 @@ pub async fn search_journals(
                   active_line_count,
                   closed_at IS NOT NULL AS closed,
                   created_at,
-                  accounting_date
+                  accounting_period_id, period_start, period_end
            FROM {}
            WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0
              AND id > $2
@@ -597,7 +593,7 @@ pub async fn list_unbalanced_journals(
                   ABS(balance) AS missing_amount,
                   active_line_count,
                   created_at,
-                  accounting_date
+                  accounting_period_id, period_start, period_end
            FROM {}
            WHERE balance <> 0
              AND ($1::TEXT IS NULL OR currency = $1)
@@ -708,7 +704,9 @@ pub async fn correct_journal(
         profile_name,
         journal_id,
         corrections,
+        tax_point_date,
     } = request;
+    let correction_date = resolve_create_accounting_date(&tax_point_date)?;
     validate_journal_id(journal_id)?;
     if corrections.is_empty() {
         return Err(Status::invalid_argument(
@@ -772,7 +770,7 @@ pub async fn correct_journal(
     })?;
     let relations = resolve_accounting_relations_in_transaction(&mut tx, &profile_name).await?;
     let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT currency, accounting_date, closed_at IS NOT NULL AS closed
+        r#"SELECT currency, accounting_period_id, closed_at IS NOT NULL AS closed
            FROM {}
            WHERE id = $1
            FOR UPDATE"#,
@@ -784,11 +782,10 @@ pub async fn correct_journal(
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
     let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
-    let accounting_date = journal
-        .try_get::<jiff_sqlx::Date, _>("accounting_date")
-        .map_err(row_error)?
-        .to_jiff();
-    ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+    let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+    if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await? != period_id {
+        return Err(Status::invalid_argument("The correction date belongs to a different accounting period than the journal"));
+    }
 
     let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
     if was_closed {
@@ -867,7 +864,7 @@ pub async fn correct_journal(
             replacement_line_id,
             &replacement.money(),
             &accounting_currency,
-            accounting_date,
+            correction_date,
             conversion_options,
             Some(corrected_by_user_id),
         )
@@ -1303,7 +1300,7 @@ async fn load_journal(
     let header = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
                   journal.created_at,
-                  journal.accounting_date,
+                  journal.accounting_period_id, journal.period_start, journal.period_end,
                   journal.total_debit,
                   journal.total_credit,
                   journal.balance,
@@ -1436,7 +1433,9 @@ async fn load_journal(
         closed: header.try_get("closed").map_err(row_error)?,
         closed_at: optional_timestamp_text(&header, "closed_at", row_error)?,
         closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
-        accounting_date: date_text(&header, "accounting_date", row_error)?,
+        accounting_period_id: header.try_get("accounting_period_id").map_err(row_error)?,
+        period_start: date_text(&header, "period_start", row_error)?,
+        period_end: date_text(&header, "period_end", row_error)?,
     })
 }
 
@@ -1515,7 +1514,9 @@ fn unbalanced_journal_from_row(
             .try_get("active_line_count")
             .map_err(unbalanced_journal_row_error)?,
         created_at: timestamp_text(&row, "created_at", unbalanced_journal_row_error)?,
-        accounting_date: date_text(&row, "accounting_date", unbalanced_journal_row_error)?,
+        accounting_period_id: row.try_get("accounting_period_id").map_err(unbalanced_journal_row_error)?,
+        period_start: date_text(&row, "period_start", unbalanced_journal_row_error)?,
+        period_end: date_text(&row, "period_end", unbalanced_journal_row_error)?,
     })
 }
 
@@ -1544,7 +1545,9 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
             .map_err(journal_search_row_error)?,
         closed: row.try_get("closed").map_err(journal_search_row_error)?,
         created_at: timestamp_text(&row, "created_at", journal_search_row_error)?,
-        accounting_date: date_text(&row, "accounting_date", journal_search_row_error)?,
+        accounting_period_id: row.try_get("accounting_period_id").map_err(journal_search_row_error)?,
+        period_start: date_text(&row, "period_start", journal_search_row_error)?,
+        period_end: date_text(&row, "period_end", journal_search_row_error)?,
     })
 }
 

@@ -1280,7 +1280,7 @@ async fn calculate_open_period_denomination_balances(
                   END), 0) AS balance
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date BETWEEN $1 AND $2
+           WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
@@ -1326,7 +1326,7 @@ async fn calculate_open_period_denomination_balances(
                       END), 0) AS balance
                FROM {} line
                JOIN {} journal ON journal.id = line.journal_entry_id
-               WHERE journal.accounting_date < $1
+               WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
                GROUP BY line.account_ref,
@@ -1599,7 +1599,7 @@ async fn calculate_open_period_balances(
                   - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date BETWEEN $1 AND $2
+           WHERE journal.period_start >= $1 AND journal.period_end <= $2
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
@@ -1630,7 +1630,7 @@ async fn calculate_open_period_balances(
                       - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS balance
                FROM {} line
                JOIN {} journal ON journal.id = line.journal_entry_id
-               WHERE journal.accounting_date < $1
+               WHERE journal.period_end < $1
                  AND journal.closed_at IS NOT NULL
                  AND line.deleted = FALSE
                GROUP BY line.account_ref, journal.currency"#,
@@ -2016,7 +2016,7 @@ pub(super) async fn has_transfer_records(tx: &mut Transaction<'_, Postgres>, sch
 async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, target: &PeriodContext) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, target.schema_id).await?;
     let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_entry_id = journal.id WHERE journal.accounting_date < $1 AND line.deleted = FALSE)",
+        "SELECT EXISTS (SELECT 1 FROM {} journal JOIN {} line ON line.journal_entry_id = journal.id WHERE journal.period_end < $1 AND line.deleted = FALSE)",
         relations.general_ledger(), relations.journal_lines()
     )))
     .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
@@ -2715,7 +2715,7 @@ async fn period_activity(
            JOIN {ledger} journal ON journal.id = line.journal_entry_id
            WHERE line.account_ref IN (SELECT id FROM descendants)
              AND line.deleted = FALSE
-             AND journal.accounting_date BETWEEN $2 AND $3
+             AND journal.period_start >= $2 AND journal.period_end <= $3
              AND (NOT $4 OR journal.closed_at IS NOT NULL)"#,
         accounts = accounts,
         lines = relations.journal_lines(),
@@ -2759,7 +2759,7 @@ async fn period_denomination_activity(
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE line.account_ref = $1
              AND line.deleted = FALSE
-             AND journal.accounting_date BETWEEN $2 AND $3
+             AND journal.period_start >= $2 AND journal.period_end <= $3
              AND (NOT $4 OR journal.closed_at IS NOT NULL)"#,
         relations.journal_lines(),
         relations.general_ledger(),

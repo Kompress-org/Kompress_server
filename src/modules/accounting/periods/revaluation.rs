@@ -984,8 +984,9 @@ async fn post_adjustments(
         if reverse { "R" } else { "V" },
         &Uuid::new_v4().simple().to_string()[..9]
     );
+    let period_id = super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
     let journal = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_date) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
+        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ({profile_id}, $1, $2, $3, $4) RETURNING id",
         relations.general_ledger_storage(),
         profile_id = relations.schema_id(),
     )))
@@ -995,7 +996,7 @@ async fn post_adjustments(
         "{}currency revaluation, run {run_id}",
         if reverse { "Reversal of " } else { "Closing " }
     ))
-    .bind(date.to_sqlx())
+    .bind(period_id)
     .fetch_one(&mut **tx)
     .await
     .map_err(db)?;

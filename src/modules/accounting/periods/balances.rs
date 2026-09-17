@@ -286,8 +286,8 @@ enum ActivityRange {
 impl ActivityRange {
     fn predicate(&self) -> &'static str {
         match self {
-            Self::Period { .. } => "BETWEEN $1 AND $2",
-            Self::Before(_) => "< $1",
+            Self::Period { .. } => "journal.period_start >= $1 AND journal.period_end <= $2",
+            Self::Before(_) => "journal.period_end < $1",
         }
     }
 
@@ -312,7 +312,7 @@ async fn load_activity(
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date {predicate}
+           WHERE {predicate}
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
@@ -366,7 +366,7 @@ async fn load_denomination_activity(
                       FILTER (WHERE line.side = 'credit'), 0) AS credit
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date {predicate}
+           WHERE {predicate}
              AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_ref,

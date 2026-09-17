@@ -12,8 +12,7 @@ This is the journal header table. One row represents one journal/accounting tran
 ───────────────────  ───────────────────  ──────────────────────────────────────
  description          TEXT                 Journal description
 ───────────────────  ───────────────────  ──────────────────────────────────────
- accounting_date      DATE                 Date the transaction applies to,
-                                           defaults to current UTC date
+ accounting_period_id BIGINT               Reference to accounting_periods.
 ───────────────────  ───────────────────  ──────────────────────────────────────
  total_debit          NUMERIC              Sum of active debit lines
 ───────────────────  ───────────────────  ──────────────────────────────────────
@@ -192,7 +191,7 @@ Important constraints:
 For general_ledger:
 
 - (created_at, id) for chronological listing.
-- (accounting_date, id) for period-scoped queries.
+- (schema_id, accounting_period_id, id) for period-scoped queries.
 - Partial index on id WHERE balance <> 0 for finding unbalanced journals.
 - Unique index/constraint on journal_name.
 

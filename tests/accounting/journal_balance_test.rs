@@ -1196,10 +1196,11 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     assert_eq!(loaded_source.data["tax_point_date"], "2026-01-01");
 
     let posted_line = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.segment, journal.accounting_date::TEXT
+        r#"SELECT account.segment, period.period_start::TEXT
                FROM (SELECT * FROM public.journal_lines WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) line
                JOIN (SELECT * FROM public.ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) account ON account.id = line.account_ref
                JOIN (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) journal ON journal.id = line.journal_entry_id
+               JOIN accounting_periods period ON period.id = journal.accounting_period_id
                WHERE journal.journal_name = 'OPENING'"#,
         profile_name, profile_name, profile_name
     )))
@@ -1272,16 +1273,16 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         .expect("accounting row must create one journal line");
     }
 
-    let (journal_id, accounting_date) =
-        sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT id, accounting_date::TEXT FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE journal_name = $1"#,
+    let (journal_id, accounting_period_id) =
+        sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT id, accounting_period_id FROM (SELECT * FROM public.general_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}')) WHERE journal_name = $1"#,
             profile_name
         )))
         .bind("INV2026001")
         .fetch_one(&pool)
         .await
         .expect("journal must exist");
-    assert_eq!(accounting_date, "2026-01-15");
+    assert!(accounting_period_id > 0);
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('automatic-accounting-closer', 'accountant', 'Europe/Bratislava', 'SK')
@@ -1753,7 +1754,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                 description: "Replacement VAT line".to_string(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1874,7 +1875,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     conversion_options: None,
                 },
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1917,7 +1918,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     conversion_options: None,
                 },
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1940,7 +1941,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 description: String::new(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2015,7 +2016,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 description: "Revenue".to_string(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2068,7 +2069,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 description: String::new(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2646,6 +2647,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     let unbalanced_error = correct_journal(
         &pool,
         CorrectJournalRequest {
+            tax_point_date: "2026-08-13".into(),
             profile_name: profile_name.clone(),
             journal_id: created.id,
             corrections: vec![JournalLineCorrection {
@@ -2687,6 +2689,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     let corrected = correct_journal(
         &pool,
         CorrectJournalRequest {
+            tax_point_date: "2026-08-13".into(),
             profile_name: profile_name.clone(),
             journal_id: created.id,
             corrections: vec![
@@ -2845,7 +2848,7 @@ async fn concurrent_journal_appends_receive_unique_contiguous_line_numbers() {
                         conversion_options: None,
                     }],
                     journal_name: String::new(),
-                    accounting_date: String::new(),
+                    accounting_date: "2027-01-15".into(),
                 },
             )
             .await
@@ -2930,6 +2933,7 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
             correct_journal(
                 &pool,
                 CorrectJournalRequest {
+                    tax_point_date: "2027-01-15".into(),
                     profile_name,
                     journal_id,
                     corrections: vec![JournalLineCorrection {
@@ -2987,6 +2991,7 @@ async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
     let repeated = correct_journal(
         &pool,
         CorrectJournalRequest {
+            tax_point_date: "2027-01-15".into(),
             profile_name,
             journal_id,
             corrections: vec![JournalLineCorrection {
@@ -3113,4 +3118,56 @@ async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
         "expected injected journal outbox failure, got: {cause}"
     );
     assert_eq!(posting_snapshot(&pool, &profile_name).await, before);
+}
+
+#[tokio::test]
+#[serial]
+async fn source_dates_resolve_to_journal_period_without_requiring_identical_dates() {
+    use common::proto::komp_ac::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest, ConfigureClosingPeriodRequest};
+    use server::modules::accounting::{configure_accounting_period, configure_closing_period};
+    let pool = setup_accounting_db().await;
+    let profile = test_profile_name(&pool).await;
+    create_accounting_table(&pool, &profile, "period_rows").await;
+    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile.clone(), period_start: "2017-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
+    }).await.unwrap();
+    let january = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2017-01-01".into(),
+        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
+    let february = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2017-02-01".into(),
+        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    for (date, account, side) in [("2017-01-06", "311", "debit"), ("2017-01-15", "604", "credit")] {
+        post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "period_rows".into(),
+            data: std::collections::HashMap::from([
+                ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
+                ("account".into(), text_value(account)), (side.into(), text_value("10")),
+            ]),
+        }, &indexer_tx).await.expect("different dates in one period must share the journal");
+    }
+    let journals = search_journals(&pool, SearchJournalsRequest {
+        profile_name: profile.clone(), name_query: "7107".into(), page_size: 10, page_token: String::new(),
+    }).await.unwrap();
+    assert_eq!(journals.journals.len(), 1);
+    assert_eq!(journals.journals[0].accounting_period_id, january.id);
+    assert_eq!(journals.journals[0].active_line_count, 2);
+    assert_eq!(journals.journals[0].period_start, "2017-01-01");
+    assert_eq!(journals.journals[0].period_end, "2017-01-31");
+    for date in ["2017-02-06", "2017-03-06", "2018-01-06"] {
+        let error = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "period_rows".into(),
+            data: std::collections::HashMap::from([
+                ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
+                ("account".into(), text_value("311")), ("debit".into(), text_value("10")),
+            ]),
+        }, &indexer_tx).await.expect_err("another period, a gap, or an out-of-profile date must not join this journal");
+        if date == "2017-02-06" {
+            assert!(error.message().contains(&format!("period {}", february.id)));
+        }
+    }
 }

@@ -44,7 +44,7 @@ BEGIN
             NEW.journal_name,
             NEW.currency,
             NEW.description,
-            NEW.accounting_date,
+            NEW.accounting_period_id,
             NEW.total_debit,
             NEW.total_credit,
             NEW.active_line_count,
@@ -54,7 +54,7 @@ BEGIN
             OLD.journal_name,
             OLD.currency,
             OLD.description,
-            OLD.accounting_date,
+            OLD.accounting_period_id,
             OLD.total_debit,
             OLD.total_credit,
             OLD.active_line_count,
@@ -163,7 +163,7 @@ CREATE TABLE general_ledger (
     journal_name TEXT NOT NULL,
     currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     description TEXT NOT NULL DEFAULT '',
-    accounting_date DATE NOT NULL,
+    accounting_period_id BIGINT NOT NULL,
     total_debit NUMERIC NOT NULL DEFAULT 0,
     total_credit NUMERIC NOT NULL DEFAULT 0,
     active_line_count BIGINT NOT NULL DEFAULT 0 CHECK (active_line_count >= 0),
@@ -176,6 +176,8 @@ CREATE TABLE general_ledger (
     row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (schema_id, id),
+    CONSTRAINT general_ledger_accounting_period_fk
+        FOREIGN KEY (schema_id, accounting_period_id) REFERENCES accounting_periods(schema_id, id),
     CONSTRAINT general_ledger_name_unique UNIQUE (schema_id, journal_name),
     CONSTRAINT general_ledger_name_valid CHECK (
         journal_name <> '' AND journal_name = btrim(journal_name) AND char_length(journal_name) <= 10
@@ -188,7 +190,7 @@ CREATE TABLE general_ledger (
 );
 
 CREATE INDEX general_ledger_created_at ON general_ledger (schema_id, created_at, id);
-CREATE INDEX general_ledger_accounting_date ON general_ledger (schema_id, accounting_date, id);
+CREATE INDEX general_ledger_accounting_period ON general_ledger (schema_id, accounting_period_id, id);
 CREATE INDEX general_ledger_unbalanced_id ON general_ledger (schema_id, id) WHERE balance <> 0;
 
 CREATE TABLE journal_lines (

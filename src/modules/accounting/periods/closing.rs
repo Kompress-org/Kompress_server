@@ -34,6 +34,12 @@ pub async fn configure_closing_period(pool: &PgPool, request: ConfigureClosingPe
     if let Some((id, _, _, _)) = existing.iter().find(|(_, a, b, t)| a.to_jiff() == start && b.to_jiff() == end && t == lifecycle::period_type_code(kind)) {
         return lifecycle::load_period(&mut *tx, *id).await;
     }
+    let has_parent_journals: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM general_ledger WHERE schema_id = $1 AND accounting_period_id = $2)",
+    ).bind(schema_id).bind(annual.id).fetch_one(&mut *tx).await.map_err(db)?;
+    if has_parent_journals {
+        return Err(Status::failed_precondition("Configure internal periods before posting journals to the overall profile period"));
+    }
     let expected_start = match existing.last() {
         Some((_, _, end, _)) => end.to_jiff().tomorrow().map_err(|_| Status::invalid_argument("No date follows the last internal period"))?,
         None => year_start,
