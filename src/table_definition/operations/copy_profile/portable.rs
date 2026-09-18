@@ -17,13 +17,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "komp-ac-profile-blueprint";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
     crate::capabilities::registry().is_provisioned_blueprint_table(global, name)
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Blueprint {
     format: String,
@@ -31,6 +31,7 @@ struct Blueprint {
     source_profile: String,
     profile: ProfileContract,
     tables: Vec<TableContract>,
+    reports: Vec<crate::reporting::blueprint::ReportContract>,
     modules: Vec<String>,
     module_tables: Vec<crate::catalog::module_tables::processing::ModuleTableConfiguration>,
 }
@@ -158,6 +159,7 @@ pub async fn plan_profile_blueprint_import(
 pub async fn import_profile_blueprint(
     db: &DatabaseContext,
     request: ImportProfileBlueprintRequest,
+    actor: uuid::Uuid,
 ) -> Result<ImportProfileBlueprintResponse, Status> {
     let target = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.target_profile_name)?;
     let blueprint = parse_blueprint(&request.blueprint_json)?;
@@ -180,6 +182,7 @@ pub async fn import_profile_blueprint(
          WHERE definition.canonical_table_name = ANY($1) AND (profile.name = $2 OR definition.is_global = TRUE)
          ORDER BY definition.id FOR UPDATE OF definition",
     ).bind(names).bind(&target).fetch_all(&mut *tx).await.map_err(internal("Failed to lock imported table definitions"))?;
+    crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
     if !plan.can_import {
         return Err(Status::failed_precondition("Blueprint has destination conflicts; run preflight and resolve them before importing"));
@@ -187,7 +190,7 @@ pub async fn import_profile_blueprint(
     if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
         return Err(Status::failed_precondition("Blueprint import plan changed; review a new preflight before importing"));
     }
-    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan).await?;
+    let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
     schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
@@ -223,6 +226,7 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
+    crate::reporting::blueprint::validate(&blueprint.reports)?;
     let mut module_tables = HashSet::new();
     for table in &blueprint.module_tables {
         if !blueprint.modules.contains(&table.module) || !module_tables.insert((&table.module, &table.table)) {
@@ -551,6 +555,7 @@ async fn build_blueprint(
         source_profile: profile_name.to_string(),
         profile,
         tables,
+        reports: crate::reporting::blueprint::export(tx, schema_id).await?,
         modules,
         module_tables,
     })
@@ -810,6 +815,7 @@ async fn plan_in_tx(
         }
     }).collect::<Vec<_>>();
     actions.extend(module_tables.iter().map(BlueprintStep::action));
+    actions.extend(crate::reporting::blueprint::plan(tx, target, &blueprint.reports).await?);
     let can_import = actions.iter().all(|item| item.action != BlueprintActionKind::Conflict);
     let action_hash = plan_hash(blueprint, target, &actions)?;
     let operations = serde_json::to_vec(&(action_hash, &table_operations, &enable_modules, &modules, &module_tables)).map_err(crate::error::internal)?;
@@ -989,6 +995,7 @@ async fn apply_blueprint(
     target: &str,
     blueprint: &Blueprint,
     plan: &Plan,
+    actor: uuid::Uuid,
 ) -> Result<ApplyStats, Status> {
     let (target_schema_id, target_is_new) = ensure_destination_profile(tx, target, &blueprint.profile).await?;
     for operation in &plan.enable_modules { operation.execute(tx, target).await?; }
@@ -1129,6 +1136,7 @@ async fn apply_blueprint(
     }
 
 
+    crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor).await?;
     Ok(ApplyStats {
         tables_created,
         globals_created,
@@ -1342,6 +1350,7 @@ mod tests {
     fn blueprint(tables: Vec<TableContract>) -> Blueprint {
         Blueprint {
             module_tables: Vec::new(),
+            reports: Vec::new(),
             format: FORMAT.into(), version: VERSION, source_profile: "dev".into(),
             profile: ProfileContract {
                 description: None, is_active: true,

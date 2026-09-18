@@ -186,6 +186,7 @@ impl TableDefinition for TableDefinitionService {
         request: Request<ExportProfileBlueprintRequest>,
     ) -> Result<Response<ExportProfileBlueprintResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::ANALYTICS).await?;
         let response = export_profile_blueprint(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -195,6 +196,7 @@ impl TableDefinition for TableDefinitionService {
         request: Request<PlanProfileBlueprintImportRequest>,
     ) -> Result<Response<PlanProfileBlueprintImportResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::ANALYTICS).await?;
         let response = plan_profile_blueprint_import(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -204,7 +206,9 @@ impl TableDefinition for TableDefinitionService {
         request: Request<ImportProfileBlueprintRequest>,
     ) -> Result<Response<ImportProfileBlueprintResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
-        let response = import_profile_blueprint(&self.db_pool, request.into_inner()).await?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::ANALYTICS).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let response = import_profile_blueprint(&self.db_pool, request.into_inner(), actor).await?;
         Ok(Response::new(response))
     }
 

@@ -627,7 +627,7 @@ async fn copied_and_imported_profiles_keep_explicit_selections_instead_of_defaul
     crate::table_definition::import_profile_blueprint(&db, ImportProfileBlueprintRequest {
         target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    }).await.unwrap();
+    }, uuid::Uuid::nil()).await.unwrap();
     for profile in ["first", "copied", "imported"] {
         assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());
     }
@@ -718,7 +718,7 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
     crate::table_definition::import_profile_blueprint(&db, ImportProfileBlueprintRequest {
         target_profile_name: "second".into(), blueprint_json: blueprint.blueprint_json.clone(),
         expected_plan_sha256: existing_plan.plan_sha256,
-    }).await.unwrap();
+    }, uuid::Uuid::nil()).await.unwrap();
     let existing: serde_json::Value = serde_json::from_str(&crate::table_definition::export_profile_blueprint(&db, ExportProfileBlueprintRequest {
         profile_name: "second".into(), table_names: vec!["notes".into()],
     }).await.unwrap().blueprint_json).unwrap();
@@ -735,15 +735,15 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         target_profile_name: "imported".into(), blueprint_json: blueprint.blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
     };
-    crate::table_definition::import_profile_blueprint(&db, import.clone()).await.unwrap();
-    assert_eq!(crate::table_definition::import_profile_blueprint(&db, import.clone()).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    crate::table_definition::import_profile_blueprint(&db, import.clone(), uuid::Uuid::nil()).await.unwrap();
+    assert_eq!(crate::table_definition::import_profile_blueprint(&db, import.clone(), uuid::Uuid::nil()).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
     let plan = crate::table_definition::plan_profile_blueprint_import(&db, plan_request).await.unwrap();
     assert!(plan.can_import);
     assert!(plan.actions.iter().any(|action| action.resource == "profile-currency-source/USD/ecb" && action.action == "reuse"));
     sqlx::query("DELETE FROM exchange_rate_coverage WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD'")
         .execute(&pool).await.unwrap();
     import.expected_plan_sha256 = plan.plan_sha256;
-    crate::table_definition::import_profile_blueprint(&db, import).await.unwrap();
+    crate::table_definition::import_profile_blueprint(&db, import, uuid::Uuid::nil()).await.unwrap();
     let coverage: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM exchange_rate_coverage WHERE source_id = 'ecb' AND accounting_currency = 'EUR' AND foreign_currency = 'USD')")
         .fetch_one(&pool).await.unwrap();
     assert!(coverage);

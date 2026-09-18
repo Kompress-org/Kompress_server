@@ -1,4 +1,5 @@
 mod assets;
+pub(crate) mod blueprint;
 mod authorization;
 #[cfg(feature = "datafusion")]
 mod execution;
