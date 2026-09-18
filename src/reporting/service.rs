@@ -85,6 +85,16 @@ impl ReportingService for ReportingServiceImpl {
             .map(Response::new)
     }
 
+    async fn delete_asset(
+        &self,
+        request: Request<DeleteReportAssetRequest>,
+    ) -> Result<Response<ReportMutationResult>, Status> {
+        let actor = self.actor(&request).await?;
+        ReportingServiceImpl::delete_asset(self, &actor, request.into_inner())
+            .await
+            .map(Response::new)
+    }
+
     type ExecuteDatasetStream = ReceiverStream<Result<AnalyticsResultBatch, Status>>;
 
     async fn execute_dataset(

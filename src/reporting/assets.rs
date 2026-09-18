@@ -375,6 +375,25 @@ impl ReportingServiceImpl {
         .await
     }
 
+    pub(super) async fn delete_asset(
+        &self,
+        actor: &Actor,
+        request: DeleteReportAssetRequest,
+    ) -> Result<ReportMutationResult, Status> {
+        let reference = request.asset
+            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        let asset = store::load(&self.pool, &reference).await?;
+        actor.require_edit(&asset)?;
+        let deleted = sqlx::query(
+            "DELETE FROM analytics_report_assets WHERE id = $1 AND schema_id = $2 AND draft_revision = $3",
+        ).bind(asset.id).bind(asset.schema_id).bind(store::revision(request.expected_revision)?)
+            .execute(&self.pool).await.map_err(store::database_error)?;
+        if deleted.rows_affected() != 1 {
+            return Err(store::conflict());
+        }
+        Ok(ReportMutationResult { success: true })
+    }
+
     pub(super) async fn set_archived(
         &self,
         actor: &Actor,
