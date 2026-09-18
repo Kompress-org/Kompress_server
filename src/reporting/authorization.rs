@@ -12,6 +12,14 @@ pub(super) struct Actor {
 }
 
 impl Actor {
+    pub fn can_edit(&self, asset: &store::Asset) -> bool {
+        self.manage || asset.created_by == self.id
+    }
+
+    pub fn require_edit(&self, asset: &store::Asset) -> Result<(), Status> {
+        if self.can_edit(asset) { Ok(()) } else { Err(Status::permission_denied("You may edit only your own report drafts")) }
+    }
+
     pub fn require_manage(&self) -> Result<(), Status> {
         if self.manage {
             Ok(())
@@ -53,7 +61,7 @@ impl ReportingServiceImpl {
         profile: &str,
         asset: &store::Asset,
     ) -> Result<store::Version, Status> {
-        let version = store::published(&self.pool, asset, actor).await?;
+        let version = store::published(&self.pool, asset).await?;
         self.require_source_access(actor, profile, &version.definition, &version.datasets).await?;
         Ok(version)
     }
@@ -67,5 +75,26 @@ impl ReportingServiceImpl {
         _snapshots: &[ReportDatasetSnapshot],
     ) -> Result<(), Status> {
         Err(Status::unimplemented("Analytics reports require the datafusion feature"))
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draft_editing_is_limited_to_owner_or_report_manager() {
+        let mut actor = Actor { id: Uuid::new_v4(), role: "reader".into(), manage: false,
+            today: jiff::civil::Date::new(2026, 9, 18).unwrap() };
+        let asset = store::Asset { id: Uuid::new_v4(), schema_id: 1, created_by: actor.id,
+            kind: ReportAssetKind::Dashboard.into(), draft: sqlx::types::Json(ReportDefinition::default()),
+            draft_revision: 1, published_version: 0, archived: false, updated_at: String::new() };
+        assert!(actor.require_edit(&asset).is_ok());
+        assert!(actor.require_manage().is_err());
+        actor.id = Uuid::new_v4();
+        assert_eq!(actor.require_edit(&asset).unwrap_err().code(), tonic::Code::PermissionDenied);
+        actor.manage = true;
+        assert!(actor.require_edit(&asset).is_ok());
     }
 }

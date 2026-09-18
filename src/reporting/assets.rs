@@ -91,6 +91,7 @@ impl ReportingServiceImpl {
         struct Listing {
             id: Uuid,
             kind: i32,
+            created_by: Uuid,
             definition: Json<ReportDefinition>,
             datasets: Json<Vec<ReportDatasetSnapshot>>,
             draft_revision: i64,
@@ -100,23 +101,20 @@ impl ReportingServiceImpl {
         }
         let schema_id = store::profile_id(&self.pool, &request.profile_name).await?;
         let rows: Vec<Listing> = sqlx::query_as(
-            "SELECT asset.id, asset.kind,
-                CASE WHEN $2 THEN asset.draft ELSE version.definition END AS definition,
-                CASE WHEN $2 THEN '[]'::jsonb ELSE version.datasets END AS datasets,
+            "SELECT asset.id, asset.kind, asset.created_by,
+                CASE WHEN ($2 OR asset.created_by = $4) THEN asset.draft ELSE version.definition END AS definition,
+                CASE WHEN ($2 OR asset.created_by = $4) THEN '[]'::jsonb ELSE version.datasets END AS datasets,
                 asset.draft_revision, asset.published_version, asset.archived, asset.updated_at::text AS updated_at
             FROM analytics_report_assets asset
             LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id AND version.version = asset.published_version
-            WHERE asset.schema_id = $1 AND ($2 OR version.version IS NOT NULL)
-                AND (NOT asset.archived OR $3)
+            WHERE asset.schema_id = $1 AND ($2 OR asset.created_by = $4 OR version.version IS NOT NULL)
+                AND (NOT asset.archived OR ($3 AND ($2 OR asset.created_by = $4)))
             ORDER BY asset.updated_at DESC, asset.id",
-        ).bind(schema_id).bind(actor.manage).bind(actor.manage && request.include_archived)
+        ).bind(schema_id).bind(actor.manage).bind(request.include_archived).bind(actor.id)
             .fetch_all(&self.pool).await.map_err(store::database_error)?;
         let mut assets = vec![];
         for row in rows {
-            if !actor.manage {
-                if !matches!(row.definition.content.as_ref(), Some(report_definition::Content::Dashboard(_))) {
-                    continue;
-                }
+            if !actor.manage && row.created_by != actor.id {
                 match self.require_source_access(actor, &request.profile_name, &row.definition, &row.datasets).await {
                     Ok(()) => (),
                     Err(error) if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::FailedPrecondition) => continue,
@@ -125,6 +123,7 @@ impl ReportingServiceImpl {
             }
             let asset = store::Asset {
                 id: row.id,
+                created_by: row.created_by,
                 schema_id,
                 kind: row.kind,
                 draft: row.definition,
@@ -154,7 +153,7 @@ impl ReportingServiceImpl {
         let asset = store::load(&self.pool, &reference).await?;
         match mode {
             ReportReadMode::Draft => {
-                actor.require_manage()?;
+                actor.require_edit(&asset)?;
                 let snapshots = self
                     .snapshots(&reference.profile_name, &asset.draft, false)
                     .await?;
@@ -179,7 +178,7 @@ impl ReportingServiceImpl {
                 )
             }
             ReportReadMode::Version => {
-                actor.require_manage()?;
+                actor.require_edit(&asset)?;
                 let version = store::version(&self.pool, &asset, request.version).await?;
                 store::document(
                     &asset,
@@ -201,7 +200,6 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: SaveReportDraftRequest,
     ) -> Result<ReportAsset, Status> {
-        actor.require_manage()?;
         let mut reference = request
             .asset
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
@@ -221,6 +219,7 @@ impl ReportingServiceImpl {
                 .execute(&self.pool).await.map_err(store::database_error)?;
             reference.asset_id = id.to_string();
         } else {
+            actor.require_edit(&store::load(&self.pool, &reference).await?)?;
             let changed = sqlx::query(
                 "UPDATE analytics_report_assets SET draft = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()
                 WHERE id = $3 AND schema_id = $4 AND kind = $5 AND draft_revision = $6 AND archived = FALSE",
@@ -247,11 +246,11 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: ValidateReportRequest,
     ) -> Result<ReportAsset, Status> {
-        actor.require_manage()?;
         let reference = request
             .asset
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
         let original = store::load(&self.pool, &reference).await?;
+        actor.require_edit(&original)?;
         store::check_revision(&original, request.expected_revision)?;
         if original.archived {
             return Err(Status::failed_precondition(
@@ -320,8 +319,8 @@ impl ReportingServiceImpl {
         actor: &Actor,
         reference: ReportAssetRef,
     ) -> Result<ListReportVersionsResponse, Status> {
-        actor.require_manage()?;
         let asset = store::load(&self.pool, &reference).await?;
+        actor.require_edit(&asset)?;
         #[derive(sqlx::FromRow)]
         struct Row {
             version: i64,
@@ -352,11 +351,11 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: RestoreReportDraftRequest,
     ) -> Result<ReportAsset, Status> {
-        actor.require_manage()?;
         let reference = request
             .asset
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
         let asset = store::load(&self.pool, &reference).await?;
+        actor.require_edit(&asset)?;
         let version = store::version(&self.pool, &asset, request.version).await?;
         let mut definition = version.definition.0;
         if let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content {
@@ -381,10 +380,10 @@ impl ReportingServiceImpl {
         actor: &Actor,
         request: SetReportArchivedRequest,
     ) -> Result<ReportAsset, Status> {
-        actor.require_manage()?;
         let reference = request
             .asset
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+        actor.require_edit(&store::load(&self.pool, &reference).await?)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
         let changed = sqlx::query(
             "UPDATE analytics_report_assets SET archived = $1, draft_revision = draft_revision + 1, updated_by = $2, updated_at = now()

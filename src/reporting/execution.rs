@@ -160,6 +160,32 @@ fn bind_dataset(
     Ok(bound)
 }
 
+fn inline_report(
+    definition: &ReportDefinition,
+    purpose: ReportExecutionPurpose,
+) -> Result<(ReportDefinition, Vec<ReportDatasetSnapshot>), Status> {
+    if !matches!(purpose, ReportExecutionPurpose::Preview | ReportExecutionPurpose::Export) {
+        return Err(Status::invalid_argument("Unsaved reports support preview and export only"));
+    }
+    reporting::validate_draft(definition).map_err(Status::invalid_argument)?;
+    let snapshots = match &definition.content {
+        Some(report_definition::Content::Dashboard(dashboard)) => {
+            if !dashboard.dataset_versions.is_empty() {
+                return Err(Status::invalid_argument("Include dataset definitions in the temporary report"));
+            }
+            let mut keys = HashSet::new();
+            if dashboard.queries.iter().any(|query| query.key.is_empty() || !keys.insert(query.key.as_str())) {
+                return Err(Status::invalid_argument("Temporary report queries need unique nonempty keys"));
+            }
+            dashboard.queries.iter().map(|query| ReportDatasetSnapshot {
+                dataset_id: query.key.clone(), version: 0, definition: query.definition.clone(),
+            }).collect()
+        }
+        _ => Vec::new(),
+    };
+    Ok((definition.clone(), snapshots))
+}
+
 impl ReportingServiceImpl {
     async fn prepare_dataset(
         &self,
@@ -168,6 +194,7 @@ impl ReportingServiceImpl {
         dataset: &ReportDatasetDefinition,
         values: HashMap<String, Parameter>,
         export: bool,
+        infer_columns: bool,
     ) -> Result<PreparedAnalyticsQuery, Status> {
         validate_sql(dataset)?;
         let readable = self
@@ -207,7 +234,7 @@ impl ReportingServiceImpl {
             )
             .await
             .map_err(analytics_status)?;
-        check_schema(prepared.schema().as_ref(), dataset)?;
+        if !infer_columns { check_schema(prepared.schema().as_ref(), dataset)?; }
         Ok(prepared)
     }
 
@@ -238,14 +265,13 @@ impl ReportingServiceImpl {
     ) -> Result<(), Status> {
         match definition.content.as_ref() {
             Some(report_definition::Content::Dataset(dataset)) => {
-                actor.require_manage()?;
                 self.describe_dataset(actor, profile, dataset).await
             }
             Some(report_definition::Content::Dashboard(dashboard)) => {
                 // Planning uses only the caller's readable catalog and never scans rows.
-                for id in reporting::referenced_datasets(dashboard) {
-                    let dataset = snapshots.iter().find(|snapshot| snapshot.dataset_id == id)
-                        .and_then(|snapshot| snapshot.definition.as_ref())
+                reporting::validate_dashboard_datasets(dashboard, snapshots).map_err(Status::failed_precondition)?;
+                for snapshot in snapshots {
+                    let dataset = snapshot.definition.as_ref()
                         .ok_or_else(|| Status::failed_precondition("A report query is missing"))?;
                     self.describe_dataset(actor, profile, dataset).await.map_err(|error| {
                         match error.code() {
@@ -394,7 +420,7 @@ impl ReportingServiceImpl {
                 .ok_or_else(|| Status::failed_precondition("Lookup dataset is missing"))?;
             let bound = bind_dataset(&lookup.dataset_id, dataset, dashboard, values, actor)?;
             let mut query = self
-                .prepare_dataset(actor, profile, dataset, bound, false)
+                .prepare_dataset(actor, profile, dataset, bound, false, false)
                 .await?;
             let index = query
                 .schema()
@@ -460,32 +486,31 @@ impl ReportingServiceImpl {
             .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
         let purpose: ReportExecutionPurpose =
             enum_value(request.purpose, "execution purpose").map_err(Status::invalid_argument)?;
-        let asset = store::load(&self.pool, reference).await?;
-        let (definition, snapshots) = if purpose == ReportExecutionPurpose::Preview {
-            actor.require_manage()?;
-            store::check_revision(&asset, request.version)?;
-            (
-                asset.draft.0.clone(),
-                self.snapshots(&reference.profile_name, &asset.draft, true)
-                    .await?,
-            )
+        let inline = request.definition.is_some();
+        let (definition, snapshots) = if let Some(definition) = &request.definition {
+            inline_report(definition, purpose)?
         } else {
-            let version = self.published_report(actor, &reference.profile_name, &asset).await?;
-            if request.version != asset.published_version as u64 {
-                return Err(Status::failed_precondition(
-                    "The published report changed. Refresh it before requesting data.",
-                ));
-            }
-            (version.definition.0, version.datasets.0)
+            let asset = store::load(&self.pool, reference).await?;
+            let result = if purpose == ReportExecutionPurpose::Preview {
+                actor.require_edit(&asset)?;
+                store::check_revision(&asset, request.version)?;
+                (asset.draft.0.clone(), self.snapshots(&reference.profile_name, &asset.draft, true).await?)
+            } else {
+                let version = self.published_report(actor, &reference.profile_name, &asset).await?;
+                if request.version != asset.published_version as u64 {
+                    return Err(Status::failed_precondition("The published report changed. Refresh it before requesting data."));
+                }
+                (version.definition.0, version.datasets.0)
+            };
+            reporting::validate_definition(&result.0).map_err(Status::failed_precondition)?;
+            result
         };
-        reporting::validate_definition(&definition).map_err(Status::failed_precondition)?;
         let (dataset, values) = match definition
             .content
             .as_ref()
             .ok_or_else(|| Status::failed_precondition("Missing report definition"))?
         {
             report_definition::Content::Dataset(dataset) => {
-                actor.require_manage()?;
                 if !request.dataset_id.is_empty() && request.dataset_id != reference.asset_id {
                     return Err(Status::invalid_argument(
                         "Dataset reference does not match the requested asset",
@@ -532,6 +557,7 @@ impl ReportingServiceImpl {
                 dataset,
                 values,
                 purpose == ReportExecutionPurpose::Export,
+                inline && dataset.columns.is_empty(),
             )
             .await?;
         let (sender, receiver) = mpsc::channel(2);
@@ -562,4 +588,26 @@ mod tests {
         dataset.sql = "SELECT 1 /* $amount */".into();
         assert!(validate_sql(&dataset).is_err());
     }
+
+    #[test]
+    fn temporary_reports_use_inline_queries_and_explicit_execution_purposes() {
+        let mut definition = ReportDefinition { schema_version: 1, content: Some(report_definition::Content::Dashboard(
+            ReportDashboardDefinition { title: "Temporary".into(), queries: vec![ReportQuery { key: "totals".into(),
+                definition: Some(ReportDatasetDefinition { title: "Totals".into(), sql: "SELECT 1 AS total".into(), ..Default::default() }) }],
+                ..Default::default() }
+        )) };
+        for purpose in [ReportExecutionPurpose::Preview, ReportExecutionPurpose::Export] {
+            let (copy, snapshots) = inline_report(&definition, purpose).unwrap();
+            assert_eq!(copy, definition);
+            assert_eq!(snapshots[0].dataset_id, "totals");
+            assert_eq!(snapshots[0].version, 0);
+        }
+        for purpose in [ReportExecutionPurpose::View, ReportExecutionPurpose::Drill, ReportExecutionPurpose::Unspecified] {
+            assert_eq!(inline_report(&definition, purpose).unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
+        let Some(report_definition::Content::Dashboard(dashboard)) = &mut definition.content else { unreachable!() };
+        dashboard.dataset_versions.push(ReportDatasetVersionRef { dataset_id: "private".into(), version: 1 });
+        assert!(inline_report(&definition, ReportExecutionPurpose::Preview).is_err());
+    }
+
 }
