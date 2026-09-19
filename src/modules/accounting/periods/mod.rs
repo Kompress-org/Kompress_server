@@ -17,7 +17,7 @@ pub use lifecycle::{
 };
 
 pub(crate) use crate::modules::accounting::accounts::AccountPath;
-pub(crate) use balances::{CalculatedAccountBalance, calculate_period_balances};
+pub(crate) use balances::{JournalScope, CalculatedAccountBalance, calculate_period_balances};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]

@@ -100,6 +100,7 @@ impl FinancialReportsService {
             body.period_id,
             body.first_period_id,
             selection.journals(),
+            selection.journal_scope(),
         )
         .await?;
         calculate(input, selection)
@@ -127,6 +128,9 @@ impl FinancialReports for FinancialReportsService {
     ) -> Result<Response<SavedFinancialReport>, Status> {
         let selection = ActivitySelection::parse(request.get_ref())?;
         let body = request.get_ref();
+        if matches!(selection, ActivitySelection::IncludeOpen) {
+            return Err(Status::failed_precondition("Reports including open journals are preview-only; select posted journals to finalize"));
+        }
         let role = self.authorize(&request, &body.profile_name).await?;
         let actor = rbac::claims(&request)?.sub;
         let mut tx = self.begin(false).await?;

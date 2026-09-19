@@ -366,6 +366,7 @@ async fn ensure_adjustment_empty(
                 first.try_get::<jiff_sqlx::Date, _>("period_end").map_err(db)?.to_jiff(),
                 previous,
                 &currency,
+                super::balances::JournalScope::Posted,
             )
             .await?;
             if let Some(row) = balances
@@ -704,6 +705,7 @@ pub(crate) async fn calculate(
         end,
         previous,
         currency,
+        super::balances::JournalScope::Posted,
     )
     .await?;
     let book: BTreeMap<_, _> = balances

@@ -7,7 +7,7 @@ use sqlx::{PgPool, Row};
 use tonic::Status;
 
 use crate::modules::accounting::periods::lifecycle::{load_period, parse_accounting_date};
-use crate::modules::accounting::periods::{CalculatedAccountBalance, calculate_period_balances};
+use crate::modules::accounting::periods::{JournalScope, CalculatedAccountBalance, calculate_period_balances};
 use crate::modules::accounting::relations::resolve_accounting_relations_in_transaction;
 
 #[derive(Clone)]
@@ -61,7 +61,7 @@ pub(crate) async fn load_period_snapshot(
             crate::error::internal(format!("Failed to isolate accounting report read: {error}"))
         })?;
 
-    let snapshot = load_period_snapshot_on(&mut tx, requester, period_id).await?;
+    let snapshot = load_period_snapshot_on(&mut tx, requester, period_id, JournalScope::Posted).await?;
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to finish accounting report read: {error}"))
     })?;
@@ -72,6 +72,7 @@ pub(crate) async fn load_period_snapshot_on(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     requester: crate::capabilities::runtime::Module,
     period_id: i64,
+    journal_scope: JournalScope,
 ) -> Result<PeriodSnapshot, Status> {
     if period_id <= 0 {
         return Err(Status::invalid_argument("period_id must be positive"));
@@ -121,6 +122,7 @@ pub(crate) async fn load_period_snapshot_on(
                 period_end,
                 (period.previous_period_id > 0).then_some(period.previous_period_id),
                 &currency,
+                journal_scope,
             )
             .await?;
             calculated.balances.into_iter().map(Into::into).collect()
@@ -175,6 +177,7 @@ pub(crate) async fn load_period_range_on(
     profile: &str,
     first_id: i64,
     last_id: i64,
+    journal_scope: JournalScope,
 ) -> Result<(PeriodSnapshot, Vec<AccountingPeriod>), Status> {
     let first_id = if first_id == 0 { last_id } else { first_id };
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -194,17 +197,18 @@ pub(crate) async fn load_period_range_on(
     }
     let mut snapshots = Vec::new();
     for id in ids {
-        snapshots.push(load_period_snapshot_on(tx, requester, id).await?);
+        snapshots.push(load_period_snapshot_on(tx, requester, id, journal_scope).await?);
     }
-    merge_period_snapshots(snapshots)
+    merge_period_snapshots(snapshots, journal_scope)
 }
 
 fn merge_period_snapshots(
     snapshots: Vec<PeriodSnapshot>,
+    journal_scope: JournalScope,
 ) -> Result<(PeriodSnapshot, Vec<AccountingPeriod>), Status> {
     use std::collections::{BTreeMap, BTreeSet};
     use crate::column_types::money::{add_money, money_from_decimal, subtract_money};
-    for snapshot in &snapshots {
+    for (index, snapshot) in snapshots.iter().enumerate() {
         let zero = money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
         let mut paths = BTreeSet::new();
         for balance in &snapshot.balances {
@@ -231,7 +235,9 @@ fn merge_period_snapshots(
                 opening = add_money(opening, row.opening_balance).map_err(crate::error::internal)?;
                 closing = add_money(closing, row.closing_balance).map_err(crate::error::internal)?;
             }
-            if !opening.is_zero() || !closing.is_zero() {
+            let draft_tail = journal_scope == JournalScope::IncludeOpen && index + 1 == snapshots.len()
+                && snapshot.period.status == i32::from(AccountingPeriodStatus::Open);
+            if !opening.is_zero() || (!closing.is_zero() && !draft_tail) {
                 return Err(Status::failed_precondition("Every source period must reconcile before combining reports"));
             }
         }
@@ -324,7 +330,7 @@ mod tests {
 
     #[test]
     fn full_year_sums_twelve_months_without_summing_their_opening_balances() {
-        let (year, periods) = merge_period_snapshots((1..=12).map(month).collect()).unwrap();
+        let (year, periods) = merge_period_snapshots((1..=12).map(month).collect(), JournalScope::Posted).unwrap();
         assert_eq!(periods.len(), 12);
         assert_eq!(year.period.period_start, "2026-01-01");
         assert_eq!(year.period.period_end, "2026-12-31");
@@ -338,28 +344,28 @@ mod tests {
     fn any_open_period_keeps_combined_report_provisional() {
         let mut second = month(2);
         second.period.status = AccountingPeriodStatus::Open.into();
-        let (range, _) = merge_period_snapshots(vec![month(1), second]).unwrap();
+        let (range, _) = merge_period_snapshots(vec![month(1), second], JournalScope::Posted).unwrap();
         assert_eq!(range.period.status, i32::from(AccountingPeriodStatus::Open));
         assert!(range.period.closed_at.is_empty());
     }
 
     #[test]
     fn gaps_wrong_links_currencies_and_inconsistent_carry_forward_are_rejected() {
-        assert!(merge_period_snapshots(vec![month(1), month(3)]).is_err());
+        assert!(merge_period_snapshots(vec![month(1), month(3)], JournalScope::Posted).is_err());
         let mut second = month(2);
         second.period.previous_period_id = 99;
-        assert!(merge_period_snapshots(vec![month(1), second]).is_err());
+        assert!(merge_period_snapshots(vec![month(1), second], JournalScope::Posted).is_err());
         let mut second = month(2);
         second.currency = "USD".into();
-        assert!(merge_period_snapshots(vec![month(1), second]).is_err());
+        assert!(merge_period_snapshots(vec![month(1), second], JournalScope::Posted).is_err());
         let mut second = month(2);
         second.balances[0].opening_balance = money_from_decimal(Decimal::ZERO, "EUR").unwrap();
-        assert!(merge_period_snapshots(vec![month(1), second]).is_err());
+        assert!(merge_period_snapshots(vec![month(1), second], JournalScope::Posted).is_err());
     }
 
     #[test]
     fn arbitrary_reporting_range_preserves_its_first_opening() {
-        let (range, _) = merge_period_snapshots((4..=9).map(month).collect()).unwrap();
+        let (range, _) = merge_period_snapshots((4..=9).map(month).collect(), JournalScope::Posted).unwrap();
         assert_eq!(range.period.period_start, "2026-04-01");
         assert_eq!(range.period.period_end, "2026-09-30");
         assert_eq!(*range.balances[0].opening_balance.amount(), Decimal::from(300));
@@ -375,7 +381,21 @@ mod tests {
         let mut second = month(2);
         second.balances[0].opening_balance = money(110);
         second.balances[0].period_credit = money(10);
-        assert!(merge_period_snapshots(vec![first, second]).is_err());
+        assert!(merge_period_snapshots(vec![first, second], JournalScope::Posted).is_err());
+    }
+
+    #[test]
+    fn open_journal_range_keeps_an_unbalanced_final_period_visible() {
+        let mut second = month(2);
+        second.period.status = AccountingPeriodStatus::Open.into();
+        second.period.closed_at.clear();
+        second.balances[0].period_debit = money_from_decimal(Decimal::from(125), "EUR").unwrap();
+        second.balances[0].closing_balance = money_from_decimal(Decimal::from(225), "EUR").unwrap();
+        assert!(merge_period_snapshots(vec![month(1), second.clone()], JournalScope::Posted).is_err());
+        let (range, _) = merge_period_snapshots(vec![month(1), second], JournalScope::IncludeOpen).unwrap();
+        assert_eq!(*range.balances[0].period_debit.amount(), Decimal::from(225));
+        assert_eq!(*range.balances[1].period_credit.amount(), Decimal::from(200));
+        assert_eq!(range.period.status, i32::from(AccountingPeriodStatus::Open));
     }
 
 }

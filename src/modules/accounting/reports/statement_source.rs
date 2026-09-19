@@ -86,6 +86,7 @@ pub(crate) async fn load_reporting_input_on(
     period_id: i64,
     first_period_id: i64,
     closing_journals: &[ClosingJournal],
+    journal_scope: crate::modules::accounting::periods::JournalScope,
 ) -> Result<ReportingInput, Status> {
     let belongs: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
@@ -105,7 +106,7 @@ pub(crate) async fn load_reporting_input_on(
         ));
     }
     let (snapshot, periods) = super::period_snapshot::load_period_range_on(
-        tx, requester, profile, first_period_id, period_id,
+        tx, requester, profile, first_period_id, period_id, journal_scope,
     ).await?;
     data_access::require_on(tx, requester, profile, REPORT_ACCOUNT_METADATA.id()).await?;
     let (catalogue_id, catalogue_name, account_column) =

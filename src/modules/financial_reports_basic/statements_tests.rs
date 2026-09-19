@@ -394,3 +394,46 @@ fn finalization_checks_every_period_and_open_previews_disclose_pending_adjustmen
     let report = calculate(source, &ActivitySelection::Posted).unwrap();
     assert!(require_finalizable(&report).is_err());
 }
+
+#[test]
+fn open_journal_basis_is_explicit_preview_only_even_when_balanced_and_closed() {
+    let mut request = FinancialReportRequest {
+        profile_name: "test".into(), period_id: 1,
+        basis: FinancialReportBasis::IncludeOpenJournals.into(),
+        ..Default::default()
+    };
+    let selection = ActivitySelection::parse(&request).unwrap();
+    assert_eq!(selection.journal_scope(), crate::modules::accounting::periods::JournalScope::IncludeOpen);
+    let report = calculate(input(&[
+        ("cash", StatementClass::Assets, 0, 125, 0),
+        ("sales", StatementClass::Revenue, 0, 0, 125),
+    ]), &selection).unwrap();
+    assert_eq!(report.source.as_ref().unwrap().basis, request.basis);
+    assert_eq!(report.balance_sheet.as_ref().unwrap().assets, "125");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "125");
+    assert_eq!(require_finalizable(&report).unwrap_err().code(), tonic::Code::FailedPrecondition);
+    request.closing_journals.push(TechnicalClosingJournal {
+        journal_id: 1, kind: TechnicalClosingKind::IncomeTransfer.into(), closing_account: "capital".into(),
+    });
+    assert!(ActivitySelection::parse(&request).is_err());
+}
+
+#[test]
+fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
+    let mut source = input(&[
+        ("cash", StatementClass::Assets, 0, 150, 0),
+        ("sales", StatementClass::Revenue, 0, 0, 120),
+    ]);
+    source.snapshot.period.status = AccountingPeriodStatus::Open.into();
+    source.snapshot.period.closed_at.clear();
+    source.periods = vec![source.snapshot.period.clone()];
+    let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "30");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "120");
+    let totals = report.trial_balance.as_ref().unwrap().totals.as_ref().unwrap();
+    assert_eq!(totals.period_debit, "150");
+    assert_eq!(totals.period_credit, "120");
+    assert!(report.issues.iter().any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
+        && issue.message.contains("includes open journals")));
+    assert!(require_finalizable(&report).is_err());
+}

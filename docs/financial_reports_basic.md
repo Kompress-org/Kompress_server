@@ -93,8 +93,17 @@ technical accounts are permitted only when their adjusted source amounts are zer
 The posted basis intentionally describes the actual books, including transfers;
 it is not a reconstruction of pre-closing statements.
 
-Open previews include posted journals only and carry `UNADJUSTED_OPEN_PERIOD` to
-make pending adjustments explicit. Closed sources use frozen accounting balances.
+By default, open previews include posted journals only and carry
+`UNADJUSTED_OPEN_PERIOD` to make pending adjustments explicit. Choose
+`FINANCIAL_REPORT_BASIS_INCLUDE_OPEN_JOURNALS` for a working preview that also
+includes open-journal movements within each selected open period. All three
+reports use those movements, including unbalanced drafts; reconciliation issues
+remain visible. Opening balances continue to use posted sources or recorded
+carry-forward, and closed sources continue to use frozen accounting balances.
+This basis is preview-only, even when balanced or used with a closed period.
+Finalization rejects it; select the posted basis to save. Technical-closing
+exclusions cannot be combined with this basis. Existing module approvals and
+user permissions still apply, and every active draft account needs A/P/N/V.
 Finalization requires all periods closed and locks every source period against
 reopening. Metadata, permissions, selected activity, and balances use one
 repeatable-read transaction without acquiring another pool connection.

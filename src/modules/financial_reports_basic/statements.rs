@@ -17,6 +17,7 @@ pub(super) const CALCULATION_VERSION: u32 = 2;
 #[derive(Clone, Debug)]
 pub(super) enum ActivitySelection {
     Posted,
+    IncludeOpen,
     BeforeClosing(Vec<ClosingJournal>),
 }
 
@@ -31,6 +32,7 @@ impl ActivitySelection {
             Ok(FinancialReportBasis::Posted) if request.closing_journals.is_empty() => {
                 Ok(Self::Posted)
             }
+            Ok(FinancialReportBasis::IncludeOpenJournals) if request.closing_journals.is_empty() => Ok(Self::IncludeOpen),
             Ok(FinancialReportBasis::BeforeTechnicalClosing) => {
                 let mut journals = request.closing_journals.iter().map(ClosingJournal::parse)
                     .collect::<Result<Vec<_>, _>>()?;
@@ -48,14 +50,23 @@ impl ActivitySelection {
 
     pub(super) fn journals(&self) -> &[ClosingJournal] {
         match self {
-            Self::Posted => &[],
+            Self::Posted | Self::IncludeOpen => &[],
             Self::BeforeClosing(journals) => journals,
+        }
+    }
+
+    pub(super) fn journal_scope(&self) -> crate::modules::accounting::periods::JournalScope {
+        use crate::modules::accounting::periods::JournalScope;
+        match self {
+            Self::IncludeOpen => JournalScope::IncludeOpen,
+            _ => JournalScope::Posted,
         }
     }
 
     fn to_proto(&self) -> FinancialReportBasis {
         match self {
             Self::Posted => FinancialReportBasis::Posted,
+            Self::IncludeOpen => FinancialReportBasis::IncludeOpenJournals,
             Self::BeforeClosing(_) => FinancialReportBasis::BeforeTechnicalClosing,
         }
     }
@@ -103,7 +114,7 @@ pub(super) fn calculate(
             "Selected closing activity is absent from the period balances",
         ));
     }
-    if matches!(selection, ActivitySelection::Posted) && !input.closing_activity.is_empty() {
+    if matches!(selection, ActivitySelection::Posted | ActivitySelection::IncludeOpen) && !input.closing_activity.is_empty() {
         return Err(crate::error::internal(
             "Posted activity cannot contain closing exclusions",
         ));
@@ -123,7 +134,11 @@ pub(super) fn calculate(
     if input.snapshot.period.status == i32::from(AccountingPeriodStatus::Open) {
         issues.push(FinancialReportIssue {
             kind: FinancialReportIssueKind::UnadjustedOpenPeriod.into(), account: String::new(),
-            message: "Open-period preview includes posted journals only; pending closing adjustments, including currency revaluation, may change these figures".into(),
+            message: if matches!(selection, ActivitySelection::IncludeOpen) {
+                "Working preview includes open journals in the selected period; draft entries and pending closing adjustments may change these figures"
+            } else {
+                "Open-period preview includes posted journals only; pending closing adjustments, including currency revaluation, may change these figures"
+            }.into(),
         });
     }
 
@@ -302,6 +317,9 @@ pub(super) fn calculate(
 
 pub(super) fn require_finalizable(report: &FinancialReportBundle) -> Result<(), Status> {
     let source = report.source.as_ref().ok_or_else(|| crate::error::internal("Report has no source"))?;
+    if source.basis == i32::from(FinancialReportBasis::IncludeOpenJournals) {
+        return Err(Status::failed_precondition("Reports including open journals are preview-only; select posted journals to finalize"));
+    }
     let period = source.period.as_ref().ok_or_else(|| crate::error::internal("Report has no source period"))?;
     if source.periods.is_empty() || source.periods.iter().any(|p|
         p.status != i32::from(AccountingPeriodStatus::Closed) || p.closed_at.is_empty())

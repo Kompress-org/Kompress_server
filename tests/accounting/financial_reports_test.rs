@@ -710,3 +710,70 @@ async fn financial_reports_combine_months_and_track_every_saved_period_generatio
     assert_eq!(historical.period_state, i32::from(FinancialReportPeriodState::ReopenedOrChanged));
     assert_eq!(historical.report, saved.report);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn financial_reports_include_open_journals_only_when_requested() {
+    let (pool, profile, actor, period, service) = setup().await;
+    let draft = post_journal(&pool, PostJournalRequest {
+        profile_name: profile.clone(), journal_id: None, currency: "EUR".into(),
+        description: "Unfinished sale".into(), journal_name: "draft-sale".into(),
+        accounting_date: "2027-01-31".into(),
+        lines: vec![JournalLineInput {
+            side: JournalSide::Debit.into(), account: "cash".into(), amount: "25".into(),
+            description: String::new(), conversion_options: None,
+        }],
+    }).await.unwrap();
+    let posted_request = query(&profile, period.id);
+    let posted = service.preview_financial_reports(superadmin_request(posted_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(posted.balance_sheet.as_ref().unwrap().assets, "100");
+    let mut draft_request = posted_request.clone();
+    draft_request.basis = FinancialReportBasis::IncludeOpenJournals.into();
+    let preview = service.preview_financial_reports(superadmin_request(draft_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(preview.source.as_ref().unwrap().basis, draft_request.basis);
+    let sheet = preview.balance_sheet.as_ref().unwrap();
+    assert_eq!(sheet.assets, "125");
+    assert_eq!(sheet.difference, "25");
+    assert_eq!(preview.profit_and_loss.as_ref().unwrap().result, "100");
+    let totals = preview.trial_balance.as_ref().unwrap().totals.as_ref().unwrap();
+    assert_eq!(totals.opening_debit, "0");
+    assert_eq!(totals.period_debit, "125");
+    assert_eq!(totals.period_credit, "100");
+    assert!(preview.issues.iter().any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnbalancedMovement)));
+    assert_eq!(service.finalize_financial_reports(superadmin_request(draft_request.clone()))
+        .await.unwrap_err().code(), Code::FailedPrecondition);
+
+    post_journal(&pool, PostJournalRequest {
+        profile_name: profile.clone(), journal_id: Some(draft.id), currency: "EUR".into(),
+        description: String::new(), journal_name: String::new(), accounting_date: "2027-01-31".into(),
+        lines: vec![JournalLineInput {
+            side: JournalSide::Credit.into(), account: "sales".into(), amount: "25".into(),
+            description: String::new(), conversion_options: None,
+        }],
+    }).await.unwrap();
+    let balanced = service.preview_financial_reports(superadmin_request(draft_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(balanced.profit_and_loss.as_ref().unwrap().result, "125");
+    assert_eq!(balanced.balance_sheet.as_ref().unwrap().difference, "0");
+    let posted = service.preview_financial_reports(superadmin_request(posted_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(posted.profit_and_loss.as_ref().unwrap().result, "100");
+    close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: draft.id }, actor)
+        .await.unwrap();
+    let posted = service.preview_financial_reports(superadmin_request(posted_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(posted.profit_and_loss, balanced.profit_and_loss);
+    assert_eq!(posted.balance_sheet, balanced.balance_sheet);
+    assert_eq!(posted.trial_balance, balanced.trial_balance);
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: period.id, revaluation_preview: String::new(),
+    }, actor).await.unwrap();
+    let frozen = service.preview_financial_reports(superadmin_request(draft_request.clone()))
+        .await.unwrap().into_inner();
+    assert_eq!(frozen.balance_sheet, balanced.balance_sheet);
+    assert_eq!(service.finalize_financial_reports(superadmin_request(draft_request))
+        .await.unwrap_err().code(), Code::FailedPrecondition);
+    service.finalize_financial_reports(superadmin_request(posted_request)).await.unwrap();
+}

@@ -12,6 +12,21 @@ use tonic::Status;
 use crate::modules::accounting::relations::AccountingRelations;
 use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum JournalScope {
+    Posted,
+    IncludeOpen,
+}
+
+impl JournalScope {
+    fn predicate(self) -> &'static str {
+        match self {
+            Self::Posted => "journal.closed_at IS NOT NULL",
+            Self::IncludeOpen => "TRUE",
+        }
+    }
+}
+
 type BalanceKey = (Vec<String>, String);
 type DenominationKey = (Vec<String>, String);
 
@@ -68,6 +83,7 @@ pub(super) async fn create_period_balance_snapshot(
         period_end,
         previous_period_id,
         currency,
+        JournalScope::Posted,
     )
     .await?;
     insert_snapshot_rows(tx, schema_id, period_id, &calculated.balances).await?;
@@ -75,9 +91,8 @@ pub(super) async fn create_period_balance_snapshot(
 }
 
 /// Calculates the same balances used by period closing without persisting them.
-/// Only closed journals are accounting facts. During period closing this is
-/// equivalent to all journals because the lifecycle rejects an open journal
-/// dated through the period end before invoking this function.
+/// Period closing uses posted journals; working previews may also include open
+/// journals inside the period. Opening balances always use posted sources.
 pub(crate) async fn calculate_period_balances(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
@@ -87,6 +102,7 @@ pub(crate) async fn calculate_period_balances(
     period_end: Date,
     previous_period_id: Option<i64>,
     currency: &str,
+    journal_scope: JournalScope,
 ) -> Result<CalculatedPeriodBalances, Status> {
     let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
         &mut **tx,
@@ -108,6 +124,7 @@ pub(crate) async fn calculate_period_balances(
             end: period_end,
         },
         currency,
+        journal_scope,
     )
     .await?
     {
@@ -126,6 +143,7 @@ pub(crate) async fn calculate_period_balances(
             start: period_start,
             end: period_end,
         },
+        journal_scope,
     )
     .await?
     {
@@ -191,7 +209,7 @@ pub(crate) async fn calculate_period_balances(
                 }
             } else {
                 for (account_id, debit, credit) in
-                    load_activity(tx, relations, ActivityRange::Before(period_start), currency).await?
+                    load_activity(tx, relations, ActivityRange::Before(period_start), currency, JournalScope::Posted).await?
                 {
                     let path = account_paths.get(&account_id).ok_or_else(|| {
                         crate::error::internal(format!(
@@ -202,7 +220,7 @@ pub(crate) async fn calculate_period_balances(
                     add_opening_to_ancestors(&mut balances, path, opening)?;
                 }
                 for (account_id, debit, credit) in
-                    load_denomination_activity(tx, relations, ActivityRange::Before(period_start))
+                    load_denomination_activity(tx, relations, ActivityRange::Before(period_start), JournalScope::Posted)
                         .await?
                 {
                     let path = account_paths.get(&account_id).ok_or_else(|| {
@@ -304,8 +322,10 @@ async fn load_activity(
     relations: &AccountingRelations,
     range: ActivityRange,
     currency: &str,
+    journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
+    let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id, journal.currency,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS debit,
@@ -313,7 +333,7 @@ async fn load_activity(
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE {predicate}
-             AND journal.closed_at IS NOT NULL
+             AND {journal_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref, journal.currency"#,
         relations.journal_lines(),
@@ -355,8 +375,10 @@ async fn load_denomination_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     range: ActivityRange,
+    journal_scope: JournalScope,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
     let predicate = range.predicate();
+    let journal_predicate = journal_scope.predicate();
     let query = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_ref AS account_id,
                   COALESCE(line.original_currency, journal.currency) AS currency,
@@ -367,7 +389,7 @@ async fn load_denomination_activity(
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE {predicate}
-             AND journal.closed_at IS NOT NULL
+             AND {journal_predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_ref,
                     COALESCE(line.original_currency, journal.currency)"#,
