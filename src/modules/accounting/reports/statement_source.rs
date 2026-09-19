@@ -58,6 +58,8 @@ pub(crate) struct ReportingInput {
     pub(crate) catalogue_name: String,
     pub(crate) metadata: BTreeMap<Vec<String>, AccountMetadata>,
     pub(crate) closing_activity: BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
+    pub(crate) generated_closing_activity: BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>,
+    pub(crate) generated_closing_journals: Vec<ClosingJournal>,
 }
 
 pub(crate) async fn report_catalogue<'e>(
@@ -169,8 +171,21 @@ pub(crate) async fn load_reporting_input_on(
             )));
         }
     }
-    let closing_activity =
-        load_closing_activity(tx, requester, &snapshot, &metadata, closing_journals).await?;
+    let generated_closing_journals = generated_transfers(tx, &snapshot).await?;
+    for selection in closing_journals {
+        if let Some(generated) = generated_closing_journals.iter().find(|generated| generated.id == selection.id) {
+            if selection.kind != generated.kind || selection.account != generated.account {
+                return Err(Status::invalid_argument("Generated transfer identity must match its recorded closing account and purpose"));
+            }
+        }
+    }
+    let manual: Vec<_> = closing_journals.iter().filter(|selection|
+        !generated_closing_journals.iter().any(|generated| generated.id == selection.id)
+    ).cloned().collect();
+    let mut all_closings = manual.clone();
+    all_closings.extend(generated_closing_journals.iter().cloned());
+    let closing_activity = load_closing_activity(tx, requester, &snapshot, &metadata, &manual, false, &all_closings).await?;
+    let generated_closing_activity = load_closing_activity(tx, requester, &snapshot, &metadata, &generated_closing_journals, true, &all_closings).await?;
     Ok(ReportingInput {
         snapshot,
         periods,
@@ -178,7 +193,28 @@ pub(crate) async fn load_reporting_input_on(
         catalogue_name,
         metadata,
         closing_activity,
+        generated_closing_activity,
+        generated_closing_journals,
     })
+}
+
+async fn generated_transfers(tx: &mut Transaction<'_, Postgres>, snapshot: &PeriodSnapshot) -> Result<Vec<ClosingJournal>, Status> {
+    let relations = resolve_accounting_relations_in_transaction(tx, &snapshot.period.profile_name).await?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, &snapshot.period.profile_name).await?;
+    let start = parse_accounting_date(&snapshot.period.period_start, "period_start")?;
+    let end = parse_accounting_date(&snapshot.period.period_end, "period_end")?;
+    let rows: Vec<(i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT journal.id, account.full_path FROM accounting_profit_loss_transfer_runs run
+         JOIN {} journal ON journal.id = run.journal_id OR journal.id = run.reversal_journal_id
+         JOIN {} account ON account.id = (run.evidence->>'result_account')::bigint
+         WHERE run.schema_id = $1 AND journal.closed_at IS NOT NULL
+           AND journal.period_start >= $2 AND journal.period_end <= $3 ORDER BY journal.id",
+        relations.general_ledger(), tracking.table(),
+    ))).bind(relations.schema_id()).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    rows.into_iter().map(|(id, path)| Ok(ClosingJournal {
+        id, kind: TechnicalClosingKind::IncomeTransfer,
+        account: AccountPath::parse(&path).map_err(crate::error::internal)?.segments().to_vec(),
+    })).collect()
 }
 
 fn optional_column(columns: &[(String, String)], field_type: &str) -> Result<String, Status> {
@@ -216,6 +252,8 @@ async fn load_closing_activity(
     snapshot: &PeriodSnapshot,
     metadata: &BTreeMap<Vec<String>, AccountMetadata>,
     selections: &[ClosingJournal],
+    generated: bool,
+    all_closings: &[ClosingJournal],
 ) -> Result<BTreeMap<Vec<String>, (IsoMoney, IsoMoney)>, Status> {
     let ids: Vec<i64> = selections.iter().map(|s| s.id).collect();
     if ids.is_empty() {
@@ -234,12 +272,13 @@ async fn load_closing_activity(
     let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM {} journal
            WHERE journal.id = ANY($1) AND journal.period_start >= $2 AND journal.period_end <= $3
-             AND journal.closed_at IS NOT NULL AND journal.period_end = $3"#,
+             AND journal.closed_at IS NOT NULL AND ($4 OR journal.period_end = $3)"#,
         relations.general_ledger(),
     )))
     .bind(&ids)
     .bind(start.to_sqlx())
     .bind(end.to_sqlx())
+    .bind(generated)
     .fetch_one(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
@@ -248,7 +287,7 @@ async fn load_closing_activity(
             "Every selected closing journal must be closed, belong to this profile, and be dated at the report end",
         ));
     }
-    let generated: bool = sqlx::query_scalar(
+    let revaluation: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
                SELECT 1 FROM accounting_revaluation_runs run
                JOIN schemas profile ON profile.id = run.schema_id
@@ -256,7 +295,7 @@ async fn load_closing_activity(
                  AND (run.journal_id = ANY($2) OR run.reversal_journal_id = ANY($2))
            )"#,
     ).bind(profile).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if generated {
+    if revaluation {
         return Err(Status::failed_precondition("Currency revaluation and its reversals must remain in financial reports"));
     }
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
@@ -302,7 +341,7 @@ async fn load_closing_activity(
     let mut activity = BTreeMap::new();
     for selection in selections {
         let rows = journals.get(&selection.id).ok_or_else(|| Status::failed_precondition("Empty technical closing journal"))?;
-        validate_closing_journal(selection, rows, metadata, selections)?;
+        if !generated { validate_closing_journal(selection, rows, metadata, all_closings)?; }
         for (path, &(debit, credit)) in rows {
             let zero = crate::column_types::money::money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
             let entry = activity.entry(path.clone()).or_insert((zero, zero));

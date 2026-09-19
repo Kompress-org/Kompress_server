@@ -12,7 +12,7 @@ use crate::modules::accounting::AccountPath;
 use crate::modules::accounting::account_values::{AccountBalanceSide, StatementClass};
 use crate::modules::accounting::reports::{AccountBalance, AccountMetadata, ClosingJournal, ReportingInput};
 
-pub(super) const CALCULATION_VERSION: u32 = 2;
+pub(super) const CALCULATION_VERSION: u32 = 3;
 
 #[derive(Clone, Debug)]
 pub(super) enum ActivitySelection {
@@ -84,17 +84,34 @@ pub(super) fn calculate(
         .sort_by(|a, b| a.account_segments.cmp(&b.account_segments));
     let raw_direct = direct_balances(&input.snapshot.balances)?;
     let mut adjusted = input.snapshot.clone();
-    let controls: BTreeSet<_> = selection.journals().iter().map(|j| j.account.clone()).collect();
-    for (path, &(debit, credit)) in &input.closing_activity {
+    let mut journals = selection.journals().to_vec();
+    for journal in &input.generated_closing_journals {
+        if !journals.iter().any(|selected| selected.id == journal.id) { journals.push(journal.clone()); }
+    }
+    let controls: BTreeSet<_> = journals.iter().map(|j| j.account.clone()).collect();
+    for (path, (debit, credit)) in &input.closing_activity {
         let raw = raw_direct.get(path).ok_or_else(|| Status::failed_precondition("Closing account is absent from period balances"))?;
+        if debit.amount() > raw.period_debit.amount() || credit.amount() > raw.period_credit.amount() {
+            return Err(Status::failed_precondition("Closing exclusions exceed recorded account movements"));
+        }
         if !controls.contains(path) && !raw.closing_balance.is_zero() {
             return Err(Status::failed_precondition("Technical closing must leave each transferred account at zero; select the complete closing process"));
         }
+    }
+    if matches!(selection, ActivitySelection::Posted | ActivitySelection::IncludeOpen) && !input.closing_activity.is_empty() {
+        return Err(crate::error::internal("Posted activity cannot contain manual closing exclusions"));
+    }
+    for (path, (debit, credit)) in input.generated_closing_activity {
+        let entry = input.closing_activity.entry(path).or_insert((zero, zero));
+        entry.0 = add(entry.0, debit)?;
+        entry.1 = add(entry.1, credit)?;
+    }
+    for (path, &(debit, credit)) in &input.closing_activity {
+        if !raw_direct.contains_key(path) { return Err(Status::failed_precondition("Closing account is absent from period balances")); }
         if debit.currency() != zero.currency() || credit.currency() != zero.currency() {
             return Err(Status::failed_precondition("Closing exclusions use a different bookkeeping currency"));
         }
-        if debit.amount().is_sign_negative() || credit.amount().is_sign_negative()
-            || debit.amount() > raw.period_debit.amount() || credit.amount() > raw.period_credit.amount() {
+        if debit.amount().is_sign_negative() || credit.amount().is_sign_negative() {
             return Err(Status::failed_precondition("Closing exclusions exceed recorded account movements"));
         }
         for aggregate in adjusted.balances.iter_mut().filter(|b| path.starts_with(&b.account_segments)) {
@@ -112,11 +129,6 @@ pub(super) fn calculate(
     {
         return Err(Status::failed_precondition(
             "Selected closing activity is absent from the period balances",
-        ));
-    }
-    if matches!(selection, ActivitySelection::Posted | ActivitySelection::IncludeOpen) && !input.closing_activity.is_empty() {
-        return Err(crate::error::internal(
-            "Posted activity cannot contain closing exclusions",
         ));
     }
     let mut assets = zero;
@@ -293,7 +305,7 @@ pub(super) fn calculate(
             account_catalogue: input.catalogue_name,
             account_catalogue_id: input.catalogue_id,
             basis: selection.to_proto().into(),
-            closing_journals: selection.journals().iter().map(ClosingJournal::to_proto).collect(),
+            closing_journals: journals.iter().map(ClosingJournal::to_proto).collect(),
             periods: input.periods,
             rows: source_rows,
         }),

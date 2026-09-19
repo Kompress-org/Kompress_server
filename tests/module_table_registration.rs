@@ -2759,7 +2759,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
             period_end: String::new(),
         }).await.unwrap();
-        server::modules::accounting::close_accounting_period(&db, CloseAccountingPeriodRequest {
+        crate::common::close_balance_only_fixture(&db, CloseAccountingPeriodRequest {
             period_id: period.id, ..Default::default()
         }, admin).await.unwrap();
         let snapshot: (i64, i64) = sqlx::query_as(

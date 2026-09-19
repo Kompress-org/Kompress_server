@@ -57,6 +57,8 @@ fn input(rows: &[(&str, StatementClass, i64, i64, i64)]) -> ReportingInput {
         catalogue_name: "our_chart".into(),
         metadata,
         closing_activity: BTreeMap::new(),
+        generated_closing_activity: BTreeMap::new(),
+        generated_closing_journals: Vec::new(),
     };
     result.periods.push(result.snapshot.period.clone());
     result
@@ -296,7 +298,7 @@ fn report_source_and_outputs_survive_the_storage_wire_format_exactly() {
     let stored = report.encode_to_vec();
     let read = FinancialReportBundle::decode(stored.as_slice()).unwrap();
     assert_eq!(read, report);
-    assert_eq!(read.calculation_version, 2);
+    assert_eq!(read.calculation_version, CALCULATION_VERSION);
     assert_eq!(read.source.as_ref().unwrap().account_catalogue_id, 3);
 }
 
@@ -436,4 +438,48 @@ fn open_journal_preview_keeps_unbalanced_figures_and_reconciliation_issues() {
     assert!(report.issues.iter().any(|issue| issue.kind == i32::from(FinancialReportIssueKind::UnadjustedOpenPeriod)
         && issue.message.contains("includes open journals")));
     assert!(require_finalizable(&report).is_err());
+}
+
+#[test]
+fn generated_transfers_and_reversals_preserve_reports_across_corrections() {
+    for (expense, revenue) in [(70, 100), (130, 100), (100, 100), (-20, 100)] {
+        let mut source = input(&[
+            ("cash", StatementClass::Assets, 0, revenue, expense),
+            ("expense", StatementClass::Expenses, 0, expense + 70, 70),
+            ("revenue", StatementClass::Revenue, 0, 100, revenue + 100),
+            ("result", StatementClass::EquityAndLiabilities, 0, 170, 170),
+        ]);
+        source.generated_closing_journals = vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result"), closing(11, TechnicalClosingKind::IncomeTransfer, "result")];
+        source.generated_closing_activity = BTreeMap::from([
+            (vec!["expense".into()], (money(70), money(70))),
+            (vec!["revenue".into()], (money(100), money(100))),
+            (vec!["result".into()], (money(170), money(170))),
+        ]);
+        let report = calculate(source, &ActivitySelection::IncludeOpen).unwrap();
+        let profit = report.profit_and_loss.as_ref().unwrap();
+        assert_eq!(profit.expenses, expense.to_string());
+        assert_eq!(profit.revenue, revenue.to_string());
+        assert_eq!(profit.result, (revenue - expense).to_string());
+        assert_eq!(report.source.as_ref().unwrap().closing_journals.len(), 2);
+        assert_eq!(report.source.as_ref().unwrap().basis, i32::from(FinancialReportBasis::IncludeOpenJournals));
+        assert!(require_finalizable(&report).is_err());
+    }
+}
+
+#[test]
+fn generated_transfer_exclusion_handles_negative_ordinary_debit_activity() {
+    let mut source = input(&[
+        ("cash", StatementClass::Assets, 0, 0, -20),
+        ("expense", StatementClass::Expenses, 0, 0, 0),
+        ("result", StatementClass::EquityAndLiabilities, 0, 0, 20),
+    ]);
+    source.generated_closing_journals = vec![closing(10, TechnicalClosingKind::IncomeTransfer, "result")];
+    source.generated_closing_activity = BTreeMap::from([
+        (vec!["expense".into()], (money(20), money(0))),
+        (vec!["result".into()], (money(0), money(20))),
+    ]);
+    let report = calculate(source, &ActivitySelection::Posted).unwrap();
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().expenses, "-20");
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "20");
+    assert_eq!(report.balance_sheet.as_ref().unwrap().difference, "0");
 }

@@ -102,20 +102,26 @@ pub(super) async fn ensure_openings_mutable(tx: &mut Transaction<'_, Postgres>, 
     Ok(())
 }
 
-pub(super) async fn close_remaining(tx: &mut Transaction<'_, Postgres>, year_id: i64, actor: Uuid) -> Result<(), Status> {
+pub(super) async fn ensure_final_period(tx: &mut Transaction<'_, Postgres>, year_id: i64) -> Result<(), Status> {
     let children = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>("SELECT id, period_end FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start")
         .bind(year_id).fetch_all(&mut **tx).await.map_err(db)?;
     let Some((last_id, last_end)) = children.last() else { return Ok(()); };
     let (schema_id, year_end) = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>("SELECT schema_id, period_end FROM accounting_periods WHERE id = $1")
         .bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
-    let mut ids: Vec<i64> = children.iter().map(|row| row.0).collect();
     if last_end.to_jiff() < year_end.to_jiff() {
-        ids.push(insert(tx, schema_id, year_id, last_end.to_jiff().tomorrow().map_err(|_| Status::out_of_range("Invalid final period date"))?, year_end.to_jiff(), Some(*last_id), "partial").await?);
+        insert(tx, schema_id, year_id, last_end.to_jiff().tomorrow().map_err(|_| Status::out_of_range("Invalid final period date"))?, year_end.to_jiff(), Some(*last_id), "partial").await?;
     }
-    // Annual revaluation is already posted. Refresh the final internal snapshot
+    Ok(())
+}
+
+pub(super) async fn close_remaining(tx: &mut Transaction<'_, Postgres>, year_id: i64, actor: Uuid) -> Result<(), Status> {
+    ensure_final_period(tx, year_id).await?;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_start")
+        .bind(year_id).fetch_all(&mut **tx).await.map_err(db)?;
+    // Annual closing adjustments are already posted. Refresh the final internal snapshot
     // as part of the same annual close so it includes those year-end entries.
     let annual_adjustments: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL) OR EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL AND journal_id IS NOT NULL)",
     ).bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
     if annual_adjustments && let Some(last) = ids.last() {
         clear_snapshot(tx, *last).await?;

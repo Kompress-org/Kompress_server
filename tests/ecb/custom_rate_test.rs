@@ -91,6 +91,24 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
         let data = HashMap::from([("account".into(), string_value(account)), ("Account currency".into(), string_value("CZK"))]);
         post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(), data }, &indexer).await.unwrap();
     }
+    server::table_definition::add_table_columns(&pool, common::proto::komp_ac::table_definition::AddTableColumnsRequest {
+        profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
+        columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition { name: "Statement class".into(), field_type: "account_statement_class".into(), ..Default::default() }], ..Default::default()
+    }).await.unwrap();
+    let (account_column, class_column): (String, String) = sqlx::query_as("SELECT account.physical_name, class.physical_name FROM profile_account_definitions catalogue JOIN schemas profile ON profile.id = catalogue.schema_id JOIN table_definition_columns account ON account.id = catalogue.account_column_id JOIN table_definition_columns class ON class.table_definition_id = catalogue.table_definition_id AND LOWER(class.field_type) = 'account_statement_class' WHERE profile.name = $1")
+        .bind(&profile_name).fetch_one(&pool).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE \"{profile_name}\".chart_of_accounts source SET \"{class_column}\" = CASE account.full_path WHEN 'gain' THEN 'V' WHEN 'loss' THEN 'N' ELSE 'A' END FROM ledger_accounts account WHERE account.id = source.\"{account_column}\"")))
+        .execute(&pool).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
+        data: HashMap::from([("account".into(), string_value("result")), ("Statement class".into(), string_value("P"))]),
+    }, &indexer).await.unwrap();
+    let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'result'")
+        .bind(&profile_name).fetch_one(&pool).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile_name.clone(), table_name: "profit_loss_transfer_rules".into(),
+        data: HashMap::from([("result_account".into(), string_value(&result.to_string()))]),
+    }, &indexer).await.unwrap();
     enter_custom_rate(&pool, &profile_name, date((2026, 12, 29)), "CZK", dec!(20), "transaction rate").await;
     enter_custom_rate(&pool, &profile_name, date((2026, 12, 31)), "CZK", dec!(25), "closing rate").await;
     let period = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
@@ -164,6 +182,8 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     assert_eq!(frozen.denomination_balances.iter().find(|row| row.account == "bank-czk").unwrap().closing_quantity, "5000");
     let adjustment: Decimal = frozen.balances.iter().find(|row| row.account == "valuation").unwrap().closing_balance.parse().unwrap();
     assert_eq!(adjustment, dec!(-50));
+    assert_eq!(frozen.balances.iter().find(|row| row.account == "loss").unwrap().closing_balance, "0");
+    assert_eq!(frozen.balances.iter().find(|row| row.account == "result").unwrap().closing_balance, "50");
 
     reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: period.id }, actor).await.unwrap();
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_revaluation_runs WHERE reversed_at IS NULL").fetch_one(&pool).await.unwrap(), 0);
@@ -1189,4 +1209,62 @@ async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() 
     .await
     .expect("failed posting rollback must be inspectable");
     assert_eq!(journal_count, 0);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_book_value() {
+    use common::proto::komp_ac::accounting::*;
+    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use server::modules::accounting::{close_accounting_period, close_journal, configure_accounting_period, reopen_accounting_period};
+    let (pool, profile) = setup_profile_with_custom_rates().await;
+    let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'").fetch_one(&pool).await.unwrap();
+    server::table_definition::add_table_columns(&pool, AddTableColumnsRequest {
+        profile_name: profile.clone(), table_name: "chart_of_accounts".into(),
+        columns: vec![ColumnDefinition { name: "Class".into(), field_type: "account_statement_class".into(), ..Default::default() }], ..Default::default()
+    }).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    for (name, class, currency) in [("foreign-cash", "A", "CZK"), ("foreign-income", "V", "CZK"), ("result", "P", "EUR")] {
+        post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "chart_of_accounts".into(),
+            data: HashMap::from([("account".into(), string_value(name)), ("Class".into(), string_value(class)), ("Account currency".into(), string_value(currency))]),
+        }, &indexer).await.unwrap();
+    }
+    let accounts: Vec<(String, i64)> = sqlx::query_as("SELECT full_path, id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+        .bind(&profile).fetch_all(&pool).await.unwrap();
+    let id = |name: &str| accounts.iter().find(|(path, _)| path == name).unwrap().1;
+    for name in ["foreign-cash", "foreign-income"] {
+        post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
+            data: HashMap::from([("account".into(), string_value(&id(name).to_string())), ("mode".into(), string_value("manual"))]),
+        }, &indexer).await.unwrap();
+    }
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(),
+        data: HashMap::from([("result_account".into(), string_value(&id("result").to_string()))]),
+    }, &indexer).await.unwrap();
+    enter_custom_rate(&pool, &profile, date((2026, 12, 29)), "CZK", dec!(25), "book rate").await;
+    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile.clone(), period_start: "2026-01-01".into(), period_type: AccountingPeriodType::Year.into(), ..Default::default()
+    }).await.unwrap();
+    let journal = post_journal_for_actor(&pool, PostJournalRequest {
+        profile_name: profile.clone(), currency: "CZK".into(), journal_name: "FXSALE".into(), accounting_date: "2026-12-30".into(),
+        lines: [("foreign-cash", JournalSide::Debit), ("foreign-income", JournalSide::Credit)].into_iter().map(|(account, side)| JournalLineInput {
+            account: account.into(), side: side.into(), amount: "100".into(),
+            conversion_options: Some(server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
+                date_rule: ExchangeRateDateRule::PreviousPublication.into(), source: ExchangeRateSource::SavedCustom.into(), ..Default::default()
+            }).unwrap()), ..Default::default()
+        }).collect(), ..Default::default()
+    }, actor).await.unwrap();
+    close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: journal.id }, actor).await.unwrap();
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap();
+    let closed: (Decimal, Decimal) = sqlx::query_as("SELECT total, denomination_balance FROM ledger_accounts WHERE id = $1")
+        .bind(id("foreign-income")).fetch_one(&pool).await.unwrap();
+    assert_eq!(closed, (Decimal::ZERO, Decimal::ZERO));
+    let result: Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE id = $1").bind(id("result")).fetch_one(&pool).await.unwrap();
+    assert_eq!(result, dec!(-4));
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: annual.id }, actor).await.unwrap();
+    let restored: (Decimal, Decimal) = sqlx::query_as("SELECT total, denomination_balance FROM ledger_accounts WHERE id = $1")
+        .bind(id("foreign-income")).fetch_one(&pool).await.unwrap();
+    assert_eq!(restored, (dec!(-4), dec!(-100)));
 }

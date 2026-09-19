@@ -134,6 +134,12 @@ async fn setup_with_period_type(period_type: AccountingPeriodType) -> (
         .await
         .unwrap();
     }
+    let result_account: i64 = sqlx::query_scalar("SELECT account.id FROM ledger_accounts account JOIN schemas profile ON profile.id = account.schema_id WHERE profile.name = $1 AND account.full_path = 'capital'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(),
+        data: HashMap::from([("result_account".into(), text(&result_account.to_string()))]),
+    }, &indexer).await.unwrap();
     // Rename the public ACCOUNT alias after insertion. Source readers must use
     // its registered physical column, not assume the alias is still "account".
     crate::common::set_single_column_alias(
@@ -168,6 +174,12 @@ async fn setup_with_period_type(period_type: AccountingPeriodType) -> (
     )
     .await
     .unwrap();
+    if period_type == AccountingPeriodType::Year {
+        server::modules::accounting::configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+            financial_year_id: period.id, period_start: "2027-01-01".into(),
+            period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+        }).await.unwrap();
+    }
     post(&pool, &profile, actor, "sale", "cash", "sales").await;
     let service = FinancialReportsService {
         db_pool: (*pool).clone(),
@@ -776,4 +788,169 @@ async fn financial_reports_include_open_journals_only_when_requested() {
     assert_eq!(service.finalize_financial_reports(superadmin_request(draft_request))
         .await.unwrap_err().code(), Code::FailedPrecondition);
     service.finalize_financial_reports(superadmin_request(posted_request)).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_saved_reports() {
+    use common::proto::komp_ac::tables_data::{GetTableDataRequest, PutTableDataRequest};
+    use server::tables_data::{get_table_data, put_table_data};
+    let (pool, profile, actor, annual, service) = setup_with_period_type(AccountingPeriodType::Year).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(64);
+    for (account, class) in [("custom-expense", "N"), ("new-result", "P")] {
+        server::tables_data::post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "my_accounts".into(),
+            data: HashMap::from([("Account number renamed".into(), text(account)), ("Classification renamed".into(), text(class))]),
+        }, &indexer).await.unwrap();
+    }
+    let close = CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() };
+    let reopen = ReopenAccountingPeriodRequest { period_id: annual.id };
+    let request = query(&profile, annual.id);
+    service.preview_financial_reports(superadmin_request(request.clone())).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs").fetch_one(&pool).await.unwrap(), 0);
+    close_accounting_period(&pool, close.clone(), actor).await.unwrap();
+    close_accounting_period(&pool, close.clone(), actor).await.unwrap();
+    let first: (i64, i64) = sqlx::query_as("SELECT id, journal_id FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs WHERE period_id = $1").bind(annual.id).fetch_one(&pool).await.unwrap(), 1);
+    assert!(server::modules::accounting::reopen_journal(&pool, ReopenJournalRequest { profile_name: profile.clone(), journal_id: first.1 }).await.is_err());
+    let saved = service.finalize_financial_reports(superadmin_request(request.clone())).await.unwrap().into_inner();
+    assert_eq!(saved.report.as_ref().unwrap().profit_and_loss.as_ref().unwrap().result, "100");
+    assert_eq!(saved.report.as_ref().unwrap().source.as_ref().unwrap().closing_journals[0].journal_id, first.1);
+    let balance: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert!(balance.is_zero());
+    reopen_accounting_period(&pool, reopen.clone(), actor).await.unwrap();
+    reopen_accounting_period(&pool, reopen.clone(), actor).await.unwrap();
+    let reversal: i64 = sqlx::query_scalar("SELECT reversal_journal_id FROM accounting_profit_loss_transfer_runs WHERE id = $1")
+        .bind(first.0).fetch_one(&pool).await.unwrap();
+    let nonzero: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM (SELECT account_ref FROM journal_lines WHERE journal_entry_id = ANY($1) AND NOT deleted GROUP BY account_ref HAVING SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) <> 0) remaining")
+        .bind(vec![first.1, reversal]).fetch_one(&pool).await.unwrap();
+    assert_eq!(nonzero, 0);
+    post(&pool, &profile, actor, "expense1", "custom-expense", "cash").await;
+    post(&pool, &profile, actor, "expense2", "custom-expense", "cash").await;
+    let rule_id: i64 = sqlx::query_scalar("SELECT id FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+        .bind(&profile)
+        .fetch_one(&pool).await.unwrap();
+    let rule = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id: rule_id }).await.unwrap();
+    let destination: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'new-result'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id: rule_id,
+        expected_revision: rule.row_version, data: HashMap::from([("result_account".into(), text(&destination.to_string()))]),
+    }, &indexer).await.unwrap();
+    close_accounting_period(&pool, close.clone(), actor).await.unwrap();
+    let fresh = service.preview_financial_reports(superadmin_request(request.clone())).await.unwrap().into_inner();
+    assert_eq!(fresh.profit_and_loss.as_ref().unwrap().result, "-100");
+    let second: (i64, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    assert_ne!(second.0, first.1);
+    assert_eq!(second.1["result_account"].as_i64(), Some(destination));
+    let history = service.get_financial_report(superadmin_request(GetFinancialReportRequest { profile_name: profile.clone(), report_id: saved.id })).await.unwrap().into_inner();
+    assert_eq!(history.report, saved.report);
+    assert_eq!(history.period_state, i32::from(FinancialReportPeriodState::ReopenedOrChanged));
+    for (correction, result) in [("salezero", "0"), ("saleprofit", "100")] {
+        reopen_accounting_period(&pool, reopen.clone(), actor).await.unwrap();
+        post(&pool, &profile, actor, correction, "cash", "sales").await;
+        close_accounting_period(&pool, close.clone(), actor).await.unwrap();
+        let report = service.preview_financial_reports(superadmin_request(request.clone())).await.unwrap().into_inner();
+        assert_eq!(report.profit_and_loss.as_ref().unwrap().result, result);
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path IN ('sales', 'custom-expense') AND total <> 0")
+            .bind(&profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 0);
+    }
+    server::modules::accounting::approve_profile(&pool, ApproveProfileRequest { profile_name: profile.clone() }, actor).await.unwrap();
+    assert!(reopen_accounting_period(&pool, reopen, actor).await.is_err());
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account() {
+    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, GetTableDataRequest};
+    let (pool, profile, actor, annual, _) = setup_with_period_type(AccountingPeriodType::Year).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+        .bind(&profile)
+        .fetch_one(&pool).await.unwrap();
+    let local_storage: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'profit_loss_transfer_rules')")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert!(!local_storage, "Rules must use migration-owned shared storage");
+    let account_version: i64 = sqlx::query_scalar("SELECT result_account_version FROM profit_loss_transfer_rules WHERE id = $1")
+        .bind(id).fetch_one(&pool).await.unwrap();
+    assert!(account_version > 0, "Catalog writes must resolve the account link version");
+    let row = server::tables_data::get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id }).await.unwrap();
+    let result_account = row.data["result_account"].clone();
+    server::tables_data::delete_table_data(&pool, DeleteTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), record_id: id, expected_revision: row.row_version }, &indexer).await.unwrap();
+    let error = close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap_err();
+    assert!(error.message().contains("profit_loss_transfer_rules"));
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), old_column_name: "result_account".into(), new_column_name: "Destination".into(),
+    }).await.unwrap();
+    let request = |data| PostTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), data };
+    for data in [
+        HashMap::from([("result_account".into(), text(&result_account))]),
+        HashMap::from([("unknown".into(), text(&result_account))]),
+        HashMap::from([("Destination".into(), text(&result_account)), (" destination ".into(), text(&result_account))]),
+    ] {
+        assert!(server::tables_data::post_table_data(&pool, request(data), &indexer).await.is_err());
+    }
+    let sales: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert!(server::tables_data::post_table_data(&pool, request(HashMap::from([("Destination".into(), text(&sales.to_string()))])), &indexer).await.is_err());
+    server::tables_data::post_table_data(&pool, request(HashMap::from([("Destination".into(), text(&result_account))])), &indexer).await.unwrap();
+    assert_eq!(server::tables_data::post_table_data(&pool, request(HashMap::from([("Destination".into(), text(&result_account))])), &indexer).await.unwrap_err().code(), Code::AlreadyExists);
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap();
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn annual_profit_loss_transfer_refreshes_internal_snapshots_and_rolls_back_atomically() {
+    let (pool, profile, actor, annual, service) = setup_with_period_type(AccountingPeriodType::Year).await;
+    let january = server::modules::accounting::configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2027-01-01".into(), period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
+    close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: january.id, revaluation_preview: String::new() }, actor).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs").fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("CREATE FUNCTION reject_profit_loss_snapshot() RETURNS TRIGGER LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'snapshot failure'; END; $$").execute(&pool).await.unwrap();
+    sqlx::query("CREATE TRIGGER reject_profit_loss_snapshot BEFORE INSERT ON accounting_period_balances FOR EACH ROW EXECUTE FUNCTION reject_profit_loss_snapshot()").execute(&pool).await.unwrap();
+    let close = CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() };
+    assert!(close_accounting_period(&pool, close.clone(), actor).await.is_err());
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs").fetch_one(&pool).await.unwrap(), 0);
+    let source_balance: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert_eq!(source_balance, rust_decimal::Decimal::from(-100));
+    sqlx::query("DROP TRIGGER reject_profit_loss_snapshot ON accounting_period_balances").execute(&pool).await.unwrap();
+    sqlx::query("DROP FUNCTION reject_profit_loss_snapshot()").execute(&pool).await.unwrap();
+    let (first, second) = tokio::join!(close_accounting_period(&pool, close.clone(), actor), close_accounting_period(&pool, close.clone(), actor));
+    assert!(first.is_ok() || second.is_ok());
+    for result in [first, second] { if let Err(error) = result { assert_eq!(error.code(), Code::Aborted); } }
+    close_accounting_period(&pool, close, actor).await.unwrap();
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs").fetch_one(&pool).await.unwrap(), 1);
+    let last: i64 = sqlx::query_scalar("SELECT id FROM accounting_periods WHERE financial_year_id = $1 ORDER BY period_end DESC LIMIT 1")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    let cleared: String = sqlx::query_scalar("SELECT closing_balance::text FROM accounting_period_balances WHERE period_id = $1 AND account_segments = ARRAY['sales']")
+        .bind(last).fetch_one(&pool).await.unwrap();
+    assert_eq!(cleared.parse::<rust_decimal::Decimal>().unwrap(), rust_decimal::Decimal::ZERO);
+    let report = service.preview_financial_reports(superadmin_request(query(&profile, annual.id))).await.unwrap().into_inner();
+    assert_eq!(report.profit_and_loss.as_ref().unwrap().result, "100");
+    let last_report = service.preview_financial_reports(superadmin_request(query(&profile, last))).await.unwrap().into_inner();
+    assert_eq!(last_report.profit_and_loss.as_ref().unwrap().result, "0");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn all_zero_profit_loss_balances_record_a_run_without_empty_journals() {
+    let (pool, profile, actor, annual, _) = setup_with_period_type(AccountingPeriodType::Year).await;
+    post(&pool, &profile, actor, "undo-sale", "sales", "cash").await;
+    let close = CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() };
+    close_accounting_period(&pool, close.clone(), actor).await.unwrap();
+    close_accounting_period(&pool, close, actor).await.unwrap();
+    let run: (Option<i64>, serde_json::Value) = sqlx::query_as("SELECT journal_id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    assert!(run.0.is_none());
+    assert_eq!(run.1["balances"], serde_json::json!([]));
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: annual.id }, actor).await.unwrap();
+    let reversed: bool = sqlx::query_scalar("SELECT reversed_at IS NOT NULL AND reversal_journal_id IS NULL FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    assert!(reversed);
 }

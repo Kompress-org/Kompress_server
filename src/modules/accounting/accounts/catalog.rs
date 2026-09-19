@@ -259,6 +259,7 @@ pub(crate) async fn remove_account_row(
         .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
     .ok_or_else(|| Status::not_found("Account source row was not found"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
+    crate::modules::accounting::periods::profit_loss::ensure_account_not_configured(tx, profile_name, account_id).await?;
     let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let accounting = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile_name).await?;
     let ledger = tracking.table();

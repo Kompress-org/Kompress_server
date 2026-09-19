@@ -1,3 +1,4 @@
+use crate::common::close_balance_only_fixture as close_accounting_period;
 use server::db::DatabaseContext;
 use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
@@ -8,7 +9,7 @@ use common::proto::komp_ac::accounting::{
     ReopenJournalRequest,
 };
 use server::modules::accounting::{
-    approve_profile, close_accounting_period, close_journal, configure_accounting_period, configure_closing_period,
+    approve_profile, close_journal, configure_accounting_period, configure_closing_period,
     list_period_balances, post_journal, reopen_accounting_period,
     reopen_journal,
 };

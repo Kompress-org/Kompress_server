@@ -6,6 +6,7 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "ledger_accounts", "general_ledger", "journal_lines", "accounting_periods",
     "accounting_period_balances", "accounting_period_denomination_balances",
     "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
+    "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
@@ -15,6 +16,11 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "debit", "credit", "subaccount_debit", "subaccount_credit",
             "closed", "open", "total", "denomination_balance",
         ]).display_by("full_path"),
+        ExposedTable::shared(super::periods::profit_loss_setup::TABLE)
+            .columns(["result_account"])
+            .catalog_managed()
+            .link("result_account", "ledger_accounts", "result_account_version")
+            .display_by("result_account"),
         ExposedTable::shared("general_ledger").columns([
             "journal_name", "currency", "description", "accounting_period_id",
             "total_debit", "total_credit", "active_line_count", "balance",
@@ -43,6 +49,10 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
         ExposedTable::shared("journal_line_corrections").columns([
             "journal_id", "original_line_id", "replacement_line_id", "reason", "corrected_by_user_id",
         ]).display_columns(["journal_id", "original_line_id"]),
+        ExposedTable::shared("accounting_profit_loss_transfer_runs").columns([
+            "period_id", "journal_id", "reversal_journal_id", "evidence",
+            "created_by", "reversed_at", "reversed_by",
+        ]).display_by("period_id"),
         ExposedTable::shared("accounting_revaluation_runs").columns([
             "period_id", "journal_id", "reversal_journal_id", "evidence",
             "created_by", "reversed_at", "reversed_by",

@@ -1,0 +1,310 @@
+use std::collections::BTreeMap;
+
+use jiff::civil::Date;
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+use uuid::Uuid;
+
+use crate::modules::accounting::accounts::tracking::{load_account_paths, resolve_account_tracking_relation};
+use crate::modules::accounting::relations::AccountingRelations;
+
+fn db(error: sqlx::Error) -> Status { crate::error::internal(error) }
+fn quote(value: &str) -> String { format!("\"{}\"", value.replace('"', "\"\"")) }
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Transfer {
+    result_account: i64,
+    currency: String,
+    date: String,
+    balances: Vec<(i64, Decimal)>,
+    denominations: BTreeMap<i64, (String, Decimal)>,
+}
+
+pub(crate) async fn guard_mutation(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<(), Status> {
+    let schema = sqlx::query_scalar::<_, i64>(
+        "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name = $2 AND table_kind = 'system'",
+    ).bind(table_id).bind(super::profit_loss_setup::TABLE).fetch_optional(&mut **tx).await.map_err(db)?;
+    if let Some(schema) = schema {
+        super::lifecycle::lock_schema_periods_exclusive(tx, schema).await?;
+        super::lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
+        let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL AND status = 'closed')")
+            .bind(schema).fetch_one(&mut **tx).await.map_err(db)?;
+        if closed { return Err(Status::failed_precondition("Reopen the financial year before changing the profit/loss transfer account")); }
+    }
+    Ok(())
+}
+
+async fn catalogue_accounts(tx: &mut Transaction<'_, Postgres>, profile: &str) -> Result<BTreeMap<i64, Option<String>>, Status> {
+    let (table_id, table, account_column) = crate::modules::accounting::reports::report_catalogue(&mut **tx, profile).await?;
+    let columns: Vec<String> = sqlx::query_scalar("SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
+        .bind(table_id).fetch_all(&mut **tx).await.map_err(db)?;
+    let class = match columns.as_slice() {
+        [column] => format!("source.{}", quote(column)),
+        [] => "NULL::text".to_string(),
+        _ => return Err(Status::failed_precondition("Account catalogue must have one authoritative account_statement_class column")),
+    };
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT account.id, {class} FROM {}.{} source JOIN {} account ON account.id = source.{} WHERE source.deleted = FALSE AND account.deleted = FALSE",
+        quote(profile), quote(&table), tracking.table(), quote(&account_column),
+    ))).fetch_all(&mut **tx).await.map_err(db)?;
+    let mut accounts = BTreeMap::new();
+    for (id, class) in rows {
+        if accounts.insert(id, class).is_some() { return Err(Status::failed_precondition("Account catalogue contains duplicate account references")); }
+    }
+    Ok(accounts)
+}
+
+async fn configured_account(tx: &mut Transaction<'_, Postgres>, profile: &str) -> Result<Option<i64>, Status> {
+    let accounts: Vec<i64> = sqlx::query_scalar(
+        "SELECT result_account FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
+    ).bind(profile).fetch_all(&mut **tx).await.map_err(db)?;
+    match accounts.as_slice() {
+        [] => Ok(None),
+        [account] => Ok(Some(*account)),
+        _ => Err(Status::failed_precondition("Configure exactly one profit/loss transfer rule per profile")),
+    }
+}
+
+fn validate_destination(accounts: &BTreeMap<i64, Option<String>>, destination: i64) -> Result<(), Status> {
+    match accounts.get(&destination) {
+        Some(None) => Ok(()),
+        Some(Some(class)) if class.is_empty() || class == "P" => Ok(()),
+        _ => Err(Status::failed_precondition("The result account must be an active account in this profile's catalogue, unclassified or classified P; it cannot be an N/V source account")),
+    }
+}
+
+async fn validate_destination_currency(tx: &mut Transaction<'_, Postgres>, profile: &str, destination: i64) -> Result<(), Status> {
+    let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
+    let valid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} account JOIN schemas profile ON profile.id = account.schema_id WHERE account.id = $1 AND account.denomination_currency = profile.accounting_currency)",
+        tracking.table(),
+    ))).bind(destination).fetch_one(&mut **tx).await.map_err(db)?;
+    if !valid { return Err(Status::failed_precondition("The profit/loss result account must use the profile's bookkeeping currency")); }
+    Ok(())
+}
+
+pub(crate) async fn validate_configuration(tx: &mut Transaction<'_, Postgres>, profile: &str, table_id: i64) -> Result<(), Status> {
+    let relevant: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND canonical_table_name = $2) OR EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
+    ).bind(table_id).bind(super::profit_loss_setup::TABLE).fetch_one(&mut **tx).await.map_err(db)?;
+    if relevant && let Some(destination) = configured_account(tx, profile).await? {
+        let accounts = catalogue_accounts(tx, profile).await?;
+        validate_destination(&accounts, destination)?;
+        validate_destination_currency(tx, profile, destination).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_account_not_configured(tx: &mut Transaction<'_, Postgres>, profile: &str, account: i64) -> Result<(), Status> {
+    if configured_account(tx, profile).await? == Some(account) {
+        return Err(Status::failed_precondition("This account is the configured profit/loss transfer destination"));
+    }
+    Ok(())
+}
+
+fn direct_balances(balances: &[super::CalculatedAccountBalance]) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    let mut direct: BTreeMap<_, _> = balances.iter().map(|b| (b.account_segments.clone(), *b.closing.amount())).collect();
+    for balance in balances {
+        let path = &balance.account_segments;
+        if path.len() > 1 {
+            let parent = direct.get_mut(&path[..path.len() - 1]).ok_or_else(|| crate::error::internal("Missing balance ancestor"))?;
+            *parent = parent.checked_sub(*balance.closing.amount()).ok_or_else(|| Status::out_of_range("Account balance overflow"))?;
+        }
+    }
+    Ok(direct)
+}
+
+pub(crate) async fn post_close(
+    tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations, period_id: i64,
+    start: Date, end: Date, previous: Option<i64>, currency: &str, actor: Uuid,
+) -> Result<(), Status> {
+    let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL)")
+        .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
+    if active { return Ok(()); }
+    let destination = configured_account(tx, relations.profile_name()).await?
+        .ok_or_else(|| Status::failed_precondition("Select a result account in profit_loss_transfer_rules before closing the financial year"))?;
+    let accounts = catalogue_accounts(tx, relations.profile_name()).await?;
+    validate_destination(&accounts, destination)?;
+    validate_destination_currency(tx, relations.profile_name(), destination).await?;
+    let calculated = super::calculate_period_balances(tx, relations, period_id, relations.schema_id(), start, end, previous, currency, super::JournalScope::Posted).await?;
+    let direct = direct_balances(&calculated.balances)?;
+    let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
+    let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let quantities: BTreeMap<_, _> = calculated.denomination_balances.iter().map(|balance| (
+        (balance.account_segments.clone(), balance.closing.currency().iso_alpha_code.to_string()), *balance.closing.amount(),
+    )).collect();
+    let currencies: BTreeMap<i64, String> = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT id, denomination_currency FROM {} WHERE NOT deleted", tracking.table(),
+    ))).fetch_all(&mut **tx).await.map_err(db)?.into_iter().collect();
+    let mut balances = Vec::new();
+    let mut denominations = BTreeMap::new();
+    for (account, path) in paths {
+        let balance = direct.get(&path).copied().unwrap_or_default();
+        let denomination = currencies.get(&account).ok_or_else(|| crate::error::internal("Account denomination is missing"))?;
+        let quantity = quantities.get(&(path.clone(), denomination.clone())).copied().unwrap_or_default();
+        if (balance.is_zero() && quantity.is_zero()) || account == destination { continue; }
+        match accounts.get(&account).and_then(|c| c.as_deref()) {
+            Some("N" | "V") => {
+                balances.push((account, balance));
+                if denomination != currency { denominations.insert(account, (denomination.clone(), quantity)); }
+            },
+            Some("A" | "P") => {},
+            _ => return Err(Status::failed_precondition(format!("Classify account '{}' as A, P, N, or V before closing", path.join("/")))),
+        }
+    }
+    let evidence = Transfer { result_account: destination, currency: currency.to_string(), date: end.to_string(), balances, denominations };
+    let run: i64 = sqlx::query_scalar("INSERT INTO accounting_profit_loss_transfer_runs (period_id, schema_id, evidence, created_by) VALUES ($1, $2, $3, $4) RETURNING id")
+        .bind(period_id).bind(relations.schema_id()).bind(serde_json::to_value(&evidence).map_err(crate::error::internal)?).bind(actor)
+        .fetch_one(&mut **tx).await.map_err(db)?;
+    let journal = post_transfer(tx, relations, run, &evidence, actor, false).await?;
+    sqlx::query("UPDATE accounting_profit_loss_transfer_runs SET journal_id = $2 WHERE id = $1")
+        .bind(run).bind(journal).execute(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
+pub(crate) async fn reverse_on_reopen(tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations, period_id: i64, actor: Uuid) -> Result<(), Status> {
+    let row = sqlx::query("SELECT id, evidence FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL FOR UPDATE")
+        .bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?;
+    let Some(row) = row else { return Ok(()); };
+    let run: i64 = row.try_get("id").map_err(db)?;
+    let evidence: Transfer = serde_json::from_value(row.try_get("evidence").map_err(db)?).map_err(crate::error::internal)?;
+    let journal = post_transfer(tx, relations, run, &evidence, actor, true).await?;
+    sqlx::query("UPDATE accounting_profit_loss_transfer_runs SET reversal_journal_id = $2, reversed_at = CURRENT_TIMESTAMP, reversed_by = $3 WHERE id = $1")
+        .bind(run).bind(journal).bind(actor).execute(&mut **tx).await.map_err(db)?;
+    Ok(())
+}
+
+fn source_is_credit(balance: Decimal, quantity: Decimal) -> bool {
+    if balance.is_zero() { quantity.is_sign_negative() } else { balance.is_sign_negative() }
+}
+
+fn transfer_lines(transfer: &Transfer, reverse: bool) -> Vec<(i64, &'static str, Decimal)> {
+    let mut lines = Vec::new();
+    for &(source, balance) in &transfer.balances {
+        let quantity = transfer.denominations.get(&source).map(|(_, quantity)| *quantity).unwrap_or_default();
+        if balance.is_zero() && quantity.is_zero() { continue; }
+        let debit_source = source_is_credit(balance, quantity) != reverse;
+        lines.push((source, if debit_source { "debit" } else { "credit" }, balance.abs()));
+        lines.push((transfer.result_account, if debit_source { "credit" } else { "debit" }, balance.abs()));
+    }
+    lines
+}
+
+async fn post_transfer(tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations, run: i64, transfer: &Transfer, actor: Uuid, reverse: bool) -> Result<Option<i64>, Status> {
+    let lines = transfer_lines(transfer, reverse);
+    if lines.is_empty() { return Ok(None); }
+    let date = super::lifecycle::parse_accounting_date(&transfer.date, "transfer date")?;
+    let period = super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
+    let description = format!("{}profit/loss transfer, run {run}", if reverse { "Reversal of " } else { "Annual " });
+    let journal: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id) VALUES ($1, $2, $3, $4, $5) RETURNING id", relations.general_ledger_storage(),
+    ))).bind(relations.schema_id()).bind(format!("{}{}", if reverse { "R" } else { "P" }, &Uuid::new_v4().simple().to_string()[..9]))
+        .bind(&transfer.currency).bind(&description).bind(period).fetch_one(&mut **tx).await.map_err(db)?;
+    // Foreign quantities close at their recorded book values, without a new FX conversion.
+    // The transfer run is the evidence for both dimensions and their exact reversal.
+    let evidence_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'accounting_profit_loss_transfer_runs' AND NOT deleted")
+        .bind(relations.schema_id()).fetch_one(&mut **tx).await.map_err(db)?;
+    let source_balances: BTreeMap<_, _> = transfer.balances.iter().copied().collect();
+    let mut ids = Vec::new();
+    for (index, (account, side, amount)) in lines.into_iter().enumerate() {
+        let original = transfer.denominations.get(&account).map(|(currency, quantity)| {
+            let balance = source_balances.get(&account).copied().unwrap_or_default();
+            (currency.as_str(), if source_is_credit(balance, *quantity) { -*quantity } else { *quantity })
+        });
+        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
+        ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| Status::out_of_range("Too many transfer lines"))?)
+            .bind(account).bind(side).bind(amount).bind(&description)
+            .bind(original.map(|(currency, _)| currency)).bind(original.map(|(_, amount)| amount))
+            .bind(original.map(|_| run)).bind(original.map(|_| evidence_table))
+            .fetch_one(&mut **tx).await.map_err(db)?;
+        ids.push(id);
+    }
+    crate::modules::accounting::posting::refresh_journal_totals(tx, relations, journal).await?;
+    crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(tx, relations, &ids).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET closed_at = CURRENT_TIMESTAMP, closed_by = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage())))
+        .bind(journal).bind(actor).bind(relations.schema_id()).execute(&mut **tx).await.map_err(db)?;
+    crate::modules::accounting::accounts::tracking::record_journal_closed(tx, relations, journal).await?;
+    crate::search::enqueue_search_index_job(tx, relations.profile_name(), common::search::JOURNAL_TABLE_NAME, journal, crate::search::SearchIndexOperation::Upsert)
+        .await.map_err(crate::error::internal)?;
+    Ok(Some(journal))
+}
+
+pub(crate) async fn ensure_not_generated(tx: &mut Transaction<'_, Postgres>, schema: i64, journal: i64) -> Result<(), Status> {
+    let generated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))")
+        .bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(db)?;
+    if generated { return Err(Status::failed_precondition("Generated profit/loss journals are managed by annual closing and reopening")); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_source_clears_and_reversal_cancels_exactly() {
+        for amounts in [[700, -1000], [1000, -700], [700, -700], [-50, 20], [0, 0]] {
+            let transfer = Transfer { result_account: 99, currency: "EUR".into(), date: "2026-12-31".into(), balances: vec![(1, Decimal::from(amounts[0])), (2, Decimal::from(amounts[1]))], denominations: BTreeMap::new() };
+            let mut posted = BTreeMap::<i64, Decimal>::new();
+            for (account, side, amount) in transfer_lines(&transfer, false) {
+                assert!(amount > Decimal::ZERO);
+                *posted.entry(account).or_default() += if side == "debit" { amount } else { -amount };
+            }
+            assert_eq!(posted.values().copied().sum::<Decimal>(), Decimal::ZERO);
+            for &(account, balance) in &transfer.balances {
+                assert_eq!(balance + posted.get(&account).copied().unwrap_or_default(), Decimal::ZERO);
+            }
+            assert_eq!(posted.get(&99).copied().unwrap_or_default(), Decimal::from(amounts[0] + amounts[1]));
+            for (account, side, amount) in transfer_lines(&transfer, true) {
+                *posted.entry(account).or_default() += if side == "debit" { amount } else { -amount };
+            }
+            assert!(posted.values().all(Decimal::is_zero));
+        }
+    }
+
+    #[test]
+    fn direct_account_balances_do_not_count_children_twice() {
+        use crate::column_types::money::money_from_decimal;
+        let money = |value| money_from_decimal(Decimal::from(value), "EUR").unwrap();
+        let balances = [(vec!["expense"], 150), (vec!["expense", "child"], 100), (vec!["expense", "child", "leaf"], 40)]
+            .into_iter().map(|(path, amount)| super::super::CalculatedAccountBalance {
+                account_segments: path.into_iter().map(str::to_string).collect(),
+                opening: money(0), debit: money(amount), credit: money(0), closing: money(amount),
+            }).collect::<Vec<_>>();
+        let direct = direct_balances(&balances).unwrap();
+        assert_eq!(direct[&vec!["expense".into()]], Decimal::from(50));
+        assert_eq!(direct[&vec!["expense".into(), "child".into()]], Decimal::from(60));
+        assert_eq!(direct[&vec!["expense".into(), "child".into(), "leaf".into()]], Decimal::from(40));
+    }
+
+    #[test]
+    fn foreign_quantities_reverse_exactly_even_when_book_value_is_zero() {
+        for (book, quantity) in [(4, 100), (-4, -100), (4, -100), (0, 100), (0, -100)] {
+            let book = Decimal::from(book);
+            let quantity = Decimal::from(quantity);
+            let transfer = Transfer {
+                result_account: 99, currency: "EUR".into(), date: "2026-12-31".into(),
+                balances: vec![(1, book)], denominations: BTreeMap::from([(1, ("CZK".into(), quantity))]),
+            };
+            let original = if source_is_credit(book, quantity) { -quantity } else { quantity };
+            let lines = transfer_lines(&transfer, false);
+            assert_eq!(lines.len(), 2);
+            let sign = if lines[0].1 == "debit" { Decimal::ONE } else { -Decimal::ONE };
+            assert_eq!(book + sign * lines[0].2, Decimal::ZERO);
+            assert_eq!(quantity + sign * original, Decimal::ZERO);
+            let reversal = transfer_lines(&transfer, true);
+            assert_ne!(lines[0].1, reversal[0].1);
+            assert_eq!(lines[0].2, reversal[0].2);
+        }
+    }
+
+    #[test]
+    fn destination_must_be_registered_and_outside_income_accounts() {
+        let accounts = BTreeMap::from([(1, Some("N".into())), (2, Some("V".into())), (3, Some("P".into())), (4, None)]);
+        for id in [1, 2, 5] { assert!(validate_destination(&accounts, id).is_err()); }
+        for id in [3, 4] { assert!(validate_destination(&accounts, id).is_ok()); }
+    }
+}

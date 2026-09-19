@@ -202,7 +202,7 @@ impl Capability for AccountingCapability {
 
     fn row_write_tables(&self) -> &'static [&'static str] {
         &[super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
-          super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE]
+          super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE, super::periods::profit_loss_setup::TABLE]
     }
 
     fn system_tables(&self) -> &'static [crate::capabilities::contracts::SystemTablePolicy] {
@@ -354,6 +354,7 @@ impl Capability for AccountingCapability {
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteState>, Status> {
+        super::periods::profit_loss::guard_mutation(tx, input.table.table_definition_id).await?;
         if input.mutation == RowMutation::Insert {
             if let Some(path) = super::resolve_account_definition_input(
                 tx,
@@ -371,6 +372,9 @@ impl Capability for AccountingCapability {
 
     fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
+        if error.code().as_deref() == Some("23505") && error.constraint() == Some("profit_loss_transfer_rule_singleton") {
+            return Some(Status::already_exists("This profile already has a profit/loss transfer rule; edit its result account"));
+        }
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("account_catalog_account_unique")
         {
@@ -412,6 +416,7 @@ impl Capability for AccountingCapability {
                 .await?;
             }
             (RowPhase::BeforeWrite, RowMutation::Delete) => {
+                super::periods::profit_loss::guard_mutation(tx, table.table_definition_id).await?;
                 super::periods::revaluation::guard_rule_delete(tx, table.table_definition_id)
                     .await?;
                 super::remove_account_row(
@@ -427,6 +432,7 @@ impl Capability for AccountingCapability {
                     .await?;
             }
             (RowPhase::AfterWrite, mutation) => {
+                super::periods::profit_loss::validate_configuration(tx, table.profile_name, table.table_definition_id).await?;
                 super::periods::revaluation::validate_catalogue(
                     tx,
                     table.profile_name,

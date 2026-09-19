@@ -664,3 +664,57 @@ async fn load_test_account(
             .map_err(|error| tonic::Status::internal(error.to_string()))?,
     })
 }
+
+/// Supplies explicit balance-sheet classifications and a result account for
+/// lifecycle/carry-forward fixtures that do not exercise income accounting.
+pub async fn close_balance_only_fixture(
+    pool: &DatabaseContext,
+    request: common::proto::komp_ac::accounting::CloseAccountingPeriodRequest,
+    actor: uuid::Uuid,
+) -> Result<common::proto::komp_ac::accounting::AccountingPeriod, tonic::Status> {
+    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use prost_types::{Value, value::Kind};
+    let metadata: Option<(String, i64, String, String, String)> = sqlx::query_as(
+        "SELECT profile.name, definition.id, definition.table_name, column_definition.physical_name, column_definition.display_name
+         FROM accounting_periods period JOIN schemas profile ON profile.id = period.schema_id
+         JOIN profile_account_definitions catalogue ON catalogue.schema_id = profile.id
+         JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
+         JOIN table_definition_columns column_definition ON column_definition.id = catalogue.account_column_id
+         WHERE period.id = $1 AND period.status = 'open'",
+    ).bind(request.period_id).fetch_optional(pool).await.map_err(server::error::internal)?;
+    if let Some((profile, table_id, table, _, account_alias)) = metadata {
+        let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+        let class: Option<(String, String)> = sqlx::query_as("SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
+            .bind(table_id).fetch_optional(pool).await.map_err(server::error::internal)?;
+        if class.is_none() {
+            server::table_definition::add_table_columns(pool, AddTableColumnsRequest {
+                profile_name: profile.clone(), table_name: table.clone(),
+                columns: vec![ColumnDefinition { name: "Closing fixture class".into(), field_type: "account_statement_class".into(), ..Default::default() }],
+                ..Default::default()
+            }).await?;
+        }
+        let (physical, alias): (String, String) = sqlx::query_as("SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'")
+            .bind(table_id).fetch_one(pool).await.map_err(server::error::internal)?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {}.{} SET {} = 'A' WHERE NOT deleted AND ({} IS NULL OR {} = '')", quote(&profile), quote(&table), quote(&physical), quote(&physical), quote(&physical))))
+            .execute(pool).await.map_err(server::error::internal)?;
+        let configured: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profit_loss_transfer_rules WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted)")
+            .bind(&profile)
+            .fetch_one(pool).await.map_err(server::error::internal)?;
+        if !configured {
+            let text = |value: &str| Value { kind: Some(Kind::StringValue(value.into())) };
+            let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+            server::tables_data::post_table_data(pool, PostTableDataRequest {
+                profile_name: profile.clone(), table_name: table,
+                data: HashMap::from([(account_alias, text("closing-fixture-result")), (alias, text("P"))]),
+            }, &indexer).await?;
+            let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'closing-fixture-result'")
+                .bind(&profile).fetch_one(pool).await.map_err(server::error::internal)?;
+            server::tables_data::post_table_data(pool, PostTableDataRequest {
+                profile_name: profile, table_name: "profit_loss_transfer_rules".into(),
+                data: HashMap::from([("result_account".into(), text(&result.to_string()))]),
+            }, &indexer).await?;
+        }
+    }
+    server::modules::accounting::close_accounting_period(pool, request, actor).await
+}

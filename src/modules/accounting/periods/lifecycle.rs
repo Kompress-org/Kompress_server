@@ -295,6 +295,9 @@ pub(super) async fn close_period_in_transaction(
         ))
     })?;
 
+    if financial_year_id.is_none() {
+        super::closing::ensure_final_period(tx, request.period_id).await?;
+    }
     if mode == CloseMode::Requested {
         let valuations = super::revaluation::calculate(
             tx, &relations, request.period_id, period_start, period_end,
@@ -310,6 +313,7 @@ pub(super) async fn close_period_in_transaction(
         ).await?;
     }
     if financial_year_id.is_none() {
+        super::profit_loss::post_close(tx, &relations, request.period_id, period_start, period_end, previous_period_id, &accounting_currency, closed_by_user_id).await?;
         super::closing::close_remaining(tx, request.period_id, closed_by_user_id).await?;
     }
 
@@ -438,6 +442,7 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to reopen accounting period: {error}")))?;
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
+    super::profit_loss::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
     super::revaluation::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
     tx.commit()
@@ -790,6 +795,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     journal_id: i64,
 ) -> Result<i64, Status> {
     super::revaluation::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
+    super::profit_loss::ensure_not_generated(tx, relations.schema_id(), journal_id).await?;
     lock_schema_periods_shared(tx, relations.schema_id()).await?;
     ensure_profile_unapproved(tx, relations.schema_id(), "changed").await?;
     let (period_id, start, end, status) = sqlx::query_as::<_, (i64, jiff_sqlx::Date, jiff_sqlx::Date, PeriodStatus)>(sqlx::AssertSqlSafe(format!(

@@ -7,6 +7,13 @@ use crate::table_definition::models::ColumnSemantics;
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
         blocks_deactivation: true,
+        name: super::periods::profit_loss_setup::TABLE,
+        user_maintained: true,
+        write_error: None,
+        delete_error: None,
+    },
+    SystemTablePolicy {
+        blocks_deactivation: true,
         name: super::LEDGER_ACCOUNTS_TABLE_NAME,
         user_maintained: false,
         write_error: Some(

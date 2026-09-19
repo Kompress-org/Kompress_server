@@ -2,6 +2,7 @@
 //! and may carry a negative amount, which is a contra movement on that side.
 //! Only zero is rejected, because it moves nothing.
 
+use crate::common::close_balance_only_fixture as close_accounting_period;
 use server::db::DatabaseContext;
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
@@ -22,7 +23,7 @@ use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use server::modules::accounting::{
-    close_accounting_period, close_journal, configure_accounting_period, list_period_balances,
+    close_journal, configure_accounting_period, list_period_balances,
     post_journal,
 };
 use server::search::IndexCommand;

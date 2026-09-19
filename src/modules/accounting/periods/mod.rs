@@ -1,5 +1,7 @@
 pub(crate) mod balance_carry_forward;
 mod balances;
+pub(crate) mod profit_loss;
+pub(crate) mod profit_loss_setup;
 pub(crate) mod closing;
 pub(crate) mod revaluation;
 pub(crate) mod revaluation_setup;
