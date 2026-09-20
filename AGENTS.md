@@ -7,3 +7,10 @@
 - Aliases remain valid in public request parsing, metadata describing the public API, response formatting, and diagnostic labels. Keep those labels separate from the physical keys used for computation.
 - When changing a boundary, cover renamed aliases, duplicate canonical aliases, unknown names, and physical-looking aliases. Use the same resolver for scripts and row data instead of adding a separate fallback lookup.
 - Always use db that is currently active, work only with db that is currently active defined at .env. This is a strict rule to obey to prevent accidental leak of proprietary data
+
+## Blueprint compatibility
+
+- Profile blueprints are durable business assets. Preserve backward compatibility across format changes; a version bump alone must not invalidate older blueprints.
+- Migrate unambiguous legacy fields at the import boundary, retain all supplied contents, and keep current semantic validation. Never rewrite original files or silently discard unsupported data.
+- When migration is ambiguous, identify the specific field and design a guided transition. Re-exporting from the original application must not be the only recovery path.
+- Keep server migrations aligned with the adjacent client's blueprint parser and cover legacy layouts and content preservation with regression tests.

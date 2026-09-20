@@ -204,18 +204,110 @@ pub async fn import_profile_blueprint(
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LegacyBlueprint {
+    format: String,
+    version: u32,
+    source_profile: String,
+    profile: ProfileContract,
+    tables: Vec<TableContract>,
+    #[serde(default)]
+    reports: Vec<crate::reporting::blueprint::ReportContract>,
+    #[serde(default, deserialize_with = "present_legacy_field")]
+    modules: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present_legacy_field")]
+    module_tables: Option<Vec<crate::catalog::module_tables::processing::ModuleTableConfiguration>>,
+    #[serde(default, deserialize_with = "present_legacy_field")]
+    templates: Option<Vec<serde_json::Value>>,
+    #[serde(default, deserialize_with = "present_legacy_field")]
+    enabled_templates: Option<Vec<serde_json::Value>>,
+    #[serde(default, deserialize_with = "present_legacy_field")]
+    invoice_bindings: Option<Vec<serde_json::Value>>,
+}
+
+fn present_legacy_field<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+impl LegacyBlueprint {
+    fn upgrade(mut self) -> Result<Blueprint, Status> {
+        let conflict = |detail: &str| Status::invalid_argument(format!(
+            "Cannot safely migrate blueprint version {}: {detail}. Keep the original file; resolve this field before importing",
+            self.version
+        ));
+        let has_documents = self.templates.is_some() || self.enabled_templates.is_some() || self.invoice_bindings.is_some();
+        if self.version == 2 && (self.modules.is_none() || self.module_tables.is_none() || has_documents) {
+            return Err(conflict("version 2 requires modules and module_tables, with document settings inside profile"));
+        }
+        if has_documents {
+            if self.profile.settings.contains_key("documents_typst") {
+                return Err(conflict("both top-level templates and profile.documents_typst are present"));
+            }
+            let mut templates = self.templates.take().ok_or_else(|| conflict("missing templates"))?;
+            let enabled_templates = self.enabled_templates.take().ok_or_else(|| conflict("missing enabled_templates"))?;
+            let mut invoice_bindings = self.invoice_bindings.take().ok_or_else(|| conflict("missing invoice_bindings"))?;
+            for template in &mut templates {
+                let template = template.as_object_mut().ok_or_else(|| conflict("invalid template"))?;
+                if let Some(compiler) = template.remove("compiler_version") {
+                    if template.get("renderer_version").is_some_and(|renderer| renderer != &compiler) {
+                        return Err(conflict("template compiler_version and renderer_version disagree"));
+                    }
+                    template.insert("renderer_version".into(), compiler);
+                }
+            }
+            for binding in &mut invoice_bindings {
+                let binding = binding.as_object_mut().ok_or_else(|| conflict("invalid invoice binding"))?;
+                binding.entry("source_global").or_insert(serde_json::Value::Bool(false));
+            }
+            self.profile.settings.insert("documents_typst".into(), serde_json::json!({
+                "templates": templates, "enabled_templates": enabled_templates, "invoice_bindings": invoice_bindings,
+            }));
+        }
+        let modules = self.modules.unwrap_or_else(|| {
+            let mut modules = Vec::new();
+            if self.profile.settings.contains_key("accounting_currency") { modules.push("accounting".into()); }
+            if ["enabled_rate_sources", "foreign_currency_sources", "foreign_currency_defaults"].iter()
+                .any(|field| self.profile.settings.contains_key(*field)) { modules.push("exchange_rates".into()); }
+            for module in ["documents_typst", "documents_text"] {
+                if self.profile.settings.contains_key(module) { modules.push(module.into()); }
+            }
+            modules
+        });
+        Ok(Blueprint {
+            format: self.format, version: VERSION, source_profile: self.source_profile,
+            profile: self.profile, tables: self.tables, reports: self.reports,
+            modules, module_tables: self.module_tables.unwrap_or_default(),
+        })
+    }
+}
+
 fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     if json.len() > 16 * 1024 * 1024 {
         return Err(Status::invalid_argument("Blueprint exceeds the 16 MiB limit"));
     }
-    let mut blueprint: Blueprint = serde_json::from_str(json)
+    #[derive(Deserialize)]
+    struct Header { format: String, version: u32 }
+    let header: Header = serde_json::from_str(json)
         .map_err(|error| Status::invalid_argument(format!("Invalid profile blueprint: {error}")))?;
-    if blueprint.format != FORMAT || blueprint.version != VERSION {
+    if header.format != FORMAT || !(1..=VERSION).contains(&header.version) {
         return Err(Status::failed_precondition(format!(
-            "Unsupported profile blueprint {} version {}; expected {} version {}",
-            blueprint.format, blueprint.version, FORMAT, VERSION
+            "Unsupported profile blueprint {} version {}; supported versions are 1 through {}. Keep the original file and use an application that supports its format",
+            header.format, header.version, VERSION
         )));
     }
+    let mut blueprint: Blueprint = if header.version < VERSION {
+        let legacy: LegacyBlueprint = serde_json::from_str(json)
+            .map_err(|error| Status::invalid_argument(format!("Invalid legacy profile blueprint: {error}")))?;
+        legacy.upgrade()?
+    } else {
+        serde_json::from_str(json)
+            .map_err(|error| Status::invalid_argument(format!("Invalid profile blueprint: {error}")))?
+    };
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
     for table in &mut blueprint.tables {
@@ -1370,6 +1462,73 @@ mod tests {
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    #[test]
+    fn blueprint_compatibility_legacy_versions_preserve_contents_and_supply_only_missing_sections() {
+        let original = blueprint(vec![table("orders", true)]);
+        for version in [1, 2] {
+            let mut legacy = serde_json::to_value(&original).unwrap();
+            legacy["version"] = version.into();
+            legacy.as_object_mut().unwrap().remove("reports");
+            if version == 1 { legacy.as_object_mut().unwrap().remove("module_tables"); }
+            assert_eq!(parse_blueprint(&legacy.to_string()).unwrap(), original);
+            legacy["reports"] = serde_json::Value::Null;
+            assert!(parse_blueprint(&legacy.to_string()).is_err());
+        }
+        let mut current = serde_json::to_value(&original).unwrap();
+        current.as_object_mut().unwrap().remove("reports");
+        assert!(parse_blueprint(&current.to_string()).is_err());
+        current["version"] = 2.into();
+        current.as_object_mut().unwrap().remove("modules");
+        assert!(parse_blueprint(&current.to_string()).is_err());
+        let json = serde_json::to_string(&original).unwrap().replace("\"version\":3", "\"version\":2");
+        let duplicate = json.replacen("\"enabled_rate_sources\":[]", "\"enabled_rate_sources\":[],\"enabled_rate_sources\":[]", 1);
+        assert!(parse_blueprint(&duplicate).is_err());
+    }
+
+    #[test]
+    fn blueprint_compatibility_version_one_documents_preserve_source_and_bindings() {
+        let original = blueprint(Vec::new());
+        let mut legacy = serde_json::to_value(&original).unwrap();
+        legacy["version"] = 1.into();
+        for field in ["modules", "module_tables", "reports"] { legacy.as_object_mut().unwrap().remove(field); }
+        legacy["templates"] = serde_json::json!([]);
+        legacy["enabled_templates"] = serde_json::json!([]);
+        legacy["invoice_bindings"] = serde_json::json!([]);
+        let migrated = parse_blueprint(&legacy.to_string()).unwrap();
+        assert_eq!(migrated.modules, vec!["accounting", "exchange_rates", "documents_typst"]);
+        assert_eq!(migrated.profile.settings["documents_typst"], serde_json::json!({
+            "templates": [], "enabled_templates": [], "invoice_bindings": [],
+        }));
+        assert_eq!(parse_blueprint(&serde_json::to_string(&migrated).unwrap()).unwrap(), migrated);
+        legacy["templates"] = serde_json::json!([{
+            "name": "Invoice", "input_table_name": "invoices", "source_code": "unchanged source",
+            "source_sha256": "unchanged checksum", "compiler_version": "0.13.1",
+        }]);
+        legacy["invoice_bindings"] = serde_json::json!([{
+            "template_name": "Invoice", "table": "invoices", "column": "1", "field_path": "amount",
+        }]);
+        let migrated = serde_json::from_value::<LegacyBlueprint>(legacy.clone()).unwrap().upgrade().unwrap();
+        let documents = &migrated.profile.settings["documents_typst"];
+        assert_eq!(documents["templates"][0]["renderer_version"], "0.13.1");
+        assert_eq!(documents["templates"][0]["source_code"], "unchanged source");
+        assert_eq!(documents["templates"][0]["source_sha256"], "unchanged checksum");
+        assert!(documents["templates"][0].get("compiler_version").is_none());
+        assert_eq!(documents["invoice_bindings"][0]["source_global"], false);
+        assert_eq!(documents["invoice_bindings"][0]["column"], "1");
+        legacy["templates"][0]["renderer_version"] = "different".into();
+        assert!(serde_json::from_value::<LegacyBlueprint>(legacy.clone()).unwrap().upgrade().is_err());
+        legacy["templates"][0].as_object_mut().unwrap().remove("renderer_version");
+        legacy["profile"]["documents_typst"] = serde_json::json!({});
+        assert!(serde_json::from_value::<LegacyBlueprint>(legacy).unwrap().upgrade().is_err());
+    }
+
+    #[test]
+    fn blueprint_compatibility_future_versions_report_supported_range() {
+        let error = parse_blueprint(&serde_json::json!({ "format": FORMAT, "version": VERSION + 1 }).to_string()).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("supported versions are 1 through 3"));
     }
 
     #[test]
