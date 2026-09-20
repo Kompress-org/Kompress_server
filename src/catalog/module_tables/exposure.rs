@@ -213,7 +213,7 @@ impl ExposedTable {
         let names = match &self.columns {
             Some(names) => names.iter().map(String::as_str).collect::<Vec<_>>(),
             None => stored.iter().filter(|column| {
-                !common::system_column::is_system_column(&column.name)
+                !common::system_column::system_column_names().any(|name| name == column.name)
                     && !self.links.iter().any(|link| link.version_column == column.name)
                     && !matches!(&self.row_scope, RowScope::Profile { column: owner } if owner == &column.name)
             }).map(|column| column.name.as_str()).collect(),
@@ -337,6 +337,51 @@ mod tests {
         assert_eq!(spec.storage.history, HistoryPolicy::CurrentOnly);
         assert_eq!(spec.storage.navigation, NavigationPolicy::Direct);
         assert!(spec.defaults.row_display_columns.is_empty());
+    }
+
+    #[test]
+    fn account_storage_column_is_exposed_with_explicit_and_discovered_columns() {
+        let columns = stored(&[("id", "int8", true), ("account", "int8", true)]);
+        for declaration in [
+            ExposedTable::profile("rules"),
+            ExposedTable::profile("rules").columns(["account"]),
+        ] {
+            let spec = declaration.resolve_columns("billing", &columns).unwrap();
+            assert_eq!(spec.storage.columns.len(), 1);
+            assert_eq!(spec.storage.columns[0].physical_name, "account");
+            assert_eq!(spec.defaults.columns[0].display_name, "account");
+        }
+    }
+
+    #[test]
+    fn accounting_revaluation_declaration_accepts_its_account_link() {
+        let columns = stored(&[
+            ("account", "int8", true), ("mode", "text", true), ("reason", "text", false),
+            ("adjustment_account", "int8", false), ("gain_account", "int8", false),
+            ("loss_account", "int8", false), ("policy", "text", false),
+            ("rate_source", "text", false), ("period", "text", false),
+        ]);
+        let declaration = crate::capabilities::contracts::Capability::tables(
+            &crate::modules::accounting::capability::AccountingCapability,
+        ).into_iter()
+            .find(|table| table.name == "currency_revaluation_rules").unwrap();
+        let spec = declaration.resolve_columns("public", &columns).unwrap();
+        assert!(spec.storage.catalog_managed());
+        assert!(spec.storage.links.iter().any(|link| link.column == "account" && link.target_table == "ledger_accounts"));
+    }
+
+    #[test]
+    fn physical_system_columns_and_duplicate_columns_remain_rejected() {
+        for name in common::system_column::system_column_names() {
+            let columns = stored(&[(name, "int8", true)]);
+            let error = ExposedTable::profile("rules").columns([name])
+                .resolve_columns("billing", &columns).unwrap_err();
+            assert_eq!(error.message(), "Duplicate or reserved declared column");
+        }
+        let columns = stored(&[("account", "int8", true)]);
+        let error = ExposedTable::profile("rules").columns(["account", "account"])
+            .resolve_columns("billing", &columns).unwrap_err();
+        assert_eq!(error.message(), "Duplicate or reserved declared column");
     }
 
     #[test]

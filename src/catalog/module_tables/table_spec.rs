@@ -50,7 +50,7 @@ impl TableSpec {
         let mut physical = HashSet::new();
         for column in &self.storage.columns {
             identifier(&column.physical_name)?;
-            if common::system_column::is_system_column(&column.physical_name)
+            if common::system_column::system_column_names().any(|name| name == column.physical_name)
                 || !physical.insert(&column.physical_name)
             {
                 return Err(Status::invalid_argument(
