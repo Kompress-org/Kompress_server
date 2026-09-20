@@ -27,6 +27,10 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
                 "loss_account", "policy", "rate_source", "period",
             ])
             .catalog_managed()
+            .logical_type("mode", "account_revaluation_mode")
+            .logical_type("policy", "account_revaluation_policy")
+            .logical_type("rate_source", "account_revaluation_source")
+            .logical_type("period", "account_revaluation_period")
             .link("account", "ledger_accounts", "account_version")
             .link("adjustment_account", "ledger_accounts", "adjustment_account_version")
             .link("gain_account", "ledger_accounts", "gain_account_version")

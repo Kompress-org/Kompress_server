@@ -29,6 +29,7 @@ pub struct ExposedTable {
     schema: StorageSchema,
     columns: Option<Vec<String>>,
     aliases: Vec<(String, String)>,
+    logical_types: Vec<(String, String)>,
     display_columns: Vec<String>,
     row_scope: RowScope,
     row_writes: super::table_spec::RowWritePolicy,
@@ -50,6 +51,7 @@ impl ExposedTable {
             schema: StorageSchema::Profile,
             columns: None,
             aliases: Vec::new(),
+            logical_types: Vec::new(),
             display_columns: Vec::new(),
             row_scope: RowScope::All,
             row_writes: super::table_spec::RowWritePolicy::Module,
@@ -104,6 +106,12 @@ impl ExposedTable {
 
     pub fn alias(mut self, physical: impl Into<String>, display: impl Into<String>) -> Self {
         self.aliases.push((physical.into(), display.into()));
+        self
+    }
+
+    /// Declares a registered logical field type without changing its physical SQL type.
+    pub fn logical_type(mut self, physical: impl Into<String>, field_type: impl Into<String>) -> Self {
+        self.logical_types.push((physical.into(), field_type.into().trim().to_ascii_lowercase()));
         self
     }
 
@@ -231,7 +239,15 @@ impl ExposedTable {
             physical_name: column.physical_name.clone(),
             display_name: column.physical_name.clone(),
             required: column.not_null,
+            logical_type: None,
         }).collect::<Vec<_>>();
+        for (physical, field_type) in &self.logical_types {
+            let column = defaults.iter_mut().find(|column| &column.physical_name == physical)
+                .ok_or_else(|| Status::invalid_argument(format!("Logical type target '{physical}' is not an exposed physical column")))?;
+            if column.logical_type.replace(field_type.clone()).is_some() {
+                return Err(Status::invalid_argument(format!("Column '{physical}' has more than one logical type declaration")));
+            }
+        }
         let mut aliased = std::collections::HashSet::new();
         for (physical, display) in &self.aliases {
             if !aliased.insert(physical) {
@@ -396,6 +412,68 @@ mod tests {
         assert_eq!(spec.storage.created_at.as_deref(), Some("finalized_at"));
         assert!(ExposedTable::shared("archive").navigation(NavigationPolicy::Tracked)
             .resolve_columns("control", &columns).is_err());
+    }
+
+    #[test]
+    fn logical_types_preserve_storage_and_follow_physical_names_after_aliasing() {
+        let columns = stored(&[("id", "int8", true), ("mode", "text", true), ("policy", "text", false)]);
+        let spec = ExposedTable::profile("rules")
+            .alias("mode", "Renamed mode").alias("policy", "mode")
+            .logical_type("mode", " ACCOUNT_REVALUATION_MODE ")
+            .logical_type("policy", "account_revaluation_policy")
+            .resolve_columns("billing", &columns).unwrap();
+        assert_eq!(spec.storage.columns[0].column_type, ColumnType::Text);
+        assert_eq!(spec.storage.columns[1].column_type, ColumnType::Text);
+        assert_eq!(spec.defaults.columns[0].display_name, "Renamed mode");
+        assert_eq!(spec.defaults.columns[1].display_name, "mode");
+        assert_eq!(super::super::processing::field_type(&spec, &spec.storage.columns[0]), "account_revaluation_mode");
+        assert_eq!(super::super::processing::field_type(&spec, &spec.storage.columns[1]), "account_revaluation_policy");
+        let restored: TableDefaults = serde_json::from_value(serde_json::to_value(&spec.defaults).unwrap()).unwrap();
+        assert_eq!(restored, spec.defaults);
+        let renamed = ExposedTable::profile("rules").alias("mode", "7")
+            .logical_type("mode", "account_revaluation_mode")
+            .resolve_columns("billing", &columns).unwrap();
+        assert_eq!(super::super::processing::field_type(&renamed, &renamed.storage.columns[0]), "account_revaluation_mode");
+    }
+
+    #[test]
+    fn logical_types_reject_unknown_duplicate_aliased_and_incompatible_targets() {
+        let columns = stored(&[("id", "int8", true), ("mode", "text", true), ("number", "int4", true)]);
+        for declaration in [
+            ExposedTable::profile("rules").logical_type("missing", "account_revaluation_mode"),
+            ExposedTable::profile("rules").alias("mode", "Renamed mode").logical_type("Renamed mode", "account_revaluation_mode"),
+            ExposedTable::profile("rules").alias("mode", "7").logical_type("7", "account_revaluation_mode"),
+            ExposedTable::profile("rules").logical_type("mode", "account_revaluation_mode").logical_type("mode", "account_revaluation_policy"),
+            ExposedTable::profile("rules").logical_type("mode", "not_a_registered_type"),
+            ExposedTable::profile("rules").logical_type("number", "account_revaluation_mode"),
+            ExposedTable::profile("rules").logical_type("mode", "bigint"),
+            ExposedTable::profile("rules").columns(["number"]).logical_type("mode", "account_revaluation_mode"),
+            ExposedTable::profile("rules").alias("mode", "Label").alias("number", " label ").logical_type("mode", "account_revaluation_mode"),
+        ] {
+            assert!(declaration.resolve_columns("billing", &columns).is_err(), "{declaration:?}");
+        }
+        let mut spec = ExposedTable::profile("rules").resolve_columns("billing", &columns).unwrap();
+        spec.defaults.columns[1].logical_type = Some("account_revaluation_mode".into());
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn logical_types_cannot_replace_structural_metadata_or_text_encodings() {
+        let columns = stored(&[
+            ("id", "int8", true), ("mode", "text", true), ("account", "int8", true),
+            ("account_version", "int8", true), ("amount", "numeric", false),
+            ("document", "jsonb", false), ("tags", "_text", false), ("key", "uuid", false),
+        ]);
+        for (column, logical) in [
+            ("mode", "phone"), ("mode", "iban"), ("mode", "accounting"),
+            ("account", "account"), ("account", "link(accounts)"), ("amount", "money"),
+            ("document", "text"), ("tags", "text"), ("key", "text"),
+        ] {
+            assert!(ExposedTable::profile("rules").logical_type(column, logical)
+                .resolve_columns("billing", &columns).is_err(), "{column}: {logical}");
+        }
+        assert!(ExposedTable::profile("rules").link("account", "accounts", "account_version")
+            .logical_type("account", "bigint").resolve_columns("billing", &columns).is_err());
     }
 
     #[test]

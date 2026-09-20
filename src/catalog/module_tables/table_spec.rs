@@ -19,6 +19,8 @@ pub struct ColumnDefaults {
     pub physical_name: String,
     pub display_name: String,
     pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logical_type: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,6 +66,33 @@ impl TableSpec {
                 || !defaults.insert(&column.physical_name)
             {
                 return Err(Status::invalid_argument("Invalid declared column defaults"));
+            }
+            if let Some(logical_type) = &column.logical_type {
+                let storage = self.storage.columns.iter().find(|storage| storage.physical_name == column.physical_name)
+                    .ok_or_else(|| Status::invalid_argument("Logical type target is not exposed"))?;
+                let types = crate::column_types::registry::column_type_catalog();
+                let declared = types.iter().find(|kind| kind.describes(logical_type))
+                    .ok_or_else(|| Status::invalid_argument(format!("Unknown logical type '{logical_type}' for column '{}'", column.physical_name)))?;
+                if declared.compound || declared.creation_only || declared.requires_currency
+                    || declared.spelling != crate::column_types::registry::TypeSpelling::Bare
+                    || matches!(declared.name, "phone" | "iban")
+                    || self.storage.links.iter().any(|link| link.column == column.physical_name)
+                {
+                    return Err(Status::invalid_argument(format!(
+                        "Logical type '{logical_type}' for column '{}' requires a separate structural declaration",
+                        column.physical_name,
+                    )));
+                }
+                let expected = declared.sql_type()?;
+                let actual = crate::table_definition::models::map_field_type(storage.column_type.field_type())?;
+                if storage.column_type.text_representation()
+                    || expected.split('(').next() != actual.split('(').next()
+                {
+                    return Err(Status::invalid_argument(format!(
+                        "Logical type '{logical_type}' is incompatible with {} storage for column '{}'",
+                        storage.column_type.postgres_type(), column.physical_name,
+                    )));
+                }
             }
             aliases.insert(&column.display_name, &column.physical_name)
                 .map_err(|_| Status::invalid_argument("Duplicate declared column alias"))?;

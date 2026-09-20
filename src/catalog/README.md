@@ -70,6 +70,16 @@ ExposedTable::shared("module_reports")
     .created_at("finalized_at")
 ```
 
+Use `.logical_type("mode", "account_revaluation_mode")` to retain a registered
+logical field type in client metadata while the migration stores ordinary `TEXT`.
+Logical type targets are exposed physical column names, independent of aliases.
+Registration rejects duplicate or unknown targets, unknown logical types, and
+incompatible SQL storage. Links use `.link(...)`; compound types, types requiring
+currency metadata, and types that create companion columns need their own
+structural declarations. Logical types are part of module defaults and survive
+alias changes and re-registration. Storage discovery and row scoping stay based
+on the physical SQL types.
+
 Selections, alias targets, and row-display selections use physical column names.
 Aliases only affect the public representation. Explicit selections retain the
 declared order; unknown columns, duplicate selections, and colliding canonical

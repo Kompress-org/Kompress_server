@@ -42,6 +42,9 @@ pub(super) async fn resolve(
 pub(super) fn field_type(spec: &TableSpec, column: &ColumnSpec) -> String {
     spec.storage.links.iter().find(|link| link.column == column.physical_name)
         .map(|link| format!("link({})", link.target_table))
+        .or_else(|| spec.defaults.columns.iter()
+            .find(|defaults| defaults.physical_name == column.physical_name)
+            .and_then(|defaults| defaults.logical_type.clone()))
         .unwrap_or_else(|| column.column_type.field_type().into())
 }
 
@@ -78,8 +81,8 @@ mod configuration_tests {
             },
             defaults: TableDefaults {
                 columns: vec![
-                    ColumnDefaults { physical_name: "title".into(), display_name: "Label".into(), required: false },
-                    ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: false },
+                    ColumnDefaults { physical_name: "title".into(), display_name: "Label".into(), required: false, logical_type: None },
+                    ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: false, logical_type: None },
                 ],
                 row_display_columns: vec!["title".into()],
             },
@@ -230,7 +233,7 @@ mod configuration_tests {
     fn saved_aliases_win_and_new_aliases_are_allocated_independently_of_column_order() {
         let mut spec = declaration();
         spec.storage.columns.push(ColumnSpec::new("third", ColumnType::Text));
-        spec.defaults.columns.push(ColumnDefaults { physical_name: "third".into(), display_name: "title (2)".into(), required: false });
+        spec.defaults.columns.push(ColumnDefaults { physical_name: "third".into(), display_name: "title (2)".into(), required: false, logical_type: None });
         let saved = vec![ColumnSettings { physical_name: "title".into(), display_name: "TITLE🙂".into(), module_required_override: None }];
         let configuration = configure(&spec, &saved, None).unwrap();
         assert_eq!(configuration.columns.iter().map(|column| column.display_name.as_str()).collect::<Vec<_>>(), ["TITLE🙂", "title (3)", "title (2)"]);

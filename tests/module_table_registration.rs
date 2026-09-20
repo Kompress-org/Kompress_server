@@ -126,8 +126,8 @@ fn declaration() -> TableSpec {
         },
         defaults: TableDefaults {
             columns: vec![
-                ColumnDefaults { physical_name: "title".into(), display_name: "Document label".into(), required: true },
-                ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: true },
+                ColumnDefaults { physical_name: "title".into(), display_name: "Document label".into(), required: true, logical_type: None },
+                ColumnDefaults { physical_name: "number".into(), display_name: "title".into(), required: true, logical_type: None },
             ],
             row_display_columns: vec!["title".into()],
         },

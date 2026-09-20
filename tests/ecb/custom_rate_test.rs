@@ -1307,6 +1307,29 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND definition.table_name = 'currency_revaluation_rules'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
+        let structure = server::table_structure::get_table_structure(
+            &pool, common::proto::komp_ac::table_structure::GetTableStructureRequest {
+                profile_name: profile.clone(), table_names: vec!["currency_revaluation_rules".into()],
+            },
+        ).await.unwrap();
+        for (physical, logical) in [
+            ("mode", "account_revaluation_mode"),
+            ("policy", "account_revaluation_policy"),
+            ("rate_source", "account_revaluation_source"),
+            ("period", "account_revaluation_period"),
+        ] {
+            let column = structure.table_structures["currency_revaluation_rules"].columns.iter()
+                .find(|column| column.name == physical).unwrap();
+            assert_eq!(column.logical_type, logical);
+        }
+        let stored_types: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        ).bind(table_id).fetch_all(&pool).await.unwrap();
+        provision_accounting(&pool, profile).await;
+        let registered_types: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT id, physical_name, field_type FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+        ).bind(table_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(registered_types, stored_types);
         let source = server::catalog::shared::table_source::load(&*pool, table_id).await.unwrap();
         let storage = source.storage.as_ref().unwrap();
         assert_ne!(&storage.schema, profile);
