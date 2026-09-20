@@ -448,7 +448,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
     }
 
     let ledger_totals = sqlx::query_as::<_, (i64, i64)>(
-        r#"SELECT COUNT(*), COALESCE(SUM("add"), 0)::BIGINT
+        r#"SELECT COUNT(*), COALESCE(SUM(added_amount), 0)::BIGINT
            FROM quantity_ledger
            WHERE schema_id = (SELECT id FROM schemas WHERE name = 'quantity_effect_concurrency') AND name LIKE 'column:%'"#,
     )

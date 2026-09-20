@@ -41,7 +41,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         .map_err(|error| crate::error::internal(format!("Failed to lock quantity ledger: {error}")))?;
 
     let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "type"::SMALLINT AS "type", unit, balance
+        r#"SELECT quantity_type::SMALLINT AS quantity_type, unit, balance
            FROM {}
            WHERE name = $1
            ORDER BY id DESC
@@ -55,7 +55,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
 
     let previous_balance = if let Some(previous) = previous {
         let previous_type_code: i16 = previous
-            .try_get("type")
+            .try_get("quantity_type")
             .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
         let previous_type = QuantityType::from_code(previous_type_code)?;
         let previous_unit: String = previous
@@ -79,9 +79,9 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     let balance = calculate_balance(previous_balance, &entry)?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (name, "type", unit, "sub", "add", balance, schema_id)
+        r#"INSERT INTO {} (name, quantity_type, unit, subtracted_amount, added_amount, balance, schema_id)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id, name, "type"::SMALLINT AS "type", unit, "sub", "add", balance, created_at"#,
+           RETURNING id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at"#,
         relation.storage()
     )))
     .bind(&entry.name)
@@ -125,7 +125,7 @@ pub async fn get_current_quantity(
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, name, "type"::SMALLINT AS "type", unit, "sub", "add", balance, created_at
+        r#"SELECT id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
            FROM {}
            WHERE name = $1
            ORDER BY id DESC
@@ -145,13 +145,13 @@ fn entry_from_row(
     row: &sqlx::postgres::PgRow,
 ) -> Result<QuantityLedgerEntry, Status> {
     let stored_type: i16 = row
-        .try_get("type")
+        .try_get("quantity_type")
         .map_err(|error| crate::error::internal(format!("Failed to read quantity type: {error}")))?;
     let quantity_type = QuantityType::from_code(stored_type)?;
     let unit: String = row.try_get("unit")
         .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?;
-    let subtract = read_optional_quantity_amount(row, "sub", quantity_type, &unit)?;
-    let add = read_optional_quantity_amount(row, "add", quantity_type, &unit)?;
+    let subtract = read_optional_quantity_amount(row, "subtracted_amount", quantity_type, &unit)?;
+    let add = read_optional_quantity_amount(row, "added_amount", quantity_type, &unit)?;
     let balance = read_quantity_amount(row, "balance", quantity_type, &unit)?;
     let entry = QuantityLedgerEntry {
         id: row

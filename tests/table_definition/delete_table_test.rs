@@ -398,7 +398,7 @@ async fn profile_deletion_fails_closed_when_a_managed_system_table_contains_rows
     .await
     .expect("profile creation should succeed");
     sqlx::query(
-        r#"INSERT INTO quantity_ledger (schema_id, name, "type", unit, "add", balance)
+        r#"INSERT INTO quantity_ledger (schema_id, name, quantity_type, unit, added_amount, balance)
            SELECT id, 'manual', 1, 'unit', 1, 1 FROM schemas WHERE name = $1"#,
     )
         .bind(&profile_name)
