@@ -314,7 +314,70 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
         crate::capabilities::registry().normalize_table_blueprint(table)?;
     }
     validate_contract(&blueprint)?;
+    migrate_custom_rate_blueprint(&mut blueprint)?;
+    validate_contract(&blueprint)?;
     Ok(blueprint)
+}
+
+fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status> {
+    use crate::catalog::module_tables::processing::{ModuleColumnConfiguration, ModuleTableConfiguration};
+    let Some(index) = blueprint.tables.iter().position(|table| !table.global && table.name == "custom_exchange_rates") else { return Ok(()); };
+    let table = &blueprint.tables[index];
+    let transition = |field: &str| Status::failed_precondition(format!(
+        "Cannot import custom_exchange_rates. Ask your administrator to update the blueprint’s {field}. Your file is unchanged.",
+    ));
+    if blueprint.module_tables.iter().any(|table| table.table == "custom_exchange_rates") { return Err(transition("duplicate declaration")); }
+    if table.root_table.is_some() { return Err(transition("root_table")); }
+    if table.default_currency.is_some() { return Err(transition("default_currency")); }
+    if !table.settings.is_empty() { return Err(transition("settings")); }
+    if table.indexes_json != serde_json::json!([]) { return Err(transition("indexes_json")); }
+    if !table.links.is_empty() || !table.projections.is_empty() { return Err(transition("links/projections")); }
+    if !table.scripts.is_empty() { return Err(transition("scripts")); }
+    let expected = [("rate_date", "date"), ("accounting_currency", "text"), ("accounting_units", "numeric"),
+        ("foreign_currency", "text"), ("foreign_units", "numeric"), ("note", "text")];
+    if table.columns.len() != expected.len() { return Err(transition("columns")); }
+    let mut physical_names = HashMap::new();
+    let mut columns = Vec::new();
+    for (name, kind) in expected {
+        let column = table.columns.iter().find(|column| column.display_name == name)
+            .ok_or_else(|| transition(&format!("columns.{name}")))?;
+        if !column.field_type.eq_ignore_ascii_case(kind) || column.rounding != MoneyRounding::None
+            || column.currency.is_some() || column.generated_from_physical_column.is_some()
+            || column.invoice_template_managed || column.quantity_ledger || column.boolean_ledger != 0
+        { return Err(transition(&format!("columns.{name}"))); }
+        physical_names.insert(column.physical_name.clone(), name.to_string());
+        columns.push(ModuleColumnConfiguration {
+            physical_name: name.into(), field_type: column.field_type.clone(), alias: column.display_name.clone(),
+            required_override: None, hidden_from_forms: column.hidden_from_forms, option_aliases: column.option_aliases.clone(),
+        });
+    }
+    let mut validations = table.validations.clone();
+    for validation in &mut validations {
+        validation.data_key = physical_names.get(&validation.data_key).ok_or_else(|| transition("validations.data_key"))?.clone();
+        let config = validation.config.as_object_mut().ok_or_else(|| transition("validations.config"))?;
+        if config.contains_key("data_key") { config.insert("data_key".into(), validation.data_key.clone().into()); }
+        if config.contains_key("dataKey") { config.insert("dataKey".into(), validation.data_key.clone().into()); }
+        if let Some(required) = config.get("required").and_then(serde_json::Value::as_bool) {
+            if validation.data_key != "note" && !required { return Err(transition("validations.required")); }
+            columns.iter_mut().find(|column| column.physical_name == validation.data_key).unwrap().required_override = Some(required);
+        }
+    }
+    let configuration = ModuleTableConfiguration {
+        module: "exchange_rates".into(), table: table.name.clone(), columns,
+        row_display_override: Some(table.row_display_columns.clone()), validations, scripts: vec![],
+    };
+    for source in &mut blueprint.tables {
+        for projection in &mut source.projections {
+            if source.links.iter().any(|link| link.physical_column == projection.link_physical_column
+                && !link.target_global && link.target_table == "custom_exchange_rates") {
+                projection.source_physical_column = physical_names.get(&projection.source_physical_column)
+                    .ok_or_else(|| transition("projection source"))?.clone();
+            }
+        }
+    }
+    blueprint.tables.remove(index);
+    blueprint.module_tables.push(configuration);
+    Ok(())
 }
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
@@ -1462,6 +1525,62 @@ mod tests {
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    fn legacy_custom_rates() -> TableContract {
+        let mut source = table("custom_exchange_rates", true);
+        let definitions = [("rate_date", "date"), ("accounting_currency", "text"), ("accounting_units", "numeric"),
+            ("foreign_currency", "text"), ("foreign_units", "numeric"), ("note", "text")];
+        source.columns_json = serde_json::to_value(definitions.iter().map(|(name, kind)| ColumnDefinition {
+            name: (*name).into(), field_type: (*kind).into(), ..Default::default()
+        }).collect::<Vec<_>>()).unwrap();
+        source.columns = definitions.iter().enumerate().map(|(index, (name, kind))| ColumnContract {
+            ordinal: index as i32 + 1, physical_name: (index + 1).to_string(), display_name: (*name).into(),
+            field_type: (*kind).into(), rounding: MoneyRounding::None, currency: None,
+            generated_from_physical_column: None, generated_role: None, hidden_from_forms: false,
+            invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: vec![],
+        }).collect();
+        source.row_display_columns = vec!["foreign_currency".into(), "rate_date".into()];
+        source.validations = vec![ValidationContract {
+            data_key: "6".into(), config: serde_json::json!({"dataKey": "6", "required": true}), locked: true,
+        }];
+        source
+    }
+
+    #[test]
+    fn legacy_custom_rate_blueprint_preserves_presentation_and_validation() {
+        let mut source = legacy_custom_rates();
+        source.columns[5].hidden_from_forms = true;
+        source.columns[5].option_aliases.push(OptionAliasContract { canonical_value: "reviewed".into(), display_alias: "Reviewed".into() });
+        let original = blueprint(vec![source]);
+        let json = serde_json::to_string(&original).unwrap();
+        let migrated = parse_blueprint(&json).unwrap();
+        assert!(migrated.tables.is_empty());
+        let configuration = &migrated.module_tables[0];
+        assert_eq!(configuration.module, "exchange_rates");
+        assert_eq!(configuration.columns[5].physical_name, "note");
+        assert_eq!(configuration.columns[5].required_override, Some(true));
+        assert!(configuration.columns[5].hidden_from_forms);
+        assert_eq!(configuration.columns[5].option_aliases, original.tables[0].columns[5].option_aliases);
+        assert_eq!(configuration.row_display_override.as_ref().unwrap(), &original.tables[0].row_display_columns);
+        assert_eq!(configuration.validations[0].data_key, "note");
+        assert_eq!(configuration.validations[0].config, serde_json::json!({"dataKey": "note", "required": true}));
+        assert!(configuration.validations[0].locked);
+        assert_eq!(parse_blueprint(&serde_json::to_string(&migrated).unwrap()).unwrap(), migrated);
+        assert_eq!(serde_json::to_string(&original).unwrap(), json);
+    }
+
+    #[test]
+    fn legacy_custom_rate_blueprint_reports_ambiguous_contents_without_discarding_them() {
+        let mut source = legacy_custom_rates();
+        source.scripts.push(ScriptContract { target_column: "6".into(), target_column_type: "text".into(),
+            script: "return row[\"1\"]".into(), description: Some("Keep this script".into()) });
+        let original = blueprint(vec![source]);
+        let mut candidate = original.clone();
+        let error = migrate_custom_rate_blueprint(&mut candidate).unwrap_err();
+        assert!(error.message().contains("scripts"));
+        assert!(error.message().contains("Your file is unchanged"));
+        assert_eq!(candidate, original);
     }
 
     #[test]

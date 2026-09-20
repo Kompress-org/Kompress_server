@@ -4,6 +4,7 @@ use super::storage::{CONVERSIONS, METADATA};
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
+        custom_rates(),
         ExposedTable::shared(METADATA).columns([
             "module_id", "basis_date", "rate_date", "target_units", "source_units",
             "context", "method", "rounding", "reason", "usage", "requested_selection", "provider_evidence",
@@ -30,4 +31,11 @@ pub(super) fn global_declarations() -> Vec<ExposedTable> {
             "observation_count", "inserted_observation_count", "error_message",
         ]).created_at("started_at").display_columns(["source_id", "status", "started_at"]),
     ]
+}
+
+pub(super) fn custom_rates() -> ExposedTable {
+    ExposedTable::shared(super::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
+        .columns(["rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"])
+        .catalog_managed()
+        .display_columns(["foreign_currency", "rate_date"])
 }

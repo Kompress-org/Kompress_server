@@ -75,12 +75,7 @@ impl ProfileBlueprint for RateBlueprint {
                 .fetch_one(&mut **tx).await.map_err(internal("Failed to inspect rate storage"))?;
             if installed { load(tx, schema_id).await? } else { empty_settings() }
         } else { empty_settings() };
-        let mut operations = plan_settings(&source, &target, &accounting_code);
-        for table in context.created_tables {
-            if !table.global && table.name == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-                operations.push(BlueprintStep::Execute(RateOperation::ConstrainTable { table: (*table).clone() }));
-            }
-        }
+        let operations = plan_settings(&source, &target, &accounting_code);
         Ok(operations)
     }
 
@@ -95,12 +90,11 @@ pub(crate) enum RateOperation {
     EnableSource { source: String },
     EnsureCurrency { accounting: String, binding: CurrencySourceBinding, existing: bool },
     SelectDefault { binding: CurrencySourceBinding },
-    ConstrainTable { table: crate::capabilities::TableContract },
 }
 
 impl BlueprintOperation for RateOperation {
     fn phase(&self) -> BlueprintImportPhase {
-        match self { Self::ConstrainTable { .. } => BlueprintImportPhase::TablesCreated, _ => BlueprintImportPhase::BeforeTables }
+        BlueprintImportPhase::BeforeTables
     }
 
     fn action(&self) -> BlueprintAction {
@@ -108,7 +102,6 @@ impl BlueprintOperation for RateOperation {
             Self::EnableSource { source } => action(BlueprintActionKind::Add, format!("profile-rate-source/{source}"), "required by the blueprint profile"),
             Self::EnsureCurrency { binding, existing, .. } => action(if *existing { BlueprintActionKind::Reuse } else { BlueprintActionKind::Add }, format!("profile-currency-source/{}/{}", binding.currency, binding.source), "ensure currency source and request rate coverage"),
             Self::SelectDefault { binding } => action(BlueprintActionKind::Add, format!("profile-currency-default/{}/{}", binding.currency, binding.source), "required by the blueprint profile"),
-            Self::ConstrainTable { table } => action(BlueprintActionKind::Add, format!("table/{}/rate-constraints", table.name), "install custom exchange-rate constraints"),
         }
     }
 
@@ -122,7 +115,6 @@ impl BlueprintOperation for RateOperation {
                 ensure_currency_source(&mut **tx, context.target_schema_id, &prepared).await?;
             }
             Self::SelectDefault { binding } => select_currency_default(&mut **tx, context.target_schema_id, currency(&binding.currency)?, &binding.source, DefaultSourcePolicy::RequireSameOrMissing).await?,
-            Self::ConstrainTable { table } => super::constrain_custom_rate_table(tx, context.target_profile_name, context.table_id(table)?).await?,
         }
         Ok(BlueprintApplyResult::default())
     }

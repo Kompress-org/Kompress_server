@@ -1,45 +1,14 @@
 use jiff::civil::Date;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Transaction};
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
 use tonic::Status;
 
 use super::CurrencyCode;
-use crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::column_types::money::parse_decimal_exact;
 
-use super::super::rates::custom::physical_columns;
 
 pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_quote";
-
-pub(crate) async fn constrain_custom_rate_table(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    table_definition_id: i64,
-) -> Result<(), Status> {
-    let columns = physical_columns(&mut **tx, table_definition_id).await?;
-    let sql = crate::table_definition::managed_table::active_unique_index_sql(
-        ACTIVE_RATE_INDEX,
-        profile_name,
-        CUSTOM_EXCHANGE_RATES_TABLE_NAME,
-        &[
-            &columns.rate_date,
-            &columns.accounting_currency,
-            &columns.foreign_currency,
-        ],
-        None,
-    );
-    sqlx::query(sqlx::AssertSqlSafe(sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to constrain custom exchange rates: {error}"
-            ))
-        })?;
-    Ok(())
-}
 
 pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status> {
     let error = error.as_database_error()?;
@@ -76,31 +45,32 @@ pub(crate) fn validate_custom_rate_put_input(data: &PhysicalRow<Value>, names: &
         ),
         ("foreign_currency", validate_currency),
     ] {
-        if data.contains_key(names.physical(field)?) {
+        if data.contains_key(field) {
             validator(required_string(data, names, field)?, field)?;
         }
     }
     for field in ["accounting_units", "foreign_units"] {
-        if data.contains_key(names.physical(field)?) {
+        if data.contains_key(field) {
             validate_units(required_string(data, names, field)?, field)?;
         }
     }
-    if data.contains_key(names.physical("rate_date")?) {
+    if data.contains_key("rate_date") {
         validate_date(required_string(data, names, "rate_date")?)?;
     }
     Ok(())
 }
 
 fn required_string<'a>(data: &'a PhysicalRow<Value>, names: &ColumnNames, field: &str) -> Result<&'a str, Status> {
-    match data.get(names.physical(field)?).and_then(|value| value.kind.as_ref()) {
+    let label = names.alias(field)?;
+    match data.get(field).and_then(|value| value.kind.as_ref()) {
         Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
         Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
             Err(Status::invalid_argument(format!(
-                "Validation failed for column '{field}': value is required"
+                "Validation failed for column '{label}': value is required"
             )))
         }
         _ => Err(Status::invalid_argument(format!(
-            "Expected a string for column '{field}'"
+            "Expected a string for column '{label}'"
         ))),
     }
 }
@@ -136,9 +106,9 @@ mod tests {
     fn names() -> ColumnNames {
         let mut names = ColumnNames::default();
         for (alias, physical) in [
-            ("rate_date", "7"), ("accounting_currency", "2"),
-            ("accounting_units", "9"), ("foreign_currency", "4"),
-            ("foreign_units", "12"),
+            ("rate_date", "rate_date"), ("accounting_currency", "accounting_currency"),
+            ("accounting_units", "accounting_units"), ("foreign_currency", "foreign_currency"),
+            ("foreign_units", "foreign_units"),
         ] {
             names.insert(alias, physical).unwrap();
         }
@@ -163,6 +133,26 @@ mod tests {
         data.remove(names.physical("rate_date").unwrap());
         let error = validate_custom_rate_post_input(&data, &names).unwrap_err();
         assert_eq!(error.message(), "Validation failed for column 'rate_date': value is required");
+    }
+
+    #[test]
+    fn custom_rate_validation_uses_physical_keys_after_alias_resolution() {
+        let mut names = ColumnNames::default();
+        for (alias, physical) in [
+            ("Date", "rate_date"), ("Currency", "accounting_currency"),
+            ("foreign_units", "accounting_units"), ("Foreign currency", "foreign_currency"),
+            ("7", "foreign_units"),
+        ] { names.insert(alias, physical).unwrap(); }
+        let data = row(&names, &[("Date", "2026-09-20"), ("Currency", "EUR"),
+            ("foreign_units", "1"), ("Foreign currency", "USD"), ("7", "1.2")]);
+        validate_custom_rate_post_input(&data, &names).unwrap();
+        assert!(validate_custom_rate_put_input(&row(&names, &[("7", "0")]), &names).is_err());
+        for values in [vec![("unknown", "1")], vec![("7", "1"), (" 7 ", "2")]] {
+            let public = values.into_iter().map(|(key, value)| (key.into(), Value {
+                kind: Some(Kind::StringValue(value.into())),
+            })).collect();
+            assert!(PhysicalRow::from_public(public, &names, &[]).is_err());
+        }
     }
 
     #[test]

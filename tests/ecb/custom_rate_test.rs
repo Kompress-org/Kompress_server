@@ -212,7 +212,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
 }
 
 #[tokio::test]
-async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
+async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let metadata = sqlx::query_as::<_, (String, Vec<String>)>(
         r#"SELECT definition.table_kind,
@@ -228,12 +228,39 @@ async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(metadata.0, "dynamic");
+    assert_eq!(metadata.0, "system");
     assert_eq!(
         metadata.1,
-        vec!["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string(),
-             "5".to_string(), "6".to_string()]
+        vec!["rate_date", "accounting_currency", "accounting_units", "foreign_currency", "foreign_units", "note"]
     );
+
+    let table_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    let source = server::catalog::shared::table_source::load(&*pool, table_id).await.unwrap();
+    let storage = source.storage.as_ref().unwrap();
+    assert_ne!(storage.schema, profile_name);
+    assert_eq!(storage.relation, "custom_exchange_rates");
+    assert_eq!(storage.row_scope, server::catalog::module_tables::table_spec::RowScope::Profile { column: "schema_id".into() });
+    assert_eq!(storage.history, server::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions);
+    assert_eq!(storage.row_writes, server::catalog::module_tables::table_spec::RowWritePolicy::Catalog);
+    let local_storage: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'custom_exchange_rates')",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert!(!local_storage);
+    let second_profile = format!("{profile_name}_other");
+    provision_accounting(&pool, &second_profile).await;
+    let other_rate = enter_custom_rate(&pool, &second_profile, date(FRIDAY), "USD", dec!(2), "Other profile").await;
+    let other_conversion = convert_to_eur_with_custom_rate(&pool, &second_profile, usd(dec!(100)), ordinary(date(MONDAY))).await.unwrap();
+    assert_eq!(*other_conversion.accounting_money().unwrap().amount(), dec!(50));
+    let queued: Vec<String> = sqlx::query_scalar(
+        "SELECT profile_name FROM search_index_outbox WHERE table_name = 'custom_exchange_rates' AND row_id = $1",
+    ).bind(other_rate.inserted_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(queued, vec![second_profile]);
+    let visible: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {} rates WHERE NOT deleted", source.read_sql())))
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(visible, 0);
 
     enter_custom_rate(
         &pool,
@@ -809,10 +836,11 @@ async fn composite_unique_rate_key_allows_deleted_duplicates_and_guards_restorat
         "active copy",
     )
     .await;
-    let table = format!(
-        r#""{}"."custom_exchange_rates""#,
-        profile_name.replace('"', "\"\"")
-    );
+    let definition_id: i64 = sqlx::query_scalar(
+        "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    let table = server::catalog::shared::table_source::load(&*pool, definition_id).await.unwrap().physical_relation();
 
     let conflict = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET deleted = FALSE WHERE id = $1"

@@ -855,7 +855,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     .fetch_optional(&pool)
     .await
     .unwrap();
-    assert_eq!(custom_rate_kind, None);
+    assert_eq!(custom_rate_kind.as_deref(), Some("system"));
 
     let generic_creation_error = post_table_definition(
         &pool,
@@ -885,18 +885,15 @@ async fn accounting_system_tables_are_registered_on_activation(
     )
     .await
     .unwrap();
-    assert!(creation.created);
+    assert!(!creation.created);
     assert!(creation.table_definition_id > 0);
 
-    let duplicate_error = create_custom_exchange_rates_table(
+    let repeated = create_custom_exchange_rates_table(
         &pool,
-        CreateCustomExchangeRatesTableRequest {
-            profile_name: profile_name.clone(),
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(duplicate_error.code(), Code::AlreadyExists);
+        CreateCustomExchangeRatesTableRequest { profile_name: profile_name.clone() },
+    ).await.unwrap();
+    assert!(!repeated.created);
+    assert_eq!(repeated.table_definition_id, creation.table_definition_id);
 
     let custom_rate_kind = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_kind
@@ -908,7 +905,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(custom_rate_kind, "dynamic");
+    assert_eq!(custom_rate_kind, "system");
 }
 
 #[tokio::test]

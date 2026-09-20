@@ -64,29 +64,6 @@ pub(super) async fn copy(
             ))
         })?;
     }
-    if phase == ProfileCopyPhase::TablesCreated {
-        let ids = context.table_id_map.values().copied().collect::<Vec<_>>();
-        let tables = sqlx::query_scalar::<_, i64>(
-            r#"
-            SELECT id
-            FROM table_definitions
-            WHERE id = ANY($1)
-              AND table_name = $2
-            "#,
-        )
-        .bind(&ids)
-        .bind(crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!(
-                "Failed to resolve copied exchange rate tables: {error}"
-            ))
-        })?;
-        for id in tables {
-            super::constrain_custom_rate_table(tx, context.target_profile_name, id).await?;
-        }
-    }
     Ok(())
 }
 

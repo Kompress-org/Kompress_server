@@ -59,15 +59,16 @@ request endpoints.
 
 | Category | Tables |
 | --- | --- |
-| Ordinary editable table definition | `custom_exchange_rates`, separately in each profile |
+| Migration-backed editable exposure | `custom_exchange_rates`, shared storage scoped to each profile |
 | Shared migrations with profile-scoped, read-only catalog exposure | `currency_conversions`, `currency_conversion_metadata` |
 | Shared migrations with global read-only catalog exposure | `official_direct_rate_observations`, `exchange_rate_import_batches` |
 | Internal migrations only | `exchange_rate_coverage`, `profile_enabled_rate_sources`, `profile_foreign_currency_sources`, `profile_foreign_currency_source_defaults` |
 
 `application/tables.rs` declares the exposed columns. Startup registers the global
-library once; profile activation registers the two conversion catalogs. Both
-conversion tables store `schema_id`, and catalog sources filter on the owning
-profile. The conversion-to-metadata link resolves through the same profile's
+library once; profile activation registers custom rates and the two conversion
+catalogs. All three tables store `schema_id`, and catalog sources filter on the
+owning profile. The custom-rate creation endpoint returns the registered catalog
+ID and reports `created: false` when it already exists. The conversion-to-metadata link resolves through the same profile's
 catalog and ordinary table permissions. Raw import payloads remain internal.
 
 The conversion service inserts both records in its caller's transaction. Actor
@@ -81,6 +82,12 @@ of the unused `exchange_rate_conversion_evidence` table. There is no compatibili
 or data-transfer layer for existing per-profile conversion storage; this migration
 layout requires a fresh database. Settings APIs, custom-rate writes, and rate
 calculation continue to use their existing workflows.
+
+Old saved blueprints containing the six dynamic custom-rate columns are converted
+at the import boundary to module-table configuration. Presentation, option aliases,
+and validation settings are retained. Scripts and custom storage changes require a
+field-specific guided transition; the original blueprint is never rewritten. This
+does not migrate data from existing per-profile SQL tables.
 
 ## ECB
 

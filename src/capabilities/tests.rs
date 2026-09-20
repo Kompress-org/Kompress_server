@@ -244,7 +244,7 @@ fn document_providers_are_independent_alternatives_with_shared_migrations() {
 fn prepared_definitions_preserve_order_and_route_column_policies() {
     let selected = registry().selected(&["exchange_rates".into(), "accounting".into()]).unwrap();
     let mut request = PostTableDefinitionRequest {
-        table_name: "custom_exchange_rates".into(),
+        table_name: "ordinary_entries".into(),
         accounting_currency: "EUR".into(),
         columns: [
             ("rate_date", "date"),
@@ -265,12 +265,20 @@ fn prepared_definitions_preserve_order_and_route_column_policies() {
     };
     assert_eq!(accounting.accounting_currency.as_deref(), Some("EUR"));
     for column in &request.columns {
-        assert_eq!(selected.column_policy(column, Some(&states)).unwrap().required, column.name != "note");
+        assert!(!selected.column_policy(column, Some(&states)).unwrap().required);
         assert!(!selected.column_policy(column, None).unwrap().required);
     }
 
-    request.columns.pop();
-    assert_eq!(selected.prepare_definition(&mut request, false).unwrap_err().code(), Code::InvalidArgument);
+}
+
+#[test]
+fn custom_rate_definitions_are_owned_by_migrations() {
+    let selected = registry().selected(&["exchange_rates".into(), "accounting".into()]).unwrap();
+    let mut request = PostTableDefinitionRequest {
+        table_name: "custom_exchange_rates".into(),
+        ..Default::default()
+    };
+    assert_eq!(selected.prepare_definition(&mut request, false).unwrap_err().code(), Code::FailedPrecondition);
 }
 
 #[test]

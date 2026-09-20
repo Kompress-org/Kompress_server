@@ -1,13 +1,13 @@
 use crate::db::DatabaseContext;
 use super::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, CreateCustomExchangeRatesTableRequest,
-    CreateCustomExchangeRatesTableResponse, PostTableDefinitionRequest,
+    CreateCustomExchangeRatesTableRequest,
+    CreateCustomExchangeRatesTableResponse,
 };
 use tonic::Status;
 
 use crate::table_definition::operations::post_table_definition::{
-    execute_table_definition, is_reserved_schema, prepare_table_definition,
+    is_reserved_schema,
     validate_exact_identifier,
 };
 
@@ -48,74 +48,15 @@ pub async fn create_custom_exchange_rates_table(
         crate::error::internal(format!("Custom exchange-rate table lookup failed: {error}"))
     })?;
 
-    if existing.is_some() {
-        return Err(Status::already_exists(format!(
-            "Table '{CUSTOM_EXCHANGE_RATES_TABLE_NAME}' already exists in profile '{profile_name}'"
-        )));
-    }
-
-    let modules = crate::capabilities::for_profile_on(&mut tx, &profile_name).await?;
-    let prepared = prepare_table_definition(PostTableDefinitionRequest {
-        profile_name: profile_name.clone(),
-        table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
-        columns: vec![
-            ColumnDefinition {
-                name: "rate_date".into(),
-                field_type: "date".into(),
-                ..Default::default()
-            },
-            ColumnDefinition {
-                name: "accounting_currency".into(),
-                field_type: "text".into(),
-                ..Default::default()
-            },
-            ColumnDefinition {
-                name: "accounting_units".into(),
-                field_type: "numeric".into(),
-                ..Default::default()
-            },
-            ColumnDefinition {
-                name: "foreign_currency".into(),
-                field_type: "text".into(),
-                ..Default::default()
-            },
-            ColumnDefinition {
-                name: "foreign_units".into(),
-                field_type: "numeric".into(),
-                ..Default::default()
-            },
-            ColumnDefinition {
-                name: "note".into(),
-                field_type: "text".into(),
-                ..Default::default()
-            },
-        ],
-        row_display_columns: vec!["foreign_currency".into(), "rate_date".into()],
-        ..Default::default()
-    }, &modules)?;
-    if let Err(error) = execute_table_definition(&mut tx, prepared).await {
-        let _ = tx.rollback().await;
-        return Err(error);
-    }
-
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-    )
-    .bind(schema_id)
-    .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Created custom exchange-rate table lookup failed: {error}"
-        ))
-    })?;
+    let table_definition_id = crate::catalog::module_tables::registration::register_exposed(
+        &mut tx, "exchange_rates", schema_id, &profile_name, &super::tables::custom_rates(),
+    ).await?;
     schema_change.commit(tx).await.map_err(|error| {
         crate::error::internal(format!("Failed to commit transaction: {error}"))
     })?;
 
     Ok(CreateCustomExchangeRatesTableResponse {
         table_definition_id,
-        created: true,
+        created: existing.is_none(),
     })
 }

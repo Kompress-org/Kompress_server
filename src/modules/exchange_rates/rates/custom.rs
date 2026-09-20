@@ -1,8 +1,7 @@
 use jiff_sqlx::ToSqlx;
 use sqlx::Row;
 use jiff::civil::Date;
-use sqlx::{PgConnection, Postgres};
-use tonic::Status;
+use sqlx::PgConnection;
 
 use super::{
     ConversionRate, CurrencyCode, DirectConversion, DirectConversionContext, DirectQuote,
@@ -69,22 +68,13 @@ async fn custom_rate_on_connection(
     rate_date: Date,
 ) -> Result<Option<CustomRateObservation>, ExchangeRateError> {
     let definition_id = definition_id(connection, profile_name).await?;
-    let columns = physical_columns(&mut *connection, definition_id)
-        .await
-        .map_err(ExchangeRateError::Internal)?;
+    let source = crate::catalog::shared::table_source::load(&mut *connection, definition_id)
+        .await.map_err(ExchangeRateError::Internal)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, row_revision, {accounting_units} AS accounting_units,
-                  {foreign_units} AS foreign_units, COALESCE({note}, '') AS note
-           FROM {}.{} WHERE {rate_date} = $1 AND {accounting_currency} = $2
-             AND {foreign_currency} = $3 AND deleted = FALSE"#,
-        quote_identifier(profile_name),
-        quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME),
-        rate_date = quote_identifier(&columns.rate_date),
-        accounting_currency = quote_identifier(&columns.accounting_currency),
-        accounting_units = quote_identifier(&columns.accounting_units),
-        foreign_currency = quote_identifier(&columns.foreign_currency),
-        foreign_units = quote_identifier(&columns.foreign_units),
-        note = quote_identifier(&columns.note)
+        r#"SELECT id, row_revision, accounting_units, foreign_units, COALESCE(note, '') AS note
+           FROM {} rates WHERE rate_date = $1 AND accounting_currency = $2
+             AND foreign_currency = $3 AND deleted = FALSE"#,
+        source.read_sql(),
     )))
     .bind(rate_date.to_sqlx())
     .bind(accounting_currency.code())
@@ -121,7 +111,7 @@ async fn definition_id(
         })?;
     sqlx::query_scalar::<_, i64>(
         r#"SELECT id FROM table_definitions WHERE schema_id = $1
-        AND table_name = $2 AND table_kind = 'dynamic' AND deleted = FALSE"#,
+        AND table_name = $2 AND deleted = FALSE"#,
     )
     .bind(schema_id)
     .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
@@ -130,42 +120,4 @@ async fn definition_id(
     .ok_or_else(|| ExchangeRateError::CustomRateTableMissing {
         profile: profile_name.to_string(),
     })
-}
-
-pub(in crate::modules::exchange_rates) struct PhysicalColumns {
-    pub(in crate::modules::exchange_rates) rate_date: String,
-    pub(in crate::modules::exchange_rates) accounting_currency: String,
-    pub(in crate::modules::exchange_rates) accounting_units: String,
-    pub(in crate::modules::exchange_rates) foreign_currency: String,
-    pub(in crate::modules::exchange_rates) foreign_units: String,
-    pub(in crate::modules::exchange_rates) note: String,
-}
-pub(in crate::modules::exchange_rates) async fn physical_columns<'e, E: sqlx::Executor<'e, Database = Postgres>>(
-    executor: E,
-    definition_id: i64,
-) -> Result<PhysicalColumns, Status> {
-    let rows = sqlx::query_as::<_, (String, String)>(r#"SELECT display_name, physical_name
-        FROM table_definition_columns WHERE table_definition_id = $1 AND display_name IN
-        ('rate_date','accounting_currency','accounting_units','foreign_currency','foreign_units','note')"#)
-        .bind(definition_id).fetch_all(executor).await
-        .map_err(|error| crate::error::internal(format!("Failed to resolve custom-rate columns: {error}")))?;
-    let physical = |name: &str| {
-        rows.iter()
-            .find(|(display, _)| display == name)
-            .map(|(_, physical)| physical.clone())
-            .ok_or_else(|| {
-                crate::error::internal(format!("Custom exchange-rate column '{name}' is missing"))
-            })
-    };
-    Ok(PhysicalColumns {
-        rate_date: physical("rate_date")?,
-        accounting_currency: physical("accounting_currency")?,
-        accounting_units: physical("accounting_units")?,
-        foreign_currency: physical("foreign_currency")?,
-        foreign_units: physical("foreign_units")?,
-        note: physical("note")?,
-    })
-}
-fn quote_identifier(value: &str) -> String {
-    format!(r#""{}""#, value.replace('"', "\"\""))
 }
