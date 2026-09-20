@@ -449,8 +449,8 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
 
     let ledger_totals = sqlx::query_as::<_, (i64, i64)>(
         r#"SELECT COUNT(*), COALESCE(SUM("add"), 0)::BIGINT
-           FROM "quantity_effect_concurrency"."quantity_ledger"
-           WHERE name LIKE 'column:%'"#,
+           FROM quantity_ledger
+           WHERE schema_id = (SELECT id FROM schemas WHERE name = 'quantity_effect_concurrency') AND name LIKE 'column:%'"#,
     )
     .fetch_one(&pool)
     .await
@@ -461,8 +461,8 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
         r#"SELECT balance::BIGINT
            FROM (
                SELECT DISTINCT ON (name) name, balance
-               FROM "quantity_effect_concurrency"."quantity_ledger"
-               WHERE name LIKE 'column:%'
+               FROM quantity_ledger
+               WHERE schema_id = (SELECT id FROM schemas WHERE name = 'quantity_effect_concurrency') AND name LIKE 'column:%'
                ORDER BY name, id DESC
            ) latest"#,
     )
@@ -662,8 +662,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
         "8"
     );
     let ledger_count_before_rerun = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM "quantity_effect"."quantity_ledger"
-           WHERE name LIKE 'column:%'"#,
+        r#"SELECT COUNT(*) FROM quantity_ledger
+           WHERE schema_id = (SELECT id FROM schemas WHERE name = 'quantity_effect') AND name LIKE 'column:%'"#,
     )
     .fetch_one(&pool)
     .await
@@ -685,8 +685,8 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     .await
     .unwrap();
     let ledger_count_after_rerun = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM "quantity_effect"."quantity_ledger"
-           WHERE name LIKE 'column:%'"#,
+        r#"SELECT COUNT(*) FROM quantity_ledger
+           WHERE schema_id = (SELECT id FROM schemas WHERE name = 'quantity_effect') AND name LIKE 'column:%'"#,
     )
     .fetch_one(&pool)
     .await

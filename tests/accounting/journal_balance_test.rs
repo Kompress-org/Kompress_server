@@ -1418,6 +1418,9 @@ async fn postgres_numeric_outside_decimal_domain_fails_decoding() {
 }
 
 fn profile_table(profile_name: &str, table_name: &str) -> String {
+    if table_name == "quantity_ledger" {
+        return format!("(SELECT * FROM quantity_ledger WHERE schema_id = (SELECT id FROM schemas WHERE name = '{}'))", profile_name.replace('\'', "''"));
+    }
     if matches!(table_name, "general_ledger" | "journal_lines" | "ledger_accounts") {
         return format!(r#"public."{table_name}""#);
     }

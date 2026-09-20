@@ -397,12 +397,11 @@ async fn profile_deletion_fails_closed_when_a_managed_system_table_contains_rows
     )
     .await
     .expect("profile creation should succeed");
-    let insert_sql = format!(
-        r#"INSERT INTO "{}"."quantity_ledger" (name, "type", unit, "add", balance)
-           VALUES ('manual', 1, 'unit', 1, 1)"#,
-        profile_name,
-    );
-    sqlx::query(sqlx::AssertSqlSafe(insert_sql))
+    sqlx::query(
+        r#"INSERT INTO quantity_ledger (schema_id, name, "type", unit, "add", balance)
+           SELECT id, 'manual', 1, 'unit', 1, 1 FROM schemas WHERE name = $1"#,
+    )
+        .bind(&profile_name)
         .execute(&pool)
         .await
         .expect("managed data fixture should be created");

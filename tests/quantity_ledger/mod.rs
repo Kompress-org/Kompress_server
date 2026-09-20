@@ -87,6 +87,21 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
         ["name"]
     );
 
+    let storage = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT binding.storage FROM table_storage_bindings binding
+         JOIN table_definitions definition ON definition.id = binding.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'quantity_ledger'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert_eq!(storage["relation"], "quantity_ledger");
+    assert_eq!(storage["row_scope"]["kind"], "profile");
+    assert_eq!(storage["row_scope"]["column"], "schema_id");
+    assert_ne!(storage["schema"], profile_name);
+    let local_storage: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'quantity_ledger')",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    assert!(!local_storage);
+
     let indexed_jobs = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quantity_ledger'",
     )
@@ -94,7 +109,7 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
     .fetch_one(&pool)
     .await
     .expect("quantity search jobs must be countable");
-    assert_eq!(indexed_jobs, 0);
+    assert_eq!(indexed_jobs, 2);
 }
 
 #[tokio::test]
@@ -148,7 +163,7 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
     const WRITERS: usize = 8;
     let pool = setup_isolated_db_with_max_connections(WRITERS as u32 + 2).await;
     let profile_name = test_profile_name(&pool).await;
-    let ledger_table = format!("\"{}\".\"quantity_ledger\"", profile_name.replace('"', "\"\""));
+    let ledger_table = "quantity_ledger";
     let mut blocker = pool.begin().await.unwrap();
     sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {ledger_table} IN SHARE MODE")))
         .execute(&mut *blocker)
@@ -247,4 +262,33 @@ async fn money_precision_failure_preserves_the_previous_ledger_entry() {
     assert_eq!(current.id, initial.id);
     assert_eq!(current.balance, initial.balance);
     assert_eq!(current.unit, "EUR");
+}
+
+#[tokio::test]
+#[serial]
+async fn shared_quantity_storage_isolates_profiles_and_search_jobs() {
+    let (pool, first_profile) = setup_quantity_ledger().await;
+    let second_profile = format!("quantity_other_{}", uuid::Uuid::new_v4().simple());
+    server::table_definition::create_profile(&pool, &second_profile, Some("EUR"))
+        .await.unwrap();
+    for (profile, amount) in [(&first_profile, dec!(10)), (&second_profile, dec!(25))] {
+        post_quantity_entry(&pool, entry(profile, "stock", QuantityType::Integer, "piece", QuantityChange::Add(amount)))
+            .await.unwrap();
+    }
+    for (profile, expected) in [(&first_profile, dec!(10)), (&second_profile, dec!(25))] {
+        assert_eq!(get_current_quantity(&pool, profile, "stock").await.unwrap().balance, expected);
+        let table_id: i64 = sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = 'quantity_ledger'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        let source = server::catalog::shared::table_source::load(&*pool, table_id).await.unwrap();
+        let balances: Vec<Decimal> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT balance FROM {} ledger", source.read_sql(),
+        ))).fetch_all(&pool).await.unwrap();
+        assert_eq!(balances, vec![expected]);
+        let jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quantity_ledger'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert_eq!(jobs, 1);
+    }
 }

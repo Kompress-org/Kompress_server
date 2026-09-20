@@ -41,7 +41,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         .map_err(|error| crate::error::internal(format!("Failed to lock quantity ledger: {error}")))?;
 
     let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "type", unit, balance
+        r#"SELECT "type"::SMALLINT AS "type", unit, balance
            FROM {}
            WHERE name = $1
            ORDER BY id DESC
@@ -79,17 +79,18 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     let balance = calculate_balance(previous_balance, &entry)?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (name, "type", unit, "sub", "add", balance)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id, name, "type", unit, "sub", "add", balance, created_at"#,
-        relation.table()
+        r#"INSERT INTO {} (name, "type", unit, "sub", "add", balance, schema_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           RETURNING id, name, "type"::SMALLINT AS "type", unit, "sub", "add", balance, created_at"#,
+        relation.storage()
     )))
     .bind(&entry.name)
-    .bind(entry.quantity_type.code())
+    .bind(i32::from(entry.quantity_type.code()))
     .bind(&entry.unit)
     .bind(subtract)
     .bind(add)
     .bind(balance)
+    .bind(relation.schema_id())
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to post quantity entry: {error}")))?;
@@ -124,7 +125,7 @@ pub async fn get_current_quantity(
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, name, "type", unit, "sub", "add", balance, created_at
+        r#"SELECT id, name, "type"::SMALLINT AS "type", unit, "sub", "add", balance, created_at
            FROM {}
            WHERE name = $1
            ORDER BY id DESC

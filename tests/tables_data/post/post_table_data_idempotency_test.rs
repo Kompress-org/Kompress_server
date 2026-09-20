@@ -185,8 +185,8 @@ async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_
     );
 
     let ledger_entries = sqlx::query_scalar::<_, i64>(
-        r#"SELECT COUNT(*) FROM "post_idempotency"."quantity_ledger"
-           WHERE name LIKE 'column:%'"#,
+        r#"SELECT COUNT(*) FROM quantity_ledger
+           WHERE schema_id = (SELECT id FROM schemas WHERE name = 'post_idempotency') AND name LIKE 'column:%'"#,
     )
     .fetch_one(pool)
     .await

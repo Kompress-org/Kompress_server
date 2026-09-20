@@ -134,12 +134,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
     .fetch_all(&pool)
     .await
     .expect("managed accounting relations must be inspectable");
-    assert_eq!(
-        physical_tables,
-        vec![
-            ("quantity_ledger".to_string(), "r".to_string()),
-        ]
-    );
+    assert!(physical_tables.is_empty());
 }
 
 #[tokio::test]
