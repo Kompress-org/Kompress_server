@@ -6,7 +6,7 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "ledger_accounts", "general_ledger", "journal_lines", "accounting_periods",
     "accounting_period_balances", "accounting_period_denomination_balances",
     "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
-    "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules",
+    "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules", "currency_revaluation_rules",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
@@ -21,6 +21,17 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .catalog_managed()
             .link("result_account", "ledger_accounts", "result_account_version")
             .display_by("result_account"),
+        ExposedTable::shared(super::periods::revaluation_setup::TABLE)
+            .columns([
+                "account", "mode", "reason", "adjustment_account", "gain_account",
+                "loss_account", "policy", "rate_source", "period",
+            ])
+            .catalog_managed()
+            .link("account", "ledger_accounts", "account_version")
+            .link("adjustment_account", "ledger_accounts", "adjustment_account_version")
+            .link("gain_account", "ledger_accounts", "gain_account_version")
+            .link("loss_account", "ledger_accounts", "loss_account_version")
+            .display_columns(["account", "mode"]),
         ExposedTable::shared("general_ledger").columns([
             "journal_name", "currency", "description", "accounting_period_id",
             "total_debit", "total_credit", "active_line_count", "balance",

@@ -1268,3 +1268,73 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         .bind(id("foreign-income")).fetch_one(&pool).await.unwrap();
     assert_eq!(restored, (dec!(-4), dec!(-100)));
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_search() {
+    use server::catalog::module_tables::table_spec::{HistoryPolicy, RowScope, RowWritePolicy};
+
+    let (pool, first) = setup_profile_with_custom_rates().await;
+    let second = format!("revaluation_{}", Uuid::new_v4().simple());
+    server::table_definition::create_profile(&pool, &second, Some("EUR")).await.unwrap();
+    provision_accounting(&pool, &second).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
+    let mut accounts = Vec::new();
+    for profile in [&first, &second] {
+        create_account_fixture(&pool, crate::common::AccountFixture {
+            profile_name: profile.clone(), account: "foreign-bank".into(), denomination_currency: "CZK".into(),
+        }).await.unwrap();
+        let account: i64 = sqlx::query_scalar(
+            "SELECT account.id FROM ledger_accounts account JOIN schemas profile ON profile.id = account.schema_id
+             WHERE profile.name = $1 AND account.full_path = 'foreign-bank'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        accounts.push(account);
+        let rule = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
+            data: HashMap::from([
+                ("account".into(), string_value(&account.to_string())),
+                ("mode".into(), string_value("manual")),
+            ]),
+        }, &indexer).await.unwrap();
+        let updated = put_table_data(&pool, PutTableDataRequest {
+            profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
+            id: rule.inserted_id, expected_revision: rule.row_revision,
+            data: HashMap::from([("reason".into(), string_value("Reviewed manually"))]),
+        }, &indexer).await.unwrap();
+        assert!(updated.row_revision > rule.row_revision);
+
+        let table_id: i64 = sqlx::query_scalar(
+            "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = $1 AND definition.table_name = 'currency_revaluation_rules'",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        let source = server::catalog::shared::table_source::load(&*pool, table_id).await.unwrap();
+        let storage = source.storage.as_ref().unwrap();
+        assert_ne!(&storage.schema, profile);
+        assert_eq!(storage.relation, "currency_revaluation_rules");
+        assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
+        assert_eq!(storage.row_writes, RowWritePolicy::Catalog);
+        assert_eq!(storage.history, HistoryPolicy::ManagedVersions);
+        assert_eq!(storage.links.len(), 4);
+        let visible: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT account FROM {} rules WHERE NOT deleted", source.read_sql(),
+        ))).fetch_all(&pool).await.unwrap();
+        assert_eq!(visible, vec![account]);
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT profile_name FROM search_index_outbox
+             WHERE table_name = 'currency_revaluation_rules' AND row_id = $1",
+        ).bind(rule.inserted_id).fetch_all(&pool).await.unwrap();
+        assert_eq!(queued, vec![profile.clone()]);
+        let local_storage: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = $1 AND tablename = 'currency_revaluation_rules')",
+        ).bind(profile).fetch_one(&pool).await.unwrap();
+        assert!(!local_storage);
+    }
+    let foreign_link = post_table_data(&pool, PostTableDataRequest {
+        profile_name: second, table_name: "currency_revaluation_rules".into(),
+        data: HashMap::from([
+            ("account".into(), string_value(&accounts[0].to_string())),
+            ("mode".into(), string_value("manual")),
+        ]),
+    }, &indexer).await;
+    assert!(foreign_link.is_err());
+}

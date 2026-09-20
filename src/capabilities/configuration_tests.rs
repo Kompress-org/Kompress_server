@@ -359,7 +359,7 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
     crate::db::migrate(&pool).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions WHERE is_global = FALSE")
         .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 18);
+    assert_eq!(count, 2 * crate::modules::accounting::tables::CATALOG_TABLES.len() as i64);
     for profile in ["first", "second"] {
         set_configuration(&db, request(profile, &[])).await.unwrap();
         assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());

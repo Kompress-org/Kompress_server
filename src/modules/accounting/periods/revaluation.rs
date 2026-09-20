@@ -200,14 +200,17 @@ pub(crate) async fn ensure_account_not_configured(
         crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile)
             .await?;
     super::lifecycle::lock_schema_periods_exclusive(tx, relations.schema_id()).await?;
+    let rules = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
+        &mut **tx, profile, super::revaluation_setup::TABLE,
+    ).await?;
     let referenced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM {}.{}
+               FROM {} rules
                WHERE deleted = FALSE
                  AND $1 IN (account, adjustment_account, gain_account, loss_account)
            )"#,
-        quote(profile), quote(super::revaluation_setup::TABLE),
+        rules,
     ))).bind(account_id).fetch_one(&mut **tx).await.map_err(db)?;
     if referenced {
         return Err(Status::failed_precondition("This account is referenced by a currency revaluation decision"));
@@ -512,18 +515,20 @@ async fn load_rules(
 ) -> Result<Vec<Rule>, Status> {
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
     let paths = load_account_paths(&mut **tx, &tracking).await?;
+    let rules = crate::catalog::shared::schema_qualifier::qualify_table_name_for_data(
+        &mut **tx, relations.profile_name(), super::revaluation_setup::TABLE,
+    ).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT ledger.id AS account_id,
                   ledger.denomination_currency,
                   COALESCE(to_jsonb(settings), 'null'::jsonb) AS settings
            FROM {ledger} ledger
-           LEFT JOIN {profile}.{table} settings
+           LEFT JOIN {rules} settings
              ON settings.account = ledger.id
             AND settings.deleted = FALSE
            WHERE ledger.deleted = FALSE
            ORDER BY ledger.id, settings.id"#,
-        profile = quote(relations.profile_name()),
-        table = quote(super::revaluation_setup::TABLE),
+        rules = rules,
         ledger = tracking.table(),
     )))
     .fetch_all(&mut **tx)

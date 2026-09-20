@@ -2668,14 +2668,19 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE",
         ).bind(profile).fetch_all(&pool).await.unwrap();
-        assert_eq!(registered.len(), 9);
+        assert_eq!(registered.len(), 12);
         for (id, table) in registered {
             let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
             let storage = source.storage.unwrap();
             assert_eq!(storage.schema, "public");
             assert_eq!(storage.relation, table);
             assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
-            assert_eq!(storage.row_writes, RowWritePolicy::Module);
+            let expected_writes = if matches!(table.as_str(), "currency_revaluation_rules" | "profit_loss_transfer_rules") {
+                RowWritePolicy::Catalog
+            } else {
+                RowWritePolicy::Module
+            };
+            assert_eq!(storage.row_writes, expected_writes);
         }
         let user_tables: Vec<String> = sqlx::query_scalar(
             "SELECT definition.table_name FROM table_definitions definition
@@ -2684,11 +2689,12 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
              WHERE profile.name = $1 AND definition.table_name IN ('chart', 'entries', 'currency_revaluation_rules')
                AND binding.table_definition_id IS NULL ORDER BY definition.table_name",
         ).bind(profile).fetch_all(&pool).await.unwrap();
-        assert_eq!(user_tables, vec!["chart", "currency_revaluation_rules", "entries"]);
+        assert_eq!(user_tables, vec!["chart", "entries"]);
         let no_profile_storage: bool = sqlx::query_scalar(
             "SELECT to_regclass(quote_ident($1) || '.general_ledger') IS NULL
                 AND to_regclass(quote_ident($1) || '.journal_lines') IS NULL
-                AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL",
+                AND to_regclass(quote_ident($1) || '.ledger_accounts') IS NULL
+                AND to_regclass(quote_ident($1) || '.currency_revaluation_rules') IS NULL",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         assert!(no_profile_storage);
     }

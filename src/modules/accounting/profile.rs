@@ -192,7 +192,6 @@ pub(super) async fn activate(
         "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
     ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if has_accounts {
-        super::periods::revaluation_setup::provision(tx, context.schema_id, context.profile_name).await?;
         super::periods::revaluation_setup::provision_currency(tx, context.schema_id, context.profile_name).await?;
     }
     Ok(())
