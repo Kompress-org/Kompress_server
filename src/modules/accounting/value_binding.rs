@@ -26,21 +26,18 @@ impl AccountBinding {
 
     pub(crate) async fn expose_search_output(
         &self,
-        db_pool: &PgPool,
-        profile_name: &str,
+        _db_pool: &PgPool,
+        _profile_name: &str,
         content: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<String, Status> {
-        if self.physical_name != super::relations::JOURNAL_ACCOUNT_COLUMN {
-            let stored = match content.get(&self.mapped_name) {
-                Some(serde_json::Value::Number(value)) => value.to_string(),
-                Some(serde_json::Value::String(value)) => value.clone(),
-                None | Some(serde_json::Value::Null) => return Ok(self.public_name.clone()),
-                _ => return Err(crate::error::internal("Stored account reference is invalid")),
-            };
-            let mut data = HashMap::from([(self.mapped_name.clone(), stored)]);
-            expose_account_output(db_pool, profile_name, Some(self), &mut data).await?;
-            content.remove(&self.mapped_name);
-            content.extend(data.into_iter().map(|(key, value)| (key, serde_json::Value::String(value))));
+        match content.get(&self.mapped_name) {
+            Some(serde_json::Value::String(_)) => {
+                if let Some(path) = content.remove(&self.mapped_name) {
+                    content.insert(self.public_name.clone(), path);
+                }
+            }
+            None | Some(serde_json::Value::Null) => {}
+            _ => return Err(crate::error::internal("Indexed account path is invalid")),
         }
         Ok(self.public_name.clone())
     }
@@ -333,6 +330,29 @@ mod tests {
         assert_eq!(data, before);
         let mut response = common::proto::komp_ac::tables_data::GetTableDataResponse::default();
         require_send(empty.decorate_read_response(&pool, "profile", 1, 1, &mut response)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn search_output_preserves_projected_account_paths() {
+        use serde_json::{Value, json};
+
+        let pool = sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
+        for public_name in ["Account", "Renamed Account", "7", "stored_alias"] {
+            for path in ["311", "311/11/2", "Assets/Bank/Main", ""] {
+                let bindings = bindings(public_name, "account_id");
+                let Value::Object(mut content) = json!({"stored_alias": path, "unrelated": "kept"}) else { unreachable!() };
+                let fallback = bindings.expose_search_output(&pool, "profile", &mut content).await.unwrap();
+                assert_eq!(fallback.as_deref(), Some(public_name));
+                assert_eq!(content.get(public_name), Some(&json!(path)));
+                assert_eq!(content.get("unrelated"), Some(&json!("kept")));
+                assert_eq!(content.len(), 2);
+            }
+        }
+        for invalid in [json!(311), json!(true), json!([]), json!({})] {
+            let bindings = bindings("Account", "account_id");
+            let Value::Object(mut content) = json!({"stored_alias": invalid}) else { unreachable!() };
+            assert!(bindings.expose_search_output(&pool, "profile", &mut content).await.is_err());
+        }
     }
 
     #[test]
