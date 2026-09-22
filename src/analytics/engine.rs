@@ -33,6 +33,14 @@ const MAX_SQL_BYTES: usize = 64 * 1024;
 pub const DEFAULT_MAX_ROWS: usize = 1_000;
 pub const MAX_ROWS: usize = 10_000;
 
+#[derive(Clone, Debug)]
+pub struct ViewDateFilter {
+    pub table: String,
+    pub column: String,
+    pub start: i32,
+    pub end: i32,
+}
+
 /// Shared DataFusion execution core.
 ///
 /// Applications normally access this through `AnalyticsRuntime`, which loads
@@ -178,6 +186,18 @@ impl AnalyticsEngine {
         requested_max_rows: u32,
         parameters: HashMap<String, datafusion::scalar::ScalarValue>,
     ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        self.prepare_query_with_date_filter(profile_name, tables, sql, requested_max_rows, parameters, None).await
+    }
+
+    pub async fn prepare_query_with_date_filter(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        requested_max_rows: u32,
+        parameters: HashMap<String, datafusion::scalar::ScalarValue>,
+        date_filter: Option<&ViewDateFilter>,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
         validate_read_only_query(sql)?;
         let max_rows = normalize_max_rows(requested_max_rows)?;
         let permit = Arc::clone(&self.concurrency)
@@ -187,7 +207,7 @@ impl AnalyticsEngine {
                 AnalyticsError::Unavailable("Analytics execution is shutting down".to_string())
             })?;
 
-        let context = tokio::time::timeout(QUERY_TIMEOUT, self.build_context(profile_name, tables))
+        let context = tokio::time::timeout(QUERY_TIMEOUT, self.build_context(profile_name, tables, date_filter))
             .await
             .map_err(|_| {
                 AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
@@ -241,7 +261,7 @@ impl AnalyticsEngine {
             AnalyticsError::Unavailable("Analytics execution is shutting down".into())
         })?;
         tokio::time::timeout(QUERY_TIMEOUT, async {
-            let context = self.build_context(profile_name, tables).await?;
+            let context = self.build_context(profile_name, tables, None).await?;
             describe_in_context(&context, sql, parameters).await
         }).await.map_err(|_| AnalyticsError::DeadlineExceeded("Report validation timed out".into()))?
     }
@@ -250,7 +270,11 @@ impl AnalyticsEngine {
         &self,
         profile_name: &str,
         tables: &[AnalyticsTableMetadata],
+        date_filter: Option<&ViewDateFilter>,
     ) -> Result<SessionContext, AnalyticsError> {
+        if date_filter.is_some_and(|filter| !tables.iter().any(|table| table.table_name == filter.table)) {
+            return Err(AnalyticsError::FailedPrecondition("View period source table is not available".into()));
+        }
         let target_partitions = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(1)
@@ -282,6 +306,10 @@ impl AnalyticsEngine {
                 })?;
             let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
             let view = alias_view(&context, provider, table)?;
+            let view = match date_filter.filter(|filter| filter.table == table.table_name) {
+                Some(filter) => date_filtered_view(&context, view, filter)?,
+                None => view,
+            };
             schema
                 .register_table(table.table_name.clone(), view)
                 .map_err(map_catalog_error)?;
@@ -305,6 +333,28 @@ async fn describe_in_context(
     let dataframe = context.sql(sql).await.map_err(map_query_error)?;
     let dataframe = dataframe.with_param_values(parameters).map_err(map_query_error)?;
     Ok(dataframe.schema().inner().clone())
+}
+
+fn date_filtered_view(
+    context: &SessionContext,
+    provider: Arc<dyn TableProvider>,
+    filter: &ViewDateFilter,
+) -> Result<Arc<dyn TableProvider>, AnalyticsError> {
+    use datafusion::arrow::datatypes::DataType;
+    let schema = provider.schema();
+    let field = schema.field_with_name(&filter.column).map_err(|_| {
+        AnalyticsError::FailedPrecondition("View period date column is not available".into())
+    })?;
+    if !matches!(field.data_type(), DataType::Date32 | DataType::Date64) {
+        return Err(AnalyticsError::FailedPrecondition("View period requires a Date source column".into()));
+    }
+    let column = datafusion::logical_expr::cast(
+        datafusion::logical_expr::Expr::Column(datafusion::common::Column::from_name(&filter.column)), DataType::Date32,
+    );
+    context.read_table(provider).map_err(map_query_error)?
+        .filter(column.clone().gt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(filter.start))))
+            .and(column.lt_eq(lit(datafusion::scalar::ScalarValue::Date32(Some(filter.end))))))
+        .map(|dataframe| dataframe.into_view()).map_err(map_query_error)
 }
 
 fn alias_view(
@@ -502,6 +552,40 @@ mod tests {
     use std::collections::HashMap;
     use datafusion::prelude::SessionContext;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn viewing_period_filters_source_rows_before_totals_and_discard_restores_them() {
+        use datafusion::arrow::array::Date32Array;
+        let schema = Arc::new(Schema::new(vec![Field::new("1", DataType::Date32, true), Field::new("2", DataType::Int64, false)]));
+        let batch = RecordBatch::try_new(Arc::clone(&schema), vec![
+            Arc::new(Date32Array::from(vec![Some(0), Some(1), Some(2), None])) as ArrayRef,
+            Arc::new(Int64Array::from(vec![10, 20, 30, 40])) as ArrayRef,
+        ]).unwrap();
+        let source = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+        let table = AnalyticsTableMetadata { id: 1, table_name: "invoices".into(), physical_schema: "profile".into(), source: None,
+            columns: [("1", "Issued.On", "date"), ("2", "Amount", "integer")].into_iter().map(|(physical, alias, kind)| AnalyticsColumnMetadata {
+                physical_name: physical.into(), display_name: alias.into(), field_type: kind.into(),
+                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new(),
+            }).collect(), links: vec![],
+        };
+        let context = SessionContext::new();
+        let original = alias_view(&context, source, &table).unwrap();
+        let filter = super::ViewDateFilter { table: "invoices".into(), column: "Issued.On".into(), start: 1, end: 2 };
+        let narrowed = super::date_filtered_view(&context, original.clone(), &filter).unwrap();
+        context.register_table("narrowed", narrowed).unwrap();
+        context.register_table("original", original.clone()).unwrap();
+        let sql = "SELECT SUM(\"Amount\") AS total FROM narrowed";
+        let batches = context.sql(sql).await.unwrap().collect().await.unwrap();
+        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 50);
+        let batches = context.sql("SELECT SUM(\"Amount\") AS total FROM original").await.unwrap().collect().await.unwrap();
+        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 100);
+        let same_day = super::ViewDateFilter { end: 1, ..filter.clone() };
+        context.register_table("same_day", super::date_filtered_view(&context, original.clone(), &same_day).unwrap()).unwrap();
+        let batches = context.sql("SELECT SUM(\"Amount\") FROM same_day").await.unwrap().collect().await.unwrap();
+        assert_eq!(batches[0].column(0).as_any().downcast_ref::<Int64Array>().unwrap().value(0), 20);
+        assert!(super::date_filtered_view(&context, original.clone(), &super::ViewDateFilter { column: "1".into(), ..filter.clone() }).is_err());
+        assert!(super::date_filtered_view(&context, original, &super::ViewDateFilter { column: "Amount".into(), ..filter }).is_err());
+    }
 
     #[derive(Debug)]
     struct SchemaOnlyTable;

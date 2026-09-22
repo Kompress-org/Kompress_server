@@ -55,6 +55,58 @@ fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
     Ok(())
 }
 
+fn view_date_filter(dataset: &ReportDatasetDefinition, period: Option<&ReportViewPeriod>) -> Result<Option<crate::analytics::engine::ViewDateFilter>, Status> {
+    let Some(period) = period else { return Ok(None); };
+    let source = dataset.view_date.as_ref().ok_or_else(|| Status::invalid_argument("This query does not allow a viewing period"))?;
+    let parse = |value: &str| -> Result<jiff::civil::Date, Status> {
+        let date: jiff::civil::Date = value.parse().map_err(|_| Status::invalid_argument("View period requires valid ISO dates"))?;
+        if value.len() != 10 || date.to_string() != value { return Err(Status::invalid_argument("View period requires valid ISO dates")); }
+        Ok(date)
+    };
+    let start = parse(&period.start)?;
+    let end = parse(&period.end)?;
+    if start > end { return Err(Status::invalid_argument("The viewing period ends before it starts")); }
+    let epoch = jiff::civil::date(1970, 1, 1);
+    let days = |date: jiff::civil::Date| date.since((jiff::Unit::Day, epoch))
+        .map(|span| span.get_days()).map_err(|error| Status::invalid_argument(error.to_string()));
+    Ok(Some(crate::analytics::engine::ViewDateFilter { table: source.table_name.clone(), column: source.column_name.clone(), start: days(start)?, end: days(end)? }))
+}
+
+fn validate_view_date(dataset: &ReportDatasetDefinition, tables: &[crate::analytics::catalog::AnalyticsTableMetadata]) -> Result<(), Status> {
+    let Some(source) = &dataset.view_date else { return Ok(()); };
+    let column = tables.iter().find(|table| table.table_name == source.table_name)
+        .and_then(|table| table.columns.iter().find(|column| column.display_name == source.column_name))
+        .ok_or_else(|| Status::failed_precondition("Choose an accessible source date for the viewing period"))?;
+    if !column.field_type.eq_ignore_ascii_case("date") {
+        return Err(Status::invalid_argument("View period requires a Date source column"));
+    }
+    struct References<'a> { table: &'a str, found: bool, shadowed: bool }
+    impl Visitor for References<'_> {
+        type Break = ();
+        fn pre_visit_relation(&mut self, relation: &datafusion::sql::sqlparser::ast::ObjectName) -> ControlFlow<()> {
+            if relation.0.last().and_then(|part| part.as_ident()).is_some_and(|name| {
+                if name.quote_style.is_some() { name.value == self.table } else { name.value.to_lowercase() == self.table }
+            }) { self.found = true; }
+            ControlFlow::Continue(())
+        }
+        fn pre_visit_query(&mut self, query: &datafusion::sql::sqlparser::ast::Query) -> ControlFlow<()> {
+            if query.with.as_ref().is_some_and(|with| with.cte_tables.iter().any(|cte| {
+                let name = &cte.alias.name;
+                if name.quote_style.is_some() { name.value == self.table } else { name.value.to_lowercase() == self.table }
+            })) { self.shadowed = true; }
+            ControlFlow::Continue(())
+        }
+    }
+    let mut references = References { table: &source.table_name, found: false, shadowed: false };
+    for statement in DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {}).map_err(|error| Status::invalid_argument(error.to_string()))? {
+        if let Statement::Statement(statement) = statement { let _ = statement.visit(&mut references); }
+    }
+    if !references.found || references.shadowed {
+        return Err(Status::invalid_argument("The viewing-period source must be a table used by this query, without a same-named CTE"));
+    }
+    Ok(())
+}
+
 fn check_schema(
     schema: &datafusion::arrow::datatypes::Schema,
     dataset: &ReportDatasetDefinition,
@@ -195,6 +247,7 @@ impl ReportingServiceImpl {
         values: HashMap<String, Parameter>,
         export: bool,
         infer_columns: bool,
+        view_period: Option<&ReportViewPeriod>,
     ) -> Result<PreparedAnalyticsQuery, Status> {
         validate_sql(dataset)?;
         let readable = self
@@ -222,15 +275,18 @@ impl ReportingServiceImpl {
         } else {
             readable
         };
+        validate_view_date(dataset, &tables)?;
+        let date_filter = view_date_filter(dataset, view_period)?;
         let prepared = self
             .analytics
             .runtime
-            .execute_with_parameters(
+            .execute_with_date_filter(
                 profile,
                 &tables,
                 &dataset.sql,
                 dataset.max_rows,
                 parameters::sql_values(values)?,
+                date_filter.as_ref(),
             )
             .await
             .map_err(analytics_status)?;
@@ -248,6 +304,7 @@ impl ReportingServiceImpl {
             validate_sql(dataset)?;
             let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
             let tables = self.analytics.readable_catalog(&actor.role, profile).await?;
+            validate_view_date(dataset, &tables)?;
             let schema = self.analytics.runtime.describe_with_parameters(
                 profile, &tables, &dataset.sql, parameters::sql_values(values)?,
             ).await.map_err(analytics_status)?;
@@ -420,7 +477,7 @@ impl ReportingServiceImpl {
                 .ok_or_else(|| Status::failed_precondition("Lookup dataset is missing"))?;
             let bound = bind_dataset(&lookup.dataset_id, dataset, dashboard, values, actor)?;
             let mut query = self
-                .prepare_dataset(actor, profile, dataset, bound, false, false)
+                .prepare_dataset(actor, profile, dataset, bound, false, false, None)
                 .await?;
             let index = query
                 .schema()
@@ -558,6 +615,7 @@ impl ReportingServiceImpl {
                 values,
                 purpose == ReportExecutionPurpose::Export,
                 inline && dataset.columns.is_empty(),
+                request.view_period.as_ref(),
             )
             .await?;
         let (sender, receiver) = mpsc::channel(2);
@@ -569,6 +627,43 @@ impl ReportingServiceImpl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewing_period_requires_opt_in_and_canonical_ordered_dates() {
+        let mut dataset = ReportDatasetDefinition::default();
+        let range = ReportViewPeriod { start: "2024-02-29".into(), end: "2024-02-29".into() };
+        assert!(view_date_filter(&dataset, None).unwrap().is_none());
+        assert!(view_date_filter(&dataset, Some(&range)).is_err());
+        dataset.view_date = Some(ReportViewDate { table_name: "Invoices".into(), column_name: "Issued".into() });
+        let before = dataset.clone();
+        let filter = view_date_filter(&dataset, Some(&range)).unwrap().unwrap();
+        assert_eq!(filter.start, filter.end);
+        for (start, end) in [("2023-02-29", "2023-03-01"), ("29-02-2024", "2024-03-01"), ("2024-03-02", "2024-03-01"), ("", "2024-03-01")] {
+            assert!(view_date_filter(&dataset, Some(&ReportViewPeriod { start: start.into(), end: end.into() })).is_err());
+        }
+        assert!(view_date_filter(&dataset, None).unwrap().is_none());
+        assert_eq!(dataset, before);
+    }
+
+    #[test]
+    fn viewing_period_mapping_uses_accessible_date_aliases_and_referenced_tables() {
+        use crate::analytics::catalog::{AnalyticsColumnMetadata, AnalyticsTableMetadata};
+        let mut dataset = ReportDatasetDefinition { sql: "SELECT SUM(1) FROM \"Invoices\"".into(),
+            view_date: Some(ReportViewDate { table_name: "Invoices".into(), column_name: "Issued".into() }), ..Default::default() };
+        let tables = [AnalyticsTableMetadata { id: 1, table_name: "Invoices".into(), physical_schema: "profile".into(), source: None, links: vec![],
+            columns: vec![AnalyticsColumnMetadata { physical_name: "1".into(), display_name: "Issued".into(), field_type: "DATE".into(),
+                rounding: common::money::MoneyRounding::None, currency: None, option_aliases: HashMap::new() }],
+        }];
+        assert!(validate_view_date(&dataset, &tables).is_ok());
+        assert!(validate_view_date(&dataset, &[]).is_err());
+        dataset.view_date.as_mut().unwrap().column_name = "1".into();
+        assert!(validate_view_date(&dataset, &tables).is_err());
+        dataset.view_date.as_mut().unwrap().column_name = "Issued".into();
+        dataset.sql = "SELECT 1".into();
+        assert!(validate_view_date(&dataset, &tables).is_err());
+        dataset.sql = "WITH \"Invoices\" AS (SELECT 1 AS x) SELECT * FROM \"Invoices\"".into();
+        assert!(validate_view_date(&dataset, &tables).is_err());
+    }
 
     #[test]
     fn sql_parameters_are_parsed_as_syntax_and_must_all_be_used() {

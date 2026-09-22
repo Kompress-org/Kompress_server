@@ -84,6 +84,18 @@ impl AnalyticsRuntime {
         self.engine.describe_query_with_parameters(profile_name, tables, sql, parameters).await
     }
 
+    pub async fn execute_with_date_filter(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        requested_max_rows: u32,
+        parameters: std::collections::HashMap<String, datafusion::scalar::ScalarValue>,
+        date_filter: Option<&crate::analytics::engine::ViewDateFilter>,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        self.engine.prepare_query_with_date_filter(profile_name, tables, sql, requested_max_rows, parameters, date_filter).await
+    }
+
     pub async fn execute_with_parameters(
         &self,
         profile_name: &str,
