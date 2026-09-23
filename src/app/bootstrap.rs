@@ -182,6 +182,9 @@ pub async fn run_server(
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
+        .add_service(common::proto::komp_ac::ssh_auth::ssh_auth_server::SshAuthServer::new(
+            crate::ssh_auth::grpc::SshAuthService(crate::ssh_auth::SshAuth::new(db_pool.clone())),
+        ).max_decoding_message_size(16 * 1024))
         .add_service(common::proto::komp_ac::connection_management::connection_management_server::ConnectionManagementServer::new(
             crate::connection_management::grpc::ConnectionManagementService { pool: db_pool.clone() },
         ))

@@ -1,0 +1,43 @@
+use std::sync::Arc;
+use common::proto::komp_ac::ssh_auth::{*, ssh_auth_server::SshAuth as Rpc};
+use tonic::{Request, Response, Status};
+use crate::auth::{middleware::authenticate, identity::rate_limit};
+use super::{SshAuth, service::binding, flows::Binding};
+pub struct SshAuthService(pub Arc<SshAuth>);
+#[tonic::async_trait]
+impl Rpc for SshAuthService {
+    async fn begin_login(&self, request: Request<BeginLoginRequest>) -> Result<Response<Challenge>, Status> {
+        rate_limit::check_login(&request)?;
+        Ok(Response::new(self.0.begin_login(request.into_inner()).await?))
+    }
+    async fn begin_registration(&self, mut request: Request<BeginRegistrationRequest>) -> Result<Response<Challenge>, Status> {
+        rate_limit::check_registration(&request)?;
+        authenticate(&self.0.pool, &mut request).await?;
+        Ok(Response::new(self.0.begin_registration(request).await?))
+    }
+    async fn finish(&self, mut request: Request<FinishRequest>) -> Result<Response<FinishResponse>, Status> {
+        rate_limit::check_login(&request)?;
+        let binding = optional_binding(&self.0, &mut request).await?;
+        Ok(Response::new(self.0.finish(request.into_inner(), binding).await?))
+    }
+    async fn cancel(&self, mut request: Request<CancelRequest>) -> Result<Response<Empty>, Status> {
+        let binding = optional_binding(&self.0, &mut request).await?;
+        self.0.cancel(&request.get_ref().id, binding)?;
+        Ok(Response::new(Empty {}))
+    }
+    async fn list(&self, mut request: Request<ListKeysRequest>) -> Result<Response<KeyList>, Status> {
+        authenticate(&self.0.pool, &mut request).await?;
+        Ok(Response::new(self.0.list(request).await?))
+    }
+    async fn remove(&self, mut request: Request<RemoveKeyRequest>) -> Result<Response<RemoveKeyResponse>, Status> {
+        rate_limit::check_registration(&request)?;
+        authenticate(&self.0.pool, &mut request).await?;
+        Ok(Response::new(self.0.remove(request).await?))
+    }
+}
+async fn optional_binding<T>(service: &SshAuth, request: &mut Request<T>) -> Result<Option<Binding>, Status> {
+    if request.metadata().contains_key("authorization") {
+        authenticate(&service.pool, request).await?;
+        Ok(Some(binding(request)?))
+    } else { Ok(None) }
+}

@@ -24,6 +24,9 @@ use uuid::Uuid;
 pub enum AuthEvent {
     /// A password was accepted and a token minted.
     LoginSucceeded,
+    SshKeyLogin,
+    SshKeyRegistered,
+    SshKeyRemoved,
     /// A login was refused, for any reason. The reason is in `detail`.
     LoginFailed,
     /// A user ended their own sessions. Recorded because a trail of logins with
@@ -57,6 +60,9 @@ pub enum AuthEvent {
 impl AuthEvent {
     pub fn as_str(self) -> &'static str {
         match self {
+            AuthEvent::SshKeyLogin => "ssh_key_login",
+            AuthEvent::SshKeyRegistered => "ssh_key_registered",
+            AuthEvent::SshKeyRemoved => "ssh_key_removed",
             AuthEvent::LoginSucceeded => "login_succeeded",
             AuthEvent::LoginFailed => "login_failed",
             AuthEvent::LoggedOut => "logged_out",

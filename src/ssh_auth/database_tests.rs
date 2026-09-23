@@ -1,0 +1,169 @@
+use super::{SshAuth, flows::Binding, service::binding};
+use common::{proto::komp_ac::{ssh_auth::*, connection_management::{ClientInfo, ClientKind, SessionCredentials}}, ssh_auth};
+use crate::{auth::{jwt, middleware::authenticate}, connection_management::sessions};
+use ssh_key::{PrivateKey, private::Ed25519Keypair};
+use sqlx::{PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
+use tonic::Request;
+use uuid::Uuid;
+use std::sync::Arc;
+
+const PASSWORD: &str = "test-only-current-password";
+struct Fixture { service: Arc<SshAuth>, user: Uuid, session: SessionCredentials, key: PrivateKey }
+impl Fixture {
+    async fn new() -> Self {
+        // Only the database selected by the active environment is used. Every
+        // test table is temporary and application schemas are excluded.
+        let config = crate::db::DatabaseConfig::from_env().expect("Load the active .env before running SSH authentication database tests");
+        let options = PgConnectOptions::new().host(&config.host).port(config.port)
+            .username(&config.username).password(&config.password).database(&config.database_name);
+        let pool = PgPoolOptions::new().max_connections(1).max_lifetime(None).idle_timeout(None)
+            .after_connect(|connection, _| Box::pin(async move {
+                sqlx::query("SET search_path = pg_temp").execute(connection).await?; Ok(())
+            })).connect_with(options).await.unwrap();
+        sqlx::raw_sql("CREATE TEMP TABLE users (id UUID PRIMARY KEY, username TEXT NOT NULL, email TEXT, password_hash TEXT, role TEXT NOT NULL, timezone TEXT NOT NULL, phone_country TEXT NOT NULL, token_epoch INTEGER NOT NULL DEFAULT 0);
+            CREATE TEMP TABLE server_identity (singleton BOOLEAN, instance_id UUID);")
+            .execute(&pool).await.unwrap();
+        for migration in [include_str!("../../migrations/20260923120000_create_connection_sessions.sql"),
+            include_str!("../../migrations/20260924010000_create_ssh_auth.sql"),
+            include_str!("../../migrations/20260809182252_create_auth_events.sql")] {
+            let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
+            sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
+        }
+        let user = Uuid::new_v4();
+        let hash = bcrypt::hash(PASSWORD, 4).unwrap();
+        sqlx::query("INSERT INTO users (id, username, email, password_hash, role, timezone, phone_country) VALUES ($1, 'accountant', 'accountant@example.test', $2, 'user', 'Europe/Bratislava', 'SK')")
+            .bind(user).bind(hash).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
+        let _ = jwt::init_jwt();
+        let session = sessions::issue(&pool, user, 0, Some(client())).await.unwrap();
+        Self { service: SshAuth::new(pool), user, session, key: Ed25519Keypair::from_seed(&[42; 32]).into() }
+    }
+    fn pool(&self) -> &PgPool { &self.service.pool }
+    async fn request<T: Send + Sync + 'static>(&self, value: T) -> Request<T> {
+        authenticated(self.pool(), &self.session.access_token, value).await
+    }
+    fn signature(&self, challenge: &Challenge) -> String {
+        self.key.sign(ssh_auth::NAMESPACE, ssh_auth::HashAlg::Sha512, &ssh_auth::message(challenge).unwrap())
+            .unwrap().to_pem(ssh_auth::LineEnding::LF).unwrap()
+    }
+    async fn start_registration(&self, password: &str) -> Result<(Challenge, Binding), tonic::Status> {
+        let request = self.request(BeginRegistrationRequest { public_key: self.key.public_key().to_openssh().unwrap(),
+            label: "Accountant laptop".into(), current_password: password.into() }).await;
+        let binding = binding(&request).unwrap();
+        Ok((self.service.begin_registration(request).await?, binding))
+    }
+    async fn register(&self) {
+        let (challenge, binding) = self.start_registration(PASSWORD).await.unwrap();
+        let signature = self.signature(&challenge);
+        let response = self.service.finish(FinishRequest { id: challenge.id, signature }, Some(binding)).await.unwrap();
+        assert!(response.session.is_none());
+    }
+    async fn begin_login(&self) -> Challenge {
+        self.service.begin_login(BeginLoginRequest { identifier: "accountant".into(),
+            fingerprint: ssh_auth::fingerprint(self.key.public_key()), client: Some(client()) }).await.unwrap()
+    }
+    async fn login(&self) -> SessionCredentials {
+        let challenge = self.begin_login().await;
+        let signature = self.signature(&challenge);
+        let response = self.service.finish(FinishRequest { id: challenge.id, signature }, None).await.unwrap();
+        assert_eq!(response.user_id, self.user.to_string());
+        response.session.unwrap()
+    }
+    async fn key_id(&self) -> String {
+        let request = self.request(ListKeysRequest { user_id: String::new() }).await;
+        let list = self.service.list(request).await.unwrap();
+        assert_eq!(list.keys.len(), 1);
+        list.keys[0].id.clone()
+    }
+}
+fn client() -> ClientInfo {
+    ClientInfo { installation_id: Uuid::new_v4().to_string(), device_label: "Test device".into(), kind: ClientKind::Tui as i32,
+        version: "test".into(), remember: false }
+}
+async fn authenticated<T: Send + Sync + 'static>(pool: &PgPool, token: &str, body: T) -> Request<T> {
+    let mut request = Request::new(body);
+    request.metadata_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    authenticate(pool, &mut request).await.unwrap(); request
+}
+
+#[tokio::test]
+async fn password_and_key_ownership_are_both_required_for_enrollment() {
+    let f = Fixture::new().await;
+    assert!(f.start_registration("wrong password").await.is_err());
+    let (challenge, binding) = f.start_registration(PASSWORD).await.unwrap();
+    let id = challenge.id.clone();
+    assert!(f.service.finish(FinishRequest { id: id.clone(), signature: "invalid".into() }, Some(binding)).await.is_err());
+    assert!(f.service.finish(FinishRequest { id, signature: f.signature(&challenge) }, Some(binding)).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_ssh_keys").fetch_one(f.pool()).await.unwrap();
+    assert_eq!(count, 0);
+    f.register().await;
+    let (challenge, binding) = f.start_registration(PASSWORD).await.unwrap();
+    assert_eq!(f.service.finish(FinishRequest { signature: f.signature(&challenge), id: challenge.id }, Some(binding)).await.unwrap_err().code(), tonic::Code::AlreadyExists);
+    let registered = f.key_id().await;
+    assert!(!registered.is_empty());
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn removal_revokes_key_sessions_including_renewed_tokens_and_pending_login() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let issued = f.login().await;
+    let second = f.login().await;
+    let renewed = sessions::refresh(f.pool(), Uuid::parse_str(&issued.session_id).unwrap(),
+        Uuid::parse_str(&issued.server_id).unwrap(), &issued.refresh_token).await.unwrap();
+    let pending = f.begin_login().await;
+    let key_id = f.key_id().await;
+    let request = authenticated(f.pool(), &renewed.access_token, RemoveKeyRequest { id: key_id, user_id: String::new(), current_password: PASSWORD.into() }).await;
+    assert!(f.service.remove(request).await.unwrap().current_session_revoked);
+    for session in [&renewed, &second] {
+        assert!(sessions::ensure_live(f.pool(), &jwt::validate_session_token(&session.access_token).unwrap()).await.is_err());
+        assert!(sessions::refresh(f.pool(), Uuid::parse_str(&session.session_id).unwrap(),
+            Uuid::parse_str(&session.server_id).unwrap(), &session.refresh_token).await.is_err());
+    }
+    sessions::ensure_live(f.pool(), &jwt::validate_session_token(&f.session.access_token).unwrap()).await.unwrap();
+    assert!(f.service.finish(FinishRequest { signature: f.signature(&pending), id: pending.id }, None).await.is_err());
+    assert!(f.service.begin_login(BeginLoginRequest { identifier: "accountant".into(), fingerprint: ssh_auth::fingerprint(f.key.public_key()), client: Some(client()) }).await.is_err());
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn epoch_identity_corruption_and_session_revocation_fail_closed() {
+    let f = Fixture::new().await;
+    let (registration, binding) = f.start_registration(PASSWORD).await.unwrap();
+    sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2").bind(sessions::now()).bind(binding.session).execute(f.pool()).await.unwrap();
+    assert!(f.service.finish(FinishRequest { signature: f.signature(&registration), id: registration.id }, Some(binding)).await.is_err());
+    // A separate newly issued password session can register the key.
+    let session = sessions::issue(f.pool(), f.user, 0, Some(client())).await.unwrap();
+    let f = Fixture { session, ..f };
+    f.register().await;
+    let epoch_challenge = f.begin_login().await;
+    sqlx::query("UPDATE users SET token_epoch = 1 WHERE id = $1").bind(f.user).execute(f.pool()).await.unwrap();
+    assert!(f.service.finish(FinishRequest { signature: f.signature(&epoch_challenge), id: epoch_challenge.id }, None).await.is_err());
+    let server_challenge = f.begin_login().await;
+    sqlx::query("UPDATE server_identity SET instance_id = $1").bind(Uuid::new_v4()).execute(f.pool()).await.unwrap();
+    assert!(f.service.finish(FinishRequest { signature: f.signature(&server_challenge), id: server_challenge.id }, None).await.is_err());
+    let corrupt_challenge = f.begin_login().await;
+    sqlx::query("UPDATE auth_ssh_keys SET public_key = 'corrupt'").execute(f.pool()).await.unwrap();
+    assert!(f.service.finish(FinishRequest { signature: f.signature(&corrupt_challenge), id: corrupt_challenge.id }, None).await.is_err());
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn removal_requires_password_and_cannot_delete_another_accounts_key() {
+    let f = Fixture::new().await;
+    f.register().await;
+    let key_id = f.key_id().await;
+    let issued = f.login().await;
+    let request = f.request(RemoveKeyRequest { id: key_id.clone(), user_id: String::new(), current_password: "wrong".into() }).await;
+    assert!(f.service.remove(request).await.is_err());
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, username, password_hash, role, timezone, phone_country) SELECT $1, 'other', password_hash, role, timezone, phone_country FROM users WHERE id = $2")
+        .bind(other).bind(f.user).execute(f.pool()).await.unwrap();
+    let other_session = sessions::issue(f.pool(), other, 0, Some(client())).await.unwrap();
+    let request = authenticated(f.pool(), &other_session.access_token, RemoveKeyRequest { id: key_id, user_id: String::new(), current_password: PASSWORD.into() }).await;
+    assert!(f.service.remove(request).await.is_err());
+    sessions::ensure_live(f.pool(), &jwt::validate_session_token(&issued.access_token).unwrap()).await.unwrap();
+    assert!(!f.key_id().await.is_empty());
+    f.pool().close().await;
+}

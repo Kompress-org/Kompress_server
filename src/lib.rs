@@ -35,3 +35,5 @@ pub mod table_validation;
 pub mod tables_data;
 
 pub use app::run_server;
+
+pub mod ssh_auth;
