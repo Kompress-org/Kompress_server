@@ -152,10 +152,7 @@ server reset-server-identity --expected-id CURRENT_SERVER_UUID
 ```
 
 The expected identity is mandatory. The operation atomically changes the UUID
-and revokes copied device sessions. Enrolled passkeys must be removed first;
-their relying party is bound to the existing identity. The command refuses to
-change anything while credentials remain. See [passkeys](../passkeys/README.md).
-Provision independent signing material for
+and revokes copied device sessions. Provision independent signing material for
 an independent deployment. No identity reset or migration was executed during
 implementation.
 

@@ -21,12 +21,6 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
                  ORDER BY s.expires_at LIMIT 1000)")
                 .bind(cutoff).execute(&pool).await;
             if let Err(error) = result { tracing::error!(%error, "Connection session cleanup failed"); }
-            if let Err(error) = sqlx::query(
-                "DELETE FROM auth_passkey_proofs WHERE token_hash IN (
-                 SELECT token_hash FROM auth_passkey_proofs WHERE expires_at < $1 ORDER BY expires_at LIMIT 1000)")
-                .bind(super::sessions::now()).execute(&pool).await {
-                tracing::error!(%error, "Passkey proof cleanup failed");
-            }
         }
     }))
 }
@@ -36,14 +30,6 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
 pub async fn reset_identity(pool: &PgPool, expected: Uuid) -> Result<Uuid, Status> {
     let next = Uuid::new_v4();
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    let current: Option<Uuid> = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR UPDATE")
-        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?;
-    if current != Some(expected) { return Err(Status::failed_precondition("Server identity does not match; no changes made")); }
-    let enrolled: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM auth_passkeys)")
-        .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    if enrolled {
-        return Err(Status::failed_precondition("Remove enrolled passkeys before resetting the server identity; their relying party cannot change"));
-    }
     let changed = sqlx::query("UPDATE server_identity SET instance_id = $1 WHERE singleton AND instance_id = $2")
         .bind(next).bind(expected).execute(&mut *tx).await.map_err(crate::error::internal)?;
     if changed.rows_affected() != 1 { return Err(Status::failed_precondition("Server identity does not match; no changes made")); }

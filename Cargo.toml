@@ -62,7 +62,6 @@ steel-core = { version = "0.8.2", features = ["anyhow", "dylibs", "sync"] }
 dashmap = "6.2.1"
 lazy_static = "1.5.0"
 bcrypt = "0.19.1"
-webauthn-rs = "0.5.5"
 validator = { version = "0.20.0", features = ["card", "derive"] }
 uuid = { version = "1.23.3", features = ["serde", "v4"] }
 jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
@@ -93,7 +92,6 @@ name = "server"
 path = "src/lib.rs"
 
 [dev-dependencies]
-webauthn-authenticator-rs = { version = "0.5.5", default-features = false, features = ["softpasskey"] }
 tokio = { version = "1.52", features = ["full", "test-util"] }
 rstest = "0.26.1"
 lazy_static = "1.5.0"

@@ -80,7 +80,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<ChangePasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::ChangePassword).await?;
         change_password(&self.db_pool, request).await
     }
 
@@ -127,7 +126,6 @@ impl AuthService for AuthServiceImpl {
 
     async fn add_role(&self, mut request: Request<AddRoleRequest>) -> Result<Response<Role>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::AddRole).await?;
         add_role(&self.db_pool, request).await
     }
 
@@ -136,7 +134,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<RemoveRoleRequest>,
     ) -> Result<Response<Role>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::RemoveRole).await?;
         remove_role(&self.db_pool, request).await
     }
 
@@ -145,7 +142,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<GrantPermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::GrantPermission).await?;
         grant_permission(&self.db_pool, request).await
     }
 
@@ -154,7 +150,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<RevokePermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::RevokePermission).await?;
         revoke_permission(&self.db_pool, request).await
     }
 
@@ -195,7 +190,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<AssignUserRoleRequest>,
     ) -> Result<Response<UserSummary>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::AssignRole).await?;
         assign_user_role(&self.db_pool, request).await
     }
 
@@ -204,7 +198,6 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<ResetUserPasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::passkeys::proofs::require(&self.db_pool, &request, common::proto::komp_ac::passkeys::Purpose::ResetPassword).await?;
         reset_user_password(&self.db_pool, request).await
     }
 
