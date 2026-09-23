@@ -49,6 +49,9 @@ use common::proto::komp_ac::{
     tables_data::tables_data_server::TablesDataServer,
 };
 use std::path::Path;
+use std::sync::{Arc, atomic::AtomicBool};
+#[cfg(feature = "tantivy")]
+use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 #[cfg(feature = "tantivy")]
 use tokio::time::{Duration, sleep};
@@ -82,62 +85,11 @@ pub async fn run_server(
     tracing::info!("Unified Server listening on {}", addr);
 
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
+    let search_ready = Arc::new(AtomicBool::new(false));
+    #[cfg(feature = "tantivy")]
+    let (search_backend, indexer_worker) = start_search_indexer(&db_pool, indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
-    let _indexer_rx = indexer_rx;
-
-    let search_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    #[cfg(feature = "tantivy")]
-    let search_backend = std::sync::Arc::new(SearcherService::new(db_pool.clone()));
-    #[cfg(feature = "tantivy")]
-    let search_ready_for_init = search_ready.clone();
-    #[cfg(feature = "tantivy")]
-    let search_ready_for_worker = search_ready.clone();
-    #[cfg(feature = "tantivy")]
-    let search_backend_for_worker = search_backend.clone();
-    #[cfg(feature = "tantivy")]
-    let initialization_pool = db_pool.clone();
-    #[cfg(feature = "tantivy")]
-    let indexer_pool = db_pool.clone();
-    #[cfg(feature = "tantivy")]
-    let indexer_worker = tokio::spawn(async move {
-        loop {
-            if indexer_rx.is_closed() {
-                break;
-            }
-            if let Err(error) = initialize_search_indexes(&initialization_pool).await {
-                tracing::error!(
-                    %error,
-                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
-                    "Failed to initialize search indexes; retrying"
-                );
-                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
-                continue;
-            }
-
-            if let Err(error) = synchronize_search_index(&initialization_pool).await {
-                tracing::error!(
-                    %error,
-                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
-                    "Failed to catch up the search index; retrying"
-                );
-                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
-                continue;
-            }
-
-            if indexer_rx.is_closed() {
-                break;
-            }
-            search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
-            indexer_task(
-                indexer_pool,
-                indexer_rx,
-                search_ready_for_worker,
-                search_backend_for_worker,
-            )
-            .await;
-            break;
-        }
-    });
+    drop(indexer_rx);
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
 
     let reflection_service = ReflectionBuilder::configure()
@@ -255,6 +207,57 @@ pub async fn run_server(
     server_result?;
 
     Ok(())
+}
+
+#[cfg(feature = "tantivy")]
+fn start_search_indexer(
+    db_pool: &sqlx::PgPool,
+    indexer_rx: mpsc::Receiver<IndexCommand>,
+    search_ready: Arc<AtomicBool>,
+) -> (Arc<SearcherService>, tokio::task::JoinHandle<()>) {
+    let search_backend = Arc::new(SearcherService::new(db_pool.clone()));
+    let worker_search_backend = search_backend.clone();
+    let initialization_pool = db_pool.clone();
+    let worker = tokio::spawn(async move {
+        loop {
+            if indexer_rx.is_closed() {
+                break;
+            }
+            if let Err(error) = initialize_search_indexes(&initialization_pool).await {
+                tracing::error!(
+                    %error,
+                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
+                    "Failed to initialize search indexes; retrying"
+                );
+                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
+                continue;
+            }
+
+            if let Err(error) = synchronize_search_index(&initialization_pool).await {
+                tracing::error!(
+                    %error,
+                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
+                    "Failed to catch up the search index; retrying"
+                );
+                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
+                continue;
+            }
+
+            if indexer_rx.is_closed() {
+                break;
+            }
+            search_ready.store(true, Ordering::Release);
+            indexer_task(
+                initialization_pool,
+                indexer_rx,
+                search_ready,
+                worker_search_backend,
+            )
+            .await;
+            break;
+        }
+    });
+    (search_backend, worker)
 }
 
 async fn shutdown_signal() {

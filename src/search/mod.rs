@@ -1,5 +1,6 @@
 #[cfg_attr(not(feature = "tantivy"), path = "disabled.rs")]
 pub mod fulltext;
+mod commands;
 mod admin;
 mod health;
 mod outbox;

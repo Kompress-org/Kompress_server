@@ -5,43 +5,7 @@
 //! queued for a future server that includes the full-text indexer.
 
 use sqlx::PgPool;
-use tokio::sync::oneshot;
-
-#[derive(Debug)]
-pub enum IndexCommand {
-    AddOrUpdate(IndexCommandData),
-    BulkAddOrUpdate(BulkIndexCommandData),
-    Delete(IndexCommandData),
-    RebuildTable {
-        profile_name: String,
-        table_name: String,
-        completion: oneshot::Sender<Result<RebuildResult, String>>,
-    },
-    RebuildProfile {
-        profile_name: String,
-        completion: oneshot::Sender<Result<RebuildResult, String>>,
-    },
-}
-
-#[derive(Debug)]
-pub struct RebuildResult {
-    pub row_count: u64,
-    pub table_count: u64,
-}
-
-#[derive(Debug)]
-pub struct IndexCommandData {
-    pub profile_name: String,
-    pub table_name: String,
-    pub row_id: i64,
-}
-
-#[derive(Debug)]
-pub struct BulkIndexCommandData {
-    pub profile_name: String,
-    pub table_name: String,
-    pub row_ids: Vec<i64>,
-}
+pub use super::commands::{BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult};
 
 pub fn notify_indexer(_sender: &tokio::sync::mpsc::Sender<IndexCommand>, _command: IndexCommand) {}
 
