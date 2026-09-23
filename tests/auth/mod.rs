@@ -103,6 +103,7 @@ async fn a_login_against_an_unknown_account_is_recorded() {
     let error = login(
         &pool,
         LoginRequest {
+            client: None,
             identifier: "nobody-by-that-name".to_string(),
             password: "whatever".to_string(),
         },
@@ -148,6 +149,7 @@ async fn a_login_with_the_wrong_password_names_the_account() {
     let error = login(
         &pool,
         LoginRequest {
+            client: None,
             identifier: username.clone(),
             password: "incorrect".to_string(),
         },
@@ -332,6 +334,7 @@ async fn an_identifier_matching_two_accounts_is_rejected() {
     let error = login(
         &pool,
         LoginRequest {
+            client: None,
             identifier: format!("{identifier}@example.test"),
             password: "irrelevant".to_string(),
         },
@@ -557,7 +560,7 @@ async fn resetting_a_password_evicts_the_target_user() {
 /// Logout is the server ending the session, not the client forgetting it. The
 /// caller's own token goes too, which is why they have to log in again.
 #[tokio::test]
-async fn logging_out_ends_every_session_and_is_recorded() {
+async fn logging_out_ends_only_the_current_device_and_is_recorded() {
     let pool = setup_isolated_db().await;
     let _ = rbac::init_rbac(&pool).await;
     let user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
@@ -565,20 +568,18 @@ async fn logging_out_ends_every_session_and_is_recorded() {
         .await
         .expect("seeded admin must exist");
 
-    // Two tokens for the same user, standing in for two devices.
-    let phone = claims_at(user_id, epoch_of(&pool, user_id).await);
-    let laptop = phone.clone();
-
-    logout_handler(&pool, authenticated_request(user_id, LogoutRequest {}))
-        .await
-        .expect("an authenticated user must be able to log out");
-
-    for session in [&phone, &laptop] {
-        let error = sessions::ensure_current(&pool, session)
-            .await
-            .expect_err("every token held before the logout must be refused");
-        assert_eq!(error.code(), Code::Unauthenticated);
-    }
+    ensure_jwt();
+    let epoch = epoch_of(&pool, user_id).await;
+    let phone = server::connection_management::sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let laptop = server::connection_management::sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let phone_claims = server::auth::jwt::validate_session_token(&phone.access_token).unwrap();
+    let laptop_claims = server::auth::jwt::validate_session_token(&laptop.access_token).unwrap();
+    let mut request = authenticated_request(user_id, LogoutRequest {});
+    request.extensions_mut().insert(server::connection_management::SessionId(phone_claims.sid));
+    logout_handler(&pool, request).await.unwrap();
+    assert_eq!(server::connection_management::sessions::ensure_live(&pool, &phone_claims).await.unwrap_err().code(), Code::Unauthenticated);
+    server::connection_management::sessions::ensure_live(&pool, &laptop_claims).await.unwrap();
+    sessions::ensure_current(&pool, &laptop_claims.claims).await.unwrap();
 
     let events = auth_events(&pool).await;
     assert_eq!(events.len(), 1);
@@ -668,6 +669,7 @@ async fn a_token_minted_after_a_revocation_is_accepted() {
     let response = login(
         &pool,
         LoginRequest {
+            client: None,
             identifier: "superadmin".to_string(),
             password: String::new(),
         },

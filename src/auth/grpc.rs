@@ -55,6 +55,7 @@ impl AuthService for AuthServiceImpl {
         .ok_or_else(|| crate::error::internal("Server identity is missing"))?;
         Ok(Response::new(ServerIdentity {
             instance_id: instance_id.to_string(),
+            connection_management_version: 1,
         }))
     }
 

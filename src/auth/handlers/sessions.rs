@@ -19,12 +19,14 @@ pub async fn logout(
     // authenticates, and the record should say which role was signed out.
     let role = rbac::role_of(pool, &request).await?;
 
-    sessions::revoke_all(pool, user_id).await?;
+    let session = request.extensions().get::<crate::connection_management::SessionId>()
+        .ok_or_else(|| Status::unauthenticated("Device session is missing"))?;
+    crate::connection_management::sessions::revoke(pool, session.0, user_id).await?;
 
     audit::succeeded(
         pool,
         AuthEvent::LoggedOut,
-        AuthEventRecord::new().actor(user_id, role.as_str()),
+        AuthEventRecord::new().actor(user_id, role.as_str()).detail(session.0.to_string()),
     )
     .await;
 

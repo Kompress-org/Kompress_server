@@ -70,6 +70,7 @@ pub async fn run_server(
     let database = crate::db::DatabaseContext::new(db_pool.clone());
 
     // Initialize JWT for authentication
+    crate::connection_management::policy::Policy::from_env()?;
     crate::auth::jwt::init_jwt()?;
 
     // Build the authorization policy from the Rust base plus the stored data
@@ -90,6 +91,7 @@ pub async fn run_server(
     let (search_backend, indexer_worker) = start_search_indexer(&db_pool, indexer_rx, search_ready.clone());
     #[cfg(not(feature = "tantivy"))]
     drop(indexer_rx);
+    let _session_cleanup = crate::connection_management::maintenance::start_cleanup(db_pool.clone());
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
 
     let reflection_service = ReflectionBuilder::configure()
@@ -177,10 +179,13 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(AccountingServer::new(accounting_service)))
         .add_service(auth_layer.wrap(FinancialReportsServer::new(financial_reports_service)))
         .add_service(auth_layer.wrap(TableScriptServer::new(table_script_service)))
-        // The one service without the layer: Register and Login must be
+        // AuthService and ConnectionManagement have public entry points that must be
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
+        .add_service(common::proto::komp_ac::connection_management::connection_management_server::ConnectionManagementServer::new(
+            crate::connection_management::grpc::ConnectionManagementService { pool: db_pool.clone() },
+        ))
         .add_service(auth_layer.wrap(BackupServiceServer::new(backup_service)))
         .add_service(auth_layer.wrap(DocumentDataServiceServer::new(document_data_service)
             .max_decoding_message_size(64 * 1024 * 1024)

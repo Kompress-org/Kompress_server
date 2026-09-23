@@ -2,20 +2,10 @@
 //
 // Session revocation.
 //
-// Tokens are stateless, so nothing can be withdrawn by editing a token that has
-// already been handed out. What can be withdrawn is the server's willingness to
-// accept it: every user row carries a `token_epoch`, every token carries the
-// epoch it was minted under, and a token is honored only while the two agree.
-// Incrementing the column is therefore the single act that means "every token
-// issued for this user before now is dead", and it is what logout, a password
-// change and an administrator revocation all do.
-//
-// The granularity is deliberate. One counter per user cannot tell one device
-// from another, so revoking revokes everywhere -- signing out of the web UI ends
-// the TUI session too. Per-device sign-out would need a session identity inside
-// the token and a row per live session to match it against, with the rows to
-// expire and reap that implies. This is the blunt version, and being blunt is
-// what keeps it free of state that can drift.
+// Every access token carries the user's token_epoch. Incrementing it revokes
+// every session issued before that change, including refresh credentials.
+// Password changes, administrator revocation, and explicit "sign out all"
+// use this mechanism. Device logout is implemented in connection_management.
 
 use sqlx::PgPool;
 use tonic::Status;

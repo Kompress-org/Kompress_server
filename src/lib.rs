@@ -11,6 +11,7 @@ pub mod auth;
 pub(crate) mod boolean_ledger;
 pub(crate) mod capabilities;
 pub mod catalog;
+pub mod connection_management;
 pub mod column_types;
 pub mod db;
 pub mod database_admin;

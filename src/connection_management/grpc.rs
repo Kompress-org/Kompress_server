@@ -1,0 +1,90 @@
+use common::proto::komp_ac::connection_management::{*, connection_management_server::ConnectionManagement};
+use sqlx::PgPool;
+use tonic::{Request, Response, Status};
+use uuid::Uuid;
+use crate::auth::{audit::{self, AuthEvent, AuthEventRecord}, middleware::authenticate, rbac};
+use super::{SessionId, sessions};
+
+pub struct ConnectionManagementService { pub pool: PgPool }
+fn uuid(value: &str) -> Result<Uuid, Status> { Uuid::parse_str(value).map_err(|_| Status::invalid_argument("Invalid session or user identity")) }
+fn current<T>(request: &Request<T>) -> Result<Uuid, Status> {
+    request.extensions().get::<SessionId>().map(|id| id.0).ok_or_else(|| Status::unauthenticated("Device session is missing"))
+}
+
+impl ConnectionManagementService {
+    async fn authorize_user<T>(&self, request: &Request<T>, user: Uuid) -> Result<String, Status> {
+        let actor = rbac::claims(request)?.sub;
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(user).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
+            .ok_or_else(|| Status::not_found("User not found"))?;
+        if user != actor {
+            rbac::authorize_area(&self.pool, request, rbac::area::USER).await?;
+            if !rbac::outranks(&rbac::role_of(&self.pool, request).await?, &role) {
+                return Err(Status::permission_denied("Cannot manage this user's sessions"));
+            }
+        }
+        Ok(role)
+    }
+}
+
+#[tonic::async_trait]
+impl ConnectionManagement for ConnectionManagementService {
+    async fn refresh_session(&self, request: Request<RefreshSessionRequest>) -> Result<Response<SessionCredentials>, Status> {
+        crate::auth::identity::rate_limit::check_login(&request)?;
+        let input = request.into_inner();
+        Ok(Response::new(sessions::refresh(&self.pool, uuid(&input.session_id)?, uuid(&input.server_id)?, &input.refresh_token).await?))
+    }
+
+    async fn list_sessions(&self, mut request: Request<ListSessionsRequest>) -> Result<Response<ListSessionsResponse>, Status> {
+        authenticate(&self.pool, &mut request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let user = if request.get_ref().user_id.is_empty() { actor } else { uuid(&request.get_ref().user_id)? };
+        let role = self.authorize_user(&request, user).await?;
+        let session = current(&request)?;
+        let rows = sqlx::query_as::<_, (Uuid, Uuid, String, i32, String, i64, i64, i64, bool)>(
+            "SELECT s.id, s.user_id, s.device_label, s.client_kind, s.client_version, s.created_at,
+             s.last_activity_at, s.expires_at,
+             (s.revoked_at IS NOT NULL OR s.epoch <> u.token_epoch OR s.expires_at <= $3 OR s.last_activity_at + s.idle_seconds <= $3)
+             FROM connection_sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.user_id = $1 AND u.role = $2 ORDER BY s.created_at DESC LIMIT 200")
+            .bind(user).bind(role).bind(sessions::now()).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
+        Ok(Response::new(ListSessionsResponse { sessions: rows.into_iter().map(|(id, user, label, kind, version, created, activity, expires, revoked)| DeviceSession {
+            id: id.to_string(), user_id: user.to_string(), device_label: label, kind, client_version: version,
+            created_at_unix_seconds: created, last_activity_at_unix_seconds: activity, expires_at_unix_seconds: expires,
+            current: id == session, revoked,
+        }).collect() }))
+    }
+
+    async fn revoke_session(&self, mut request: Request<RevokeSessionRequest>) -> Result<Response<SessionOperationResponse>, Status> {
+        authenticate(&self.pool, &mut request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let id = uuid(&request.get_ref().session_id)?;
+        let user: Uuid = sqlx::query_scalar("SELECT user_id FROM connection_sessions WHERE id = $1")
+            .bind(id).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
+            .ok_or_else(|| Status::not_found("Session not found"))?;
+        let role = self.authorize_user(&request, user).await?;
+        let updated = sqlx::query("UPDATE connection_sessions s SET revoked_at = COALESCE(s.revoked_at, $3)
+            FROM users u WHERE s.id = $1 AND s.user_id = u.id AND u.role = $2")
+            .bind(id).bind(role).bind(sessions::now()).execute(&self.pool).await.map_err(crate::error::internal)?;
+        if updated.rows_affected() != 1 { return Err(Status::aborted("Account changed; retry session revocation")); }
+        audit::succeeded(&self.pool, AuthEvent::DeviceSessionRevoked,
+            AuthEventRecord::new().actor(actor, rbac::role_of(&self.pool, &request).await?).subject_user(user, "").detail(id.to_string())).await;
+        Ok(Response::new(SessionOperationResponse {}))
+    }
+
+    async fn revoke_all_sessions(&self, mut request: Request<RevokeAllSessionsRequest>) -> Result<Response<SessionOperationResponse>, Status> {
+        authenticate(&self.pool, &mut request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        crate::auth::sessions::revoke_all(&self.pool, actor).await?;
+        audit::succeeded(&self.pool, AuthEvent::SessionsRevoked, AuthEventRecord::new().subject_user(actor, "")).await;
+        Ok(Response::new(SessionOperationResponse {}))
+    }
+
+    async fn touch_session(&self, mut request: Request<TouchSessionRequest>) -> Result<Response<SessionOperationResponse>, Status> {
+        authenticate(&self.pool, &mut request).await?;
+        sqlx::query("UPDATE connection_sessions SET last_activity_at = $2
+            WHERE id = $1 AND last_activity_at < $2 - 60 AND revoked_at IS NULL")
+            .bind(current(&request)?).bind(sessions::now()).execute(&self.pool).await.map_err(crate::error::internal)?;
+        Ok(Response::new(SessionOperationResponse {}))
+    }
+}

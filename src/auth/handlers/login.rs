@@ -1,7 +1,7 @@
 // src/auth/handlers/login.rs
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::verify_password;
-use crate::auth::{jwt, rbac};
+use crate::auth::rbac;
 use crate::db::PgPool;
 use common::proto::komp_ac::auth::{
     AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
@@ -92,15 +92,16 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
-    let token = jwt::generate_token(user.id, user.token_epoch)
-        .map_err(|e| crate::error::internal(e.to_string()))?;
+    let session = crate::connection_management::sessions::issue(pool, user.id, user.token_epoch, request.client).await?;
+    let token = session.access_token.clone();
 
     audit::succeeded(
         pool,
         AuthEvent::LoginSucceeded,
         AuthEventRecord::new()
             .actor(user.id, user.role.as_str())
-            .actor_name(user.username.as_str()),
+            .actor_name(user.username.as_str())
+            .detail(session.session_id.clone()),
     )
     .await;
 
@@ -109,13 +110,14 @@ pub async fn login(
     Ok(Response::new(LoginResponse {
         access_token: token,
         token_type: "Bearer".to_string(),
-        expires_in: 86400, // 24 hours
+        expires_in: (session.access_expires_at_unix_seconds - crate::connection_management::sessions::now()).max(0) as i32,
         user_id: user.id.to_string(),
         role: user.role,
         username: user.username,
         authorization: Some(authorization),
         timezone: user.timezone,
         phone_country: user.phone_country,
+        session: Some(session),
     }))
 }
 

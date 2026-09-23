@@ -71,6 +71,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let database = DatabaseRuntime::start(mode).await?;
             run_psql(&database, arguments).await?;
         }
+        cli::Command::ResetServerIdentity(expected) => {
+            let database = DatabaseRuntime::start(mode).await?;
+            db::migrate(&database.pool).await?;
+            let id = server::connection_management::maintenance::reset_identity(&database.pool, expected).await?;
+            println!("New server identity: {id}. Copied sessions have been revoked.");
+        }
         cli::Command::Dump => {
             let database = DatabaseRuntime::start(mode).await?;
             let config = DumpConfig::from_env(database.postgres_binary_dir.as_deref());

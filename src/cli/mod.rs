@@ -4,6 +4,7 @@ use std::{ffi::OsString, path::PathBuf};
 pub enum Command {
     Server,
     Migrate,
+    ResetServerIdentity(uuid::Uuid),
     Psql(Vec<OsString>),
     Dump,
     Restore(PathBuf),
@@ -18,6 +19,12 @@ pub fn parse() -> Command {
     match matches.subcommand() {
         Some(("server", _)) => Command::Server,
         Some(("migrate", _)) => Command::Migrate,
+        Some(("reset-server-identity", arguments)) => {
+            let Some(expected) = arguments.get_one::<uuid::Uuid>("expected-id") else {
+                clap_command().error(ErrorKind::MissingRequiredArgument, "--expected-id is required").exit();
+            };
+            Command::ResetServerIdentity(*expected)
+        }
         Some(("psql", arguments)) => Command::Psql(
             arguments
                 .get_many::<OsString>("arguments")
@@ -63,6 +70,9 @@ fn clap_command() -> ClapCommand {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(ClapCommand::new("server").about("Start gRPC and apply pending migrations"))
+        .subcommand(ClapCommand::new("reset-server-identity")
+            .about("Assign a new identity to a restored clone and revoke its copied sessions")
+            .arg(Arg::new("expected-id").long("expected-id").required(true).value_parser(clap::value_parser!(uuid::Uuid))))
         .subcommand(ClapCommand::new("migrate").about("Apply pending database migrations"))
         .subcommand(
             ClapCommand::new("psql")

@@ -41,6 +41,7 @@ pub struct AuthenticatedUser {
 }
 
 struct VerifiedUser {
+    session_id: crate::connection_management::SessionId,
     claims: Claims,
 }
 
@@ -113,6 +114,7 @@ where
             };
             let user_id = verified.claims.sub;
             let grpc_method = request.uri().path().to_string();
+            request.extensions_mut().insert(verified.session_id);
             request.extensions_mut().insert(verified.claims);
             crate::diagnostics::in_request(
                 user_id,
@@ -131,6 +133,7 @@ pub async fn authenticate<T>(
     request: &mut tonic::Request<T>,
 ) -> Result<(), Status> {
     let verified = verify(pool, headers(request)).await?;
+    request.extensions_mut().insert(verified.session_id);
     request.extensions_mut().insert(verified.claims);
     Ok(())
 }
@@ -148,9 +151,8 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
 
-    let claims =
-        jwt::validate_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
-    sessions::ensure_current_role(pool, &claims).await?;
-
-    Ok(VerifiedUser { claims })
+    let session = jwt::validate_session_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
+    sessions::ensure_current_role(pool, &session.claims).await?;
+    crate::connection_management::sessions::ensure_live(pool, &session).await?;
+    Ok(VerifiedUser { session_id: crate::connection_management::SessionId(session.sid), claims: session.claims })
 }
