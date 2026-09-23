@@ -90,5 +90,7 @@ mod tests {
     #[tokio::test]
     async fn oversized_output_is_rejected() {
         assert!(matches!(read_bounded(&vec![b'x'; OUTPUT_LIMIT + 1][..]).await, Err(Error::OutputLimit)));
+        assert_eq!(read_bounded(&vec![b'x'; OUTPUT_LIMIT][..]).await.unwrap().len(), OUTPUT_LIMIT);
+        assert!(read_bounded(&b""[..]).await.unwrap().is_empty());
     }
 }

@@ -89,14 +89,29 @@ Run the new tests with:
 
 ```sh
 cargo test -p server --lib --features remote-access-netbird remote_access_netbird::
+cargo test -p server --test remote_access_netbird_cli --features remote-access-netbird
+cargo test -p server --test remote_access_netbird_cli --no-default-features
 ```
 
 Tests use synthetic, sanitized fixtures matching NetBird's current status schema
 and temporary fake executables on Unix. No real enrollment or database is used.
 The tests cover status/config validation, IPv4/IPv6 endpoints, wrong management
 servers, argument handling, secret redaction, output bounds, child termination,
-and setup-file enrollment. Builds without the feature exclude this module and
-the `netbird` CLI subcommand.
+and setup-file enrollment. Enrollment tests cover intermediate connection states,
+authentication failures, incorrect post-enrollment management endpoints, readiness
+deadlines, and invalid key files (including whitespace-only and non-UTF-8 files).
+The CLI integration tests launch the real server executable against a fake agent
+with isolated environment settings and an empty `.env`. They check that the CLI
+does not initialize the database, removes inherited NetBird overrides, and returns
+sanitized JSON. The feature-disabled test checks that the CLI subcommand is absent.
+The process and binary tests require Unix and standard shell utilities; the
+portable config/status tests also compile on other platforms.
+
+These automated tests validate our wrapper against simulated agent behavior.
+Deployment acceptance still requires an actual supported NetBird agent: enroll
+the host into the configured self-hosted network, verify its status and listener,
+connect from a permitted remote client, and verify that a disallowed device
+cannot reach the ERP. Keep that manual exercise on the active configured database.
 
 References:
 

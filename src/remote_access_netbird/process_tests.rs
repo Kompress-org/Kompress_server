@@ -25,6 +25,47 @@ impl FakeAgent {
         config.executable = self.executable.clone();
         config
     }
+
+    fn key(&self, contents: &[u8]) -> PathBuf {
+        let path = self.directory.join("setup key");
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    }
+
+    fn enrollment_states(states: &[serde_json::Value]) -> Self {
+        assert!(!states.is_empty());
+        let agent = Self::new(r#"
+directory=$(dirname "$0")
+printf '%s\n' "$1" >> "$directory/commands"
+case "$1" in
+    up) touch "$directory/enrolled" ;;
+    status)
+        if ! test -f "$directory/enrolled"; then
+            cat "$directory/needs_login.json"
+            exit 0
+        fi
+        index=0
+        if test -f "$directory/index"; then index=$(cat "$directory/index"); fi
+        if test -f "$directory/post-$index.json"; then
+            cat "$directory/post-$index.json"
+        else
+            cat "$directory/last.json"
+        fi
+        echo $((index + 1)) > "$directory/index" ;;
+    *) exit 9 ;;
+esac
+"#);
+        for (index, state) in states.iter().enumerate() {
+            std::fs::write(agent.directory.join(format!("post-{index}.json")), state.to_string()).unwrap();
+        }
+        std::fs::write(agent.directory.join("last.json"), states.last().unwrap().to_string()).unwrap();
+        agent
+    }
+}
+
+fn connected_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!("fixtures/connected.json")).unwrap()
 }
 
 impl Drop for FakeAgent {
@@ -164,4 +205,103 @@ cat "$directory/needs_login.json"
         let pid = std::fs::read_to_string(agent.directory.join("pid")).unwrap();
         assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
     }
+}
+
+#[tokio::test]
+async fn enrollment_waits_for_both_services_and_invokes_up_only_once() {
+    let connected = connected_fixture();
+    let mut idle = connected.clone();
+    idle["daemonStatus"] = "Idle".into();
+    let mut connecting = connected.clone();
+    connecting["daemonStatus"] = "Connecting".into();
+    let mut no_signal = connected.clone();
+    no_signal["signal"]["connected"] = false.into();
+    let mut no_management = connected.clone();
+    no_management["management"]["connected"] = false.into();
+    let agent = FakeAgent::enrollment_states(&[idle, connecting, no_signal, no_management, connected]);
+    let mut config = agent.config();
+    config.setup_timeout = Duration::from_secs(5);
+    let result = setup::enroll(&config, &agent.key(b"test-key")).await.unwrap();
+    result.require_connected().unwrap();
+    let commands = std::fs::read_to_string(agent.directory.join("commands")).unwrap();
+    assert_eq!(commands.lines().filter(|command| *command == "up").count(), 1);
+    assert_eq!(commands.lines().filter(|command| *command == "status").count(), 6);
+    assert!(commands.lines().all(|command| command == "up" || command == "status"));
+}
+
+#[tokio::test]
+async fn enrollment_does_not_report_success_for_terminal_auth_failures() {
+    for state in ["NeedsLogin", "LoginFailed", "SessionExpired"] {
+        let mut failure = connected_fixture();
+        failure["daemonStatus"] = state.into();
+        let agent = FakeAgent::enrollment_states(&[failure]);
+        let error = setup::enroll(&agent.config(), &agent.key(b"test-key")).await.unwrap_err();
+        assert!(matches!(error, Error::NeedsEnrollment), "{state}: {error}");
+        assert_eq!(std::fs::read_to_string(agent.directory.join("index")).unwrap().trim(), "1");
+    }
+}
+
+#[tokio::test]
+async fn enrollment_rechecks_the_management_endpoint_after_up() {
+    let mut wrong_network = connected_fixture();
+    wrong_network["management"]["url"] = "https://unexpected.example.com".into();
+    let agent = FakeAgent::enrollment_states(&[wrong_network]);
+    assert!(matches!(setup::enroll(&agent.config(), &agent.key(b"test-key")).await, Err(Error::ManagementMismatch)));
+}
+
+#[tokio::test]
+async fn enrollment_stops_when_successful_up_never_becomes_ready() {
+    let mut connecting = connected_fixture();
+    connecting["daemonStatus"] = "Connecting".into();
+    let agent = FakeAgent::enrollment_states(&[connecting]);
+    let mut config = agent.config();
+    config.setup_timeout = Duration::from_secs(1);
+    let result = tokio::time::timeout(Duration::from_secs(5), setup::enroll(&config, &agent.key(b"test-key"))).await.unwrap();
+    assert!(matches!(result, Err(Error::Disconnected) | Err(Error::Timeout)));
+}
+
+#[tokio::test]
+async fn invalid_key_files_are_rejected_before_invoking_the_agent() {
+    let agent = FakeAgent::new("touch \"$(dirname \"$0\")/invoked\"\nexit 1");
+    for bytes in [Vec::new(), b" \n\t".to_vec(), vec![0xff], vec![b'x'; 16 * 1024 + 1]] {
+        let path = agent.key(&bytes);
+        assert!(matches!(setup::enroll(&agent.config(), &path).await, Err(Error::SetupKeyFile)));
+    }
+    for path in [agent.directory.clone(), agent.directory.join("missing")] {
+        assert!(matches!(setup::enroll(&agent.config(), &path).await, Err(Error::SetupKeyFile)));
+    }
+    assert!(!agent.directory.join("invoked").exists());
+}
+
+#[tokio::test]
+async fn rejected_up_does_not_poll_or_leak_command_output() {
+    let agent = FakeAgent::new(r#"
+directory=$(dirname "$0")
+echo "$1" >> "$directory/commands"
+if test "$1" = status; then cat "$directory/needs_login.json"; exit 0; fi
+echo 'registration rejected secret-key-123'
+echo 'registration rejected secret-key-123' >&2
+exit 1
+"#);
+    let error = setup::enroll(&agent.config(), &agent.key(b"test-key")).await.unwrap_err();
+    assert!(matches!(error, Error::CommandFailed));
+    assert!(!format!("{error:?} {error}").contains("secret-key-123"));
+    assert_eq!(std::fs::read_to_string(agent.directory.join("commands")).unwrap(), "status\nup\n");
+}
+
+#[tokio::test]
+async fn stderr_is_bounded_and_both_streams_are_drained_concurrently() {
+    let oversized = FakeAgent::new("exec head -c 1048577 /dev/zero >&2");
+    assert!(matches!(command::run(&oversized.config(), &[], Duration::from_secs(2)).await, Err(Error::OutputLimit)));
+    let dual = FakeAgent::new("head -c 131072 /dev/zero >&2\nexec head -c 131072 /dev/zero");
+    let bytes = command::run(&dual.config(), &[], Duration::from_secs(2)).await.unwrap();
+    assert_eq!(bytes.len(), 131072);
+}
+
+#[tokio::test]
+async fn argument_metacharacters_are_passed_literally() {
+    let agent = FakeAgent::new("printf '%s' \"$1\"");
+    let literal = "$(printf injected); `printf injected` 'quoted' & spaces";
+    let output = command::run(&agent.config(), &[literal.into()], Duration::from_secs(2)).await.unwrap();
+    assert_eq!(output, literal.as_bytes());
 }

@@ -1,4 +1,5 @@
 use std::path::Path;
+use tokio::io::AsyncReadExt;
 
 use super::{command, config::Config, error::Error, status::{self, State, Status}};
 
@@ -14,6 +15,14 @@ pub async fn enroll(config: &Config, setup_key_file: &Path) -> Result<Status, Er
         if metadata.permissions().mode() & 0o077 != 0 {
             return Err(Error::SetupKeyFile);
         }
+    }
+    let file = tokio::fs::File::open(&path).await.map_err(|_| Error::SetupKeyFile)?;
+    let mut contents = Vec::new();
+    file.take(16 * 1024 + 1).read_to_end(&mut contents).await.map_err(|_| Error::SetupKeyFile)?;
+    if contents.len() > 16 * 1024
+        || std::str::from_utf8(&contents).map_or(true, |key| key.trim().is_empty())
+    {
+        return Err(Error::SetupKeyFile);
     }
     // A different enrolled network is never silently replaced by this ERP command.
     status::inspect_before_enrollment(config).await?;

@@ -202,4 +202,66 @@ pub(crate) mod tests {
         let other_server = fixture.replacen("\"url\": \"\"", "\"url\": \"https://other.example.com\"", 1);
         assert!(matches!(parse(other_server.as_bytes(), &config), Err(Error::ManagementMismatch)));
     }
+
+    #[test]
+    fn every_daemon_state_and_missing_service_is_classified() {
+        let config = config();
+        let original: serde_json::Value = serde_json::from_str(include_str!("fixtures/connected.json")).unwrap();
+        for state in ["Idle", "Connecting", "Connected", "NeedsLogin", "LoginFailed", "SessionExpired"] {
+            let mut raw = original.clone();
+            raw["daemonStatus"] = state.into();
+            let status = parse(&serde_json::to_vec(&raw).unwrap(), &config).unwrap();
+            match state {
+                "Connected" => assert!(status.require_connected().is_ok()),
+                "Idle" | "Connecting" => assert!(matches!(status.require_connected(), Err(Error::Disconnected))),
+                _ => assert!(matches!(status.require_connected(), Err(Error::NeedsEnrollment))),
+            }
+        }
+        for service in ["management", "signal"] {
+            let mut raw = original.clone();
+            raw[service]["connected"] = false.into();
+            let status = parse(&serde_json::to_vec(&raw).unwrap(), &config).unwrap();
+            assert!(matches!(status.validate_listener("100.90.0.8:50051".parse().unwrap()), Err(Error::Disconnected)));
+        }
+        let mut missing_addresses = original;
+        missing_addresses["netbirdIp"] = "".into();
+        missing_addresses["netbirdIpv6"] = "".into();
+        let status = parse(&serde_json::to_vec(&missing_addresses).unwrap(), &config).unwrap();
+        assert!(matches!(status.require_connected(), Err(Error::Disconnected)));
+    }
+
+    #[test]
+    fn malformed_addresses_and_required_fields_are_rejected() {
+        let config = config();
+        let original: serde_json::Value = serde_json::from_str(include_str!("fixtures/connected.json")).unwrap();
+        for field in ["daemonStatus", "management", "signal", "netbirdIp"] {
+            let mut raw = original.clone();
+            raw.as_object_mut().unwrap().remove(field);
+            assert!(matches!(parse(&serde_json::to_vec(&raw).unwrap(), &config), Err(Error::UnsupportedStatus)), "{field}");
+        }
+        for address in ["garbage", "100.90.0.8/33", "100.90.0.8/-1", "100.90.0.8/", "0.0.0.0", "127.0.0.1", "224.0.0.1", "::", "::1", "ff02::1"] {
+            let mut raw = original.clone();
+            raw["netbirdIp"] = address.into();
+            assert!(matches!(parse(&serde_json::to_vec(&raw).unwrap(), &config), Err(Error::UnsupportedStatus)), "{address}");
+        }
+        let mut ipv4_only = original.clone();
+        ipv4_only.as_object_mut().unwrap().remove("netbirdIpv6");
+        let status = parse(&serde_json::to_vec(&ipv4_only).unwrap(), &config).unwrap();
+        assert_eq!(status.addresses, vec!["100.90.0.8".parse::<IpAddr>().unwrap()]);
+        let mut no_management_url = original;
+        no_management_url["management"]["url"] = "".into();
+        assert!(matches!(parse(&serde_json::to_vec(&no_management_url).unwrap(), &config), Err(Error::UnsupportedStatus)));
+    }
+
+    #[tokio::test]
+    async fn advertised_host_must_resolve_to_the_bound_address() {
+        let mut config = config();
+        let status = parse(include_bytes!("fixtures/connected.json"), &config).unwrap();
+        let listener = "100.90.0.8:50051".parse().unwrap();
+        // Numeric hosts exercise lookup_host without external DNS or network dependencies.
+        config.advertised_hostname = Some("100.90.0.8".into());
+        assert_eq!(status.endpoint(&config, listener).await.unwrap(), "http://100.90.0.8:50051");
+        config.advertised_hostname = Some("100.90.0.9".into());
+        assert!(matches!(status.endpoint(&config, listener).await, Err(Error::HostnameMismatch)));
+    }
 }
