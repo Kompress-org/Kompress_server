@@ -1,4 +1,4 @@
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("Invalid NetBird configuration: {0}")]
     Configuration(&'static str),
@@ -16,6 +16,8 @@ pub enum Error {
     CommandFailed,
     #[error("NetBird command timed out; its CLI process was terminated")]
     Timeout,
+    #[error("NetBird did not become ready before the startup deadline; check the agent and management server")]
+    StartupTimeout,
     #[error("NetBird command output exceeded the size limit")]
     OutputLimit,
     #[error("Unsupported NetBird status output; check the installed agent version")]

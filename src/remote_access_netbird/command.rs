@@ -18,7 +18,8 @@ async fn read_bounded(reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, Error> 
 
 fn clean_environment(command: &mut Command, keys: impl Iterator<Item = OsString>) {
     for key in keys {
-        if key.to_string_lossy().to_ascii_uppercase().starts_with("NB_") {
+        let name = key.to_string_lossy().to_ascii_uppercase();
+        if name.starts_with("NB_") || name.starts_with("WT_") {
             command.env_remove(key);
         }
     }
@@ -81,9 +82,9 @@ mod tests {
     #[test]
     fn inherited_netbird_overrides_are_removed_and_errors_do_not_leak_output() {
         let mut command = Command::new("netbird");
-        clean_environment(&mut command, ["NB_MANAGEMENT_URL", "NB_SETUP_KEY", "NB_CONFIG", "PATH"].into_iter().map(OsString::from));
+        clean_environment(&mut command, ["NB_MANAGEMENT_URL", "NB_SETUP_KEY", "NB_CONFIG", "WT_MANAGEMENT_URL", "WT_DAEMON_ADDR", "WT_SETUP_KEY", "WT_CONFIG", "PATH"].into_iter().map(OsString::from));
         let removed: Vec<_> = command.as_std().get_envs().filter(|(_, value)| value.is_none()).collect();
-        assert_eq!(removed.len(), 3);
+        assert_eq!(removed.len(), 7);
         assert!(!classify_failure(b"secret setup key: abc").to_string().contains("abc"));
     }
 

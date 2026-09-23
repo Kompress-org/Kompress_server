@@ -74,6 +74,9 @@ test "$#" = 2 && test "$1" = status && test "$2" = --json || exit 2
 test -z "${NB_MANAGEMENT_URL+x}" || exit 3
 test -z "${NB_SETUP_KEY+x}" || exit 3
 test -z "${NB_CONFIG+x}" || exit 3
+test -z "${WT_MANAGEMENT_URL+x}" || exit 3
+test -z "${WT_DAEMON_ADDR+x}" || exit 3
+test -z "${WT_SETUP_KEY+x}" || exit 3
 cat status.json
 "#);
     let result = output(workspace.command()
@@ -82,7 +85,10 @@ cat status.json
         .env("ERP_NETBIRD_EXECUTABLE", agent)
         .env("NB_MANAGEMENT_URL", "https://wrong.example.com")
         .env("NB_SETUP_KEY", "sensitive-canary")
-        .env("NB_CONFIG", "/must/not/read")).await;
+        .env("NB_CONFIG", "/must/not/read")
+        .env("WT_MANAGEMENT_URL", "https://wrong.example.com")
+        .env("WT_DAEMON_ADDR", "tcp://wrong.example.com:1234")
+        .env("WT_SETUP_KEY", "sensitive-canary")).await;
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(status["state"], "Connected");
@@ -105,6 +111,10 @@ async fn remote_access_netbird_cli_enrollment_uses_a_key_file_and_does_not_requi
     std::fs::write(&key, "sensitive-canary").unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let agent = workspace.agent(r#"
+test -z "${NB_MANAGEMENT_URL+x}" || exit 4
+test -z "${WT_MANAGEMENT_URL+x}" || exit 4
+test -z "${WT_DAEMON_ADDR+x}" || exit 4
+test -z "${WT_SETUP_KEY+x}" || exit 4
 case "$1" in
     status)
         if test -f enrolled; then cat after.json; else cat before.json; fi ;;
@@ -122,7 +132,11 @@ esac
         .arg(&key)
         .env("ERP_NETBIRD_ENABLED", "false")
         .env("ERP_NETBIRD_MANAGEMENT_URL", "https://vpn.example.com")
-        .env("ERP_NETBIRD_EXECUTABLE", agent)).await;
+        .env("ERP_NETBIRD_EXECUTABLE", agent)
+        .env("NB_MANAGEMENT_URL", "https://wrong.example.com")
+        .env("WT_MANAGEMENT_URL", "https://wrong.example.com")
+        .env("WT_DAEMON_ADDR", "tcp://wrong.example.com:1234")
+        .env("WT_SETUP_KEY", "other-sensitive-canary")).await;
     assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
     assert!(workspace.path.join("enrolled").exists());
     let status: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -145,7 +159,7 @@ async fn remote_access_netbird_cli_rejects_invalid_configuration_before_spawning
         let result = output(&mut command).await;
         assert!(!result.status.success());
         let stderr = String::from_utf8_lossy(&result.stderr);
-        assert!(stderr.contains("Configuration"), "{stderr}");
+        assert!(stderr.contains("Invalid NetBird configuration"), "{stderr}");
         assert!(!stderr.contains("sensitive-canary"));
         assert!(!workspace.path.join("invoked").exists());
     }
@@ -161,4 +175,82 @@ async fn remote_access_netbird_cli_is_absent_when_feature_is_disabled() {
     let result = output(workspace.command().args(["netbird", "status"])).await;
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("unrecognized subcommand"));
+}
+
+#[cfg(feature = "remote-access-netbird")]
+#[tokio::test]
+async fn remote_access_netbird_cli_check_validates_readiness_without_opening_db() {
+    let workspace = Workspace::new();
+    let agent = workspace.agent("cat status.json");
+    let original: serde_json::Value = serde_json::from_str(include_str!(
+        "../src/remote_access_netbird/fixtures/connected.json"
+    )).unwrap();
+    for (state, success) in [("Connected", true), ("Connecting", false), ("NeedsLogin", false)] {
+        let mut fixture = original.clone();
+        fixture["daemonStatus"] = state.into();
+        std::fs::write(workspace.path.join("status.json"), fixture.to_string()).unwrap();
+        let result = output(workspace.command().args(["netbird", "status", "--check"])
+            .env("ERP_NETBIRD_MANAGEMENT_URL", "https://vpn.example.com")
+            .env("ERP_NETBIRD_EXECUTABLE", &agent)
+            .env("GRPC_LISTEN_ADDRESS", "100.90.0.8:50051")).await;
+        assert_eq!(result.status.success(), success, "{state}");
+        if success {
+            let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["state"], "Connected");
+        } else {
+            assert!(result.stdout.is_empty());
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert!(!stderr.contains("database-must-not-be-initialized"));
+            if state == "NeedsLogin" {
+                assert!(stderr.contains("server netbird enroll --setup-key-file"));
+            }
+        }
+    }
+}
+
+#[cfg(feature = "remote-access-netbird")]
+#[tokio::test]
+async fn remote_access_netbird_cli_check_rejects_listener_and_dns_mismatches() {
+    let workspace = Workspace::new();
+    std::fs::write(workspace.path.join("status.json"), include_bytes!(
+        "../src/remote_access_netbird/fixtures/connected.json"
+    )).unwrap();
+    let agent = workspace.agent("cat status.json");
+    for (listen, hostname) in [
+        ("0.0.0.0:50051", "100.90.0.8"),
+        ("100.90.0.9:50051", "100.90.0.8"),
+        ("100.90.0.8:50051", "100.90.0.9"),
+    ] {
+        let result = output(workspace.command().args(["netbird", "status", "--check"])
+            .env("ERP_NETBIRD_MANAGEMENT_URL", "https://vpn.example.com")
+            .env("ERP_NETBIRD_EXECUTABLE", &agent)
+            .env("GRPC_LISTEN_ADDRESS", listen)
+            .env("ERP_NETBIRD_ADVERTISED_HOSTNAME", hostname)).await;
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[cfg(feature = "remote-access-netbird")]
+#[tokio::test]
+async fn remote_access_netbird_cli_server_preflight_precedes_database_initialization() {
+    let workspace = Workspace::new();
+    let agent = workspace.agent("touch invoked\nexit 1");
+    let result = output(workspace.command().arg("server")
+        .env("ERP_NETBIRD_ENABLED", "true")
+        .env("ERP_NETBIRD_EXECUTABLE", &agent)
+        .env("ERP_NETBIRD_MANAGEMENT_URL", "https://vpn.example.com")
+        .env("GRPC_LISTEN_ADDRESS", "0.0.0.0:50051")).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("GRPC_LISTEN_ADDRESS must explicitly bind"));
+    assert!(!workspace.path.join("invoked").exists());
+
+    let result = output(workspace.command().arg("server")
+        .env("ERP_NETBIRD_ENABLED", "true")
+        .env("ERP_NETBIRD_EXECUTABLE", &agent)
+        .env("ERP_NETBIRD_MANAGEMENT_URL", "https://api.netbird.io")
+        .env("GRPC_LISTEN_ADDRESS", "100.90.0.8:50051")).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("self-hosted HTTPS origin"));
+    assert!(!workspace.path.join("invoked").exists());
 }

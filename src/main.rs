@@ -15,12 +15,23 @@ use server::run_server;
 mod cli;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> std::process::ExitCode {
+    match run().await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Error: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     dotenv().ok();
 
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .with_target(false)
+        .with_writer(std::io::stderr)
         .compact()
         .init();
 
@@ -29,6 +40,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let cli::Command::Netbird(action) = &command {
         server::remote_access_netbird::run_cli(action).await?;
         return Ok(());
+    }
+    #[cfg(feature = "remote-access-netbird")]
+    if matches!(&command, cli::Command::Server) && server::remote_access_netbird::config::enabled()? {
+        let listen = server::remote_access_netbird::config::listener_from_env()?;
+        server::remote_access_netbird::inspect_startup(listen).await?;
     }
     let mode = DatabaseMode::from_env()?;
 

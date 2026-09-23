@@ -61,9 +61,13 @@ impl Status {
 
     /// This is a configured endpoint, not proof of reachability from another device.
     pub async fn endpoint(&self, config: &Config, listen: SocketAddr) -> Result<String, Error> {
+        self.endpoint_with_timeout(config, listen, config.status_timeout).await
+    }
+
+    pub(crate) async fn endpoint_with_timeout(&self, config: &Config, listen: SocketAddr, timeout: std::time::Duration) -> Result<String, Error> {
         self.validate_listener(listen)?;
         if let Some(hostname) = &config.advertised_hostname {
-            let resolved = tokio::time::timeout(config.status_timeout,
+            let resolved = tokio::time::timeout(timeout,
                 tokio::net::lookup_host((hostname.as_str(), listen.port())))
                 .await.map_err(|_| Error::HostnameMismatch)?
                 .map_err(|_| Error::HostnameMismatch)?;
@@ -151,6 +155,8 @@ pub(crate) mod tests {
             advertised_hostname: None,
             status_timeout: std::time::Duration::from_secs(2),
             setup_timeout: std::time::Duration::from_secs(2),
+            startup_timeout: std::time::Duration::from_secs(2),
+            monitor_interval: std::time::Duration::from_secs(30),
         }
     }
 

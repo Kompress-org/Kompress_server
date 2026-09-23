@@ -305,3 +305,160 @@ async fn argument_metacharacters_are_passed_literally() {
     let output = command::run(&agent.config(), &[literal.into()], Duration::from_secs(2)).await.unwrap();
     assert_eq!(output, literal.as_bytes());
 }
+
+#[tokio::test]
+async fn startup_waits_for_connection_without_enrolling() {
+    let mut connecting = connected_fixture();
+    connecting["daemonStatus"] = "Connecting".into();
+    let agent = FakeAgent::enrollment_states(&[connecting, connected_fixture()]);
+    std::fs::write(agent.directory.join("enrolled"), "").unwrap();
+    super::wait_for_ready(&agent.config(), "100.90.0.8:50051".parse().unwrap()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(agent.directory.join("commands")).unwrap(), "status\nstatus\n");
+}
+
+#[tokio::test]
+async fn startup_retries_an_unavailable_daemon() {
+    let agent = FakeAgent::new(r#"
+directory=$(dirname "$0")
+if ! test -f "$directory/attempted"; then
+    touch "$directory/attempted"
+    echo 'failed to connect to daemon' >&2
+    exit 1
+fi
+cat "$directory/connected.json"
+"#);
+    super::wait_for_ready(&agent.config(), "100.90.0.8:50051".parse().unwrap()).await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_rejects_terminal_failures_without_retrying() {
+    for (field, value, expected) in [
+        ("daemonStatus", "NeedsLogin", Error::NeedsEnrollment),
+        ("daemonStatus", "LoginFailed", Error::NeedsEnrollment),
+        ("daemonStatus", "SessionExpired", Error::NeedsEnrollment),
+        ("daemonStatus", "FutureState", Error::UnsupportedStatus),
+        ("management", "https://other.example.com", Error::ManagementMismatch),
+    ] {
+        let mut fixture = connected_fixture();
+        if field == "management" {
+            fixture[field]["url"] = value.into();
+        } else {
+            fixture[field] = value.into();
+        }
+        let agent = FakeAgent::enrollment_states(&[fixture]);
+        std::fs::write(agent.directory.join("enrolled"), "").unwrap();
+        let error = super::wait_for_ready(&agent.config(), "100.90.0.8:50051".parse().unwrap()).await.unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(std::fs::read_to_string(agent.directory.join("commands")).unwrap(), "status\n");
+    }
+}
+
+#[tokio::test]
+async fn startup_deadline_bounds_retries_and_reaps_stalled_commands() {
+    let agent = FakeAgent::new(r#"
+echo $$ > "$(dirname "$0")/pid"
+exec sleep 30
+"#);
+    let mut config = agent.config();
+    config.startup_timeout = Duration::from_secs(1);
+    let result = tokio::time::timeout(Duration::from_secs(2),
+        super::wait_for_ready(&config, "100.90.0.8:50051".parse().unwrap())).await.unwrap();
+    assert_eq!(result.unwrap_err(), Error::StartupTimeout);
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(agent.directory.join("pid")).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+    }
+}
+
+#[tokio::test]
+async fn startup_rejects_listener_and_hostname_mismatches() {
+    let agent = FakeAgent::new("cat \"$(dirname \"$0\")/connected.json\"");
+    assert_eq!(super::wait_for_ready(&agent.config(), "100.90.0.9:50051".parse().unwrap()).await.unwrap_err(), Error::ListenerMismatch);
+    let mut config = agent.config();
+    config.advertised_hostname = Some("100.90.0.9".into());
+    assert_eq!(super::wait_for_ready(&config, "100.90.0.8:50051".parse().unwrap()).await.unwrap_err(), Error::HostnameMismatch);
+}
+
+#[tokio::test]
+async fn monitor_observes_failure_and_recovery_without_changing_the_agent() {
+    let mut disconnected = connected_fixture();
+    disconnected["signal"]["connected"] = false.into();
+    let agent = FakeAgent::enrollment_states(&[disconnected, connected_fixture()]);
+    std::fs::write(agent.directory.join("enrolled"), "").unwrap();
+    let mut health = super::Health::default();
+    let listen = "100.90.0.8:50051".parse().unwrap();
+    health.update(super::check_connection(&agent.config(), listen).await);
+    assert_eq!(health.error, Some(Error::Disconnected));
+    health.update(super::check_connection(&agent.config(), listen).await);
+    assert_eq!(health.error, None);
+    assert_eq!(std::fs::read_to_string(agent.directory.join("commands")).unwrap(), "status\nstatus\n");
+}
+
+#[tokio::test]
+async fn dropping_monitor_cancels_background_polling() {
+    let agent = FakeAgent::new("exit 1");
+    let monitor = super::spawn_monitor(agent.config(), "100.90.0.8:50051".parse().unwrap());
+    let task = monitor.0.abort_handle();
+    drop(monitor);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn startup_deadline_bounds_persistent_connecting_state() {
+    let mut connecting = connected_fixture();
+    connecting["daemonStatus"] = "Connecting".into();
+    let agent = FakeAgent::enrollment_states(&[connecting]);
+    std::fs::write(agent.directory.join("enrolled"), "").unwrap();
+    let mut config = agent.config();
+    config.startup_timeout = Duration::from_secs(1);
+    let result = tokio::time::timeout(Duration::from_secs(3),
+        super::wait_for_ready(&config, "100.90.0.8:50051".parse().unwrap())).await.unwrap();
+    assert_eq!(result.unwrap_err(), Error::StartupTimeout);
+    let commands = std::fs::read_to_string(agent.directory.join("commands")).unwrap();
+    assert!(commands.lines().count() > 1);
+    assert!(commands.lines().all(|command| command == "status"));
+}
+
+#[tokio::test]
+async fn monitor_polls_the_agent_without_enrollment() {
+    let agent = FakeAgent::new(r#"
+directory=$(dirname "$0")
+echo "$1" >> "$directory/commands"
+cat "$directory/connected.json"
+"#);
+    let mut config = agent.config();
+    config.monitor_interval = Duration::from_millis(10);
+    let monitor = super::spawn_monitor(config, "100.90.0.8:50051".parse().unwrap());
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let commands = std::fs::read_to_string(agent.directory.join("commands")).unwrap_or_default();
+            if commands.lines().count() >= 2 {
+                assert!(commands.lines().all(|command| command == "status"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+    drop(monitor);
+}
+
+#[tokio::test]
+async fn startup_retries_a_status_command_timeout_within_its_deadline() {
+    let agent = FakeAgent::new(r#"
+directory=$(dirname "$0")
+if ! test -f "$directory/attempted"; then
+    touch "$directory/attempted"
+    exec sleep 30
+fi
+cat "$directory/connected.json"
+"#);
+    let mut config = agent.config();
+    config.status_timeout = Duration::from_millis(200);
+    config.startup_timeout = Duration::from_secs(3);
+    super::wait_for_ready(&config, "100.90.0.8:50051".parse().unwrap()).await.unwrap();
+}

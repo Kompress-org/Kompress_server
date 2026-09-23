@@ -10,6 +10,8 @@ pub struct Config {
     pub(crate) advertised_hostname: Option<String>,
     pub(crate) status_timeout: Duration,
     pub(crate) setup_timeout: Duration,
+    pub(crate) startup_timeout: Duration,
+    pub(crate) monitor_interval: Duration,
 }
 
 pub fn enabled() -> Result<bool, Error> {
@@ -74,6 +76,8 @@ impl Config {
             advertised_hostname,
             status_timeout: timeout("ERP_NETBIRD_STATUS_TIMEOUT_SECS", 5)?,
             setup_timeout: timeout("ERP_NETBIRD_SETUP_TIMEOUT_SECS", 60)?,
+            startup_timeout: timeout("ERP_NETBIRD_STARTUP_TIMEOUT_SECS", 60)?,
+            monitor_interval: timeout("ERP_NETBIRD_MONITOR_INTERVAL_SECS", 30)?,
         })
     }
 }
@@ -90,6 +94,16 @@ pub(crate) fn management_url(value: &str) -> Result<Url, Error> {
     }
     Ok(url)
 }
+
+pub fn listener_from_env() -> Result<std::net::SocketAddr, Error> {
+    let value = std::env::var("GRPC_LISTEN_ADDRESS").map_err(|_| Error::ListenerMismatch)?;
+    let listen: std::net::SocketAddr = value.parse().map_err(|_| Error::ListenerMismatch)?;
+    if listen.port() == 0 || listen.ip().is_unspecified() || listen.ip().is_loopback() || listen.ip().is_multicast() {
+        return Err(Error::ListenerMismatch);
+    }
+    Ok(listen)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -110,6 +124,8 @@ mod tests {
             _ => None,
         }).unwrap();
         assert_eq!(config.management_url.as_str(), "https://vpn.example.com/");
+        assert_eq!(config.startup_timeout, Duration::from_secs(60));
+        assert_eq!(config.monitor_interval, Duration::from_secs(30));
     }
 
     #[test]
@@ -121,6 +137,8 @@ mod tests {
             ("ERP_NETBIRD_ADVERTISED_HOSTNAME", "bad host"),
             ("ERP_NETBIRD_STATUS_TIMEOUT_SECS", "0"),
             ("ERP_NETBIRD_SETUP_TIMEOUT_SECS", "601"),
+            ("ERP_NETBIRD_STARTUP_TIMEOUT_SECS", "0"),
+            ("ERP_NETBIRD_MONITOR_INTERVAL_SECS", "601"),
         ] {
             assert!(Config::from_values(|key| {
                 if key == "ERP_NETBIRD_MANAGEMENT_URL" {
