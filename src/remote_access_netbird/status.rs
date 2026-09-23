@@ -78,20 +78,16 @@ impl Status {
 }
 
 pub async fn read(config: &Config) -> Result<Status, Error> {
-    let bytes = command::run(config, &["status".into(), "--json".into()], config.status_timeout).await?;
+    read_with_timeout(config, config.status_timeout).await
+}
+
+pub(crate) async fn read_with_timeout(config: &Config, timeout: std::time::Duration) -> Result<Status, Error> {
+    let bytes = command::run(config, &["status".into(), "--json".into()], timeout).await?;
     parse(&bytes, config)
 }
 
 pub(crate) async fn inspect_before_enrollment(config: &Config) -> Result<(), Error> {
-    let bytes = command::run(config, &["status".into(), "--json".into()], config.status_timeout).await?;
-    let raw: RawStatus = serde_json::from_slice(&bytes).map_err(|_| Error::UnsupportedStatus)?;
-    // A fresh agent can report NetBird Cloud as its default before it has joined any network.
-    if raw.daemon_status == State::NeedsLogin && !raw.management.connected
-        && raw.netbird_ip.is_empty() && raw.netbird_ipv6.is_empty()
-    {
-        return Ok(());
-    }
-    parse(&bytes, config)?;
+    read(config).await?;
     Ok(())
 }
 
@@ -100,7 +96,13 @@ fn parse(bytes: &[u8], config: &Config) -> Result<Status, Error> {
     if raw.daemon_status == State::Unknown {
         return Err(Error::UnsupportedStatus);
     }
-    if !raw.management.url.is_empty() {
+    // The default cloud URL with no assigned addresses is also reported by fresh agents.
+    // Do not extend this exception to a different self-hosted management server.
+    let unconfigured_default = raw.daemon_status == State::NeedsLogin
+        && !raw.management.connected && raw.netbird_ip.is_empty() && raw.netbird_ipv6.is_empty()
+        && reqwest::Url::parse(&raw.management.url)
+            .is_ok_and(|url| url.as_str() == "https://api.netbird.io/");
+    if !raw.management.url.is_empty() && !unconfigured_default {
         let actual = management_url(&raw.management.url).map_err(|_| Error::ManagementMismatch)?;
         if actual != config.management_url {
             return Err(Error::ManagementMismatch);
@@ -113,13 +115,19 @@ fn parse(bytes: &[u8], config: &Config) -> Result<Status, Error> {
         if value.is_empty() {
             continue;
         }
-        let (ip, prefix) = value.split_once('/').ok_or(Error::UnsupportedStatus)?;
+        let (ip, prefix) = match value.split_once('/') {
+            Some((ip, prefix)) => (ip, Some(prefix)),
+            None => (value.as_str(), None),
+        };
         let ip: IpAddr = ip.parse().map_err(|_| Error::UnsupportedStatus)?;
-        let prefix: u8 = prefix.parse().map_err(|_| Error::UnsupportedStatus)?;
         let maximum_prefix = if ip.is_ipv4() { 32 } else { 128 };
-        if prefix > maximum_prefix
-            || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()
-        {
+        if let Some(prefix) = prefix {
+            let prefix: u8 = prefix.parse().map_err(|_| Error::UnsupportedStatus)?;
+            if prefix > maximum_prefix {
+                return Err(Error::UnsupportedStatus);
+            }
+        }
+        if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
             return Err(Error::UnsupportedStatus);
         }
         addresses.push(ip);
@@ -169,5 +177,29 @@ pub(crate) mod tests {
         assert!(matches!(status.require_connected(), Err(Error::NeedsEnrollment)));
         let status = parse(fixture.replace("\"connected\": true", "\"connected\": false").as_bytes(), &config).unwrap();
         assert!(matches!(status.require_connected(), Err(Error::Disconnected)));
+    }
+
+    #[test]
+    fn bare_ipv6_and_cidr_addresses_are_accepted_but_invalid_prefixes_are_not() {
+        let config = config();
+        let fixture = include_str!("fixtures/connected.json");
+        let status = parse(fixture.as_bytes(), &config).unwrap();
+        assert!(status.addresses.contains(&"fd00:1234::8".parse().unwrap()));
+        let with_prefix = fixture.replace("fd00:1234::8", "fd00:1234::8/64");
+        assert!(parse(with_prefix.as_bytes(), &config).is_ok());
+        for invalid in ["fd00:1234::8/129", "fd00:1234::8/no", "fd00:1234::8/64/64"] {
+            assert!(matches!(parse(fixture.replace("fd00:1234::8", invalid).as_bytes(), &config), Err(Error::UnsupportedStatus)));
+        }
+    }
+
+    #[test]
+    fn unenrolled_devices_only_allow_the_default_cloud_endpoint_or_configured_server() {
+        let config = config();
+        let fixture = include_str!("fixtures/needs_login.json");
+        let default_cloud = fixture.replacen("\"url\": \"\"", "\"url\": \"https://api.netbird.io:443\"", 1);
+        let status = parse(default_cloud.as_bytes(), &config).unwrap();
+        assert!(matches!(status.require_connected(), Err(Error::NeedsEnrollment)));
+        let other_server = fixture.replacen("\"url\": \"\"", "\"url\": \"https://other.example.com\"", 1);
+        assert!(matches!(parse(other_server.as_bytes(), &config), Err(Error::ManagementMismatch)));
     }
 }

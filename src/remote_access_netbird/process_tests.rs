@@ -141,3 +141,27 @@ cat "$(dirname "$0")/connected.json"
     assert!(matches!(setup::enroll(&config, &key).await, Err(Error::ManagementMismatch)));
     assert!(!agent.directory.join("unexpected-up").exists());
 }
+
+#[tokio::test]
+async fn enrollment_deadline_reaps_a_stalled_status_process() {
+    let agent = FakeAgent::new(r#"
+directory=$(dirname "$0")
+if test "$1" = up; then touch "$directory/enrolled"; exit 0; fi
+if test -f "$directory/enrolled"; then
+    echo $$ > "$directory/pid"
+    exec sleep 30
+fi
+cat "$directory/needs_login.json"
+"#);
+    let mut config = agent.config();
+    config.setup_timeout = Duration::from_secs(1);
+    let key = agent.directory.join("key");
+    std::fs::write(&key, "secret").unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(setup::enroll(&config, &key).await, Err(Error::Timeout)));
+    #[cfg(target_os = "linux")]
+    {
+        let pid = std::fs::read_to_string(agent.directory.join("pid")).unwrap();
+        assert!(!std::path::Path::new("/proc").join(pid.trim()).exists());
+    }
+}

@@ -103,6 +103,7 @@ References:
 - [T3 Code external Tailscale commands](https://github.com/pingdotgg/t3code/blob/main/packages/tailscale/src/tailscale.ts)
 - [NetBird CLI and environment precedence](https://docs.netbird.io/get-started/cli)
 - [NetBird JSON status schema](https://github.com/netbirdio/netbird/blob/main/client/status/status.go)
+- [NetBird serialization tests, including bare IPv6 addresses](https://github.com/netbirdio/netbird/blob/main/client/status/status_test.go)
 
 The integration requires an agent providing `status --json` with `daemonStatus`
 and `up --setup-key-file --no-browser`. Missing fields or unknown daemon states

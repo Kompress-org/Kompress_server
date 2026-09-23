@@ -26,8 +26,11 @@ pub async fn enroll(config: &Config, setup_key_file: &Path) -> Result<Status, Er
 
     let deadline = tokio::time::Instant::now() + config.setup_timeout;
     loop {
-        let current = tokio::time::timeout_at(deadline, status::read(config)).await
-            .map_err(|_| Error::Disconnected)??;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(Error::Disconnected);
+        }
+        let current = status::read_with_timeout(config, remaining.min(config.status_timeout)).await?;
         match current.require_connected() {
             Ok(()) => return Ok(current),
             Err(error) if matches!(current.state, State::NeedsLogin | State::LoginFailed | State::SessionExpired | State::Unknown) => return Err(error),
