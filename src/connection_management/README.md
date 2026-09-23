@@ -152,7 +152,10 @@ server reset-server-identity --expected-id CURRENT_SERVER_UUID
 ```
 
 The expected identity is mandatory. The operation atomically changes the UUID
-and revokes copied device sessions. Provision independent signing material for
+and revokes copied device sessions. Enrolled passkeys must be removed first;
+their relying party is bound to the existing identity. The command refuses to
+change anything while credentials remain. See [passkeys](../passkeys/README.md).
+Provision independent signing material for
 an independent deployment. No identity reset or migration was executed during
 implementation.
 
@@ -190,3 +193,13 @@ claim that those production acceptance checks have passed.
 
 Implementation references: [keyring platform and concurrency notes](https://docs.rs/crate/keyring/3.6.3/source/README.md)
 and [Tonic transport TLS configuration](https://docs.rs/tonic/0.14.6/tonic/transport/).
+
+### Native session-storage hardening
+
+See [SECURITY_REVIEW.md](SECURITY_REVIEW.md) for the storage review, fixes, added
+tests, and OS release matrix. Access tokens now remain in memory. Remembered
+sessions use a bounded, versioned binary vault record and a non-secret local
+readiness/generation file. An interrupted refresh or unsuccessful vault deletion
+cannot make the previous saved credential eligible for automatic restoration.
+Pre-hardening saved credentials require fresh sign-in; no legacy token migration
+is performed.

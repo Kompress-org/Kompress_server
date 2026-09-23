@@ -20,6 +20,8 @@ async fn fixture() -> (PgPool, Uuid) {
         .execute(&pool).await.unwrap();
     let schema = include_str!("../../migrations/20260923120000_create_connection_sessions.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
+    let passkeys = include_str!("../../migrations/20260923130000_create_passkeys.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(&passkeys)).execute(&pool).await.unwrap();
     let audit = include_str!("../../migrations/20260809182252_create_auth_events.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&audit)).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();

@@ -38,6 +38,11 @@ pub fn validate_client(client: &ClientInfo) -> Result<Uuid, Status> {
 }
 
 pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
+    let mut connection = pool.acquire().await.map_err(internal)?;
+    issue_on(&mut connection, user, epoch, client).await
+}
+
+pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
     let policy = Policy::from_env()?;
     let client = client.unwrap_or(ClientInfo {
         installation_id: Uuid::new_v4().to_string(), device_label: "Web session".into(),
@@ -47,7 +52,8 @@ pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientI
     if client.remember && !policy.allow_remember {
         return Err(Status::permission_denied("This server does not allow persistent sign-in"));
     }
-    let server = server_id(pool).await?;
+    let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
+        .fetch_one(&mut *connection).await.map_err(internal)?;
     let id = Uuid::new_v4();
     let refresh = secret();
     let created = now();
@@ -61,7 +67,7 @@ pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientI
          FROM users WHERE id = $2 AND token_epoch = $4")
         .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
         .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created).bind(expires)
-        .bind(policy.idle_seconds).execute(pool).await.map_err(internal)?;
+        .bind(policy.idle_seconds).execute(connection).await.map_err(internal)?;
     if inserted.rows_affected() != 1 { return Err(Status::unauthenticated("Account changed; sign in again")); }
     Ok(credentials)
 }

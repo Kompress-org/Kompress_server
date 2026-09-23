@@ -155,7 +155,7 @@ pub async fn run_server(
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
     let auth_layer = AuthLayer::new(db_pool.clone());
-    let _web = web::spawn();
+    let passkeys = crate::passkeys::Passkeys::new(db_pool.clone()).await?;
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
@@ -183,6 +183,9 @@ pub async fn run_server(
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
+        .add_service(common::proto::komp_ac::passkeys::passkeys_server::PasskeysServer::new(
+            crate::passkeys::grpc::PasskeysService(passkeys),
+        ).max_decoding_message_size(64 * 1024))
         .add_service(common::proto::komp_ac::connection_management::connection_management_server::ConnectionManagementServer::new(
             crate::connection_management::grpc::ConnectionManagementService { pool: db_pool.clone() },
         ))

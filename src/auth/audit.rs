@@ -35,6 +35,10 @@ pub enum AuthEvent {
     SessionsRevoked,
     DeviceSessionRevoked,
     SessionRefreshRejected,
+    PasskeyRegistered,
+    PasskeyLogin,
+    PasskeyVerified,
+    PasskeyRemoved,
     /// A user changed their own password. Also revokes every token they hold.
     PasswordChanged,
     /// An administrator reset another user's password. Also revokes every token
@@ -63,6 +67,10 @@ impl AuthEvent {
             AuthEvent::SessionsRevoked => "sessions_revoked",
             AuthEvent::DeviceSessionRevoked => "device_session_revoked",
             AuthEvent::SessionRefreshRejected => "session_refresh_rejected",
+            AuthEvent::PasskeyRegistered => "passkey_registered",
+            AuthEvent::PasskeyLogin => "passkey_login",
+            AuthEvent::PasskeyVerified => "passkey_verified",
+            AuthEvent::PasskeyRemoved => "passkey_removed",
             AuthEvent::PasswordChanged => "password_changed",
             AuthEvent::PasswordReset => "password_reset",
             AuthEvent::UserRegistered => "user_registered",

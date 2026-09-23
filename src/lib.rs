@@ -19,6 +19,7 @@ pub mod diagnostics;
 pub mod documents;
 pub mod dump;
 pub mod modules;
+pub mod passkeys;
 pub mod currency_conversion;
 pub mod error;
 pub mod quantity_ledger;
