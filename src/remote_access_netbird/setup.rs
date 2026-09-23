@@ -1,0 +1,41 @@
+use std::path::Path;
+
+use super::{command, config::Config, error::Error, status::{self, State, Status}};
+
+pub async fn enroll(config: &Config, setup_key_file: &Path) -> Result<Status, Error> {
+    let path = tokio::fs::canonicalize(setup_key_file).await.map_err(|_| Error::SetupKeyFile)?;
+    let metadata = tokio::fs::metadata(&path).await.map_err(|_| Error::SetupKeyFile)?;
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > 16 * 1024 {
+        return Err(Error::SetupKeyFile);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(Error::SetupKeyFile);
+        }
+    }
+    // A different enrolled network is never silently replaced by this ERP command.
+    status::inspect_before_enrollment(config).await?;
+    command::run(config, &[
+        "up".into(),
+        "--management-url".into(), config.management_url.as_str().into(),
+        "--setup-key-file".into(), path.into_os_string(),
+        "--no-browser".into(),
+    ], config.setup_timeout).await?;
+
+    let deadline = tokio::time::Instant::now() + config.setup_timeout;
+    loop {
+        let current = tokio::time::timeout_at(deadline, status::read(config)).await
+            .map_err(|_| Error::Disconnected)??;
+        match current.require_connected() {
+            Ok(()) => return Ok(current),
+            Err(error) if matches!(current.state, State::NeedsLogin | State::LoginFailed | State::SessionExpired | State::Unknown) => return Err(error),
+            _ => {}
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(Error::Disconnected);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}

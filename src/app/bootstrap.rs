@@ -69,6 +69,8 @@ pub async fn run_server(
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());
     let addr = listen_address.parse()?;
+    #[cfg(feature = "remote-access-netbird")]
+    crate::remote_access_netbird::inspect_startup(addr).await?;
     tracing::info!("Unified Server listening on {}", addr);
 
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages

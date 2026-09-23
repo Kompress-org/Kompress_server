@@ -1,0 +1,109 @@
+# Remote access through NetBird
+
+This optional integration controls an installed official NetBird agent. It does
+not embed a VPN, install services, modify firewall policies, or host the NetBird
+management server. It follows T3 Code's external-command integration pattern,
+using NetBird's own CLI and status schema instead of Tailscale-specific commands.
+The Rust implementation is original; no T3 source code is vendored.
+
+## Deployment
+
+1. Deploy the open-source, self-hosted NetBird management, signal, relay, and
+   dashboard services using the [NetBird self-hosting guide](https://docs.netbird.io/selfhosted/selfhosted-quickstart).
+   These services need to be reachable from the office and home networks. The ERP
+   and its database do not need public application ports.
+2. Install and start the official NetBird service on the ERP host. Enroll users'
+   computers in the same deployment. In NetBird, allow the appropriate users to
+   reach the ERP host's application ports; do not grant database access.
+3. Build with `cargo build -p server --features remote-access-netbird`. This
+   feature is off by default and is not implicitly included by `full`.
+4. Configure `ERP_NETBIRD_MANAGEMENT_URL=https://vpn.example.com`. Use a trusted
+   HTTPS certificate. Hosted `netbird.io` management URLs are rejected.
+5. If the host is not enrolled, create a setup key in your dashboard and store it
+   in an owner-only file (Unix mode `0600`). Run:
+
+   ```sh
+   server netbird enroll --setup-key-file /secure/path/netbird-setup-key
+   server netbird status
+   ```
+
+   These commands do not initialize or access PostgreSQL, and do not require
+   `ERP_NETBIRD_ENABLED=true`. The setup key itself is never placed in argv or
+   printed. The CLI receives the file path. Remove the file after successful
+   enrollment and revoke the enrollment key when no longer needed. An enrolled
+   agent pointing at another management server is refused; reconfigure it
+   deliberately using NetBird's administration tools if needed.
+6. From the status output, take the host's NetBird IP and explicitly configure:
+
+   ```sh
+   ERP_NETBIRD_ENABLED=true
+   GRPC_LISTEN_ADDRESS=100.90.0.8:50051
+   ANALYTICS_GRPC_ENDPOINT=http://100.90.0.8:50051
+   ```
+
+   The IP above is an example. `ANALYTICS_GRPC_ENDPOINT` makes the server's web UI
+   use the new gRPC listener instead of its default loopback endpoint. Configure
+   the desktop/TUI client with the same `http://<netbird-ip>:50051` endpoint.
+   The HTTP gRPC traffic travels inside NetBird's encrypted tunnel; this module
+   does not configure application TLS or an HTTPS reverse proxy.
+7. Start the ERP normally with `server server`. Startup inspects NetBird and
+   logs the configured endpoint. It fails if the enabled integration cannot
+   verify the agent, management server, or explicit listener address. It never
+   silently falls back to a public/wildcard listener. The OS still performs the
+   actual socket bind. An endpoint announcement is not a client reachability
+   test; verify access from an enrolled remote device.
+
+Your normal ERP accounts, roles, and session revocation still apply. Network
+membership alone does not authenticate a user to the ERP. This initial module
+configures/diagnoses gRPC access; it does not change the web UI's HTTP listener
+or add a connection-settings UI. Browser access needs separate web listener
+and HTTPS deployment configuration.
+
+## Settings
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `ERP_NETBIRD_ENABLED` | `false` | Enable startup verification (`true`/`false` or `1`/`0`) |
+| `ERP_NETBIRD_MANAGEMENT_URL` | required when used | Self-hosted HTTPS origin, no credentials/query/path |
+| `ERP_NETBIRD_EXECUTABLE` | `netbird` / `netbird.exe` | Command on PATH or absolute executable path |
+| `ERP_NETBIRD_ADVERTISED_HOSTNAME` | unset | Optional DNS hostname; all locally resolved addresses must match the listener IP |
+| `ERP_NETBIRD_STATUS_TIMEOUT_SECS` | `5` | Status and hostname lookup timeout, 1–600 seconds |
+| `ERP_NETBIRD_SETUP_TIMEOUT_SECS` | `60` | Enrollment-command timeout and subsequent readiness window, each 1–600 seconds |
+
+Inherited `NB_*` environment variables are removed from child CLI processes
+because NetBird gives them precedence over arguments. Configure the normal
+system agent, not an environment-selected alternate daemon/profile. The module
+uses the agent's default local daemon and active profile. Raw CLI output is
+never logged or included in errors. Each captured output stream is limited to
+1 MiB. Timed-out or overflowing CLI processes are killed/reaped. An enrollment
+timeout does not roll back changes already accepted by the independent daemon;
+check `server netbird status` before retrying.
+
+Shutdown does not call `netbird down` or stop the system service. There is no
+background reconnection loop in the ERP; the NetBird agent owns networking and
+reconnection. Run `server netbird status` again for current diagnostics.
+
+## Verification
+
+Run the new tests with:
+
+```sh
+cargo test -p server --lib --features remote-access-netbird remote_access_netbird::
+```
+
+Tests use synthetic, sanitized fixtures matching NetBird's current status schema
+and temporary fake executables on Unix. No real enrollment or database is used.
+The tests cover status/config validation, IPv4/IPv6 endpoints, wrong management
+servers, argument handling, secret redaction, output bounds, child termination,
+and setup-file enrollment. Builds without the feature exclude this module and
+the `netbird` CLI subcommand.
+
+References:
+
+- [T3 Code external Tailscale commands](https://github.com/pingdotgg/t3code/blob/main/packages/tailscale/src/tailscale.ts)
+- [NetBird CLI and environment precedence](https://docs.netbird.io/get-started/cli)
+- [NetBird JSON status schema](https://github.com/netbirdio/netbird/blob/main/client/status/status.go)
+
+The integration requires an agent providing `status --json` with `daemonStatus`
+and `up --setup-key-file --no-browser`. Missing fields or unknown daemon states
+produce an unsupported-status error; there is no legacy text-output fallback.

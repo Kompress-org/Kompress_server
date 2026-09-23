@@ -53,6 +53,11 @@ RUST_DB_NAME=restored ./server server
 
 Run `server --help` to list all commands.
 
+Optional private remote access through an installed NetBird agent is available
+with `--features remote-access-netbird`. See the
+[NetBird integration guide](src/remote_access_netbird/README.md) for self-hosted
+setup, enrollment, listener configuration, and diagnostics.
+
 To use a separately managed PostgreSQL server, set `RUST_DB_MODE=external` and
 provide the `RUST_DB_*` connection settings. A smaller external-only binary can
 be built with `cargo build --release --package server --no-default-features`.

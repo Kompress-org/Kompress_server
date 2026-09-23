@@ -1,0 +1,9 @@
+{
+  "daemonStatus": "Connected",
+  "management": { "url": "https://vpn.example.com:443", "connected": true, "error": "" },
+  "signal": { "url": "https://vpn.example.com:443", "connected": true, "error": "" },
+  "netbirdIp": "100.90.0.8/16",
+  "netbirdIpv6": "fd00:1234::8/64",
+  "fqdn": "erp.private.example.com",
+  "peers": { "total": 0, "connected": 0, "details": [] }
+}

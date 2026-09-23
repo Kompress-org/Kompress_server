@@ -9,6 +9,8 @@ pub enum Command {
     Restore(PathBuf),
     SyncEcb,
     BackfillEcb,
+    #[cfg(feature = "remote-access-netbird")]
+    Netbird(server::remote_access_netbird::Action),
 }
 
 pub fn parse() -> Command {
@@ -35,6 +37,13 @@ pub fn parse() -> Command {
         }
         Some(("sync-ecb", _)) => Command::SyncEcb,
         Some(("backfill-ecb", _)) => Command::BackfillEcb,
+        #[cfg(feature = "remote-access-netbird")]
+        Some(("netbird", arguments)) => {
+            let Some(action) = server::remote_access_netbird::cli_action(arguments) else {
+                clap_command().error(ErrorKind::MissingSubcommand, "a NetBird command is required").exit();
+            };
+            Command::Netbird(action)
+        }
         _ => clap_command()
             .error(ErrorKind::MissingSubcommand, "a command is required")
             .exit(),
@@ -42,7 +51,7 @@ pub fn parse() -> Command {
 }
 
 fn clap_command() -> ClapCommand {
-    ClapCommand::new("server")
+    let command = ClapCommand::new("server")
         .about("Komp Accounting gRPC server and database administration")
         .after_help(
             "The database is selected at process startup. In embedded mode it defaults to \
@@ -92,5 +101,8 @@ fn clap_command() -> ClapCommand {
         .subcommand(
             ClapCommand::new("backfill-ecb")
                 .about("Import the complete ECB reference-rate history"),
-        )
+        );
+    #[cfg(feature = "remote-access-netbird")]
+    let command = command.subcommand(server::remote_access_netbird::cli_command());
+    command
 }
