@@ -7,7 +7,7 @@ pub(crate) mod index_projection;
 mod public_projection;
 mod search;
 mod metadata;
-mod tables;
+pub(crate) mod tables;
 mod profile;
 mod blueprint;
 mod column_roles;

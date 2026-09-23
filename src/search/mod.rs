@@ -6,10 +6,11 @@ mod outbox;
 pub mod structured;
 
 pub use fulltext::{
-    AuthorizedSearchService, BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
-    indexer_task, initialize_search_indexes, notify_indexer, synchronize_search_index,
-    SearcherServer,
+    BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
+    initialize_search_indexes, notify_indexer, synchronize_search_index,
 };
+#[cfg(feature = "tantivy")]
+pub use fulltext::{AuthorizedSearchService, SearcherServer, indexer_task};
 pub use admin::{SearchAdminService, SearchAdminServiceServer};
 pub use health::{SearchHealthService, SearchHealthServiceServer};
 pub use outbox::{

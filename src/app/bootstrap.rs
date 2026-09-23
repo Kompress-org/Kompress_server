@@ -17,10 +17,16 @@ use crate::modules::exchange_rates::ecb::spawn_ecb_importer;
 use crate::modules::exchange_rates::application::grpc::ExchangeRateServiceImpl;
 use crate::search::structured::Search2Service;
 use crate::search::{
-    AuthorizedSearchService, IndexCommand, SearchAdminService, SearchAdminServiceServer,
-    SearchHealthService, SearchHealthServiceServer, SearcherServer, indexer_task,
+    IndexCommand, SearchAdminService, SearchAdminServiceServer,
+    SearchHealthService, SearchHealthServiceServer,
+};
+#[cfg(feature = "tantivy")]
+use crate::search::{
+    AuthorizedSearchService, SearcherServer, indexer_task,
     initialize_search_indexes, synchronize_search_index,
 };
+#[cfg(feature = "tantivy")]
+use search::SearcherService;
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
@@ -44,9 +50,11 @@ use common::proto::komp_ac::{
 };
 use std::path::Path;
 use tokio::sync::mpsc;
+#[cfg(feature = "tantivy")]
 use tokio::time::{Duration, sleep};
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
+#[cfg(feature = "tantivy")]
 const SEARCH_INITIALIZATION_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 pub async fn run_server(
@@ -74,14 +82,23 @@ pub async fn run_server(
     tracing::info!("Unified Server listening on {}", addr);
 
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
+    #[cfg(not(feature = "tantivy"))]
+    let _indexer_rx = indexer_rx;
 
     let search_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let search_backend = std::sync::Arc::new(search::SearcherService::new(db_pool.clone()));
+    #[cfg(feature = "tantivy")]
+    let search_backend = std::sync::Arc::new(SearcherService::new(db_pool.clone()));
+    #[cfg(feature = "tantivy")]
     let search_ready_for_init = search_ready.clone();
+    #[cfg(feature = "tantivy")]
     let search_ready_for_worker = search_ready.clone();
+    #[cfg(feature = "tantivy")]
     let search_backend_for_worker = search_backend.clone();
+    #[cfg(feature = "tantivy")]
     let initialization_pool = db_pool.clone();
+    #[cfg(feature = "tantivy")]
     let indexer_pool = db_pool.clone();
+    #[cfg(feature = "tantivy")]
     let indexer_worker = tokio::spawn(async move {
         loop {
             if indexer_rx.is_closed() {
@@ -162,6 +179,7 @@ pub async fn run_server(
     };
     let search_admin_service = SearchAdminService::new(db_pool.clone(), indexer_tx.clone());
     let search_health_service = SearchHealthService::new(db_pool.clone(), search_ready.clone());
+    #[cfg(feature = "tantivy")]
     let search_service = AuthorizedSearchService::with_readiness(
         database.clone(),
         search_ready,
@@ -190,7 +208,7 @@ pub async fn run_server(
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
 
-    let server_result = Server::builder()
+    let server = Server::builder()
         .add_service(
             auth_layer.wrap(TableStructureServiceServer::new(TableStructureHandler {
                 db_pool: db_pool.clone(),
@@ -216,8 +234,10 @@ pub async fn run_server(
             .max_decoding_message_size(64 * 1024 * 1024)
             .max_encoding_message_size(64 * 1024 * 1024)))
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
-        .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)))
-        .add_service(auth_layer.wrap(SearcherServer::new(search_service)))
+        .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)));
+    #[cfg(feature = "tantivy")]
+    let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));
+    let server_result = server
         .add_service(auth_layer.wrap(SearchAdminServiceServer::new(search_admin_service)))
         .add_service(auth_layer.wrap(SearchHealthServiceServer::new(search_health_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
@@ -228,6 +248,7 @@ pub async fn run_server(
         .await;
 
     drop(indexer_tx);
+    #[cfg(feature = "tantivy")]
     if let Err(error) = indexer_worker.await {
         tracing::error!(%error, "Search indexer task failed during shutdown");
     }
