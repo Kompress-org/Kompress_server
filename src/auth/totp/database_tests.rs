@@ -45,6 +45,7 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
         include_str!("../../../migrations/20260924010000_create_ssh_auth.sql"),
         include_str!("../../../migrations/20260924020000_create_totp.sql"),
         include_str!("../../../migrations/20260924030000_create_security_preferences.sql"),
+        include_str!("../../../migrations/20260924040000_create_security_policy.sql"),
         include_str!("../../../migrations/20260809182252_create_auth_events.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
@@ -258,38 +259,17 @@ fn personal_device() -> common::proto::komp_ac::connection_management::ClientInf
 }
 
 #[tokio::test]
-async fn remembered_verification_is_bound_and_has_a_fixed_expiry() {
+async fn persistent_sign_in_still_verifies_totp_on_explicit_login() {
     let (service, user, _) = fixture().await;
     seed_recovery(&service.pool, user).await;
-    let mut device = personal_device();
     let mut tx = service.pool.begin().await.unwrap();
-    let (token, expires) = super::preferences::issue_trust(&mut tx, user, 0, Some(&device)).await.unwrap().unwrap();
-    device.trusted_device_token = token;
-    assert!(super::preferences::trusted(&mut tx, user, 0, Some(&device)).await.unwrap());
-    assert!(begin_login_on(&mut tx, user, 0, Some(device.clone()), None).await.unwrap().is_none());
-    assert!(!super::preferences::trusted(&mut tx, user, 1, Some(&device)).await.unwrap());
-    let mut changed = device.clone();
-    changed.installation_id = Uuid::new_v4().to_string();
-    assert!(!super::preferences::trusted(&mut tx, user, 0, Some(&changed)).await.unwrap());
-    changed = device.clone(); changed.remember = false;
-    assert!(!super::preferences::trusted(&mut tx, user, 0, Some(&changed)).await.unwrap());
-    let other = Uuid::new_v4();
-    sqlx::query("INSERT INTO users (id, role) VALUES ($1, 'accountant')").bind(other).execute(&mut *tx).await.unwrap();
-    assert!(!super::preferences::trusted(&mut tx, other, 0, Some(&device)).await.unwrap());
-    let stored_expiry: i64 = sqlx::query_scalar("SELECT expires_at FROM auth_trusted_devices WHERE user_id = $1").bind(user).fetch_one(&mut *tx).await.unwrap();
-    assert_eq!(stored_expiry, expires);
-    sqlx::query("UPDATE auth_trusted_devices SET created_at = $1 WHERE user_id = $2").bind(sessions::now() - 43201).bind(user).execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE users SET role = 'admin' WHERE id = $1").bind(user).execute(&mut *tx).await.unwrap();
-    assert!(!super::preferences::trusted(&mut tx, user, 0, Some(&device)).await.unwrap());
-    sqlx::query("UPDATE users SET role = 'accountant' WHERE id = $1").bind(user).execute(&mut *tx).await.unwrap();
-    sqlx::query("UPDATE server_identity SET instance_id = $1").bind(Uuid::new_v4()).execute(&mut *tx).await.unwrap();
-    assert!(!super::preferences::trusted(&mut tx, user, 0, Some(&device)).await.unwrap());
+    assert!(begin_login_on(&mut tx, user, 0, Some(personal_device()), None).await.unwrap().is_some());
     tx.rollback().await.unwrap();
     service.pool.close().await;
 }
 
 #[tokio::test]
-async fn recovery_login_does_not_remember_the_device_and_requires_fresh_verification_later() {
+async fn recovery_login_can_persist_but_sensitive_actions_require_recent_verification() {
     let (service, user, _) = fixture().await;
     let code = seed_recovery(&service.pool, user).await;
     let mut tx = service.pool.begin().await.unwrap();
@@ -297,9 +277,7 @@ async fn recovery_login_does_not_remember_the_device_and_requires_fresh_verifica
     tx.commit().await.unwrap();
     let login = service.complete_login(recovery(&pending.token, &code)).await.unwrap().into_inner();
     let session = login.session.unwrap();
-    assert!(session.trusted_device_token.is_empty());
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_trusted_devices").fetch_one(&service.pool).await.unwrap();
-    assert_eq!(count, 0);
+    assert!(session.persistent);
     let request = request(&service.pool, &session.access_token, TwoFactorEmpty {}).await;
     super::require_recent(&service.pool, &request).await.unwrap();
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $1 WHERE id = $2")
@@ -309,23 +287,34 @@ async fn recovery_login_does_not_remember_the_device_and_requires_fresh_verifica
 }
 
 #[tokio::test]
-async fn security_changes_revoke_devices_and_other_sessions_and_consume_the_proof() {
+async fn only_superadmin_can_set_policy_and_disabling_persistence_revokes_saved_sessions() {
     let (service, user, token) = fixture().await;
-    let code = seed_recovery(&service.pool, user).await;
-    let other = sessions::issue(&service.pool, user, 0, None).await.unwrap();
-    let mut tx = service.pool.begin().await.unwrap();
-    super::preferences::issue_trust(&mut tx, user, 0, Some(&personal_device())).await.unwrap();
-    tx.commit().await.unwrap();
-    let body = SetSecuritySettingsRequest { current_password: "test-password".into(),
-        proof: Some(SecondFactorProof { value: Some(Value::RecoveryCode(code)) }),
-        idle_timeout_seconds: 600, session_duration_seconds: 7200, remember_device_seconds: 0 };
+    let other = sessions::issue(&service.pool, user, 0, Some(personal_device())).await.unwrap();
+    let body = SetSecuritySettingsRequest { current_password: "test-password".into(), proof: None,
+        policy: Some(SecuritySettings { allow_persistent_sign_in: false, idle_timeout_seconds: Some(600),
+            reauthenticate_after_seconds: Some(7200), refresh_unused_seconds: 2592000,
+            totp_requirement: TotpRequirement::Optional as i32, can_edit: false }) };
+    assert_eq!(service.set_security_settings(request(&service.pool, &token, body.clone()).await).await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    sqlx::query("UPDATE users SET role = 'superadmin' WHERE id = $1").bind(user).execute(&service.pool).await.unwrap();
     let saved = service.set_security_settings(request(&service.pool, &token, body).await).await.unwrap().into_inner();
-    assert_eq!(saved.idle_timeout_seconds, 600);
-    assert_eq!(saved.trusted_devices, 0);
+    assert_eq!(saved.idle_timeout_seconds, Some(600));
+    assert!(saved.can_edit);
     assert!(sessions::ensure_live(&service.pool, &jwt::validate_session_token(&other.access_token).unwrap()).await.is_err());
     sessions::ensure_live(&service.pool, &jwt::validate_session_token(&token).unwrap()).await.unwrap();
-    let status = service.get_status(request(&service.pool, &token, TwoFactorStatusRequest {}).await).await.unwrap().into_inner();
-    assert_eq!(status.recovery_codes_remaining, 9);
+    assert!(sessions::issue(&service.pool, user, 0, Some(personal_device())).await.is_err());
+    service.pool.close().await;
+}
+
+#[tokio::test]
+async fn required_totp_limits_unenrolled_accounts_to_setup() {
+    let (service, user, token) = fixture().await;
+    sqlx::query("UPDATE auth_security_policy SET totp_requirement = 1").execute(&service.pool).await.unwrap();
+    let mut req = Request::new(TwoFactorEmpty {});
+    req.metadata_mut().insert("authorization", format!("Bearer {token}").parse().unwrap());
+    assert_eq!(authenticate(&service.pool, &mut req).await.unwrap_err().code(), tonic::Code::PermissionDenied);
+    crate::auth::middleware::authenticate_for_setup(&service.pool, &mut req).await.unwrap();
+    let session = sessions::issue(&service.pool, user, 0, None).await.unwrap();
+    assert!(session.requires_totp_setup);
     service.pool.close().await;
 }
 

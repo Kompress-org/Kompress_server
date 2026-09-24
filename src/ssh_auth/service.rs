@@ -157,7 +157,7 @@ pub fn binding<T>(request: &Request<T>) -> Result<Binding, Status> {
     Ok(Binding { user: claims.sub, epoch: claims.epoch, session })
 }
 async fn ensure_live(connection: &mut PgConnection, binding: Binding, server: Uuid) -> Result<(), Status> {
-    let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND last_activity_at + idle_seconds > $5 FOR SHARE")
+    let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND (idle_seconds IS NULL OR last_activity_at + idle_seconds > $5) FOR SHARE")
         .bind(binding.session).bind(binding.user).bind(binding.epoch).bind(server).bind(sessions::now())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
     if live.is_none() { return Err(rejected()); }

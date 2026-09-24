@@ -70,9 +70,11 @@ pub async fn run_server(
     let database = crate::db::DatabaseContext::new(db_pool.clone());
 
     // Initialize JWT for authentication
-    crate::connection_management::policy::Policy::from_env()?;
-    crate::auth::totp::preferences::Limits::load()?;
     crate::auth::jwt::init_jwt()?;
+    {
+        let mut connection = db_pool.acquire().await?;
+        crate::connection_management::policy::Policy::load(&mut connection).await?;
+    }
 
     // Build the authorization policy from the Rust base plus the stored data
     // grants (see auth::rbac for the two-plane model).

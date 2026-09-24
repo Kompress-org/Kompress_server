@@ -1,56 +1,102 @@
+use common::proto::komp_ac::auth::{SecuritySettings, TotpRequirement};
+use sqlx::PgConnection;
 use tonic::Status;
+
+pub const ACCESS_SECONDS: i64 = 900;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Policy {
-    pub access_seconds: i64,
-    pub session_seconds: i64,
-    pub idle_seconds: i64,
-    pub allow_remember: bool,
+    pub allow_persistent: bool,
+    pub idle: Option<u32>,
+    pub reauthenticate: Option<u32>,
+    pub refresh_unused: u32,
+    pub totp: TotpRequirement,
 }
 
 impl Policy {
-    pub fn from_env() -> Result<Self, Status> {
-        Self::parse(|name| std::env::var(name).ok())
+    pub fn parse(settings: &SecuritySettings) -> Result<Self, Status> {
+        if settings.idle_timeout_seconds == Some(0)
+            || settings.reauthenticate_after_seconds == Some(0)
+            || settings.refresh_unused_seconds == 0
+        {
+            return Err(Status::invalid_argument("Durations must be positive; disable an optional timeout instead of setting it to zero"));
+        }
+        Ok(Self {
+            allow_persistent: settings.allow_persistent_sign_in,
+            idle: settings.idle_timeout_seconds,
+            reauthenticate: settings.reauthenticate_after_seconds,
+            refresh_unused: settings.refresh_unused_seconds,
+            totp: TotpRequirement::try_from(settings.totp_requirement)
+                .map_err(|_| Status::invalid_argument("Invalid authenticator policy"))?,
+        })
     }
 
-    fn parse(get: impl Fn(&str) -> Option<String>) -> Result<Self, Status> {
-        let seconds = |name, default, maximum| {
-            let value = get(name).map(|value| value.parse::<i64>()).transpose()
-                .map_err(|_| Status::failed_precondition("Invalid connection-management session policy"))?
-                .unwrap_or(default);
-            if !(60..=maximum).contains(&value) {
-                return Err(Status::failed_precondition("Invalid connection-management session policy"));
-            }
-            Ok(value)
-        };
-        let allow_remember = match get("ERP_SESSIONS_ALLOW_REMEMBER").as_deref() {
-            None | Some("true" | "1") => true,
-            Some("false" | "0") => false,
-            _ => return Err(Status::failed_precondition("ERP_SESSIONS_ALLOW_REMEMBER must be true or false")),
-        };
-        let policy = Self {
-            access_seconds: seconds("ERP_SESSIONS_ACCESS_SECS", 900, 3600)?,
-            session_seconds: seconds("ERP_SECURITY_MAX_SESSION_SECS", 86400, 86400)?,
-            idle_seconds: seconds("ERP_SECURITY_MAX_IDLE_SECS", 3600, 86400)?,
-            allow_remember,
-        };
-        if policy.access_seconds > policy.session_seconds {
-            return Err(Status::failed_precondition("Session lifetime must cover the access-token lifetime"));
+    pub async fn load(connection: &mut PgConnection) -> Result<Self, Status> {
+        let (allow, idle, reauthenticate, unused, totp): (bool, Option<i64>, Option<i64>, i64, i32) = sqlx::query_as(
+            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds, totp_requirement FROM auth_security_policy WHERE singleton")
+            .fetch_one(connection).await.map_err(crate::error::internal)?;
+        let duration = |value: i64| u32::try_from(value).map_err(crate::error::internal);
+        Self::parse(&SecuritySettings {
+            allow_persistent_sign_in: allow,
+            idle_timeout_seconds: idle.map(duration).transpose()?,
+            reauthenticate_after_seconds: reauthenticate.map(duration).transpose()?,
+            refresh_unused_seconds: duration(unused)?,
+            totp_requirement: totp,
+            can_edit: false,
+        })
+    }
+
+    pub fn settings(self, can_edit: bool) -> SecuritySettings {
+        SecuritySettings {
+            allow_persistent_sign_in: self.allow_persistent,
+            idle_timeout_seconds: self.idle,
+            reauthenticate_after_seconds: self.reauthenticate,
+            refresh_unused_seconds: self.refresh_unused,
+            totp_requirement: self.totp as i32,
+            can_edit,
         }
-        Ok(policy)
+    }
+
+    pub fn deadline(self, authenticated: i64, refreshed: i64) -> i64 {
+        let unused = refreshed.saturating_add(i64::from(self.refresh_unused));
+        self.reauthenticate.map_or(unused, |seconds| unused.min(authenticated.saturating_add(i64::from(seconds))))
+    }
+
+    pub fn idle_deadline(self, activity: i64) -> Option<i64> {
+        self.idle.map(|seconds| activity.saturating_add(i64::from(seconds)))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn policy() -> Policy {
+        Policy::parse(&SecuritySettings { allow_persistent_sign_in: true,
+            refresh_unused_seconds: 2592000, ..Default::default() }).unwrap()
+    }
+
     #[test]
-    fn session_policy_has_finite_limits_and_rejects_invalid_values() {
-        let policy = Policy::parse(|_| None).unwrap();
-        assert_eq!(policy.access_seconds, 900);
-        assert_eq!(policy.session_seconds, 86400);
-        for value in ["0", "-1", "forever", "999999999"] {
-            assert!(Policy::parse(|name| (name == "ERP_SECURITY_MAX_IDLE_SECS").then(|| value.into())).is_err());
-        }
+    fn renewal_extends_unused_expiry_but_not_required_reauthentication() {
+        let mut policy = policy();
+        assert_eq!(policy.deadline(100, 200), 200 + 2592000);
+        assert_eq!(policy.idle_deadline(100), None);
+        policy.reauthenticate = Some(3600);
+        assert_eq!(policy.deadline(100, 2000), 3700);
+        policy.idle = Some(300);
+        assert_eq!(policy.idle_deadline(100), Some(400));
+    }
+
+    #[test]
+    fn invalid_policy_values_are_rejected() {
+        let mut settings = policy().settings(false);
+        settings.idle_timeout_seconds = Some(0);
+        assert!(Policy::parse(&settings).is_err());
+        settings.idle_timeout_seconds = None;
+        settings.totp_requirement = 99;
+        assert!(Policy::parse(&settings).is_err());
+        settings.totp_requirement = TotpRequirement::Optional as i32;
+        settings.refresh_unused_seconds = 0;
+        assert!(Policy::parse(&settings).is_err());
     }
 }

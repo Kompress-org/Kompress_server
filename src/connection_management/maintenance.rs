@@ -24,9 +24,7 @@ pub fn start_cleanup(pool: PgPool) -> Cleanup {
             let result = sqlx::query("DELETE FROM auth_totp_challenges WHERE token_hash IN (SELECT token_hash FROM auth_totp_challenges WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)")
                 .bind(super::sessions::now()).execute(&pool).await;
             if let Err(error) = result { tracing::error!(%error, "Authenticator challenge cleanup failed"); }
-            let result = sqlx::query("DELETE FROM auth_trusted_devices WHERE token_hash IN (SELECT token_hash FROM auth_trusted_devices WHERE expires_at <= $1 ORDER BY expires_at LIMIT 1000)")
-                .bind(super::sessions::now()).execute(&pool).await;
-            if let Err(error) = result { tracing::error!(%error, "Remembered device cleanup failed"); }
+
         }
     }))
 }

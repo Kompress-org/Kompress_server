@@ -109,24 +109,40 @@ default is cleared rather than silently replaced with a different server.
 
 ## Session policy
 
-| Variable | Default | Meaning |
-| --- | ---: | --- |
-| `ERP_SESSIONS_ACCESS_SECS` | 900 | Access-token lifetime; maximum 3,600 |
-| `ERP_SECURITY_MAX_SESSION_SECS` | 86,400 | User session cap; default work session is 43,200 |
-| `ERP_SECURITY_MAX_REMEMBER_SECS` | 2,592,000 | Remembered authenticator cap; default is 604,800, administrators capped at 43,200 |
-| `ERP_SECURITY_MAX_IDLE_SECS` | 3,600 | User idle cap; default idle timeout is 1,800 |
-| `ERP_SESSIONS_ALLOW_REMEMBER` | true | Whether remembered verification/session storage is permitted |
+The superadmin sets one database-backed policy in **Account security**. Everyone
+inherits it; there are no per-user duration overrides or environment-variable caps.
 
-The account-security migration replaces the old session/remember/idle variables
-with these caps. Session caps are 3,600–86,400 seconds; idle caps are
-300–86,400 seconds; remembering can be disabled with a zero cap. Users cannot
-choose an idle duration greater than their work session. The session cap must
-cover the access-token lifetime. Invalid settings fail server startup.
-Background renewal does not count as user activity. Explicit client interaction
-sends throttled activity updates; web POST actions count as activity. A remembered
-work session still expires at its short idle/absolute deadlines. The separate
-remembered-device credential can skip only the authenticator prompt during a new
-password or SSH sign-in. Refresh and restoration preserve the idle deadline.
+| Setting | Default |
+| --- | --- |
+| Allow persistent sign-in | Yes; users opt in with **Keep signed in** |
+| Require sign-in after user inactivity | Disabled |
+| Require periodic sign-in | Disabled |
+| Expire refresh credentials after no renewal | 30 days |
+| Require TOTP | Optional |
+
+Access tokens last at most 15 minutes. A successful renewal extends unused-refresh
+expiry, bounded by the optional periodic sign-in interval measured from initial
+login. Background renewal does not count as user activity or extend the optional
+idle deadline. Only the rotating refresh credential is saved in the OS keyring.
+No separate trusted-device credential exists.
+
+Policy updates apply to existing sessions. Disabling persistent sign-in revokes
+other saved sessions and makes the superadmin's current session session-only.
+Requiring TOTP blocks normal access for unenrolled accounts until setup finishes;
+it never silently bypasses an enabled authenticator on an explicit new login.
+
+Apply `20260924040000_create_security_policy.sql` through normal server migration
+startup and release the server, common protocol, and clients together. Protocol
+version 2 and the new vault shape do not accept old sessions. The migration
+revokes existing sessions and drops the old preferences/trusted-device tables.
+
+Native remote connections require HTTPS with tonic certificate validation. HTTP
+is permitted only on loopback. Deploy TLS at the server's trusted reverse proxy;
+a remote HTTP address, including a VPN address, must be changed to HTTPS.
+
+The gRPC protocol uses the refresh-token protections described in
+[RFC 9700 §4.14](https://www.rfc-editor.org/rfc/rfc9700.html#section-4.14).
+It is not an OAuth authorization server and does not introduce OAuth flows.
 
 Access JWTs contain the user epoch, session UUID, and server UUID. Every request
 checks expiry, server identity, device revocation, and the current account epoch.

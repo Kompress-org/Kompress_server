@@ -125,7 +125,7 @@ pub fn provisioning(
     server: Uuid,
 ) -> Result<(String, String, String), Status> {
     let totp = authenticator(secret)
-        .with_account_name(user)
+        .with_account_name(user.replace(':', " - "))
         .with_issuer(Some(format!("komp_ac {}", &server.to_string()[..8])))
         .build()
         .map_err(crate::error::internal)?;
@@ -199,6 +199,23 @@ mod tests {
         let code = parsed.generate(59).to_string();
         assert_eq!(verify(secret.as_bytes(), &code, 59, -1).unwrap(), Some(1));
         assert!(verify(secret.as_bytes(), &code, 59, 1).unwrap().is_none());
+    }
+    #[test]
+    fn provisioning_accepts_usernames_with_colons() {
+        let secret = b"12345678901234567890";
+        for (user, label) in [
+            ("john:work", "john - work"),
+            ("Ján:work:team@example.com", "Ján - work - team@example.com"),
+            ("john%3Awork", "john%3Awork"),
+        ] {
+            let (encoded, uri, qr) = provisioning(secret, user, Uuid::new_v4()).unwrap();
+            let parsed = totp_rs::Totp::from_url(&uri).unwrap();
+            assert_eq!(parsed.account_name(), label);
+            assert_eq!(parsed.secret().as_bytes(), secret);
+            assert_eq!(parsed.secret().to_base32(), encoded);
+            assert!(data_encoding::BASE64.decode(qr.as_bytes()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(verify(secret, &parsed.generate(59).to_string(), 59, -1).unwrap(), Some(1));
+        }
     }
     #[test]
     fn encryption_binds_the_account_and_rejects_tampering() {

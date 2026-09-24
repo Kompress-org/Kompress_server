@@ -113,6 +113,7 @@ where
                 Err(status) => return Ok(status.into_http()),
             };
             let user_id = verified.claims.sub;
+            if let Err(status) = require_enrollment(&pool, user_id).await { return Ok(status.into_http()); }
             let grpc_method = request.uri().path().to_string();
             request.extensions_mut().insert(verified.session_id);
             request.extensions_mut().insert(verified.claims);
@@ -132,9 +133,23 @@ pub async fn authenticate<T>(
     pool: &PgPool,
     request: &mut tonic::Request<T>,
 ) -> Result<(), Status> {
+    authenticate_for_setup(pool, request).await?;
+    require_enrollment(pool, request.extensions().get::<Claims>().unwrap().sub).await
+}
+
+pub async fn authenticate_for_setup<T>(pool: &PgPool, request: &mut tonic::Request<T>) -> Result<(), Status> {
     let verified = verify(pool, headers(request)).await?;
     request.extensions_mut().insert(verified.session_id);
     request.extensions_mut().insert(verified.claims);
+    Ok(())
+}
+
+async fn require_enrollment(pool: &PgPool, user: uuid::Uuid) -> Result<(), Status> {
+    let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
+    let policy = crate::connection_management::policy::Policy::load(&mut connection).await?;
+    if crate::connection_management::sessions::requires_totp_setup(&mut connection, user, policy).await? {
+        return Err(Status::permission_denied("Your administrator requires an authenticator. Complete setup in Account Security to continue"));
+    }
     Ok(())
 }
 

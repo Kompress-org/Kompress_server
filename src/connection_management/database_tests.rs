@@ -22,6 +22,8 @@ async fn fixture() -> (PgPool, Uuid) {
     sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
     let security = include_str!("../../migrations/20260924030000_create_security_preferences.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&security)).execute(&pool).await.unwrap();
+    let policy = include_str!("../../migrations/20260924040000_create_security_policy.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(&policy)).execute(&pool).await.unwrap();
     let audit = include_str!("../../migrations/20260809182252_create_auth_events.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&audit)).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
@@ -40,7 +42,7 @@ async fn rotation_detects_replay_and_does_not_revoke_another_device() {
     let server = Uuid::parse_str(&first.server_id).unwrap();
     let next = sessions::refresh(&pool, id, server, &first.refresh_token).await.unwrap();
     assert_ne!(next.refresh_token, first.refresh_token);
-    assert_eq!(next.session_expires_at_unix_seconds, first.session_expires_at_unix_seconds);
+    assert!(next.session_expires_at_unix_seconds >= first.session_expires_at_unix_seconds);
     assert!(sessions::refresh(&pool, id, server, &first.refresh_token).await.is_err());
     assert!(sessions::refresh(&pool, id, server, &next.refresh_token).await.is_err());
     assert!(sessions::ensure_live(&pool, &jwt::validate_session_token(&next.access_token).unwrap()).await.is_err());
@@ -64,6 +66,7 @@ async fn invalid_random_credentials_do_not_revoke_a_valid_session() {
 #[tokio::test]
 async fn identity_epoch_and_idle_expiry_apply_to_access_and_refresh() {
     let (pool, user) = fixture().await;
+    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800").execute(&pool).await.unwrap();
     let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
     let id = Uuid::parse_str(&issued.session_id).unwrap();
     let server = Uuid::parse_str(&issued.server_id).unwrap();
@@ -96,23 +99,43 @@ async fn explicit_clone_identity_reset_invalidates_copied_sessions() {
 }
 
 #[tokio::test]
-async fn remembering_does_not_extend_work_sessions_and_refresh_does_not_reset_idle_time() {
+async fn refresh_slides_unused_expiry_without_resetting_user_idle_time() {
     let (pool, user) = fixture().await;
+    sqlx::query("UPDATE auth_security_policy SET idle_seconds = 1800").execute(&pool).await.unwrap();
     let device = common::proto::komp_ac::connection_management::ClientInfo {
         installation_id: Uuid::new_v4().to_string(), device_label: "Remembered terminal".into(),
         kind: common::proto::komp_ac::connection_management::ClientKind::Tui as i32,
         remember: true, ..Default::default()
     };
     let issued = sessions::issue(&pool, user, 0, Some(device)).await.unwrap();
-    assert!(issued.session_expires_at_unix_seconds <= sessions::now() + 43200);
-    assert!(issued.idle_timeout_seconds <= 1800);
+    assert!(issued.session_expires_at_unix_seconds <= sessions::now() + 2592000);
+    assert!(issued.persistent);
+    assert_eq!(issued.idle_timeout_seconds, Some(1800));
     let id = Uuid::parse_str(&issued.session_id).unwrap();
     let activity = sessions::now() - 60;
-    sqlx::query("UPDATE connection_sessions SET last_activity_at = $2 WHERE id = $1").bind(id).bind(activity).execute(&pool).await.unwrap();
+    let previous_expiry = issued.session_expires_at_unix_seconds - 120;
+    sqlx::query("UPDATE connection_sessions SET last_activity_at = $2, created_at = created_at - 120, last_refresh_at = last_refresh_at - 120, expires_at = $3 WHERE id = $1")
+        .bind(id).bind(activity).bind(previous_expiry).execute(&pool).await.unwrap();
     let next = sessions::refresh(&pool, id, Uuid::parse_str(&issued.server_id).unwrap(), &issued.refresh_token).await.unwrap();
-    assert_eq!(next.session_expires_at_unix_seconds, issued.session_expires_at_unix_seconds);
-    assert_eq!(next.idle_expires_at_unix_seconds, activity + i64::from(issued.idle_timeout_seconds));
+    assert!(next.session_expires_at_unix_seconds > previous_expiry);
+    assert_eq!(next.idle_expires_at_unix_seconds, Some(activity + i64::from(issued.idle_timeout_seconds.unwrap())));
     let after: i64 = sqlx::query_scalar("SELECT last_activity_at FROM connection_sessions WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap();
     assert_eq!(activity, after);
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn unused_refresh_and_reauthentication_deadlines_both_end_sessions() {
+    let (pool, user) = fixture().await;
+    sqlx::query("UPDATE auth_security_policy SET refresh_unused_seconds = 3600, reauthenticate_seconds = 7200")
+        .execute(&pool).await.unwrap();
+    for (created_age, refreshed_age) in [(100, 3601), (7201, 100)] {
+        let issued = sessions::issue(&pool, user, 0, None).await.unwrap();
+        let id = Uuid::parse_str(&issued.session_id).unwrap();
+        sqlx::query("UPDATE connection_sessions SET created_at = $2, last_refresh_at = $3 WHERE id = $1")
+            .bind(id).bind(sessions::now() - created_age).bind(sessions::now() - refreshed_age).execute(&pool).await.unwrap();
+        assert!(sessions::ensure_live(&pool, &jwt::validate_session_token(&issued.access_token).unwrap()).await.is_err());
+        assert!(sessions::refresh(&pool, id, Uuid::parse_str(&issued.server_id).unwrap(), &issued.refresh_token).await.is_err());
+    }
     pool.close().await;
 }

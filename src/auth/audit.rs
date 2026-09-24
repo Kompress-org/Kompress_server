@@ -34,7 +34,7 @@ pub enum AuthEvent {
     RecoveryCodeUsed,
     RecoveryCodesReplaced,
     SecuritySettingsChanged,
-    TrustedDevicesForgotten,
+    OtherSessionsRevoked,
     SensitiveActionVerified,
     /// A login was refused, for any reason. The reason is in `detail`.
     LoginFailed,
@@ -79,7 +79,7 @@ impl AuthEvent {
             AuthEvent::RecoveryCodeUsed => "recovery_code_used",
             AuthEvent::RecoveryCodesReplaced => "recovery_codes_replaced",
             AuthEvent::SecuritySettingsChanged => "security_settings_changed",
-            AuthEvent::TrustedDevicesForgotten => "trusted_devices_forgotten",
+            AuthEvent::OtherSessionsRevoked => "other_sessions_revoked",
             AuthEvent::SensitiveActionVerified => "sensitive_action_verified",
             AuthEvent::LoginSucceeded => "login_succeeded",
             AuthEvent::LoginFailed => "login_failed",

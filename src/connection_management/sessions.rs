@@ -5,7 +5,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::auth::{audit::{self, AuthEvent, AuthEventRecord}, jwt};
-use super::policy::Policy;
+use super::policy::{Policy, ACCESS_SECONDS};
 
 pub fn now() -> i64 { time::OffsetDateTime::now_utc().unix_timestamp() }
 fn internal(error: impl std::fmt::Display) -> Status { crate::error::internal(error) }
@@ -43,35 +43,36 @@ pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientI
 }
 
 pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
-    let policy = Policy::from_env()?;
+    let policy = Policy::load(connection).await?;
     let client = client.unwrap_or(ClientInfo {
         installation_id: Uuid::new_v4().to_string(), device_label: "Web session".into(),
-        kind: ClientKind::Web as i32, version: String::new(), remember: false, trusted_device_token: String::new(),
+        kind: ClientKind::Web as i32, version: String::new(), remember: false,
     });
     let installation = validate_client(&client)?;
-    if client.remember && !policy.allow_remember {
-        return Err(Status::permission_denied("This server does not allow remembered devices; turn off Remember verification"));
+    if client.remember && !policy.allow_persistent {
+        return Err(Status::permission_denied("The administrator does not allow persistent sign-in"));
     }
     let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
         .fetch_one(&mut *connection).await.map_err(internal)?;
     let id = Uuid::new_v4();
     let refresh = secret();
     let created = now();
-    let security = crate::auth::totp::preferences::get(connection, user).await?;
-    let expires = created + i64::from(security.session_duration_seconds).min(policy.session_seconds);
-    let idle = i64::from(security.idle_timeout_seconds).min(policy.idle_seconds);
-    let mut credentials = credentials(user, epoch, id, server, refresh.clone(), expires, policy.access_seconds)?;
-    credentials.idle_timeout_seconds = idle as u32;
-    credentials.idle_expires_at_unix_seconds = created + idle;
+    let expires = policy.deadline(created, created);
+    let idle = policy.idle.map(i64::from);
+    let mut credentials = credentials(user, epoch, id, server, refresh.clone(), expires, ACCESS_SECONDS)?;
+    credentials.idle_timeout_seconds = policy.idle;
+    credentials.idle_expires_at_unix_seconds = policy.idle_deadline(created);
+    credentials.persistent = client.remember;
+    credentials.requires_totp_setup = requires_totp_setup(connection, user, policy).await?;
     let inserted = sqlx::query(
         "INSERT INTO connection_sessions
          (id, user_id, server_id, epoch, installation_id, device_label, client_kind, client_version,
-          refresh_hash, created_at, last_activity_at, expires_at, idle_seconds)
-         SELECT $1, id, $3, token_epoch, $5, $6, $7, $8, $9, $10, $10, $11, $12
+          refresh_hash, created_at, last_activity_at, expires_at, idle_seconds, last_refresh_at, persistent)
+         SELECT $1, id, $3, token_epoch, $5, $6, $7, $8, $9, $10, $10, $11, $12, $10, $13
          FROM users WHERE id = $2 AND token_epoch = $4")
         .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
         .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created).bind(expires)
-        .bind(idle).execute(connection).await.map_err(internal)?;
+        .bind(idle).bind(client.remember).execute(connection).await.map_err(internal)?;
     if inserted.rows_affected() != 1 { return Err(Status::unauthenticated("Account changed; sign in again")); }
     Ok(credentials)
 }
@@ -86,14 +87,49 @@ fn credentials(user: Uuid, epoch: i32, id: Uuid, server: Uuid, refresh: String, 
     })
 }
 
+#[derive(sqlx::FromRow)]
+struct Session {
+    user_id: Uuid,
+    epoch: i32,
+    refresh_hash: Vec<u8>,
+    created_at: i64,
+    last_refresh_at: i64,
+    last_activity_at: i64,
+    expires_at: i64,
+    revoked_at: Option<i64>,
+    server_id: Uuid,
+    persistent: bool,
+}
+impl Session {
+    fn live(&self, policy: Policy) -> bool {
+        self.revoked_at.is_none()
+            && self.expires_at > now()
+            && policy.deadline(self.created_at, self.last_refresh_at) > now()
+            && policy.idle_deadline(self.last_activity_at).is_none_or(|deadline| deadline > now())
+            && (!self.persistent || policy.allow_persistent)
+    }
+}
+
+pub async fn requires_totp_setup(connection: &mut sqlx::PgConnection, user: Uuid, policy: Policy) -> Result<bool, Status> {
+    if policy.totp != common::proto::komp_ac::auth::TotpRequirement::Required { return Ok(false); }
+    let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL)")
+        .bind(user).fetch_one(connection).await.map_err(internal)?;
+    Ok(!enabled)
+}
+
 pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(), Status> {
-    let live: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM connection_sessions s JOIN server_identity i ON i.singleton
-         WHERE s.id = $1 AND s.user_id = $2 AND s.server_id = i.instance_id AND s.server_id = $3
-           AND s.epoch = $5 AND s.revoked_at IS NULL AND s.expires_at > $4 AND s.last_activity_at + s.idle_seconds > $4)")
-        .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(now()).bind(claims.claims.epoch)
-        .fetch_one(pool).await.map_err(internal)?;
-    if !live { return Err(Status::unauthenticated("Session expired or revoked; sign in again")); }
+    let mut connection = pool.acquire().await.map_err(internal)?;
+    let policy = Policy::load(&mut connection).await?;
+    let row: Option<Session> = sqlx::query_as(
+        "SELECT s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at, s.last_activity_at,
+             s.expires_at, s.revoked_at, s.server_id, s.persistent
+         FROM connection_sessions s JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id
+         WHERE s.id = $1 AND s.user_id = $2 AND s.server_id = $3 AND s.epoch = $4")
+        .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(claims.claims.epoch)
+        .fetch_optional(&mut *connection).await.map_err(internal)?;
+    if !row.is_some_and(|session| session.live(policy)) {
+        return Err(Status::unauthenticated("Session expired or revoked; sign in again"));
+    }
     Ok(())
 }
 
@@ -101,13 +137,15 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
     let hash = token_hash(token)?;
     if server != server_id(pool).await? { return Err(Status::unauthenticated("Server identity changed")); }
     let mut tx = pool.begin().await.map_err(internal)?;
-    let row = sqlx::query_as::<_, (Uuid, i32, Vec<u8>, i64, i64, i64, Option<i64>, Uuid)>(
-        "SELECT user_id, epoch, refresh_hash, expires_at, last_activity_at, idle_seconds, revoked_at, server_id
+    let policy = Policy::load(&mut tx).await?;
+    let row: Session = sqlx::query_as(
+        "SELECT user_id, epoch, refresh_hash, created_at, last_refresh_at, last_activity_at,
+             expires_at, revoked_at, server_id, persistent
          FROM connection_sessions WHERE id = $1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
         .ok_or_else(|| Status::unauthenticated("Session expired or revoked; sign in again"))?;
-    let (user, epoch, current, expires, activity, idle, revoked, stored_server) = row;
-    if current != hash {
+    let (user, epoch) = (row.user_id, row.epoch);
+    if row.refresh_hash != hash {
         let consumed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM connection_refresh_history WHERE session_id = $1 AND token_hash = $2)")
             .bind(id).bind(&hash).fetch_one(&mut *tx).await.map_err(internal)?;
         if consumed {
@@ -121,17 +159,21 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
     }
     let current_epoch: Option<i32> = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
         .bind(user).fetch_optional(&mut *tx).await.map_err(internal)?;
-    if revoked.is_some() || expires <= now() || activity + idle <= now() || stored_server != server || current_epoch != Some(epoch) {
+    if !row.live(policy) || row.server_id != server || current_epoch != Some(epoch) {
         return Err(Status::unauthenticated("Session expired or revoked; sign in again"));
     }
     let next = secret();
-    let mut response = credentials(user, epoch, id, server, next.clone(), expires, Policy::from_env()?.access_seconds)?;
-    response.idle_timeout_seconds = idle as u32;
-    response.idle_expires_at_unix_seconds = activity + idle;
+    let refreshed = now();
+    let expires = policy.deadline(row.created_at, refreshed);
+    let mut response = credentials(user, epoch, id, server, next.clone(), expires, ACCESS_SECONDS)?;
+    response.idle_timeout_seconds = policy.idle;
+    response.idle_expires_at_unix_seconds = policy.idle_deadline(row.last_activity_at);
+    response.persistent = row.persistent;
+    response.requires_totp_setup = requires_totp_setup(&mut tx, user, policy).await?;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")
         .bind(hash).bind(id).execute(&mut *tx).await.map_err(internal)?;
-    sqlx::query("UPDATE connection_sessions SET refresh_hash = $2 WHERE id = $1")
-        .bind(id).bind(token_hash(&next)?).execute(&mut *tx).await.map_err(internal)?;
+    sqlx::query("UPDATE connection_sessions SET refresh_hash = $2, last_refresh_at = $3, expires_at = $4, idle_seconds = $5 WHERE id = $1")
+        .bind(id).bind(token_hash(&next)?).bind(refreshed).bind(expires).bind(policy.idle.map(i64::from)).execute(&mut *tx).await.map_err(internal)?;
     tx.commit().await.map_err(internal)?;
     Ok(response)
 }

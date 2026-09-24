@@ -55,7 +55,7 @@ impl AuthService for AuthServiceImpl {
         .ok_or_else(|| crate::error::internal("Server identity is missing"))?;
         Ok(Response::new(ServerIdentity {
             instance_id: instance_id.to_string(),
-            connection_management_version: 1,
+            connection_management_version: 2,
         }))
     }
 
@@ -79,7 +79,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ChangePasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
-        authenticate(&self.db_pool, &mut request).await?;
+        crate::auth::middleware::authenticate_for_setup(&self.db_pool, &mut request).await?;
         crate::auth::totp::require_recent(&self.db_pool, &request).await?;
         change_password(&self.db_pool, request).await
     }
@@ -88,7 +88,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<GetAuthorizationRequest>,
     ) -> Result<Response<AuthorizationSnapshot>, Status> {
-        authenticate(&self.db_pool, &mut request).await?;
+        crate::auth::middleware::authenticate_for_setup(&self.db_pool, &mut request).await?;
         let role = crate::auth::rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(authorization_snapshot(&role)?))
     }
@@ -105,7 +105,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<LogoutRequest>,
     ) -> Result<Response<LogoutResponse>, Status> {
-        authenticate(&self.db_pool, &mut request).await?;
+        crate::auth::middleware::authenticate_for_setup(&self.db_pool, &mut request).await?;
         logout(&self.db_pool, request).await
     }
 

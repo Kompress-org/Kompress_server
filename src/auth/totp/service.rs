@@ -3,7 +3,7 @@ use crate::{
     auth::{
         audit::{self, AuthEvent, AuthEventRecord},
         identity::{rate_limit, verify_password},
-        middleware::authenticate,
+        middleware::authenticate_for_setup as authenticate,
     },
     connection_management::sessions,
     ssh_auth::{flows::Binding, service::binding},
@@ -13,6 +13,7 @@ use common::proto::komp_ac::{
     connection_management::ClientInfo,
 };
 use sqlx::{PgConnection, PgPool};
+use crate::connection_management::policy::Policy;
 use subtle::ConstantTimeEq;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -75,7 +76,7 @@ async fn account(
              SELECT 1 FROM connection_sessions s
              JOIN server_identity i ON i.singleton AND s.server_id = i.instance_id
              WHERE s.id = $1 AND s.user_id = $2 AND s.epoch = $3 AND s.revoked_at IS NULL
-                 AND s.expires_at > $4 AND s.last_activity_at + s.idle_seconds > $4)")
+                 AND s.expires_at > $4 AND (s.idle_seconds IS NULL OR s.last_activity_at + s.idle_seconds > $4))")
         .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now()).fetch_one(connection).await.map_err(crate::error::internal)?;
     if !live {
         return Err(rejected());
@@ -209,9 +210,6 @@ pub async fn begin_login_on(
     if let Some(client) = &client {
         sessions::validate_client(client)?;
     }
-    if super::preferences::trusted(connection, user, epoch, client.as_ref()).await? {
-        return Ok(None);
-    }
     let state = factor(connection, user).await?;
     available(&state)?;
     sqlx::query("DELETE FROM auth_totp_challenges WHERE expires_at <= $1")
@@ -236,8 +234,6 @@ pub async fn begin_login_on(
             .await
             .map_err(crate::error::internal)?;
     let token = crypto::token()?;
-    let mut client = client;
-    if let Some(client) = &mut client { client.trusted_device_token.clear(); }
     sqlx::query("INSERT INTO auth_totp_challenges (token_hash, user_id, epoch, server_id, client, ssh_key_id, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7)")
         .bind(crypto::token_hash(&token)?).bind(user).bind(epoch).bind(server).bind(client.map(sqlx::types::Json)).bind(ssh_key).bind(sessions::now() + CHALLENGE_SECONDS)
         .execute(connection).await.map_err(crate::error::internal)?;
@@ -248,7 +244,6 @@ pub async fn begin_login_on(
 }
 
 async fn revoke_others(connection: &mut PgConnection, actor: Binding) -> Result<(), Status> {
-    sqlx::query("DELETE FROM auth_trusted_devices WHERE user_id = $1").bind(actor.user).execute(&mut *connection).await.map_err(crate::error::internal)?;
     sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE user_id = $1 AND id <> $2")
         .bind(actor.user).bind(actor.session).bind(sessions::now()).execute(&mut *connection).await.map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM auth_totp_challenges WHERE user_id = $1")
@@ -278,6 +273,9 @@ impl TwoFactorService {
         let (_, hash) = account(&mut tx, actor).await?;
         password(&body.current_password, hash.as_deref()).await?;
         let state = factor(&mut tx, actor.user).await?;
+        if operation == Management::Disable && Policy::load(&mut tx).await?.totp == TotpRequirement::Required {
+            return Err(Status::permission_denied("Authenticator protection is required by the administrator"));
+        }
         let result = if body.use_recovery_session {
             if operation != Management::ReplaceCodes || body.proof.is_some() || state.secret.is_none() {
                 return Err(Status::invalid_argument("Recovery sign-in can only replace recovery codes"));
@@ -343,63 +341,74 @@ impl TwoFactorAuth for TwoFactorService {
         Ok(Response::new(TwoFactorEmpty {}))
     }
     async fn get_security_settings(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<SecuritySettings>, Status> {
-        authenticate(&self.pool, &mut request).await?;
-        let actor = binding(&request)?;
+        let can_edit = if request.metadata().contains_key("authorization") {
+            authenticate(&self.pool, &mut request).await?;
+            crate::auth::rbac::role_of(&self.pool, &request).await? == crate::auth::rbac::SUPERADMIN
+        } else { false };
         let mut connection = self.pool.acquire().await.map_err(crate::error::internal)?;
-        Ok(Response::new(super::preferences::get(&mut connection, actor.user).await?))
+        Ok(Response::new(Policy::load(&mut connection).await?.settings(can_edit)))
     }
     async fn set_security_settings(&self, mut request: Request<SetSecuritySettingsRequest>) -> Result<Response<SecuritySettings>, Status> {
         rate_limit::check_registration(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        super::preferences::Limits::load()?.validate(&body)?;
+        let policy = Policy::parse(body.policy.as_ref().ok_or_else(|| Status::invalid_argument("Security policy is required"))?)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         let (_, hash) = account(&mut tx, actor).await?;
-        password(&body.current_password, hash.as_deref()).await?;
-        let limits = super::preferences::get(&mut tx, actor.user).await?;
-        if body.remember_device_seconds > limits.max_remember_device_seconds {
-            return Err(Status::invalid_argument("Remembering duration exceeds the limit for this account"));
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+            .bind(actor.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+        if role != crate::auth::rbac::SUPERADMIN {
+            return Err(Status::permission_denied("Only superadmin can change the server security policy"));
         }
+        password(&body.current_password, hash.as_deref()).await?;
         let state = factor(&mut tx, actor.user).await?;
-        let mut used_recovery = false;
+        if policy.totp == TotpRequirement::Required {
+            crypto::encryption_key()?;
+            if state.secret.is_none() {
+                return Err(Status::failed_precondition("Set up your authenticator before requiring it for everyone"));
+            }
+        }
         if state.secret.is_some() {
-            match verify(&mut tx, actor.user, &state, body.proof).await {
-                Ok(recovery) => used_recovery = recovery,
+            let recovery = match verify(&mut tx, actor.user, &state, body.proof).await {
+                Ok(recovery) => recovery,
                 Err(error) => {
                     tx.commit().await.map_err(crate::error::internal)?;
                     audit::failed(&self.pool, AuthEvent::SecondFactorFailed, AuthEventRecord::new().subject_user(actor.user, "")).await;
                     return Err(error);
                 }
-            }
+            };
+            sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = CASE WHEN $3 THEN $2 + 300 ELSE recovery_code_grant_expires END WHERE id = $1")
+                .bind(actor.session).bind(sessions::now()).bind(recovery).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
-        sqlx::query(
-            "INSERT INTO auth_security_preferences (user_id, idle_seconds, session_seconds, remember_seconds)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (user_id) DO UPDATE SET idle_seconds = EXCLUDED.idle_seconds,
-                 session_seconds = EXCLUDED.session_seconds, remember_seconds = EXCLUDED.remember_seconds")
-            .bind(actor.user).bind(body.idle_timeout_seconds as i32).bind(body.session_duration_seconds as i32).bind(body.remember_device_seconds as i32).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        if used_recovery {
-            sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = $2 WHERE id = $1")
-                .bind(actor.session).bind(sessions::now() + 300).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        }
-        revoke_others(&mut tx, actor).await?;
-        let settings = super::preferences::get(&mut tx, actor.user).await?;
-        sqlx::query("UPDATE connection_sessions SET idle_seconds = $2, last_activity_at = $4, expires_at = LEAST(expires_at, $4 + $3) WHERE id = $1")
-            .bind(actor.session).bind(i64::from(settings.idle_timeout_seconds)).bind(i64::from(settings.session_duration_seconds)).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query("UPDATE connection_sessions SET last_activity_at = $2 WHERE id = $1")
+            .bind(actor.session).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
+            reauthenticate_seconds = $3, refresh_unused_seconds = $4, totp_requirement = $5 WHERE singleton")
+            .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
+            .bind(i64::from(policy.refresh_unused)).bind(policy.totp as i32).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        sqlx::query("UPDATE connection_sessions SET idle_seconds = $1,
+            expires_at = LEAST(last_refresh_at + $2, COALESCE(created_at + $3, last_refresh_at + $2)),
+            revoked_at = CASE WHEN (persistent AND NOT $4 AND id <> $5)
+                OR ($6 AND second_factor_verified_at IS NULL AND EXISTS (SELECT 1 FROM auth_totp WHERE user_id = connection_sessions.user_id AND secret IS NOT NULL))
+                THEN COALESCE(revoked_at, $7) ELSE revoked_at END,
+            persistent = persistent AND $4
+            WHERE revoked_at IS NULL AND expires_at > $7 AND (idle_seconds IS NULL OR last_activity_at + idle_seconds > $7)")
+            .bind(policy.idle.map(i64::from)).bind(i64::from(policy.refresh_unused)).bind(policy.reauthenticate.map(i64::from))
+            .bind(policy.allow_persistent).bind(actor.session).bind(policy.totp == TotpRequirement::Required).bind(sessions::now())
+            .execute(&mut *tx).await.map_err(crate::error::internal)?;
         tx.commit().await.map_err(crate::error::internal)?;
-        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
         audit::succeeded(&self.pool, AuthEvent::SecuritySettingsChanged, AuthEventRecord::new().subject_user(actor.user, "")).await;
-        Ok(Response::new(settings))
+        Ok(Response::new(policy.settings(true)))
     }
-    async fn forget_trusted_devices(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<TwoFactorEmpty>, Status> {
+    async fn revoke_other_sessions(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<TwoFactorEmpty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
         revoke_others(&mut tx, actor).await?;
         tx.commit().await.map_err(crate::error::internal)?;
-        audit::succeeded(&self.pool, AuthEvent::TrustedDevicesForgotten, AuthEventRecord::new().subject_user(actor.user, "")).await;
+        audit::succeeded(&self.pool, AuthEvent::OtherSessionsRevoked, AuthEventRecord::new().subject_user(actor.user, "")).await;
         Ok(Response::new(TwoFactorEmpty {}))
     }
     async fn verify_sensitive_action(&self, mut request: Request<VerifySensitiveActionRequest>) -> Result<Response<TwoFactorEmpty>, Status> {
@@ -615,15 +624,9 @@ impl TwoFactorAuth for TwoFactorService {
             .await
             .map_err(crate::error::internal)?;
         let client = client.map(|v| v.0);
-        let mut session = sessions::issue_on(&mut tx, user, epoch, client.clone()).await?;
+        let session = sessions::issue_on(&mut tx, user, epoch, client.clone()).await?;
         sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1")
             .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(sessions::now()).bind(recovery.then(|| sessions::now() + 300)).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        if !recovery {
-            if let Some((token, expires)) = super::preferences::issue_trust(&mut tx, user, epoch, client.as_ref()).await? {
-                session.trusted_device_token = token;
-                session.trusted_device_expires_at_unix_seconds = expires;
-            }
-        }
         if let Some(key) = ssh_key {
             let exists: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM auth_ssh_keys WHERE id = $1 AND user_id = $2)",

@@ -1,6 +1,5 @@
 mod crypto;
 mod service;
-pub(crate) mod preferences;
 
 pub async fn require_recent<T>(pool: &sqlx::PgPool, request: &tonic::Request<T>) -> Result<(), tonic::Status> {
     let actor = crate::ssh_auth::service::binding(request)?;

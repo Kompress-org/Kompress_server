@@ -44,7 +44,7 @@ impl ConnectionManagement for ConnectionManagementService {
         let rows = sqlx::query_as::<_, (Uuid, Uuid, String, i32, String, i64, i64, i64, bool)>(
             "SELECT s.id, s.user_id, s.device_label, s.client_kind, s.client_version, s.created_at,
              s.last_activity_at, s.expires_at,
-             (s.revoked_at IS NOT NULL OR s.epoch <> u.token_epoch OR s.expires_at <= $3 OR s.last_activity_at + s.idle_seconds <= $3)
+             (s.revoked_at IS NOT NULL OR s.epoch <> u.token_epoch OR s.expires_at <= $3 OR (s.idle_seconds IS NOT NULL AND s.last_activity_at + s.idle_seconds <= $3))
              FROM connection_sessions s JOIN users u ON u.id = s.user_id
              WHERE s.user_id = $1 AND u.role = $2 ORDER BY s.created_at DESC LIMIT 200")
             .bind(user).bind(role).bind(sessions::now()).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
@@ -81,7 +81,7 @@ impl ConnectionManagement for ConnectionManagementService {
     }
 
     async fn touch_session(&self, mut request: Request<TouchSessionRequest>) -> Result<Response<SessionOperationResponse>, Status> {
-        authenticate(&self.pool, &mut request).await?;
+        crate::auth::middleware::authenticate_for_setup(&self.pool, &mut request).await?;
         sqlx::query("UPDATE connection_sessions SET last_activity_at = $2
             WHERE id = $1 AND last_activity_at < $2 - 15 AND revoked_at IS NULL")
             .bind(current(&request)?).bind(sessions::now()).execute(&self.pool).await.map_err(crate::error::internal)?;

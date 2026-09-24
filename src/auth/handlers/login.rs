@@ -128,6 +128,7 @@ pub async fn login(
         authorization: Some(authorization),
         timezone: user.timezone,
         phone_country: user.phone_country,
+        requires_totp_setup: session.requires_totp_setup,
         session: Some(session),
         second_factor: None,
     }))
