@@ -142,7 +142,7 @@ async fn verify(
     let recovery = match proof.and_then(|proof| proof.value) {
         Some(Value::AuthenticatorCode(code)) => {
             let secret = crypto::open(&crypto::encryption_key()?, user, encrypted)?;
-            let Some(step) = crypto::verify(&secret, &code, sessions::now(), state.last_step)
+            let Some(step) = crypto::verify(&secret, &code, sessions::now(), state.last_step)?
             else {
                 failure(connection, user, state).await?;
                 unreachable!()
@@ -459,8 +459,8 @@ impl TwoFactorAuth for TwoFactorService {
                 "Disable the existing authenticator before setting up a replacement",
             ));
         }
-        let secret = crypto::random::<20>()?;
-        let encrypted = crypto::seal(&key, actor.user, &secret)?;
+        let secret = totp_rs::Secret::generate();
+        let encrypted = crypto::seal(&key, actor.user, secret.as_bytes())?;
         sqlx::query("UPDATE auth_totp SET pending_secret = $2, pending_expires = $3, pending_session = $4, pending_epoch = $5 WHERE user_id = $1")
             .bind(actor.user).bind(encrypted).bind(sessions::now() + SETUP_SECONDS).bind(actor.session).bind(actor.epoch).execute(&mut *tx).await.map_err(crate::error::internal)?;
         let server: Uuid =
@@ -468,12 +468,12 @@ impl TwoFactorAuth for TwoFactorService {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(crate::error::internal)?;
-        let (secret, otpauth_uri, qr_svg) = crypto::provisioning(&secret, &username, server)?;
+        let (secret, otpauth_uri, qr_png_base64) = crypto::provisioning(secret.as_bytes(), &username, server)?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(TotpSetup {
             secret,
             otpauth_uri,
-            qr_svg,
+            qr_png_base64,
             expires_in_seconds: SETUP_SECONDS as u32,
         }))
     }
@@ -507,7 +507,7 @@ impl TwoFactorAuth for TwoFactorService {
             &request.get_ref().authenticator_code,
             sessions::now(),
             -1,
-        ) else {
+        )? else {
             let result = failure(&mut tx, actor.user, &state).await;
             tx.commit().await.map_err(crate::error::internal)?;
             return Err(result.unwrap_err());

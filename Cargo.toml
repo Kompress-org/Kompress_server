@@ -45,7 +45,7 @@ sha2 = "0.10.9"
 ring = "0.17.14"
 data-encoding = "2.11.0"
 subtle = "2.6.1"
-qrcodegen = "1.8.0"
+totp-rs = { version = "6.0.0", default-features = false, features = ["std", "gen_secret", "qr", "zeroize"] }
 sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "rust_decimal", "time", "uuid"] }
 tokio = { version = "1.52.3", features = ["full", "macros"] }
 tonic = "0.14.6"

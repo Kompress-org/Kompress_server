@@ -1,11 +1,11 @@
-use data_encoding::{BASE32_NOPAD, HEXLOWER};
+use data_encoding::HEXLOWER;
 use ring::{
-    aead, hmac,
+    aead,
     rand::{SecureRandom, SystemRandom},
 };
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tonic::Status;
+use totp_rs::{Algorithm, Builder};
 use uuid::Uuid;
 
 pub fn random<const N: usize>() -> Result<[u8; N], Status> {
@@ -65,34 +65,24 @@ pub fn open(key: &aead::LessSafeKey, user: Uuid, encrypted: &[u8]) -> Result<Vec
     Ok(plain.to_vec())
 }
 
-fn code(secret: &[u8], step: i64) -> String {
-    let signed = hmac::sign(
-        &hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, secret),
-        &(step as u64).to_be_bytes(),
-    );
-    let bytes = signed.as_ref();
-    let offset = (bytes[19] & 0x0f) as usize;
-    let value = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) & 0x7fff_ffff;
-    format!("{:06}", value % 1_000_000)
+fn authenticator(secret: &[u8]) -> Builder {
+    Builder::new()
+        .with_algorithm(Algorithm::SHA1)
+        .with_digits(6)
+        .with_step_duration(30)
+        .with_skew(1)
+        .with_secret(secret)
 }
 
-pub fn verify(secret: &[u8], supplied: &str, now: i64, last_step: i64) -> Option<i64> {
-    if supplied.len() != 6 || !supplied.bytes().all(|b| b.is_ascii_digit()) || now < 0 {
-        return None;
-    }
-    let step = now / 30;
-    let mut matched = None;
-    for candidate in [step + 1, step, step - 1] {
-        let expected = code(secret, candidate);
-        if candidate >= 0
-            && candidate > last_step
-            && bool::from(expected.as_bytes().ct_eq(supplied.as_bytes()))
-            && matched.is_none()
-        {
-            matched = Some(candidate);
-        }
-    }
-    matched
+pub fn verify(secret: &[u8], supplied: &str, now: i64, last_step: i64) -> Result<Option<i64>, Status> {
+    let Ok(now) = u64::try_from(now) else {
+        return Ok(None);
+    };
+    let totp = authenticator(secret).build().map_err(crate::error::internal)?;
+    Ok(totp
+        .check(supplied, now)
+        .and_then(|step| i64::try_from(step).ok())
+        .filter(|step| *step > last_step))
 }
 
 pub fn token() -> Result<String, Status> {
@@ -129,49 +119,31 @@ pub fn recovery_codes() -> Result<(Vec<String>, Vec<Vec<u8>>), Status> {
     }
     Ok((codes, hashes))
 }
-fn escape(value: &str) -> String {
-    value
-        .bytes()
-        .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                (b as char).to_string()
-            } else {
-                format!("%{b:02X}")
-            }
-        })
-        .collect()
-}
 pub fn provisioning(
     secret: &[u8],
     user: &str,
     server: Uuid,
 ) -> Result<(String, String, String), Status> {
-    let secret = BASE32_NOPAD.encode(secret);
-    let issuer = escape(&format!("komp_ac {}", &server.to_string()[..8]));
-    let uri = format!(
-        "otpauth://totp/{issuer}:{}?secret={secret}&issuer={issuer}&algorithm=SHA1&digits=6&period=30",
-        escape(user)
-    );
-    let qr = qrcodegen::QrCode::encode_text(&uri, qrcodegen::QrCodeEcc::Medium)
+    let totp = authenticator(secret)
+        .with_account_name(user)
+        .with_issuer(Some(format!("komp_ac {}", &server.to_string()[..8])))
+        .build()
         .map_err(crate::error::internal)?;
-    let size = qr.size();
-    let mut path = String::new();
-    for y in 0..size {
-        for x in 0..size {
-            if qr.get_module(x, y) {
-                path.push_str(&format!("M{},{}h1v1h-1z ", x + 4, y + 4));
-            }
-        }
-    }
-    let svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {0} {0}\" shape-rendering=\"crispEdges\"><rect width=\"100%\" height=\"100%\" fill=\"white\"/><path d=\"{path}\" fill=\"black\"/></svg>",
-        size + 8
-    );
-    Ok((secret, uri, svg))
+    Ok((
+        totp.secret().to_base32(),
+        totp.to_url().map_err(crate::error::internal)?,
+        totp.to_qr_base64().map_err(crate::error::internal)?,
+    ))
 }
 
 #[cfg(test)]
-pub(super) fn current_code(secret: &[u8]) -> String { code(secret, crate::connection_management::sessions::now() / 30) }
+pub(super) fn current_code(secret: &[u8]) -> String {
+    authenticator(secret)
+        .build()
+        .unwrap()
+        .generate(crate::connection_management::sessions::now() as u64)
+        .to_string()
+}
 
 #[cfg(test)]
 mod tests {
@@ -186,22 +158,47 @@ mod tests {
             (2000000000, "279037"),
             (20000000000, "353130"),
         ] {
-            assert_eq!(code(b"12345678901234567890", time / 30), expected);
+            assert_eq!(authenticator(b"12345678901234567890").build().unwrap().generate(time as u64).to_string(), expected);
             assert_eq!(
-                verify(b"12345678901234567890", expected, time, -1),
+                verify(b"12345678901234567890", expected, time, -1).unwrap(),
                 Some(time / 30)
             );
-            assert!(verify(b"12345678901234567890", expected, time, time / 30).is_none());
+            assert!(verify(b"12345678901234567890", expected, time, time / 30).unwrap().is_none());
         }
     }
     #[test]
     fn window_and_input_are_bounded() {
         let secret = b"12345678901234567890";
-        assert_eq!(verify(secret, &code(secret, 10), 330, -1), Some(10));
-        assert!(verify(secret, &code(secret, 10), 360, -1).is_none());
-        for value in ["", "12345", "1234567", "１２３４５６", " 287082"] {
-            assert!(verify(secret, value, 59, -1).is_none());
+        let code = authenticator(secret).build().unwrap().generate(300).to_string();
+        assert_eq!(verify(secret, &code, 270, -1).unwrap(), Some(10));
+        assert_eq!(verify(secret, &code, 330, -1).unwrap(), Some(10));
+        assert!(verify(secret, &code, 240, -1).unwrap().is_none());
+        assert!(verify(secret, &code, 360, -1).unwrap().is_none());
+        assert!(verify(secret, &code, 270, 10).unwrap().is_none());
+        assert!(verify(secret, &code, -1, -1).unwrap().is_none());
+        for value in ["", "12345", "1234567", "１２３４５６", " 287082", "+12345"] {
+            assert!(verify(secret, value, 59, -1).unwrap().is_none());
         }
+    }
+    #[test]
+    fn provisioning_round_trips_the_secret_and_configuration() {
+        let secret = totp_rs::Secret::from(b"12345678901234567890".as_slice());
+        let server = Uuid::new_v4();
+        let user = "Ján + test@example.com";
+        let (encoded, uri, qr) = provisioning(secret.as_bytes(), user, server).unwrap();
+        let parsed = totp_rs::Totp::from_url(&uri).unwrap();
+        assert_eq!(parsed.secret().as_bytes(), secret.as_bytes());
+        assert_eq!(parsed.secret().to_base32(), encoded);
+        assert_eq!(parsed.algorithm(), Algorithm::SHA1);
+        assert_eq!(parsed.digits(), 6);
+        assert_eq!(parsed.step(), 30);
+        assert_eq!(parsed.account_name(), user);
+        let issuer = format!("komp_ac {}", &server.to_string()[..8]);
+        assert_eq!(parsed.issuer(), Some(issuer.as_str()));
+        assert!(data_encoding::BASE64.decode(qr.as_bytes()).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+        let code = parsed.generate(59).to_string();
+        assert_eq!(verify(secret.as_bytes(), &code, 59, -1).unwrap(), Some(1));
+        assert!(verify(secret.as_bytes(), &code, 59, 1).unwrap().is_none());
     }
     #[test]
     fn encryption_binds_the_account_and_rejects_tampering() {
