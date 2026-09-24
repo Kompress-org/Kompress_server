@@ -158,6 +158,7 @@ pub async fn run_server(
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
     let auth_layer = AuthLayer::new(db_pool.clone());
+    let _web = web::spawn();
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {

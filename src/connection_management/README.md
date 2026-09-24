@@ -25,7 +25,7 @@ permissions and user role on the server.
 ## User behavior
 
 Desktop: **Connections and devices** is available from login and the application.
-Users can add, rename, label production/test environments, edit addresses, choose
+Users can add, rename, edit addresses, choose
 a default, ask at startup, import/export settings, and inspect/revoke devices.
 Login has a device label and an opt-in **Remember authenticator verification** checkbox.
 See [Account security](../auth/totp/README.md) for TOTP, recovery codes, and user security settings.
@@ -86,7 +86,7 @@ rotating session. Another process must use a separate saved connection/session
 or wait for the first process to disconnect. Registry updates use locking,
 validation, and a temporary-file rename; corrupt settings are preserved.
 
-Exports contain names, addresses, environment labels, and expected server UUIDs.
+Exports contain names, addresses, and expected server UUIDs.
 They exclude credentials, account names, local IDs, and company selections.
 Treat server addresses as organizational metadata when sharing exports.
 
@@ -101,7 +101,6 @@ default is cleared rather than silently replaced with a different server.
   "connections": [{
     "name": "Office ERP",
     "endpoint": "https://erp.example.internal:50051",
-    "environment": "production",
     "server_id": "REPLACE_WITH_ACTUAL_SERVER_UUID"
   }]
 }

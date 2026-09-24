@@ -15,6 +15,7 @@ embedded-postgres = ["dep:postgresql_embedded", "postgresql_embedded/bundled"]
 portable-postgres = ["dep:postgresql_embedded", "dep:flate2", "dep:tar", "dep:tempfile"]
 
 [dependencies]
+web = { path = "../web" }
 common = { path = "../common" }
 search = { path = "../search", optional = true }
 # steel-decimal = { path = "../../steel-decimal" }
