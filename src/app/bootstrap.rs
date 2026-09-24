@@ -124,7 +124,7 @@ pub async fn run_server(
         db_config,
         postgres_binary_dir,
         database_mode,
-    );
+    )?;
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };

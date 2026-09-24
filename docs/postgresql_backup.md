@@ -27,10 +27,19 @@ PGBACKREST_STANZA=komp_ac
 The server API uses the same environment variables:
 
 ```sh
+PGBACKREST_ENABLED=true
 PGBACKREST_BIN=pgbackrest
 PGBACKREST_CONFIG=/etc/pgbackrest/pgbackrest.conf
 PGBACKREST_STANZA=komp_ac
 ```
+
+The server disables pgBackRest by default. After configuring pgBackRest, set
+`PGBACKREST_ENABLED=true` and restart the server to enable it. The setting accepts
+`true` or `false`; invalid values prevent server startup.
+
+When disabled, health requests skip `pgbackrest info`, and physical backup/check
+requests return `failed_precondition`. client-gui2 shows a neutral Disabled status
+and disables those buttons. Logical dumps and other health checks remain available.
 
 Override them when needed:
 
@@ -102,7 +111,7 @@ Available RPCs:
 - `StartBackup(StartBackupRequest)`: starts a full, differential, or incremental backup.
 - `StartCheck(Empty)`: runs `pgbackrest check`.
 - `StartDump(Empty)`: writes one verified logical dump of the application database. See Logical Dumps.
-- `GetBackupInfo(Empty)`: runs `pgbackrest info` and returns the output.
+- `GetBackupInfo(Empty)`: returns health information and `pgbackrest_enabled`; runs `pgbackrest info` and returns its output only when enabled.
 - `GetOperationStatus(GetOperationStatusRequest)`: polls an async backup/check/dump operation.
 
 `StartBackup` returns immediately with an `operation_id`. The frontend should poll `GetOperationStatus` until the status becomes `SUCCEEDED` or `FAILED`.

@@ -46,6 +46,7 @@ struct BackupState {
 
 #[derive(Clone, Debug)]
 struct PgBackRestConfig {
+    enabled: bool,
     binary: String,
     config_path: String,
     stanza: String,
@@ -86,30 +87,44 @@ impl BackupServiceImpl {
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
         database_mode: DatabaseMode,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Ok(Self {
             db_pool,
             database_mode,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
                 database_admin_operation: Mutex::new(()),
-                config: PgBackRestConfig::from_env(),
+                config: PgBackRestConfig::from_env()?,
                 dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
             }),
-        }
+        })
     }
 }
 
 impl PgBackRestConfig {
-    fn from_env() -> Self {
-        Self {
+    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
+        let enabled = match std::env::var("PGBACKREST_ENABLED") {
+            Ok(value) => value.parse::<bool>()
+                .map_err(|_| "PGBACKREST_ENABLED must be true or false")?,
+            Err(std::env::VarError::NotPresent) => false,
+            Err(_) => return Err("PGBACKREST_ENABLED must be true or false".into()),
+        };
+        Ok(Self {
+            enabled,
             binary: std::env::var("PGBACKREST_BIN").unwrap_or_else(|_| "pgbackrest".to_string()),
             config_path: std::env::var("PGBACKREST_CONFIG")
                 .unwrap_or_else(|_| "/etc/pgbackrest/pgbackrest.conf".to_string()),
             stanza: std::env::var("PGBACKREST_STANZA").unwrap_or_else(|_| "komp_ac".to_string()),
+        })
+    }
+
+    fn require_enabled(&self) -> Result<(), Status> {
+        if !self.enabled {
+            return Err(Status::failed_precondition("pgBackRest is disabled on the server"));
         }
+        Ok(())
     }
 
     fn base_args(&self) -> Vec<String> {
@@ -244,6 +259,7 @@ impl BackupService for BackupServiceImpl {
             }
         };
 
+        self.state.config.require_enabled()?;
         let mut args = self.state.config.base_args();
         args.push(format!("--type={}", pgbackrest_type));
         args.push("backup".to_string());
@@ -263,6 +279,7 @@ impl BackupService for BackupServiceImpl {
         request: Request<Empty>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
+        self.state.config.require_enabled()?;
         let mut args = self.state.config.base_args();
         args.push("check".to_string());
 
@@ -317,10 +334,16 @@ impl BackupService for BackupServiceImpl {
     ) -> Result<Response<BackupInfoResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let can_manage_backup = role == rbac::SUPERADMIN;
-        let mut args = self.state.config.base_args();
-        args.push("info".to_string());
-
-        let output = run_pgbackrest(&self.state.config.binary, args).await;
+        let (success, output) = if self.state.config.enabled {
+            let mut args = self.state.config.base_args();
+            args.push("info".to_string());
+            match run_pgbackrest(&self.state.config.binary, args).await {
+                Ok(output) => (output.success, output.combined_output),
+                Err(error) => (false, error.message().to_string()),
+            }
+        } else {
+            (false, String::new())
+        };
         let database_healthy = sqlx::query_scalar::<_, i32>("SELECT 1")
             .fetch_one(&self.db_pool)
             .await
@@ -339,13 +362,10 @@ impl BackupService for BackupServiceImpl {
             ),
             Err(error) => (false, error.to_string()),
         };
-        let (success, output) = match output {
-            Ok(output) => (output.success, output.combined_output),
-            Err(error) => (false, error.message().to_string()),
-        };
         let dump_directory = inspect_dump_directory(&self.state.dump_config.dump_dir).await;
         let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
         Ok(Response::new(BackupInfoResponse {
+            pgbackrest_enabled: self.state.config.enabled,
             success,
             output: if can_manage_backup { output } else { String::new() },
             server_version: env!("CARGO_PKG_VERSION").to_string(),
