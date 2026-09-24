@@ -13,3 +13,4 @@ scripts/__pycache__/
 dumps/
 .postgres-data/
 docs/reviews/
+**/*.md

@@ -71,6 +71,7 @@ pub async fn run_server(
 
     // Initialize JWT for authentication
     crate::connection_management::policy::Policy::from_env()?;
+    crate::auth::totp::preferences::Limits::load()?;
     crate::auth::jwt::init_jwt()?;
 
     // Build the authorization policy from the Rust base plus the stored data
@@ -182,6 +183,9 @@ pub async fn run_server(
         // reachable without a token, so its authenticated calls authenticate
         // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
+        .add_service(common::proto::komp_ac::auth::two_factor_auth_server::TwoFactorAuthServer::new(
+            crate::auth::totp::TwoFactorService { pool: db_pool.clone() },
+        ).max_decoding_message_size(16 * 1024))
         .add_service(common::proto::komp_ac::ssh_auth::ssh_auth_server::SshAuthServer::new(
             crate::ssh_auth::grpc::SshAuthService(crate::ssh_auth::SshAuth::new(db_pool.clone())),
         ).max_decoding_message_size(16 * 1024))

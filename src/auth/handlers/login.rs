@@ -92,7 +92,18 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
-    let session = crate::connection_management::sessions::issue(pool, user.id, user.token_epoch, request.client).await?;
+    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
+    let current: (i32, Option<String>) = sqlx::query_as("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE")
+        .bind(user.id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if current != (user.token_epoch, user.password_hash.clone()) {
+        return Err(Status::unauthenticated("Account changed; sign in again"));
+    }
+    if let Some(second_factor) = crate::auth::totp::begin_login_on(&mut tx, user.id, user.token_epoch, request.client.clone(), None).await? {
+        tx.commit().await.map_err(crate::error::internal)?;
+        return Ok(Response::new(LoginResponse { second_factor: Some(second_factor), ..Default::default() }));
+    }
+    let session = crate::connection_management::sessions::issue_on(&mut tx, user.id, user.token_epoch, request.client).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
     let token = session.access_token.clone();
 
     audit::succeeded(
@@ -118,6 +129,7 @@ pub async fn login(
         timezone: user.timezone,
         phone_country: user.phone_country,
         session: Some(session),
+        second_factor: None,
     }))
 }
 

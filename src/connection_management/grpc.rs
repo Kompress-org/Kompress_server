@@ -83,7 +83,7 @@ impl ConnectionManagement for ConnectionManagementService {
     async fn touch_session(&self, mut request: Request<TouchSessionRequest>) -> Result<Response<SessionOperationResponse>, Status> {
         authenticate(&self.pool, &mut request).await?;
         sqlx::query("UPDATE connection_sessions SET last_activity_at = $2
-            WHERE id = $1 AND last_activity_at < $2 - 60 AND revoked_at IS NULL")
+            WHERE id = $1 AND last_activity_at < $2 - 15 AND revoked_at IS NULL")
             .bind(current(&request)?).bind(sessions::now()).execute(&self.pool).await.map_err(crate::error::internal)?;
         Ok(Response::new(SessionOperationResponse {}))
     }

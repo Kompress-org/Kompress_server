@@ -15,11 +15,13 @@ async fn fixture() -> (PgPool, Uuid) {
             sqlx::query("SET search_path = pg_temp").execute(connection).await?;
             Ok(())
         })).connect_with(options).await.unwrap();
-    sqlx::raw_sql("CREATE TEMP TABLE users (id UUID PRIMARY KEY, token_epoch INTEGER NOT NULL DEFAULT 0);
+    sqlx::raw_sql("CREATE TEMP TABLE users (id UUID PRIMARY KEY, token_epoch INTEGER NOT NULL DEFAULT 0, role TEXT NOT NULL DEFAULT 'accountant');
         CREATE TEMP TABLE server_identity (singleton BOOLEAN, instance_id UUID);")
         .execute(&pool).await.unwrap();
     let schema = include_str!("../../migrations/20260923120000_create_connection_sessions.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
+    let security = include_str!("../../migrations/20260924030000_create_security_preferences.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
+    sqlx::raw_sql(sqlx::AssertSqlSafe(&security)).execute(&pool).await.unwrap();
     let audit = include_str!("../../migrations/20260809182252_create_auth_events.sql").replace("CREATE TABLE", "CREATE TEMP TABLE");
     sqlx::raw_sql(sqlx::AssertSqlSafe(&audit)).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
@@ -90,5 +92,27 @@ async fn explicit_clone_identity_reset_invalidates_copied_sessions() {
     let next = super::maintenance::reset_identity(&pool, old).await.unwrap();
     assert_ne!(next, old);
     assert!(sessions::ensure_live(&pool, &jwt::validate_session_token(&issued.access_token).unwrap()).await.is_err());
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn remembering_does_not_extend_work_sessions_and_refresh_does_not_reset_idle_time() {
+    let (pool, user) = fixture().await;
+    let device = common::proto::komp_ac::connection_management::ClientInfo {
+        installation_id: Uuid::new_v4().to_string(), device_label: "Remembered terminal".into(),
+        kind: common::proto::komp_ac::connection_management::ClientKind::Tui as i32,
+        remember: true, ..Default::default()
+    };
+    let issued = sessions::issue(&pool, user, 0, Some(device)).await.unwrap();
+    assert!(issued.session_expires_at_unix_seconds <= sessions::now() + 43200);
+    assert!(issued.idle_timeout_seconds <= 1800);
+    let id = Uuid::parse_str(&issued.session_id).unwrap();
+    let activity = sessions::now() - 60;
+    sqlx::query("UPDATE connection_sessions SET last_activity_at = $2 WHERE id = $1").bind(id).bind(activity).execute(&pool).await.unwrap();
+    let next = sessions::refresh(&pool, id, Uuid::parse_str(&issued.server_id).unwrap(), &issued.refresh_token).await.unwrap();
+    assert_eq!(next.session_expires_at_unix_seconds, issued.session_expires_at_unix_seconds);
+    assert_eq!(next.idle_expires_at_unix_seconds, activity + i64::from(issued.idle_timeout_seconds));
+    let after: i64 = sqlx::query_scalar("SELECT last_activity_at FROM connection_sessions WHERE id = $1").bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(activity, after);
     pool.close().await;
 }

@@ -25,8 +25,17 @@ pub enum AuthEvent {
     /// A password was accepted and a token minted.
     LoginSucceeded,
     SshKeyLogin,
+    SshPrimaryVerified,
     SshKeyRegistered,
     SshKeyRemoved,
+    TotpEnabled,
+    TotpDisabled,
+    SecondFactorFailed,
+    RecoveryCodeUsed,
+    RecoveryCodesReplaced,
+    SecuritySettingsChanged,
+    TrustedDevicesForgotten,
+    SensitiveActionVerified,
     /// A login was refused, for any reason. The reason is in `detail`.
     LoginFailed,
     /// A user ended their own sessions. Recorded because a trail of logins with
@@ -61,8 +70,17 @@ impl AuthEvent {
     pub fn as_str(self) -> &'static str {
         match self {
             AuthEvent::SshKeyLogin => "ssh_key_login",
+            AuthEvent::SshPrimaryVerified => "ssh_primary_verified",
             AuthEvent::SshKeyRegistered => "ssh_key_registered",
             AuthEvent::SshKeyRemoved => "ssh_key_removed",
+            AuthEvent::TotpEnabled => "totp_enabled",
+            AuthEvent::TotpDisabled => "totp_disabled",
+            AuthEvent::SecondFactorFailed => "second_factor_failed",
+            AuthEvent::RecoveryCodeUsed => "recovery_code_used",
+            AuthEvent::RecoveryCodesReplaced => "recovery_codes_replaced",
+            AuthEvent::SecuritySettingsChanged => "security_settings_changed",
+            AuthEvent::TrustedDevicesForgotten => "trusted_devices_forgotten",
+            AuthEvent::SensitiveActionVerified => "sensitive_action_verified",
             AuthEvent::LoginSucceeded => "login_succeeded",
             AuthEvent::LoginFailed => "login_failed",
             AuthEvent::LoggedOut => "logged_out",

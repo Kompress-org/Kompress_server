@@ -24,3 +24,4 @@ pub mod middleware;
 pub mod models;
 pub mod rbac;
 pub mod sessions;
+pub mod totp;

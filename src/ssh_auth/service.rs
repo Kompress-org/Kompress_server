@@ -32,6 +32,7 @@ impl SshAuth {
     }
     pub async fn begin_registration(&self, request: Request<BeginRegistrationRequest>) -> Result<Challenge, Status> {
         let binding = binding(&request)?;
+        crate::auth::totp::require_recent(&self.pool, &request).await?;
         let body = request.into_inner();
         let label = body.label.trim();
         if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) { return Err(Status::invalid_argument("Use a key name of 1–120 bytes without control characters")); }
@@ -57,6 +58,7 @@ impl SshAuth {
         let user = flow.user;
         let event = match &flow.intent { Intent::Login { .. } => AuthEvent::SshKeyLogin, Intent::Register { .. } => AuthEvent::SshKeyRegistered };
         let result = self.finish_flow(flow, &request.signature).await;
+        let event = if result.as_ref().is_ok_and(|response| response.second_factor.is_some()) { AuthEvent::SshPrimaryVerified } else { event };
         audit::record(&self.pool, event, result.is_ok(), AuthEventRecord::new().subject_user(user, "")).await;
         result
     }
@@ -87,6 +89,10 @@ impl SshAuth {
                     .bind(key_id).bind(flow.user).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.ok_or_else(rejected)?;
                 let current = ssh_auth::public_key(&text).map_err(crate::error::internal)?;
                 if current.key_data() != flow.key.key_data() { return Err(rejected()); }
+                if let Some(second_factor) = crate::auth::totp::begin_login_on(&mut tx, flow.user, flow.epoch, Some(client.clone()), Some(key_id)).await? {
+                    tx.commit().await.map_err(crate::error::internal)?;
+                    return Ok(FinishResponse { user_id: flow.user.to_string(), second_factor: Some(second_factor), ..Default::default() });
+                }
                 let session = sessions::issue_on(&mut tx, flow.user, flow.epoch, Some(client)).await?;
                 sqlx::query("INSERT INTO auth_ssh_key_sessions (session_id, key_id) VALUES ($1, $2)")
                     .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(key_id)
@@ -94,7 +100,7 @@ impl SshAuth {
                 sqlx::query("UPDATE auth_ssh_keys SET last_used_at = $2 WHERE id = $1")
                     .bind(key_id).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
                 response = FinishResponse { session: Some(session), user_id: flow.user.to_string(), username: account.1,
-                    role: account.2, timezone: account.3, phone_country: account.4 };
+                    role: account.2, timezone: account.3, phone_country: account.4, second_factor: None };
             }
         }
         tx.commit().await.map_err(crate::error::internal)?;
@@ -120,6 +126,7 @@ impl SshAuth {
             id: id.to_string(), label, fingerprint, created_at_unix_seconds, last_used_at_unix_seconds }).collect() })
     }
     pub async fn remove(&self, request: Request<RemoveKeyRequest>) -> Result<RemoveKeyResponse, Status> {
+        crate::auth::totp::require_recent(&self.pool, &request).await?;
         let actor = binding(&request)?;
         let (target, actor_role, target_role) = self.target(&request, &request.get_ref().user_id).await?;
         self.password(actor.user, &request.get_ref().current_password).await?;

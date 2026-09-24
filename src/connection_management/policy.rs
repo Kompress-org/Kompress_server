@@ -4,7 +4,6 @@ use tonic::Status;
 pub struct Policy {
     pub access_seconds: i64,
     pub session_seconds: i64,
-    pub remembered_seconds: i64,
     pub idle_seconds: i64,
     pub allow_remember: bool,
 }
@@ -31,12 +30,11 @@ impl Policy {
         };
         let policy = Self {
             access_seconds: seconds("ERP_SESSIONS_ACCESS_SECS", 900, 3600)?,
-            session_seconds: seconds("ERP_SESSIONS_SESSION_SECS", 28800, 86400)?,
-            remembered_seconds: seconds("ERP_SESSIONS_REMEMBER_SECS", 2592000, 31536000)?,
-            idle_seconds: seconds("ERP_SESSIONS_IDLE_SECS", 604800, 2592000)?,
+            session_seconds: seconds("ERP_SECURITY_MAX_SESSION_SECS", 86400, 86400)?,
+            idle_seconds: seconds("ERP_SECURITY_MAX_IDLE_SECS", 3600, 86400)?,
             allow_remember,
         };
-        if policy.access_seconds > policy.session_seconds || policy.access_seconds > policy.remembered_seconds {
+        if policy.access_seconds > policy.session_seconds {
             return Err(Status::failed_precondition("Session lifetime must cover the access-token lifetime"));
         }
         Ok(policy)
@@ -50,9 +48,9 @@ mod tests {
     fn session_policy_has_finite_limits_and_rejects_invalid_values() {
         let policy = Policy::parse(|_| None).unwrap();
         assert_eq!(policy.access_seconds, 900);
-        assert_eq!(policy.remembered_seconds, 2592000);
+        assert_eq!(policy.session_seconds, 86400);
         for value in ["0", "-1", "forever", "999999999"] {
-            assert!(Policy::parse(|name| (name == "ERP_SESSIONS_IDLE_SECS").then(|| value.into())).is_err());
+            assert!(Policy::parse(|name| (name == "ERP_SECURITY_MAX_IDLE_SECS").then(|| value.into())).is_err());
         }
     }
 }

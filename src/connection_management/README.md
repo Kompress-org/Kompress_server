@@ -27,7 +27,8 @@ permissions and user role on the server.
 Desktop: **Connections and devices** is available from login and the application.
 Users can add, rename, label production/test environments, edit addresses, choose
 a default, ask at startup, import/export settings, and inspect/revoke devices.
-Login has a device label and an opt-in **Remember me** checkbox.
+Login has a device label and an opt-in **Remember authenticator verification** checkbox.
+See [Account security](../auth/totp/README.md) for TOTP, recovery codes, and user security settings.
 
 Switching waits for outstanding client requests and active imports, asks about
 unsaved work, disconnects the old native session, and reloads the application
@@ -111,15 +112,21 @@ default is cleared rather than silently replaced with a different server.
 | Variable | Default | Meaning |
 | --- | ---: | --- |
 | `ERP_SESSIONS_ACCESS_SECS` | 900 | Access-token lifetime; maximum 3,600 |
-| `ERP_SESSIONS_SESSION_SECS` | 28,800 | Absolute session-only lifetime; maximum 86,400 |
-| `ERP_SESSIONS_REMEMBER_SECS` | 2,592,000 | Absolute remembered lifetime; maximum 31,536,000 |
-| `ERP_SESSIONS_IDLE_SECS` | 604,800 | Idle lifetime; maximum 2,592,000 |
-| `ERP_SESSIONS_ALLOW_REMEMBER` | true | Whether remembered login is permitted |
+| `ERP_SECURITY_MAX_SESSION_SECS` | 86,400 | User session cap; default work session is 43,200 |
+| `ERP_SECURITY_MAX_REMEMBER_SECS` | 2,592,000 | Remembered authenticator cap; default is 604,800, administrators capped at 43,200 |
+| `ERP_SECURITY_MAX_IDLE_SECS` | 3,600 | User idle cap; default idle timeout is 1,800 |
+| `ERP_SESSIONS_ALLOW_REMEMBER` | true | Whether remembered verification/session storage is permitted |
 
-Durations must be at least 60 seconds. Absolute session lifetimes must cover the
-access lifetime. Invalid settings fail server startup. Background renewal does
-not count as user activity. Explicit client interaction sends throttled activity
-updates; web POST actions count as activity.
+The account-security migration replaces the old session/remember/idle variables
+with these caps. Session caps are 3,600–86,400 seconds; idle caps are
+300–86,400 seconds; remembering can be disabled with a zero cap. Users cannot
+choose an idle duration greater than their work session. The session cap must
+cover the access-token lifetime. Invalid settings fail server startup.
+Background renewal does not count as user activity. Explicit client interaction
+sends throttled activity updates; web POST actions count as activity. A remembered
+work session still expires at its short idle/absolute deadlines. The separate
+remembered-device credential can skip only the authenticator prompt during a new
+password or SSH sign-in. Refresh and restoration preserve the idle deadline.
 
 Access JWTs contain the user epoch, session UUID, and server UUID. Every request
 checks expiry, server identity, device revocation, and the current account epoch.

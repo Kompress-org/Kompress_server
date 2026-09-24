@@ -25,6 +25,8 @@ impl Fixture {
             .execute(&pool).await.unwrap();
         for migration in [include_str!("../../migrations/20260923120000_create_connection_sessions.sql"),
             include_str!("../../migrations/20260924010000_create_ssh_auth.sql"),
+            include_str!("../../migrations/20260924020000_create_totp.sql"),
+            include_str!("../../migrations/20260924030000_create_security_preferences.sql"),
             include_str!("../../migrations/20260809182252_create_auth_events.sql")] {
             let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
             sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
@@ -78,7 +80,7 @@ impl Fixture {
 }
 fn client() -> ClientInfo {
     ClientInfo { installation_id: Uuid::new_v4().to_string(), device_label: "Test device".into(), kind: ClientKind::Tui as i32,
-        version: "test".into(), remember: false }
+        version: "test".into(), remember: false, ..Default::default() }
 }
 async fn authenticated<T: Send + Sync + 'static>(pool: &PgPool, token: &str, body: T) -> Request<T> {
     let mut request = Request::new(body);
@@ -165,5 +167,39 @@ async fn removal_requires_password_and_cannot_delete_another_accounts_key() {
     assert!(f.service.remove(request).await.is_err());
     sessions::ensure_live(f.pool(), &jwt::validate_session_token(&issued.access_token).unwrap()).await.unwrap();
     assert!(!f.key_id().await.is_empty());
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn ssh_login_requires_second_factor_and_preserves_key_session_binding() {
+    use common::proto::komp_ac::auth::{two_factor_auth_server::TwoFactorAuth, CompleteSecondFactorRequest, SecondFactorProof, second_factor_proof::Value};
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new().await;
+    f.register().await;
+    let code = "A".repeat(32);
+    sqlx::query("INSERT INTO auth_totp (user_id, secret, recovery_hashes) VALUES ($1, $2, $3)")
+        .bind(f.user).bind(vec![0u8; 48]).bind(vec![Sha256::digest(code.as_bytes()).to_vec()])
+        .execute(f.pool()).await.unwrap();
+    let challenge = f.begin_login().await;
+    let response = f.service.finish(FinishRequest { signature: f.signature(&challenge), id: challenge.id }, None)
+        .await.unwrap();
+    assert!(response.session.is_none());
+    assert_eq!(response.user_id, f.user.to_string());
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM connection_sessions").fetch_one(f.pool()).await.unwrap();
+    assert_eq!(count, 1);
+    let factor = crate::auth::totp::TwoFactorService { pool: f.pool().clone() };
+    let verified = factor.complete_login(Request::new(CompleteSecondFactorRequest {
+        token: response.second_factor.unwrap().token,
+        proof: Some(SecondFactorProof { value: Some(Value::RecoveryCode(code)) }),
+    })).await.unwrap().into_inner();
+    let session = verified.session.unwrap();
+    let key: Uuid = sqlx::query_scalar("SELECT key_id FROM auth_ssh_key_sessions WHERE session_id = $1")
+        .bind(Uuid::parse_str(&session.session_id).unwrap()).fetch_one(f.pool()).await.unwrap();
+    assert_eq!(key.to_string(), f.key_id().await);
+    let primary: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_events WHERE event = 'ssh_primary_verified' AND succeeded")
+        .fetch_one(f.pool()).await.unwrap();
+    let completed: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_events WHERE event = 'ssh_key_login' AND succeeded")
+        .fetch_one(f.pool()).await.unwrap();
+    assert_eq!((primary, completed), (1, 1));
     f.pool().close().await;
 }

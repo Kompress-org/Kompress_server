@@ -46,19 +46,23 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
     let policy = Policy::from_env()?;
     let client = client.unwrap_or(ClientInfo {
         installation_id: Uuid::new_v4().to_string(), device_label: "Web session".into(),
-        kind: ClientKind::Web as i32, version: String::new(), remember: false,
+        kind: ClientKind::Web as i32, version: String::new(), remember: false, trusted_device_token: String::new(),
     });
     let installation = validate_client(&client)?;
     if client.remember && !policy.allow_remember {
-        return Err(Status::permission_denied("This server does not allow persistent sign-in"));
+        return Err(Status::permission_denied("This server does not allow remembered devices; turn off Remember verification"));
     }
     let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
         .fetch_one(&mut *connection).await.map_err(internal)?;
     let id = Uuid::new_v4();
     let refresh = secret();
     let created = now();
-    let expires = created + if client.remember { policy.remembered_seconds } else { policy.session_seconds };
-    let credentials = credentials(user, epoch, id, server, refresh.clone(), expires, policy.access_seconds)?;
+    let security = crate::auth::totp::preferences::get(connection, user).await?;
+    let expires = created + i64::from(security.session_duration_seconds).min(policy.session_seconds);
+    let idle = i64::from(security.idle_timeout_seconds).min(policy.idle_seconds);
+    let mut credentials = credentials(user, epoch, id, server, refresh.clone(), expires, policy.access_seconds)?;
+    credentials.idle_timeout_seconds = idle as u32;
+    credentials.idle_expires_at_unix_seconds = created + idle;
     let inserted = sqlx::query(
         "INSERT INTO connection_sessions
          (id, user_id, server_id, epoch, installation_id, device_label, client_kind, client_version,
@@ -67,7 +71,7 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
          FROM users WHERE id = $2 AND token_epoch = $4")
         .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
         .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created).bind(expires)
-        .bind(policy.idle_seconds).execute(connection).await.map_err(internal)?;
+        .bind(idle).execute(connection).await.map_err(internal)?;
     if inserted.rows_affected() != 1 { return Err(Status::unauthenticated("Account changed; sign in again")); }
     Ok(credentials)
 }
@@ -78,6 +82,7 @@ fn credentials(user: Uuid, epoch: i32, id: Uuid, server: Uuid, refresh: String, 
     Ok(SessionCredentials {
         session_id: id.to_string(), server_id: server.to_string(), access_token, refresh_token: refresh,
         access_expires_at_unix_seconds: access_expires, session_expires_at_unix_seconds: expires,
+        ..Default::default()
     })
 }
 
@@ -120,7 +125,9 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
         return Err(Status::unauthenticated("Session expired or revoked; sign in again"));
     }
     let next = secret();
-    let response = credentials(user, epoch, id, server, next.clone(), expires, Policy::from_env()?.access_seconds)?;
+    let mut response = credentials(user, epoch, id, server, next.clone(), expires, Policy::from_env()?.access_seconds)?;
+    response.idle_timeout_seconds = idle as u32;
+    response.idle_expires_at_unix_seconds = activity + idle;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")
         .bind(hash).bind(id).execute(&mut *tx).await.map_err(internal)?;
     sqlx::query("UPDATE connection_sessions SET refresh_hash = $2 WHERE id = $1")
@@ -150,7 +157,7 @@ mod tests {
     }
     #[test]
     fn session_device_metadata_is_validated_at_the_boundary() {
-        let mut client = ClientInfo { installation_id: Uuid::new_v4().to_string(), device_label: "Laptop".into(), kind: ClientKind::Desktop as i32, version: "1".into(), remember: true };
+        let mut client = ClientInfo { installation_id: Uuid::new_v4().to_string(), device_label: "Laptop".into(), kind: ClientKind::Desktop as i32, version: "1".into(), remember: true, ..Default::default() };
         assert!(validate_client(&client).is_ok());
         client.kind = 99;
         assert!(validate_client(&client).is_err());
