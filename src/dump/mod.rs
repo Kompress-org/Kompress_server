@@ -9,6 +9,7 @@
 
 mod config;
 pub mod grpc;
+mod pgbackrest;
 pub(crate) mod process;
 mod restore;
 mod runner;

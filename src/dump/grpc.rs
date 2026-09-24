@@ -1,13 +1,14 @@
 use crate::auth::rbac;
 use crate::db::{DatabaseConfig, DatabaseMode};
 use crate::dump::{self, DumpConfig};
+use crate::dump::pgbackrest::{PgBackRestConfig, Settings};
 use crate::dump::process::{self, ProcessOutput};
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, CreateDatabaseRequest,
         DatabaseDumpInfo, DatabaseInfo, DatabaseRequest, GetOperationStatusRequest,
         ListDatabaseDumpsResponse, ListDatabasesResponse, OperationKind, OperationStatus,
-        RestoreDatabaseRequest, StartBackupRequest,
+        RestoreDatabaseRequest, StartBackupRequest, PgBackRestSettings,
         backup_service_server::BackupService,
     },
     common::Empty,
@@ -36,20 +37,12 @@ struct BackupState {
     operations: Mutex<HashMap<String, BackupOperationResponse>>,
     running_operation: Mutex<Option<String>>,
     database_admin_operation: Mutex<()>,
-    config: PgBackRestConfig,
+    config: Mutex<PgBackRestConfig>,
     dump_config: DumpConfig,
     /// The credentials this server's pool was built from. A dump has to target
     /// the database the server is actually running on, so it reuses this rather
     /// than reading the environment a second time.
     database: DatabaseConfig,
-}
-
-#[derive(Clone, Debug)]
-struct PgBackRestConfig {
-    enabled: bool,
-    binary: String,
-    config_path: String,
-    stanza: String,
 }
 
 /// What a running operation executes. Backups and checks shell out to a single
@@ -58,6 +51,7 @@ struct PgBackRestConfig {
 enum OperationJob {
     PgBackRest { binary: String, args: Vec<String> },
     PgDump { database: DatabaseConfig },
+    PgBackRestSetup { pool: PgPool },
 }
 
 #[derive(Debug)]
@@ -95,43 +89,11 @@ impl BackupServiceImpl {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
                 database_admin_operation: Mutex::new(()),
-                config: PgBackRestConfig::from_env()?,
+                config: Mutex::new(PgBackRestConfig::from_env(postgres_binary_dir)?),
                 dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
             }),
         })
-    }
-}
-
-impl PgBackRestConfig {
-    fn from_env() -> Result<Self, Box<dyn std::error::Error>> {
-        let enabled = match std::env::var("PGBACKREST_ENABLED") {
-            Ok(value) => value.parse::<bool>()
-                .map_err(|_| "PGBACKREST_ENABLED must be true or false")?,
-            Err(std::env::VarError::NotPresent) => false,
-            Err(_) => return Err("PGBACKREST_ENABLED must be true or false".into()),
-        };
-        Ok(Self {
-            enabled,
-            binary: std::env::var("PGBACKREST_BIN").unwrap_or_else(|_| "pgbackrest".to_string()),
-            config_path: std::env::var("PGBACKREST_CONFIG")
-                .unwrap_or_else(|_| "/etc/pgbackrest/pgbackrest.conf".to_string()),
-            stanza: std::env::var("PGBACKREST_STANZA").unwrap_or_else(|_| "komp_ac".to_string()),
-        })
-    }
-
-    fn require_enabled(&self) -> Result<(), Status> {
-        if !self.enabled {
-            return Err(Status::failed_precondition("pgBackRest is disabled on the server"));
-        }
-        Ok(())
-    }
-
-    fn base_args(&self) -> Vec<String> {
-        vec![
-            format!("--config={}", self.config_path),
-            format!("--stanza={}", self.stanza),
-        ]
     }
 }
 
@@ -259,15 +221,16 @@ impl BackupService for BackupServiceImpl {
             }
         };
 
-        self.state.config.require_enabled()?;
-        let mut args = self.state.config.base_args();
+        let config = self.state.config.lock().await;
+        config.require_enabled()?;
+        let mut args = config.base_args();
         args.push(format!("--type={}", pgbackrest_type));
         args.push("backup".to_string());
 
         let operation = self
             .start_operation(
                 OperationKind::Backup,
-                self.pgbackrest_job(args),
+                Self::pgbackrest_job(&config, args),
                 "pgBackRest backup started",
             )
             .await?;
@@ -279,14 +242,15 @@ impl BackupService for BackupServiceImpl {
         request: Request<Empty>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
-        self.state.config.require_enabled()?;
-        let mut args = self.state.config.base_args();
+        let config = self.state.config.lock().await;
+        config.require_enabled()?;
+        let mut args = config.base_args();
         args.push("check".to_string());
 
         let operation = self
             .start_operation(
                 OperationKind::Check,
-                self.pgbackrest_job(args),
+                Self::pgbackrest_job(&config, args),
                 "pgBackRest check started",
             )
             .await?;
@@ -334,10 +298,11 @@ impl BackupService for BackupServiceImpl {
     ) -> Result<Response<BackupInfoResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let can_manage_backup = role == rbac::SUPERADMIN;
-        let (success, output) = if self.state.config.enabled {
-            let mut args = self.state.config.base_args();
+        let config = self.state.config.lock().await.clone();
+        let (success, output) = if config.settings.enabled {
+            let mut args = config.base_args();
             args.push("info".to_string());
-            match run_pgbackrest(&self.state.config.binary, args).await {
+            match run_pgbackrest(&config.binary, args, &self.state.database.password).await {
                 Ok(output) => (output.success, output.combined_output),
                 Err(error) => (false, error.message().to_string()),
             }
@@ -365,7 +330,8 @@ impl BackupService for BackupServiceImpl {
         let dump_directory = inspect_dump_directory(&self.state.dump_config.dump_dir).await;
         let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
         Ok(Response::new(BackupInfoResponse {
-            pgbackrest_enabled: self.state.config.enabled,
+            pgbackrest_enabled: config.settings.enabled,
+            pgbackrest_settings: can_manage_backup.then(|| config.settings.response()),
             success,
             output: if can_manage_backup { output } else { String::new() },
             server_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -387,6 +353,48 @@ impl BackupService for BackupServiceImpl {
             database_user_can_create_database: can_manage_backup && database_storage.user_can_create_database,
             database_default_tablespace: if can_manage_backup { database_storage.default_tablespace } else { String::new() },
         }))
+    }
+
+    async fn disable_pg_back_rest(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<PgBackRestSettings>, Status> {
+        authorize_backup(&self.db_pool, &request).await?;
+        let mut config = self.state.config.lock().await;
+        let running = self.state.running_operation.lock().await;
+        if running.is_some() {
+            return Err(Status::failed_precondition("another backup operation is already running"));
+        }
+        let mut settings = config.settings.clone();
+        settings.enabled = false;
+        config.save(settings).await?;
+        Ok(Response::new(config.settings.response()))
+    }
+
+    async fn start_pg_back_rest_setup(
+        &self,
+        request: Request<PgBackRestSettings>,
+    ) -> Result<Response<BackupOperationResponse>, Status> {
+        authorize_backup(&self.db_pool, &request).await?;
+        let mut settings = Settings::from_request(request.into_inner())?;
+        settings.enabled = false;
+        let mut config = self.state.config.lock().await;
+        if config.settings.enabled {
+            return Err(Status::failed_precondition("Disable pgBackRest before changing its configuration"));
+        }
+        {
+            let running = self.state.running_operation.lock().await;
+            if running.is_some() {
+                return Err(Status::failed_precondition("another backup operation is already running"));
+            }
+            config.save(settings).await?;
+        }
+        let operation = self.start_operation(
+            OperationKind::Setup,
+            OperationJob::PgBackRestSetup { pool: self.db_pool.clone() },
+            "pgBackRest setup started",
+        ).await?;
+        Ok(Response::new(operation))
     }
 
     async fn get_operation_status(
@@ -535,9 +543,9 @@ impl BackupServiceImpl {
         .await
     }
 
-    fn pgbackrest_job(&self, args: Vec<String>) -> OperationJob {
+    fn pgbackrest_job(config: &PgBackRestConfig, args: Vec<String>) -> OperationJob {
         OperationJob::PgBackRest {
-            binary: self.state.config.binary.clone(),
+            binary: config.binary.clone(),
             args,
         }
     }
@@ -581,9 +589,20 @@ impl BackupServiceImpl {
         let noun = operation_noun(kind);
         tokio::spawn(async move {
             let outcome = match job {
-                OperationJob::PgBackRest { binary, args } => run_pgbackrest(&binary, args)
+                OperationJob::PgBackRest { binary, args } => run_pgbackrest(&binary, args, &state.database.password)
                     .await
                     .map(OperationOutcome::from_process),
+                OperationJob::PgBackRestSetup { pool } => {
+                    let _database_admin = state.database_admin_operation.lock().await;
+                    let mut config = state.config.lock().await.clone();
+                    Ok(match config.setup(&pool, &state.database).await {
+                        Ok(output) => {
+                            *state.config.lock().await = config;
+                            OperationOutcome { success: true, output, artifact: None }
+                        }
+                        Err(output) => OperationOutcome { success: false, output, artifact: None },
+                    })
+                }
                 // A dump reports its own failures as text, which the operation
                 // record carries the same way it carries a failed tool's output.
                 OperationJob::PgDump { database } => {
@@ -640,6 +659,7 @@ impl BackupServiceImpl {
 fn operation_noun(kind: OperationKind) -> &'static str {
     match kind {
         OperationKind::Dump => "pg_dump",
+        OperationKind::Setup => "pgBackRest setup",
         _ => "pgBackRest operation",
     }
 }
@@ -662,8 +682,8 @@ impl OperationOutcome {
     }
 }
 
-async fn run_pgbackrest(binary: &str, args: Vec<String>) -> Result<ProcessOutput, Status> {
-    process::run(binary, args, &[])
+async fn run_pgbackrest(binary: &str, args: Vec<String>, password: &str) -> Result<ProcessOutput, Status> {
+    process::run(binary, args, &[("PGPASSWORD", password)])
         .await
         .map_err(crate::error::internal)
 }

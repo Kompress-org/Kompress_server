@@ -11,6 +11,41 @@ pgBackRest provides:
 
 ## Configuration
 
+In client-gui2, sign in as superadmin and open **Server → pgBackRest**. Choose a
+backup folder on the server and click **Set up and enable**. The server saves the
+settings, writes its pgBackRest configuration, creates the stanza, configures
+PostgreSQL WAL archiving, and runs the archive check. Backups are enabled only
+after that check succeeds. Then create the first full backup from the same page.
+
+Setup uses the active database connection and requires local PostgreSQL, an
+installed pgBackRest executable, and a PostgreSQL superuser connection. The server
+account must be able to access PostgreSQL's data and socket directories. PostgreSQL
+must also be able to read the generated configuration and write to the repository.
+Server-managed PostgreSQL is restarted when WAL settings require it; the GUI asks
+for confirmation before setup because this briefly interrupts database access.
+Externally managed PostgreSQL must be restarted by its service manager if needed;
+the setup result explains when to retry.
+
+**Disable** stops pgBackRest health checks and backup/check actions immediately.
+It preserves the repository and WAL archiving. Disable before editing settings.
+Logical dumps remain available independently.
+
+Settings persist in `PGBACKREST_SETTINGS_DIR/settings.json`; the generated config
+is `PGBACKREST_SETTINGS_DIR/pgbackrest.conf`. The default settings directory is
+`data/pgbackrest`, relative to the server's working directory. The GUI owns the
+enabled setting; `PGBACKREST_ENABLED`, `PGBACKREST_CONFIG`, and `PGBACKREST_STANZA`
+are no longer read by the server. No application-server restart is needed to
+apply settings saved through the GUI.
+
+Server deployment options:
+
+```sh
+PGBACKREST_BIN=pgbackrest
+PGBACKREST_SETTINGS_DIR=data/pgbackrest
+```
+
+## Manual command-line setup
+
 Install pgBackRest on the PostgreSQL host and create a real config from:
 
 ```sh
@@ -23,23 +58,6 @@ The default Makefile targets expect:
 PGBACKREST_CONFIG=/etc/pgbackrest/pgbackrest.conf
 PGBACKREST_STANZA=komp_ac
 ```
-
-The server API uses the same environment variables:
-
-```sh
-PGBACKREST_ENABLED=true
-PGBACKREST_BIN=pgbackrest
-PGBACKREST_CONFIG=/etc/pgbackrest/pgbackrest.conf
-PGBACKREST_STANZA=komp_ac
-```
-
-The server disables pgBackRest by default. After configuring pgBackRest, set
-`PGBACKREST_ENABLED=true` and restart the server to enable it. The setting accepts
-`true` or `false`; invalid values prevent server startup.
-
-When disabled, health requests skip `pgbackrest info`, and physical backup/check
-requests return `failed_precondition`. client-gui2 shows a neutral Disabled status
-and disables those buttons. Logical dumps and other health checks remain available.
 
 Override them when needed:
 
@@ -112,6 +130,8 @@ Available RPCs:
 - `StartCheck(Empty)`: runs `pgbackrest check`.
 - `StartDump(Empty)`: writes one verified logical dump of the application database. See Logical Dumps.
 - `GetBackupInfo(Empty)`: returns health information and `pgbackrest_enabled`; runs `pgbackrest info` and returns its output only when enabled.
+- `DisablePgBackRest(Empty)`: disables pgBackRest immediately and persists the change; requires superadmin and no running backup operation.
+- `StartPgBackRestSetup(PgBackRestSettings)`: saves settings and starts setup; enables pgBackRest only after the archive check succeeds.
 - `GetOperationStatus(GetOperationStatusRequest)`: polls an async backup/check/dump operation.
 
 `StartBackup` returns immediately with an `operation_id`. The frontend should poll `GetOperationStatus` until the status becomes `SUCCEEDED` or `FAILED`.
