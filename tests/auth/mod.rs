@@ -11,6 +11,7 @@ use server::auth::handlers::password::{change_password, reset_user_password};
 use server::auth::handlers::register::register;
 use server::auth::handlers::sessions::{logout as logout_handler, revoke_user_sessions};
 use server::auth::{jwt::Claims, rbac, sessions};
+use server::connection_management::{SessionId, sessions as device_sessions};
 use tonic::{Code, Request};
 use uuid::Uuid;
 
@@ -168,22 +169,24 @@ async fn a_login_with_the_wrong_password_names_the_account() {
 #[tokio::test]
 async fn a_passwordless_builtin_user_can_set_a_password() {
     let pool = setup_isolated_db().await;
+    ensure_jwt();
     let user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool)
         .await
         .expect("seeded superadmin must exist");
+    let session = device_sessions::issue(&pool, user_id, 0, None).await
+        .expect("the user must have a device session");
+    let mut request = authenticated_request(
+        user_id,
+        ChangePasswordRequest {
+            current_password: String::new(),
+            new_password: "new superadmin password".to_string(),
+            new_password_confirmation: "new superadmin password".to_string(),
+        },
+    );
+    request.extensions_mut().insert(SessionId(Uuid::parse_str(&session.session_id).unwrap()));
 
-    change_password(
-        &pool,
-        authenticated_request(
-            user_id,
-            ChangePasswordRequest {
-                current_password: String::new(),
-                new_password: "new superadmin password".to_string(),
-                new_password_confirmation: "new superadmin password".to_string(),
-            },
-        ),
-    )
+    change_password(&pool, request)
     .await
     .expect("the passwordless superadmin must be able to set a password");
 
@@ -434,7 +437,7 @@ async fn an_audit_record_outlives_the_user_it_names() {
     assert_eq!(events[0].subject_name.as_deref(), Some(username.as_str()));
 }
 
-/// Installs signing material for the one test that needs to read a minted
+/// Installs signing material for tests that need a device session or minted
 /// token. `init_jwt` is a `OnceLock`, so whichever test gets there first wins
 /// and the rest are no-ops.
 fn ensure_jwt() {
@@ -463,13 +466,10 @@ fn claims_at(user_id: Uuid, epoch: i32) -> Claims {
     }
 }
 
-/// The scenario password changes exist for: the account is believed to be
-/// compromised, so a session opened with the old password must not survive the
-/// change. Without this, whoever holds a stolen token keeps it for the rest of
-/// the token's life.
 #[tokio::test]
-async fn changing_a_password_ends_the_sessions_opened_with_the_old_one() {
+async fn changing_a_password_keeps_the_current_session_and_revokes_other_devices() {
     let pool = setup_isolated_db().await;
+    ensure_jwt();
     // The seeded superadmin starts without a password, so the current-password
     // check passes on an empty string and the test spends no bcrypt capacity
     // setting a fixture up.
@@ -480,29 +480,64 @@ async fn changing_a_password_ends_the_sessions_opened_with_the_old_one() {
     .await
     .expect("seeded superadmin must exist");
 
-    let live = claims_at(user_id, epoch_of(&pool, user_id).await);
-    sessions::ensure_current(&pool, &live)
-        .await
-        .expect("a token minted at the current epoch must be accepted");
-
-    change_password(
-        &pool,
-        authenticated_request(
-            user_id,
-            ChangePasswordRequest {
-                current_password: String::new(),
-                new_password: "new password".to_string(),
-                new_password_confirmation: "new password".to_string(),
-            },
-        ),
+    let epoch = epoch_of(&pool, user_id).await;
+    let current = device_sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let other = device_sessions::issue(&pool, user_id, epoch, None).await.unwrap();
+    let current_id = Uuid::parse_str(&current.session_id).unwrap();
+    let other_id = Uuid::parse_str(&other.session_id).unwrap();
+    let server_id = Uuid::parse_str(&current.server_id).unwrap();
+    let unaffected_user = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE username = 'admin'",
     )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (token_hash, pending_user) in [
+        (vec![1_u8; 32], user_id),
+        (vec![2_u8; 32], user_id),
+        (vec![3_u8; 32], unaffected_user),
+    ] {
+        sqlx::query(
+            "INSERT INTO auth_totp_challenges (token_hash, user_id, epoch, server_id, expires_at)
+             SELECT $1, id, token_epoch, $3, $4 FROM users WHERE id = $2",
+        )
+        .bind(token_hash)
+        .bind(pending_user)
+        .bind(server_id)
+        .bind(device_sessions::now() + 300)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let mut request = authenticated_request(
+        user_id,
+        ChangePasswordRequest {
+            current_password: String::new(),
+            new_password: "new password".to_string(),
+            new_password_confirmation: "new password".to_string(),
+        },
+    );
+    request.extensions_mut().insert(SessionId(current_id));
+
+    change_password(&pool, request)
     .await
     .expect("the current password must be accepted");
 
-    let error = sessions::ensure_current(&pool, &live)
-        .await
-        .expect_err("a token from before the password change must be refused");
+    assert_eq!(epoch_of(&pool, user_id).await, epoch);
+    let remaining_challenges = sqlx::query_scalar::<_, Uuid>(
+        "SELECT user_id FROM auth_totp_challenges",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining_challenges, vec![unaffected_user]);
+    let current_claims = server::auth::jwt::validate_session_token(&current.access_token).unwrap();
+    let other_claims = server::auth::jwt::validate_session_token(&other.access_token).unwrap();
+    device_sessions::ensure_live(&pool, &current_claims).await.unwrap();
+    let error = device_sessions::ensure_live(&pool, &other_claims).await.unwrap_err();
     assert_eq!(error.code(), Code::Unauthenticated);
+    device_sessions::refresh(&pool, current_id, server_id, &current.refresh_token).await.unwrap();
+    assert!(device_sessions::refresh(&pool, other_id, server_id, &other.refresh_token).await.is_err());
 }
 
 /// An administrator resetting a password is locking someone out, so the sessions

@@ -4,8 +4,8 @@
 //
 // Every access token carries the user's token_epoch. Incrementing it revokes
 // every session issued before that change, including refresh credentials.
-// Password changes, administrator revocation, and explicit "sign out all"
-// use this mechanism. Device logout is implemented in connection_management.
+// Administrator revocation and explicit "sign out all" use this mechanism.
+// Password changes revoke other device sessions while keeping the caller signed in.
 
 use sqlx::PgPool;
 use tonic::Status;

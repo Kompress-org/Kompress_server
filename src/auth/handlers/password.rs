@@ -22,7 +22,7 @@ pub async fn change_password(
     request: Request<ChangePasswordRequest>,
 ) -> Result<Response<PasswordOperationResponse>, Status> {
     let user_id = rbac::claims(&request)?.sub;
-    let payload = request.into_inner();
+    let payload = request.get_ref();
     validate_new_password(&payload.new_password, &payload.new_password_confirmation)?;
 
     let user = find_user_by_id(pool, user_id).await?;
@@ -51,19 +51,21 @@ pub async fn change_password(
         return Err(Status::unauthenticated("Current password is incorrect"));
     }
 
+    let session_id = request.extensions().get::<crate::connection_management::SessionId>()
+        .ok_or_else(|| Status::unauthenticated("Device session is missing"))?.0;
     let password_hash = hash_password(&payload.new_password)
         .await
         .map_err(super::password_error)?;
-    // Changing the password and revoking every existing token are one mutation:
-    // neither may succeed without the other.
+    // Keep this device signed in while revoking the user's other sessions.
+    let mut transaction = pool.begin().await.map_err(database_error)?;
     let update = sqlx::query(
-        "UPDATE users SET password_hash = $2, token_epoch = token_epoch + 1
+        "UPDATE users SET password_hash = $2
          WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $3",
     )
     .bind(user.id)
     .bind(password_hash)
     .bind(user.password_hash.as_deref())
-    .execute(pool)
+    .execute(&mut *transaction)
     .await
     .map_err(database_error)?;
     if update.rows_affected() == 0 {
@@ -71,6 +73,22 @@ pub async fn change_password(
             "Password changed concurrently; retry with the current password",
         ));
     }
+    sqlx::query(
+        "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3)
+         WHERE user_id = $1 AND id <> $2",
+    )
+    .bind(user.id)
+    .bind(session_id)
+    .bind(crate::connection_management::sessions::now())
+    .execute(&mut *transaction)
+    .await
+    .map_err(database_error)?;
+    sqlx::query("DELETE FROM auth_totp_challenges WHERE user_id = $1")
+        .bind(user.id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(database_error)?;
+    transaction.commit().await.map_err(database_error)?;
 
     audit::succeeded(
         pool,
