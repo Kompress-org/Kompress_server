@@ -11,7 +11,13 @@ CREATE TABLE connection_sessions (
     created_at BIGINT NOT NULL,
     last_activity_at BIGINT NOT NULL,
     expires_at BIGINT NOT NULL,
-    idle_seconds BIGINT NOT NULL,
+    idle_seconds BIGINT,
+    last_refresh_at BIGINT NOT NULL DEFAULT 0,
+    persistent BOOLEAN NOT NULL DEFAULT FALSE,
+    second_factor_verified_at BIGINT,
+    recovery_code_grant_expires BIGINT,
+    password_verified_at BIGINT,
+    ssh_verified_at BIGINT,
     revoked_at BIGINT
 );
 CREATE INDEX connection_sessions_user ON connection_sessions(user_id, created_at DESC);

@@ -9,6 +9,7 @@ CREATE TABLE auth_ssh_keys (
     UNIQUE (user_id, fingerprint)
 );
 CREATE INDEX auth_ssh_keys_user ON auth_ssh_keys(user_id);
+ALTER TABLE connection_sessions ADD COLUMN verified_ssh_key_id UUID REFERENCES auth_ssh_keys(id) ON DELETE SET NULL;
 
 CREATE TABLE auth_ssh_key_sessions (
     session_id UUID PRIMARY KEY REFERENCES connection_sessions(id) ON DELETE CASCADE,

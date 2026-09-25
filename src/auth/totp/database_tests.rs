@@ -44,9 +44,7 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
         include_str!("../../../migrations/20260923120000_create_connection_sessions.sql"),
         include_str!("../../../migrations/20260924010000_create_ssh_auth.sql"),
         include_str!("../../../migrations/20260924020000_create_totp.sql"),
-        include_str!("../../../migrations/20260924030000_create_security_preferences.sql"),
         include_str!("../../../migrations/20260924040000_create_security_policy.sql"),
-        include_str!("../../../migrations/20260924050000_create_authentication_policies.sql"),
         include_str!("../../../migrations/20260809182252_create_auth_events.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
