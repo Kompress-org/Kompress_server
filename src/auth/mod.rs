@@ -24,4 +24,5 @@ pub mod middleware;
 pub mod models;
 pub mod rbac;
 pub mod sessions;
+pub mod security_policy;
 pub mod totp;

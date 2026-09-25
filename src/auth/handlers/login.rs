@@ -102,7 +102,8 @@ pub async fn login(
         tx.commit().await.map_err(crate::error::internal)?;
         return Ok(Response::new(LoginResponse { second_factor: Some(second_factor), ..Default::default() }));
     }
-    let session = crate::connection_management::sessions::issue_on(&mut tx, user.id, user.token_epoch, request.client).await?;
+    let mut session = crate::connection_management::sessions::issue_on(&mut tx, user.id, user.token_epoch, request.client).await?;
+    crate::connection_management::sessions::authenticated_on(&mut tx, user.id, user.token_epoch, &mut session, None).await?;
     tx.commit().await.map_err(crate::error::internal)?;
     let token = session.access_token.clone();
 
@@ -128,7 +129,7 @@ pub async fn login(
         authorization: Some(authorization),
         timezone: user.timezone,
         phone_country: user.phone_country,
-        requires_totp_setup: session.requires_totp_setup,
+        requires_security_setup: session.requires_security_setup,
         session: Some(session),
         second_factor: None,
     }))

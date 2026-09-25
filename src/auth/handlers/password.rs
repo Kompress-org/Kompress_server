@@ -1,13 +1,11 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
-use crate::auth::identity::{hash_password, verify_password};
+use crate::auth::identity::hash_password;
 use crate::auth::rbac;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, PasswordOperationResponse, ResetUserPasswordRequest,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
-
-use super::login::passwordless_builtin_matches;
 
 #[derive(sqlx::FromRow)]
 struct PasswordUser {
@@ -26,38 +24,16 @@ pub async fn change_password(
     validate_new_password(&payload.new_password, &payload.new_password_confirmation)?;
 
     let user = find_user_by_id(pool, user_id).await?;
-    let current_password_matches = match user.password_hash.as_deref() {
-        Some(password_hash) => verify_password(&payload.current_password, password_hash)
-            .await
-            .map_err(super::password_error)?,
-        None => passwordless_builtin_matches(
-            &user.username,
-            &user.role,
-            user.password_hash.as_deref(),
-            &payload.current_password,
-        ),
-    };
-
-    if !current_password_matches {
-        audit::failed(
-            pool,
-            AuthEvent::PasswordChanged,
-            AuthEventRecord::new()
-                .actor(user.id, user.role.as_str())
-                .actor_name(user.username.as_str())
-                .detail("Current password was incorrect"),
-        )
-        .await;
-        return Err(Status::unauthenticated("Current password is incorrect"));
-    }
-
-    let session_id = request.extensions().get::<crate::connection_management::SessionId>()
-        .ok_or_else(|| Status::unauthenticated("Device session is missing"))?.0;
+    let actor = crate::ssh_auth::service::binding(&request)?;
+    let session_id = actor.session;
     let password_hash = hash_password(&payload.new_password)
         .await
         .map_err(super::password_error)?;
     // Keep this device signed in while revoking the user's other sessions.
     let mut transaction = pool.begin().await.map_err(database_error)?;
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE").bind(user.id).execute(&mut *transaction).await.map_err(database_error)?;
+    crate::auth::security_policy::verify_password_on(&mut transaction, actor, &payload.current_password).await?;
+    crate::auth::security_policy::require_on(&mut transaction, actor, crate::auth::security_policy::Access::Sensitive, user.password_hash.is_none()).await?;
     let update = sqlx::query(
         "UPDATE users SET password_hash = $2
          WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $3",
@@ -88,6 +64,8 @@ pub async fn change_password(
         .execute(&mut *transaction)
         .await
         .map_err(database_error)?;
+    sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
+        .bind(session_id).bind(crate::connection_management::sessions::now()).execute(&mut *transaction).await.map_err(database_error)?;
     transaction.commit().await.map_err(database_error)?;
 
     audit::succeeded(

@@ -1,6 +1,6 @@
 use super::{SshAuth, flows::Binding, service::binding};
 use common::{proto::komp_ac::{ssh_auth::*, connection_management::{ClientInfo, ClientKind, SessionCredentials}}, ssh_auth};
-use crate::{auth::{jwt, middleware::authenticate}, connection_management::sessions};
+use crate::{auth::{jwt, middleware::authenticate_for_setup as authenticate}, connection_management::sessions};
 use ssh_key::{PrivateKey, private::Ed25519Keypair};
 use sqlx::{PgPool, postgres::{PgConnectOptions, PgPoolOptions}};
 use tonic::Request;
@@ -8,6 +8,66 @@ use uuid::Uuid;
 use std::sync::Arc;
 
 const PASSWORD: &str = "test-only-current-password";
+#[tokio::test]
+async fn ssh_verification_satisfies_combined_policy_in_the_same_session() {
+    use common::proto::komp_ac::auth::ChangePasswordRequest;
+    let f = Fixture::new().await;
+    f.register().await;
+    sqlx::query("UPDATE auth_security_policy SET sensitive_groups = '[[1,2]]'").execute(f.pool()).await.unwrap();
+    let body = || ChangePasswordRequest { current_password: String::new(), new_password: "replacement-password".into(), new_password_confirmation: "replacement-password".into() };
+    assert!(crate::auth::handlers::password::change_password(f.pool(), f.request(body()).await).await.is_err());
+    let request = f.request(BeginLoginRequest { fingerprint: ssh_auth::fingerprint(f.key.public_key()), purpose: Purpose::Verify as i32, ..Default::default() }).await;
+    let actor = binding(&request).unwrap();
+    let challenge = f.service.begin_verification(request).await.unwrap();
+    assert_eq!(challenge.purpose, Purpose::Verify as i32);
+    let finish = FinishRequest { id: challenge.id.clone(), signature: f.signature(&challenge) };
+    assert!(f.service.finish(finish.clone(), None).await.is_err());
+    f.service.finish(finish.clone(), Some(actor)).await.unwrap();
+    assert!(f.service.finish(finish, Some(actor)).await.is_err());
+    crate::auth::handlers::password::change_password(f.pool(), f.request(body()).await).await.unwrap();
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1").bind(f.user).fetch_one(f.pool()).await.unwrap();
+    assert!(crate::auth::identity::verify_password("replacement-password", &hash).await.unwrap());
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn removing_the_last_key_required_by_policy_is_rejected() {
+    let f = Fixture::new().await;
+    f.register().await;
+    sqlx::query("UPDATE auth_security_policy SET login_groups = '[[2]]'").execute(f.pool()).await.unwrap();
+    let request = f.request(RemoveKeyRequest { id: f.key_id().await, user_id: String::new(), current_password: PASSWORD.into() }).await;
+    assert_eq!(f.service.remove(request).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    f.pool().close().await;
+}
+
+#[tokio::test]
+async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
+    use common::proto::komp_ac::auth::ChangePasswordRequest;
+    let f = Fixture::new().await;
+    f.register().await;
+    sqlx::query("UPDATE users SET password_hash = NULL WHERE id = $1")
+        .bind(f.user).execute(f.pool()).await.unwrap();
+    let body = || ChangePasswordRequest {
+        current_password: String::new(), new_password: "first-password".into(),
+        new_password_confirmation: "first-password".into(),
+    };
+    let change = f.request(body()).await;
+    assert_eq!(crate::auth::handlers::password::change_password(f.pool(), change).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let session = f.login().await;
+    sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2 WHERE id = $1")
+        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now() - 301)
+        .execute(f.pool()).await.unwrap();
+    let change = authenticated(f.pool(), &session.access_token, body()).await;
+    assert_eq!(crate::auth::handlers::password::change_password(f.pool(), change).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let session = f.login().await;
+    let change = authenticated(f.pool(), &session.access_token, body()).await;
+    crate::auth::handlers::password::change_password(f.pool(), change).await.unwrap();
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
+        .bind(f.user).fetch_one(f.pool()).await.unwrap();
+    assert!(crate::auth::identity::verify_password("first-password", &hash).await.unwrap());
+    f.pool().close().await;
+}
+
 struct Fixture { service: Arc<SshAuth>, user: Uuid, session: SessionCredentials, key: PrivateKey }
 impl Fixture {
     async fn new() -> Self {
@@ -28,6 +88,7 @@ impl Fixture {
             include_str!("../../migrations/20260924020000_create_totp.sql"),
             include_str!("../../migrations/20260924030000_create_security_preferences.sql"),
             include_str!("../../migrations/20260924040000_create_security_policy.sql"),
+        include_str!("../../migrations/20260924050000_create_authentication_policies.sql"),
             include_str!("../../migrations/20260809182252_create_auth_events.sql")] {
             let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
             sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
@@ -38,7 +99,8 @@ impl Fixture {
             .bind(user).bind(hash).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO server_identity VALUES (true, $1)").bind(Uuid::new_v4()).execute(&pool).await.unwrap();
         let _ = jwt::init_jwt();
-        let session = sessions::issue(&pool, user, 0, Some(client())).await.unwrap();
+        let mut session = sessions::issue(&pool, user, 0, Some(client())).await.unwrap();
+        sessions::authenticated_on(&mut *pool.acquire().await.unwrap(), user, 0, &mut session, None).await.unwrap();
         Self { service: SshAuth::new(pool), user, session, key: Ed25519Keypair::from_seed(&[42; 32]).into() }
     }
     fn pool(&self) -> &PgPool { &self.service.pool }
@@ -63,7 +125,7 @@ impl Fixture {
     }
     async fn begin_login(&self) -> Challenge {
         self.service.begin_login(BeginLoginRequest { identifier: "accountant".into(),
-            fingerprint: ssh_auth::fingerprint(self.key.public_key()), client: Some(client()) }).await.unwrap()
+            fingerprint: ssh_auth::fingerprint(self.key.public_key()), client: Some(client()), purpose: Purpose::Login as i32 }).await.unwrap()
     }
     async fn login(&self) -> SessionCredentials {
         let challenge = self.begin_login().await;
@@ -126,7 +188,7 @@ async fn removal_revokes_key_sessions_including_renewed_tokens_and_pending_login
     }
     sessions::ensure_live(f.pool(), &jwt::validate_session_token(&f.session.access_token).unwrap()).await.unwrap();
     assert!(f.service.finish(FinishRequest { signature: f.signature(&pending), id: pending.id }, None).await.is_err());
-    assert!(f.service.begin_login(BeginLoginRequest { identifier: "accountant".into(), fingerprint: ssh_auth::fingerprint(f.key.public_key()), client: Some(client()) }).await.is_err());
+    assert!(f.service.begin_login(BeginLoginRequest { identifier: "accountant".into(), fingerprint: ssh_auth::fingerprint(f.key.public_key()), client: Some(client()), purpose: Purpose::Login as i32 }).await.is_err());
     f.pool().close().await;
 }
 
@@ -181,6 +243,7 @@ async fn ssh_login_requires_second_factor_and_preserves_key_session_binding() {
     sqlx::query("INSERT INTO auth_totp (user_id, secret, recovery_hashes) VALUES ($1, $2, $3)")
         .bind(f.user).bind(vec![0u8; 48]).bind(vec![Sha256::digest(code.as_bytes()).to_vec()])
         .execute(f.pool()).await.unwrap();
+    sqlx::query("UPDATE auth_security_policy SET login_groups = '[[1,3],[2,3]]', sensitive_groups = '[[1,3],[2,3]]'").execute(f.pool()).await.unwrap();
     let challenge = f.begin_login().await;
     let response = f.service.finish(FinishRequest { signature: f.signature(&challenge), id: challenge.id }, None)
         .await.unwrap();

@@ -43,7 +43,7 @@ pub async fn issue(pool: &PgPool, user: Uuid, epoch: i32, client: Option<ClientI
 }
 
 pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32, client: Option<ClientInfo>) -> Result<SessionCredentials, Status> {
-    let policy = Policy::load(connection).await?;
+    let policy = Policy::load_for(connection, user).await?;
     let client = client.unwrap_or(ClientInfo {
         installation_id: Uuid::new_v4().to_string(), device_label: "Web session".into(),
         kind: ClientKind::Web as i32, version: String::new(), remember: false,
@@ -63,7 +63,7 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
     credentials.idle_timeout_seconds = policy.idle;
     credentials.idle_expires_at_unix_seconds = policy.idle_deadline(created);
     credentials.persistent = client.remember;
-    credentials.requires_totp_setup = requires_totp_setup(connection, user, policy).await?;
+    credentials.requires_security_setup = true;
     let inserted = sqlx::query(
         "INSERT INTO connection_sessions
          (id, user_id, server_id, epoch, installation_id, device_label, client_kind, client_version,
@@ -110,16 +110,24 @@ impl Session {
     }
 }
 
-pub async fn requires_totp_setup(connection: &mut sqlx::PgConnection, user: Uuid, policy: Policy) -> Result<bool, Status> {
-    if policy.totp != common::proto::komp_ac::auth::TotpRequirement::Required { return Ok(false); }
-    let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_totp WHERE user_id = $1 AND secret IS NOT NULL)")
-        .bind(user).fetch_one(connection).await.map_err(internal)?;
-    Ok(!enabled)
+pub async fn requires_security_setup(connection: &mut sqlx::PgConnection, user: Uuid, session: Uuid, epoch: i32) -> Result<bool, Status> {
+    let settings = crate::auth::security_policy::settings_on(connection, Some(crate::ssh_auth::flows::Binding { user, session, epoch }), false).await?;
+    Ok(!settings.login_satisfied)
+}
+
+pub(crate) async fn authenticated_on(connection: &mut sqlx::PgConnection, user: Uuid, epoch: i32,
+    credentials: &mut SessionCredentials, ssh_key: Option<Uuid>) -> Result<(), Status> {
+    let id = Uuid::parse_str(&credentials.session_id).map_err(internal)?;
+    sqlx::query("UPDATE connection_sessions SET password_verified_at = CASE WHEN $2::uuid IS NULL AND EXISTS (SELECT 1 FROM users WHERE id = $4 AND password_hash IS NOT NULL) THEN $3 ELSE NULL END,
+        ssh_verified_at = CASE WHEN $2::uuid IS NOT NULL THEN $3 ELSE NULL END, verified_ssh_key_id = $2 WHERE id = $1")
+        .bind(id).bind(ssh_key).bind(now()).bind(user).execute(&mut *connection).await.map_err(internal)?;
+    credentials.requires_security_setup = requires_security_setup(connection, user, id, epoch).await?;
+    Ok(())
 }
 
 pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(), Status> {
     let mut connection = pool.acquire().await.map_err(internal)?;
-    let policy = Policy::load(&mut connection).await?;
+    let policy = Policy::load_for(&mut connection, claims.claims.sub).await?;
     let row: Option<Session> = sqlx::query_as(
         "SELECT s.user_id, s.epoch, s.refresh_hash, s.created_at, s.last_refresh_at, s.last_activity_at,
              s.expires_at, s.revoked_at, s.server_id, s.persistent
@@ -137,7 +145,6 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
     let hash = token_hash(token)?;
     if server != server_id(pool).await? { return Err(Status::unauthenticated("Server identity changed")); }
     let mut tx = pool.begin().await.map_err(internal)?;
-    let policy = Policy::load(&mut tx).await?;
     let row: Session = sqlx::query_as(
         "SELECT user_id, epoch, refresh_hash, created_at, last_refresh_at, last_activity_at,
              expires_at, revoked_at, server_id, persistent
@@ -145,6 +152,7 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
         .bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
         .ok_or_else(|| Status::unauthenticated("Session expired or revoked; sign in again"))?;
     let (user, epoch) = (row.user_id, row.epoch);
+    let policy = Policy::load_for(&mut tx, user).await?;
     if row.refresh_hash != hash {
         let consumed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM connection_refresh_history WHERE session_id = $1 AND token_hash = $2)")
             .bind(id).bind(&hash).fetch_one(&mut *tx).await.map_err(internal)?;
@@ -169,7 +177,7 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
     response.idle_timeout_seconds = policy.idle;
     response.idle_expires_at_unix_seconds = policy.idle_deadline(row.last_activity_at);
     response.persistent = row.persistent;
-    response.requires_totp_setup = requires_totp_setup(&mut tx, user, policy).await?;
+    response.requires_security_setup = requires_security_setup(&mut tx, user, id, epoch).await?;
     sqlx::query("INSERT INTO connection_refresh_history (token_hash, session_id) VALUES ($1, $2)")
         .bind(hash).bind(id).execute(&mut *tx).await.map_err(internal)?;
     sqlx::query("UPDATE connection_sessions SET refresh_hash = $2, last_refresh_at = $3, expires_at = $4, idle_seconds = $5 WHERE id = $1")

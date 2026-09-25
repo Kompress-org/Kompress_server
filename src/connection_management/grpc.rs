@@ -18,6 +18,7 @@ impl ConnectionManagementService {
             .bind(user).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
             .ok_or_else(|| Status::not_found("User not found"))?;
         if user != actor {
+            crate::auth::security_policy::require(&self.pool, request).await?;
             rbac::authorize_area(&self.pool, request, rbac::area::USER).await?;
             if !rbac::outranks(&rbac::role_of(&self.pool, request).await?, &role) {
                 return Err(Status::permission_denied("Cannot manage this user's sessions"));
@@ -58,6 +59,7 @@ impl ConnectionManagement for ConnectionManagementService {
     async fn revoke_session(&self, mut request: Request<RevokeSessionRequest>) -> Result<Response<SessionOperationResponse>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = rbac::claims(&request)?.sub;
+        crate::auth::security_policy::require(&self.pool, &request).await?;
         let id = uuid(&request.get_ref().session_id)?;
         let user: Uuid = sqlx::query_scalar("SELECT user_id FROM connection_sessions WHERE id = $1")
             .bind(id).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
@@ -75,6 +77,7 @@ impl ConnectionManagement for ConnectionManagementService {
     async fn revoke_all_sessions(&self, mut request: Request<RevokeAllSessionsRequest>) -> Result<Response<SessionOperationResponse>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = rbac::claims(&request)?.sub;
+        crate::auth::security_policy::require(&self.pool, &request).await?;
         crate::auth::sessions::revoke_all(&self.pool, actor).await?;
         audit::succeeded(&self.pool, AuthEvent::SessionsRevoked, AuthEventRecord::new().subject_user(actor, "")).await;
         Ok(Response::new(SessionOperationResponse {}))

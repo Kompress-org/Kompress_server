@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Binding { pub user: Uuid, pub session: Uuid, pub epoch: i32 }
-pub enum Intent { Login { key_id: Uuid, client: ClientInfo }, Register { label: String, binding: Binding } }
+pub enum Intent { Login { key_id: Uuid, client: ClientInfo }, Register { label: String, binding: Binding }, Verify { key_id: Uuid, binding: Binding } }
 pub struct Flow {
     pub user: Uuid,
     pub epoch: i32,
@@ -16,7 +16,7 @@ pub struct Flow {
 }
 impl Flow {
     pub fn new(server: Uuid, user: Uuid, epoch: i32, key: ssh_auth::PublicKey, intent: Intent) -> Self {
-        let purpose = match &intent { Intent::Login { .. } => Purpose::Login, Intent::Register { .. } => Purpose::Register };
+        let purpose = match &intent { Intent::Login { .. } => Purpose::Login, Intent::Register { .. } => Purpose::Register, Intent::Verify { .. } => Purpose::Verify };
         Self { user, epoch, challenge: Challenge {
             id: Uuid::new_v4().to_string(), server_id: server.to_string(), user_id: user.to_string(),
             fingerprint: ssh_auth::fingerprint(&key), purpose: purpose as i32,
@@ -24,7 +24,7 @@ impl Flow {
             expires_in_seconds: ssh_auth::LIFETIME_SECONDS,
         }, key, intent, deadline: Instant::now() + Duration::from_secs(ssh_auth::LIFETIME_SECONDS.into()) }
     }
-    fn binding(&self) -> Option<Binding> { match &self.intent { Intent::Register { binding, .. } => Some(*binding), _ => None } }
+    fn binding(&self) -> Option<Binding> { match &self.intent { Intent::Register { binding, .. } | Intent::Verify { binding, .. } => Some(*binding), _ => None } }
 }
 #[derive(Default)]
 pub struct Flows { entries: HashMap<Uuid, Flow> }

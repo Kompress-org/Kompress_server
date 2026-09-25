@@ -1,13 +1,19 @@
 use std::sync::Arc;
 use common::proto::komp_ac::ssh_auth::{*, ssh_auth_server::SshAuth as Rpc};
 use tonic::{Request, Response, Status};
-use crate::auth::{middleware::authenticate, identity::rate_limit};
+use crate::auth::{middleware::authenticate_for_setup as authenticate, identity::rate_limit};
 use super::{SshAuth, service::binding, flows::Binding};
 pub struct SshAuthService(pub Arc<SshAuth>);
 #[tonic::async_trait]
 impl Rpc for SshAuthService {
-    async fn begin_login(&self, request: Request<BeginLoginRequest>) -> Result<Response<Challenge>, Status> {
+    async fn begin_login(&self, mut request: Request<BeginLoginRequest>) -> Result<Response<Challenge>, Status> {
         rate_limit::check_login(&request)?;
+        let purpose = Purpose::try_from(request.get_ref().purpose).map_err(|_| Status::invalid_argument("Invalid SSH operation"))?;
+        if purpose == Purpose::Verify {
+            authenticate(&self.0.pool, &mut request).await?;
+            return Ok(Response::new(self.0.begin_verification(request).await?));
+        }
+        if purpose != Purpose::Login { return Err(Status::invalid_argument("Select SSH login or session verification")); }
         Ok(Response::new(self.0.begin_login(request.into_inner()).await?))
     }
     async fn begin_registration(&self, mut request: Request<BeginRegistrationRequest>) -> Result<Response<Challenge>, Status> {

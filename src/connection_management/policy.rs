@@ -1,4 +1,4 @@
-use common::proto::komp_ac::auth::{SecuritySettings, TotpRequirement};
+use common::proto::komp_ac::auth::SecuritySettings;
 use sqlx::PgConnection;
 use tonic::Status;
 
@@ -10,7 +10,6 @@ pub struct Policy {
     pub idle: Option<u32>,
     pub reauthenticate: Option<u32>,
     pub refresh_unused: u32,
-    pub totp: TotpRequirement,
 }
 
 impl Policy {
@@ -26,14 +25,12 @@ impl Policy {
             idle: settings.idle_timeout_seconds,
             reauthenticate: settings.reauthenticate_after_seconds,
             refresh_unused: settings.refresh_unused_seconds,
-            totp: TotpRequirement::try_from(settings.totp_requirement)
-                .map_err(|_| Status::invalid_argument("Invalid authenticator policy"))?,
         })
     }
 
     pub async fn load(connection: &mut PgConnection) -> Result<Self, Status> {
-        let (allow, idle, reauthenticate, unused, totp): (bool, Option<i64>, Option<i64>, i64, i32) = sqlx::query_as(
-            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds, totp_requirement FROM auth_security_policy WHERE singleton")
+        let (allow, idle, reauthenticate, unused): (bool, Option<i64>, Option<i64>, i64) = sqlx::query_as(
+            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_security_policy WHERE singleton")
             .fetch_one(connection).await.map_err(crate::error::internal)?;
         let duration = |value: i64| u32::try_from(value).map_err(crate::error::internal);
         Self::parse(&SecuritySettings {
@@ -41,8 +38,23 @@ impl Policy {
             idle_timeout_seconds: idle.map(duration).transpose()?,
             reauthenticate_after_seconds: reauthenticate.map(duration).transpose()?,
             refresh_unused_seconds: duration(unused)?,
-            totp_requirement: totp,
-            can_edit: false,
+            can_edit: false, ..Default::default()
+        })
+    }
+
+    pub async fn load_for(connection: &mut PgConnection, user: uuid::Uuid) -> Result<Self, Status> {
+        let minimum = Self::load(connection).await?;
+        let selected: Option<(bool, Option<i64>, Option<i64>, i64)> = sqlx::query_as(
+            "SELECT allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds FROM auth_user_policy WHERE user_id = $1")
+            .bind(user).fetch_optional(connection).await.map_err(crate::error::internal)?;
+        let Some((allow, idle, reauthenticate, unused)) = selected else { return Ok(minimum); };
+        let duration = |value: i64| u32::try_from(value).map_err(crate::error::internal);
+        let stricter = |a: Option<u32>, b: Option<u32>| match (a, b) { (Some(a), Some(b)) => Some(a.min(b)), (a, b) => a.or(b) };
+        Ok(Self {
+            allow_persistent: minimum.allow_persistent && allow,
+            idle: stricter(minimum.idle, idle.map(duration).transpose()?),
+            reauthenticate: stricter(minimum.reauthenticate, reauthenticate.map(duration).transpose()?),
+            refresh_unused: minimum.refresh_unused.min(duration(unused)?),
         })
     }
 
@@ -52,8 +64,7 @@ impl Policy {
             idle_timeout_seconds: self.idle,
             reauthenticate_after_seconds: self.reauthenticate,
             refresh_unused_seconds: self.refresh_unused,
-            totp_requirement: self.totp as i32,
-            can_edit,
+            can_edit, ..Default::default()
         }
     }
 
@@ -93,9 +104,6 @@ mod tests {
         settings.idle_timeout_seconds = Some(0);
         assert!(Policy::parse(&settings).is_err());
         settings.idle_timeout_seconds = None;
-        settings.totp_requirement = 99;
-        assert!(Policy::parse(&settings).is_err());
-        settings.totp_requirement = TotpRequirement::Optional as i32;
         settings.refresh_unused_seconds = 0;
         assert!(Policy::parse(&settings).is_err());
     }

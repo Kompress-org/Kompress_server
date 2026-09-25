@@ -113,7 +113,7 @@ where
                 Err(status) => return Ok(status.into_http()),
             };
             let user_id = verified.claims.sub;
-            if let Err(status) = require_enrollment(&pool, user_id).await { return Ok(status.into_http()); }
+            if let Err(status) = require_enrollment(&pool, crate::ssh_auth::flows::Binding { user: user_id, session: verified.session_id.0, epoch: verified.claims.epoch }).await { return Ok(status.into_http()); }
             let grpc_method = request.uri().path().to_string();
             request.extensions_mut().insert(verified.session_id);
             request.extensions_mut().insert(verified.claims);
@@ -134,7 +134,7 @@ pub async fn authenticate<T>(
     request: &mut tonic::Request<T>,
 ) -> Result<(), Status> {
     authenticate_for_setup(pool, request).await?;
-    require_enrollment(pool, request.extensions().get::<Claims>().unwrap().sub).await
+    require_enrollment(pool, crate::ssh_auth::service::binding(request)?).await
 }
 
 pub async fn authenticate_for_setup<T>(pool: &PgPool, request: &mut tonic::Request<T>) -> Result<(), Status> {
@@ -144,13 +144,9 @@ pub async fn authenticate_for_setup<T>(pool: &PgPool, request: &mut tonic::Reque
     Ok(())
 }
 
-async fn require_enrollment(pool: &PgPool, user: uuid::Uuid) -> Result<(), Status> {
+async fn require_enrollment(pool: &PgPool, actor: crate::ssh_auth::flows::Binding) -> Result<(), Status> {
     let mut connection = pool.acquire().await.map_err(crate::error::internal)?;
-    let policy = crate::connection_management::policy::Policy::load(&mut connection).await?;
-    if crate::connection_management::sessions::requires_totp_setup(&mut connection, user, policy).await? {
-        return Err(Status::permission_denied("Your administrator requires an authenticator. Complete setup in Account Security to continue"));
-    }
-    Ok(())
+    crate::auth::security_policy::require_on(&mut connection, actor, crate::auth::security_policy::Access::Everyday, false).await
 }
 
 fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {

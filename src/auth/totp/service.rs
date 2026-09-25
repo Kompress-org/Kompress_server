@@ -2,7 +2,7 @@ use super::crypto;
 use crate::{
     auth::{
         audit::{self, AuthEvent, AuthEventRecord},
-        identity::{rate_limit, verify_password},
+        identity::rate_limit,
         middleware::authenticate_for_setup as authenticate,
     },
     connection_management::sessions,
@@ -14,6 +14,7 @@ use common::proto::komp_ac::{
 };
 use sqlx::{PgConnection, PgPool};
 use crate::connection_management::policy::Policy;
+use crate::auth::security_policy::{self, Access, Methods, Rule};
 use subtle::ConstantTimeEq;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
@@ -83,21 +84,17 @@ async fn account(
     }
     Ok((username, password))
 }
-async fn password(supplied: &str, stored: Option<&str>) -> Result<(), Status> {
-    let stored = stored.ok_or_else(|| {
-        Status::failed_precondition(
-            "Set an account password before managing authenticator protection",
-        )
-    })?;
-    if supplied.is_empty()
-        || supplied.len() > 1024
-        || !verify_password(supplied, stored)
-            .await
-            .map_err(crate::error::internal)?
-    {
-        return Err(Status::permission_denied("Current password is incorrect"));
+async fn verify_supplied(connection: &mut PgConnection, actor: Binding, password: &str, proof: Option<SecondFactorProof>) -> Result<bool, Status> {
+    let mut used_recovery = false;
+    security_policy::verify_password_on(connection, actor, password).await?;
+    if let Some(proof) = proof {
+        let state = factor(connection, actor.user).await?;
+        let recovery = verify(connection, actor.user, &state, Some(proof)).await?;
+        used_recovery = recovery;
+        sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1")
+            .bind(actor.session).bind(sessions::now()).bind(recovery.then(|| sessions::now() + 300)).execute(connection).await.map_err(crate::error::internal)?;
     }
-    Ok(())
+    Ok(used_recovery)
 }
 fn available(state: &Factor) -> Result<(), Status> {
     if state.blocked_until > sessions::now() {
@@ -204,7 +201,9 @@ pub async fn begin_login_on(
     .fetch_one(&mut *connection)
     .await
     .map_err(crate::error::internal)?;
-    if !enabled {
+    let policy = security_policy::load(connection, user).await?;
+    let primary = Methods::one(if ssh_key.is_some() { AuthenticationMethod::Ssh } else { AuthenticationMethod::Password });
+    if !enabled || policy.login.satisfied(primary) || !policy.login.satisfied(primary.with(AuthenticationMethod::Totp)) {
         return Ok(None);
     }
     if let Some(client) = &client {
@@ -270,18 +269,20 @@ impl TwoFactorService {
         let actor = binding(&request)?;
         let body = request.into_inner();
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let (_, hash) = account(&mut tx, actor).await?;
-        password(&body.current_password, hash.as_deref()).await?;
+        account(&mut tx, actor).await?;
+        security_policy::verify_password_on(&mut tx, actor, &body.current_password).await?;
         let state = factor(&mut tx, actor.user).await?;
-        if operation == Management::Disable && Policy::load(&mut tx).await?.totp == TotpRequirement::Required {
-            return Err(Status::permission_denied("Authenticator protection is required by the administrator"));
+        if state.secret.is_none() { return Err(Status::failed_precondition("Authenticator protection is not enabled")); }
+        if operation == Management::Disable {
+            security_policy::ensure_removal(&mut tx, actor.user, AuthenticationMethod::Totp).await?;
         }
+        let body_had_proof = body.proof.is_some();
         let result = if body.use_recovery_session {
             if operation != Management::ReplaceCodes || body.proof.is_some() || state.secret.is_none() {
                 return Err(Status::invalid_argument("Recovery sign-in can only replace recovery codes"));
             }
             use_recovery_session(&mut tx, actor).await
-        } else { verify(&mut tx, actor.user, &state, body.proof).await };
+        } else if body.proof.is_some() { verify(&mut tx, actor.user, &state, body.proof).await } else { Ok(false) };
         let used_recovery = result.as_ref().is_ok_and(|value| *value);
         if let Err(error) = result {
             tx.commit().await.map_err(crate::error::internal)?;
@@ -298,6 +299,11 @@ impl TwoFactorService {
         } else {
             crypto::recovery_codes()?
         };
+        if body.use_recovery_session || used_recovery || body_had_proof {
+            sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE id = $1")
+                .bind(actor.session).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        }
+        security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         if operation == Management::Disable {
             sqlx::query("UPDATE auth_totp SET secret = NULL, pending_secret = NULL, pending_session = NULL, pending_epoch = NULL, pending_expires = NULL, recovery_hashes = '{}', last_step = -1 WHERE user_id = $1")
                 .bind(actor.user).execute(&mut *tx).await.map_err(crate::error::internal)?;
@@ -341,71 +347,79 @@ impl TwoFactorAuth for TwoFactorService {
         Ok(Response::new(TwoFactorEmpty {}))
     }
     async fn get_security_settings(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<SecuritySettings>, Status> {
-        let can_edit = if request.metadata().contains_key("authorization") {
+        let actor = if request.metadata().contains_key("authorization") {
             authenticate(&self.pool, &mut request).await?;
-            crate::auth::rbac::role_of(&self.pool, &request).await? == crate::auth::rbac::SUPERADMIN
-        } else { false };
+            Some(binding(&request)?)
+        } else { None };
+        let can_edit = if actor.is_some() { crate::auth::rbac::role_of(&self.pool, &request).await? == crate::auth::rbac::SUPERADMIN } else { false };
         let mut connection = self.pool.acquire().await.map_err(crate::error::internal)?;
-        Ok(Response::new(Policy::load(&mut connection).await?.settings(can_edit)))
+        Ok(Response::new(security_policy::settings_on(&mut connection, actor, can_edit).await?))
     }
     async fn set_security_settings(&self, mut request: Request<SetSecuritySettingsRequest>) -> Result<Response<SecuritySettings>, Status> {
         rate_limit::check_registration(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        let policy = Policy::parse(body.policy.as_ref().ok_or_else(|| Status::invalid_argument("Security policy is required"))?)?;
-        let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let (_, hash) = account(&mut tx, actor).await?;
-        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(actor.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-        if role != crate::auth::rbac::SUPERADMIN {
-            return Err(Status::permission_denied("Only superadmin can change the server security policy"));
+        let scope = SecurityPolicyScope::try_from(body.scope).map_err(|_| Status::invalid_argument("Invalid security policy scope"))?;
+        let settings = body.policy.ok_or_else(|| Status::invalid_argument("Security policy is required"))?;
+        let policy = Policy::parse(&settings)?;
+        let login = settings.login_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
+        if login.as_ref().is_some_and(|rule| rule.satisfied(Methods::one(AuthenticationMethod::Totp))) {
+            return Err(Status::invalid_argument("Everyday access must include a password or SSH key; authenticator-only verification is available for sensitive actions"));
         }
-        password(&body.current_password, hash.as_deref()).await?;
-        let state = factor(&mut tx, actor.user).await?;
-        if policy.totp == TotpRequirement::Required {
-            crypto::encryption_key()?;
-            if state.secret.is_none() {
-                return Err(Status::failed_precondition("Set up your authenticator before requiring it for everyone"));
+        let sensitive = settings.sensitive_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
+        let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
+        account(&mut tx, actor).await?;
+        sqlx::query("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE").execute(&mut *tx).await.map_err(crate::error::internal)?;
+        let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1").bind(actor.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+        let can_edit = role == crate::auth::rbac::SUPERADMIN;
+        if scope == SecurityPolicyScope::Server && !can_edit { return Err(Status::permission_denied("Only superadmin can change minimum security requirements")); }
+        let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
+            Ok(recovery) => recovery,
+            Err(error) => {
+                tx.commit().await.map_err(crate::error::internal)?;
+                return Err(error);
+            }
+        };
+        security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
+        match scope {
+            SecurityPolicyScope::Server => {
+                let login = login.ok_or_else(|| Status::invalid_argument("Everyday minimum requirements are required"))?;
+                let sensitive = sensitive.ok_or_else(|| Status::invalid_argument("Sensitive minimum requirements are required"))?;
+                sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
+                    reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton")
+                    .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
+                    .bind(i64::from(policy.refresh_unused)).bind(sqlx::types::Json(login.values())).bind(sqlx::types::Json(sensitive.values())).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            }
+            SecurityPolicyScope::User => {
+                sqlx::query("INSERT INTO auth_user_policy (user_id, login_groups, sensitive_groups, allow_persistent_sign_in, idle_seconds, reauthenticate_seconds, refresh_unused_seconds)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
+                    ON CONFLICT (user_id) DO UPDATE SET login_groups = EXCLUDED.login_groups, sensitive_groups = EXCLUDED.sensitive_groups,
+                        allow_persistent_sign_in = EXCLUDED.allow_persistent_sign_in, idle_seconds = EXCLUDED.idle_seconds,
+                        reauthenticate_seconds = EXCLUDED.reauthenticate_seconds, refresh_unused_seconds = EXCLUDED.refresh_unused_seconds")
+                    .bind(actor.user).bind(login.map(|p| sqlx::types::Json(p.values()))).bind(sensitive.map(|p| sqlx::types::Json(p.values())))
+                    .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
+                    .bind(i64::from(policy.refresh_unused)).execute(&mut *tx).await.map_err(crate::error::internal)?;
             }
         }
-        if state.secret.is_some() {
-            let recovery = match verify(&mut tx, actor.user, &state, body.proof).await {
-                Ok(recovery) => recovery,
-                Err(error) => {
-                    tx.commit().await.map_err(crate::error::internal)?;
-                    audit::failed(&self.pool, AuthEvent::SecondFactorFailed, AuthEventRecord::new().subject_user(actor.user, "")).await;
-                    return Err(error);
-                }
-            };
-            sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = CASE WHEN $3 THEN $2 + 300 ELSE recovery_code_grant_expires END WHERE id = $1")
-                .bind(actor.session).bind(sessions::now()).bind(recovery).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        let effective = security_policy::load(&mut tx, actor.user).await?;
+        if !effective.login.satisfied(effective.available) || !effective.sensitive.satisfied(effective.available) {
+            return Err(Status::failed_precondition("Set up the required methods on your account before saving these requirements"));
         }
-        sqlx::query("UPDATE connection_sessions SET last_activity_at = $2 WHERE id = $1")
-            .bind(actor.session).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
-            reauthenticate_seconds = $3, refresh_unused_seconds = $4, totp_requirement = $5 WHERE singleton")
-            .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
-            .bind(i64::from(policy.refresh_unused)).bind(policy.totp as i32).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        sqlx::query("UPDATE connection_sessions SET idle_seconds = $1,
-            expires_at = LEAST(last_refresh_at + $2, COALESCE(created_at + $3, last_refresh_at + $2)),
-            revoked_at = CASE WHEN (persistent AND NOT $4 AND id <> $5)
-                OR ($6 AND second_factor_verified_at IS NULL AND EXISTS (SELECT 1 FROM auth_totp WHERE user_id = connection_sessions.user_id AND secret IS NOT NULL))
-                THEN COALESCE(revoked_at, $7) ELSE revoked_at END,
-            persistent = persistent AND $4
-            WHERE revoked_at IS NULL AND expires_at > $7 AND (idle_seconds IS NULL OR last_activity_at + idle_seconds > $7)")
-            .bind(policy.idle.map(i64::from)).bind(i64::from(policy.refresh_unused)).bind(policy.reauthenticate.map(i64::from))
-            .bind(policy.allow_persistent).bind(actor.session).bind(policy.totp == TotpRequirement::Required).bind(sessions::now())
-            .execute(&mut *tx).await.map_err(crate::error::internal)?;
+        let without_totp = effective.available.without(AuthenticationMethod::Totp);
+        if scope == SecurityPolicyScope::Server && (!effective.login.satisfied(without_totp) || !effective.sensitive.satisfied(without_totp)) { crypto::encryption_key()?; }
+        let response = security_policy::settings_on(&mut tx, Some(actor), can_edit).await?;
         tx.commit().await.map_err(crate::error::internal)?;
+        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
         audit::succeeded(&self.pool, AuthEvent::SecuritySettingsChanged, AuthEventRecord::new().subject_user(actor.user, "")).await;
-        Ok(Response::new(policy.settings(true)))
+        Ok(Response::new(response))
     }
     async fn revoke_other_sessions(&self, mut request: Request<TwoFactorEmpty>) -> Result<Response<TwoFactorEmpty>, Status> {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
+        security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         revoke_others(&mut tx, actor).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         audit::succeeded(&self.pool, AuthEvent::OtherSessionsRevoked, AuthEventRecord::new().subject_user(actor.user, "")).await;
@@ -415,10 +429,11 @@ impl TwoFactorAuth for TwoFactorService {
         rate_limit::check_login(&request)?;
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
+        let body = request.into_inner();
+        if body.current_password.is_empty() && body.proof.is_none() { return Err(Status::invalid_argument("Supply a password or verification code")); }
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
-        let state = factor(&mut tx, actor.user).await?;
-        let recovery = match verify(&mut tx, actor.user, &state, request.into_inner().proof).await {
+        let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
             Ok(recovery) => recovery,
             Err(error) => {
                 tx.commit().await.map_err(crate::error::internal)?;
@@ -426,9 +441,8 @@ impl TwoFactorAuth for TwoFactorService {
                 return Err(error);
             }
         };
-        sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1").bind(actor.session).bind(sessions::now()).bind(recovery.then(|| sessions::now() + 300)).execute(&mut *tx).await.map_err(crate::error::internal)?;
         tx.commit().await.map_err(crate::error::internal)?;
-        if recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
+        if used_recovery { audit::succeeded(&self.pool, AuthEvent::RecoveryCodeUsed, AuthEventRecord::new().subject_user(actor.user, "")).await; }
         audit::succeeded(&self.pool, AuthEvent::SensitiveActionVerified, AuthEventRecord::new().subject_user(actor.user, "").detail(actor.session.to_string())).await;
         Ok(Response::new(TwoFactorEmpty {}))
     }
@@ -459,8 +473,9 @@ impl TwoFactorAuth for TwoFactorService {
         let actor = binding(&request)?;
         let key = crypto::encryption_key()?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
-        let (username, hash) = account(&mut tx, actor).await?;
-        password(&request.get_ref().current_password, hash.as_deref()).await?;
+        let (username, _) = account(&mut tx, actor).await?;
+        security_policy::verify_password_on(&mut tx, actor, &request.get_ref().current_password).await?;
+        security_policy::require_on(&mut tx, actor, Access::Sensitive, true).await?;
         let state = factor(&mut tx, actor.user).await?;
         available(&state)?;
         if state.secret.is_some() {
@@ -495,6 +510,7 @@ impl TwoFactorAuth for TwoFactorService {
         let actor = binding(&request)?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
+        security_policy::require_on(&mut tx, actor, Access::Sensitive, true).await?;
         let state = factor(&mut tx, actor.user).await?;
         available(&state)?;
         if state.secret.is_some()
@@ -624,7 +640,7 @@ impl TwoFactorAuth for TwoFactorService {
             .await
             .map_err(crate::error::internal)?;
         let client = client.map(|v| v.0);
-        let session = sessions::issue_on(&mut tx, user, epoch, client.clone()).await?;
+        let mut session = sessions::issue_on(&mut tx, user, epoch, client.clone()).await?;
         sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2, recovery_code_grant_expires = $3 WHERE id = $1")
             .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(sessions::now()).bind(recovery.then(|| sessions::now() + 300)).execute(&mut *tx).await.map_err(crate::error::internal)?;
         if let Some(key) = ssh_key {
@@ -652,6 +668,7 @@ impl TwoFactorAuth for TwoFactorService {
                 .await
                 .map_err(crate::error::internal)?;
         }
+        sessions::authenticated_on(&mut tx, user, epoch, &mut session, ssh_key).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         audit::succeeded(
             &self.pool,

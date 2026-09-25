@@ -79,8 +79,8 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ChangePasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
+        rate_limit::check_login(&request)?;
         crate::auth::middleware::authenticate_for_setup(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
         change_password(&self.db_pool, request).await
     }
 
@@ -114,6 +114,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<RevokeUserSessionsRequest>,
     ) -> Result<Response<RevokeUserSessionsResponse>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         revoke_user_sessions(&self.db_pool, request).await
     }
 
@@ -127,7 +128,7 @@ impl AuthService for AuthServiceImpl {
 
     async fn add_role(&self, mut request: Request<AddRoleRequest>) -> Result<Response<Role>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         add_role(&self.db_pool, request).await
     }
 
@@ -136,7 +137,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<RemoveRoleRequest>,
     ) -> Result<Response<Role>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         remove_role(&self.db_pool, request).await
     }
 
@@ -145,7 +146,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<GrantPermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         grant_permission(&self.db_pool, request).await
     }
 
@@ -154,7 +155,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<RevokePermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         revoke_permission(&self.db_pool, request).await
     }
 
@@ -195,7 +196,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<AssignUserRoleRequest>,
     ) -> Result<Response<UserSummary>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         assign_user_role(&self.db_pool, request).await
     }
 
@@ -204,7 +205,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<ResetUserPasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
         authenticate(&self.db_pool, &mut request).await?;
-        crate::auth::totp::require_recent(&self.db_pool, &request).await?;
+        crate::auth::security_policy::require(&self.db_pool, &request).await?;
         reset_user_password(&self.db_pool, request).await
     }
 
