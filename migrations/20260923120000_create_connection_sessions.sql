@@ -1,3 +1,15 @@
+CREATE TABLE auth_ssh_keys (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    public_key TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    label TEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    last_used_at BIGINT,
+    UNIQUE (user_id, fingerprint)
+);
+CREATE INDEX auth_ssh_keys_user ON auth_ssh_keys(user_id);
+
 CREATE TABLE connection_sessions (
     id UUID PRIMARY KEY,
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -18,6 +30,7 @@ CREATE TABLE connection_sessions (
     recovery_code_grant_expires BIGINT,
     password_verified_at BIGINT,
     ssh_verified_at BIGINT,
+    verified_ssh_key_id UUID REFERENCES auth_ssh_keys(id) ON DELETE SET NULL,
     revoked_at BIGINT
 );
 CREATE INDEX connection_sessions_user ON connection_sessions(user_id, created_at DESC);
