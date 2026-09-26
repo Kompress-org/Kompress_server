@@ -131,6 +131,7 @@ pub async fn run_server(
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),
     };
+    let companies_service = crate::modules::companies::grpc::CompaniesService::new(db_pool.clone())?;
     let exchange_rate_service = ExchangeRateServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -200,6 +201,7 @@ pub async fn run_server(
             .max_decoding_message_size(64 * 1024 * 1024)
             .max_encoding_message_size(64 * 1024 * 1024)))
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
+        .add_service(auth_layer.wrap(common::proto::komp_ac::companies::companies_server::CompaniesServer::new(companies_service)))
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)));
     #[cfg(feature = "tantivy")]
     let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));

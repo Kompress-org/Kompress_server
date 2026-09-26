@@ -13,6 +13,7 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
+use crate::modules::companies::CompaniesCapability;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Module {
@@ -21,6 +22,7 @@ pub(crate) enum Module {
     DocumentsTypst(TypstCapability),
     DocumentsText(TextCapability),
     FinancialReports(ReportsCapability),
+    Companies(CompaniesCapability),
 }
 
 impl Module {
@@ -31,6 +33,7 @@ impl Module {
             Self::DocumentsTypst(module) => module.exposed_data(),
             Self::DocumentsText(module) => module.exposed_data(),
             Self::FinancialReports(module) => module.exposed_data(),
+            Self::Companies(module) => module.exposed_data(),
         }
     }
 
@@ -41,6 +44,7 @@ impl Module {
             Self::DocumentsTypst(module) => module.requested_data(),
             Self::DocumentsText(module) => module.requested_data(),
             Self::FinancialReports(module) => module.requested_data(),
+            Self::Companies(module) => module.requested_data(),
         }
     }
 
@@ -51,6 +55,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::tables(module),
             Self::DocumentsText(module) => Capability::tables(module),
             Self::FinancialReports(module) => Capability::tables(module),
+            Self::Companies(module) => Capability::tables(module),
         }
     }
 
@@ -61,6 +66,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::global_tables(module),
             Self::DocumentsText(module) => Capability::global_tables(module),
             Self::FinancialReports(module) => Capability::global_tables(module),
+            Self::Companies(module) => Capability::global_tables(module),
         }
     }
 
@@ -92,6 +98,7 @@ impl Module {
             Self::DocumentsTypst(_) => Some(crate::documents::DocumentFormat::Typst),
             Self::DocumentsText(_) => Some(crate::documents::DocumentFormat::PlainText),
             Self::FinancialReports(_) => None,
+            Self::Companies(_) => None,
             Self::Accounting(_) | Self::ExchangeRates(_) => None,
         }
     }
@@ -99,7 +106,7 @@ impl Module {
     pub(crate) fn migration_id(&self) -> &'static str {
         match self {
             Self::DocumentsTypst(_) | Self::DocumentsText(_) => "documents",
-            Self::Accounting(_) | Self::ExchangeRates(_) | Self::FinancialReports(_) => self.id(),
+            Self::Accounting(_) | Self::ExchangeRates(_) | Self::FinancialReports(_) | Self::Companies(_) => self.id(),
         }
     }
 
@@ -110,6 +117,7 @@ impl Module {
             Self::DocumentsTypst(_) => None,
             Self::DocumentsText(_) => None,
             Self::FinancialReports(_) => None,
+            Self::Companies(_) => None,
         }
     }
 
@@ -120,6 +128,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::id(module),
             Self::DocumentsText(module) => Capability::id(module),
             Self::FinancialReports(module) => Capability::id(module),
+            Self::Companies(module) => Capability::id(module),
         }
     }
 
@@ -130,6 +139,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::migrations(module),
             Self::DocumentsText(module) => Capability::migrations(module),
             Self::FinancialReports(module) => Capability::migrations(module),
+            Self::Companies(module) => Capability::migrations(module),
         }
     }
 
@@ -140,6 +150,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::profile_migrations(module),
             Self::DocumentsText(module) => Capability::profile_migrations(module),
             Self::FinancialReports(module) => Capability::profile_migrations(module),
+            Self::Companies(module) => Capability::profile_migrations(module),
         }
     }
 
@@ -166,6 +177,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::activate(module, tx, context).await,
             Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
             Self::FinancialReports(module) => Capability::activate(module, tx, context).await,
+            Self::Companies(module) => Capability::activate(module, tx, context).await,
         }?;
         self.register_tables(tx, context).await
     }
@@ -191,6 +203,9 @@ impl Module {
             Self::FinancialReports(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
+            Self::Companies(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
         }
     }
 
@@ -209,6 +224,7 @@ impl Module {
                 Capability::profile_blueprint(module).map(ModuleBlueprint::DocumentsText)
             }
             Self::FinancialReports(_) => None,
+            Self::Companies(_) => None,
         }
     }
 
@@ -219,6 +235,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::column_roles(module),
             Self::DocumentsText(module) => Capability::column_roles(module),
             Self::FinancialReports(module) => Capability::column_roles(module),
+            Self::Companies(module) => Capability::column_roles(module),
         }
     }
 
@@ -237,6 +254,9 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::FinancialReports(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::Companies(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
         }
@@ -264,6 +284,9 @@ impl Module {
             Self::FinancialReports(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::Companies(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
         }
     }
 
@@ -274,6 +297,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::operations(module),
             Self::DocumentsText(module) => Capability::operations(module),
             Self::FinancialReports(module) => Capability::operations(module),
+            Self::Companies(module) => Capability::operations(module),
         }
     }
 
@@ -284,6 +308,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::column_types(module),
             Self::DocumentsText(module) => Capability::column_types(module),
             Self::FinancialReports(module) => Capability::column_types(module),
+            Self::Companies(module) => Capability::column_types(module),
         }
     }
 
@@ -294,6 +319,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::storage_type(module, field_type),
             Self::DocumentsText(module) => Capability::storage_type(module, field_type),
             Self::FinancialReports(module) => Capability::storage_type(module, field_type),
+            Self::Companies(module) => Capability::storage_type(module, field_type),
         }
     }
 
@@ -304,6 +330,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::validation_type(module, field_type),
             Self::DocumentsText(module) => Capability::validation_type(module, field_type),
             Self::FinancialReports(module) => Capability::validation_type(module, field_type),
+            Self::Companies(module) => Capability::validation_type(module, field_type),
         }
     }
 
@@ -314,6 +341,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::intrinsic_options(module, field_type),
             Self::DocumentsText(module) => Capability::intrinsic_options(module, field_type),
             Self::FinancialReports(module) => Capability::intrinsic_options(module, field_type),
+            Self::Companies(module) => Capability::intrinsic_options(module, field_type),
         }
     }
 
@@ -324,6 +352,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::decimal_type(module, field_type),
             Self::DocumentsText(module) => Capability::decimal_type(module, field_type),
             Self::FinancialReports(module) => Capability::decimal_type(module, field_type),
+            Self::Companies(module) => Capability::decimal_type(module, field_type),
         }
     }
 
@@ -334,6 +363,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::column_semantics(module, field_type),
             Self::DocumentsText(module) => Capability::column_semantics(module, field_type),
             Self::FinancialReports(module) => Capability::column_semantics(module, field_type),
+            Self::Companies(module) => Capability::column_semantics(module, field_type),
         }
     }
 
@@ -344,6 +374,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::validate_declarations(module, columns),
             Self::DocumentsText(module) => Capability::validate_declarations(module, columns),
             Self::FinancialReports(module) => Capability::validate_declarations(module, columns),
+            Self::Companies(module) => Capability::validate_declarations(module, columns),
         }
     }
 
@@ -358,6 +389,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::expand_column(module, column, context),
             Self::DocumentsText(module) => Capability::expand_column(module, column, context),
             Self::FinancialReports(module) => Capability::expand_column(module, column, context),
+            Self::Companies(module) => Capability::expand_column(module, column, context),
         }
     }
 
@@ -370,6 +402,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::indexes(module, context),
             Self::DocumentsText(module) => Capability::indexes(module, context),
             Self::FinancialReports(module) => Capability::indexes(module, context),
+            Self::Companies(module) => Capability::indexes(module, context),
         }
     }
 
@@ -380,6 +413,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::reserved_tables(module),
             Self::DocumentsText(module) => Capability::reserved_tables(module),
             Self::FinancialReports(module) => Capability::reserved_tables(module),
+            Self::Companies(module) => Capability::reserved_tables(module),
         }
     }
 
@@ -390,6 +424,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::row_write_tables(module),
             Self::DocumentsText(module) => Capability::row_write_tables(module),
             Self::FinancialReports(module) => Capability::row_write_tables(module),
+            Self::Companies(module) => Capability::row_write_tables(module),
         }
     }
 
@@ -400,6 +435,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::system_tables(module),
             Self::DocumentsText(module) => Capability::system_tables(module),
             Self::FinancialReports(module) => Capability::system_tables(module),
+            Self::Companies(module) => Capability::system_tables(module),
         }
     }
 
@@ -413,6 +449,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::column_presentation(module, context),
             Self::DocumentsText(module) => Capability::column_presentation(module, context),
             Self::FinancialReports(module) => Capability::column_presentation(module, context),
+            Self::Companies(module) => Capability::column_presentation(module, context),
         }
     }
 
@@ -437,6 +474,9 @@ impl Module {
             Self::FinancialReports(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
+            Self::Companies(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
         }
     }
 
@@ -459,6 +499,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::FinancialReports(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::Companies(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
         }
@@ -486,6 +529,9 @@ impl Module {
             Self::FinancialReports(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::Companies(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
         }
     }
 
@@ -496,6 +542,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::validate_table_rename(module, new_name),
             Self::DocumentsText(module) => Capability::validate_table_rename(module, new_name),
             Self::FinancialReports(module) => Capability::validate_table_rename(module, new_name),
+            Self::Companies(module) => Capability::validate_table_rename(module, new_name),
         }
     }
 
@@ -506,6 +553,7 @@ impl Module {
             Self::DocumentsTypst(module) => module.uses_definition(request),
             Self::DocumentsText(module) => module.uses_definition(request),
             Self::FinancialReports(module) => module.uses_definition(request),
+            Self::Companies(module) => module.uses_definition(request),
         }
     }
 
@@ -535,6 +583,10 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::FinancialReports(*module, state))
             }
+            Self::Companies(module) => {
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::Companies(*module, state))
+            }
         }
     }
 
@@ -548,6 +600,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::validate_public_definition(module, request),
             Self::DocumentsText(module) => Capability::validate_public_definition(module, request),
             Self::FinancialReports(module) => Capability::validate_public_definition(module, request),
+            Self::Companies(module) => Capability::validate_public_definition(module, request),
         }
     }
 
@@ -567,6 +620,9 @@ impl Module {
             }
             Self::FinancialReports(module) => {
                 ModuleDefinition::FinancialReports(*module, None)
+            }
+            Self::Companies(module) => {
+                ModuleDefinition::Companies(*module, None)
             }
         }
     }
@@ -629,6 +685,16 @@ impl Module {
                 )
                 .await
             }
+            Self::Companies(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
         }
     }
 
@@ -647,6 +713,9 @@ impl Module {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::FinancialReports(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
+            Self::Companies(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
         }
@@ -689,6 +758,13 @@ impl Module {
                     .await?
                     .into_iter()
                     .map(ModulePublicProjection::FinancialReports)
+                    .collect())
+            }
+            Self::Companies(module) => {
+                Ok(Capability::public_projections(module, pool, context)
+                    .await?
+                    .into_iter()
+                    .map(ModulePublicProjection::Companies)
                     .collect())
             }
         }
@@ -751,6 +827,16 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::FinancialReports)
             .collect()),
+            Self::Companies(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
+            .map(ModuleIndexProjection::Companies)
+            .collect()),
         }
     }
 
@@ -805,6 +891,15 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::Companies(module) => {
+                Ok(
+                    Capability::value_bindings(module, connection, table_definition_id)
+                        .await?
+                        .into_iter()
+                        .map(ModuleValueBinding::Companies)
+                        .collect(),
+                )
+            }
         }
     }
 
@@ -835,6 +930,9 @@ impl Module {
             Self::FinancialReports(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::Companies(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
         }?;
         if matches!(phase, super::ProfileCopyPhase::ProfileCreated | super::ProfileCopyPhase::BeforeTables) {
             self.register_tables(tx, super::ModuleContext {
@@ -858,6 +956,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::bootstrap(module, tx, context).await,
             Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
             Self::FinancialReports(module) => Capability::bootstrap(module, tx, context).await,
+            Self::Companies(module) => Capability::bootstrap(module, tx, context).await,
         }?;
         self.register_tables(tx, context).await
     }
@@ -873,6 +972,7 @@ impl Module {
             Self::DocumentsTypst(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::DocumentsText(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::FinancialReports(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::Companies(module) => Capability::delete_profile(module, tx, schema_id).await,
         }
     }
 
@@ -906,6 +1006,11 @@ impl Module {
                 Capability::row_input(module, pool, &mut input).await
             }
             Self::FinancialReports(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::Companies(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, pool, &mut input).await
@@ -953,6 +1058,12 @@ impl Module {
                 Capability::row(module, tx, phase, &context).await
                     .map(|output| output.map(|output| ModuleWriteOutput::FinancialReports(*module, output)))
             }
+            Self::Companies(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::Companies(*module, output)))
+            }
         }
     }
 
@@ -995,6 +1106,12 @@ impl Module {
                 Capability::prepare_write(module, tx, &mut input).await
                     .map(|state| ModuleWriteState::FinancialReports(*module, state))
             }
+            Self::Companies(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::Companies(*module, state))
+            }
         }
     }
 
@@ -1021,6 +1138,9 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::FinancialReports(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::Companies(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
         }

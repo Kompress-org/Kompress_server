@@ -8,6 +8,7 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
+use crate::modules::companies::CompaniesCapability;
 
 pub(crate) enum ModuleIndexProjection {
     Accounting(<AccountingCapability as Capability>::IndexProjection),
@@ -15,6 +16,7 @@ pub(crate) enum ModuleIndexProjection {
     DocumentsTypst(<TypstCapability as Capability>::IndexProjection),
     DocumentsText(<TextCapability as Capability>::IndexProjection),
     FinancialReports(<ReportsCapability as Capability>::IndexProjection),
+    Companies(<CompaniesCapability as Capability>::IndexProjection),
 }
 
 impl IndexProjection for ModuleIndexProjection {
@@ -29,6 +31,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::DocumentsTypst(module) => IndexProjection::apply(module, row_id, row),
             Self::DocumentsText(module) => IndexProjection::apply(module, row_id, row),
             Self::FinancialReports(module) => IndexProjection::apply(module, row_id, row),
+            Self::Companies(module) => IndexProjection::apply(module, row_id, row),
         }
     }
 }
@@ -39,6 +42,7 @@ pub(crate) enum ModulePublicProjection {
     DocumentsTypst(<TypstCapability as Capability>::PublicProjection),
     DocumentsText(<TextCapability as Capability>::PublicProjection),
     FinancialReports(<ReportsCapability as Capability>::PublicProjection),
+    Companies(<CompaniesCapability as Capability>::PublicProjection),
 }
 
 impl PublicProjection for ModulePublicProjection {
@@ -49,6 +53,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::DocumentsTypst(module) => PublicProjection::apply(module, row_id, output),
             Self::DocumentsText(module) => PublicProjection::apply(module, row_id, output),
             Self::FinancialReports(module) => PublicProjection::apply(module, row_id, output),
+            Self::Companies(module) => PublicProjection::apply(module, row_id, output),
         }
     }
     fn row_display_columns(&self, columns: &[String]) -> Option<Vec<String>> {
@@ -58,6 +63,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::DocumentsTypst(module) => module.row_display_columns(columns),
             Self::DocumentsText(module) => module.row_display_columns(columns),
             Self::FinancialReports(module) => module.row_display_columns(columns),
+            Self::Companies(module) => module.row_display_columns(columns),
         }
     }
 }

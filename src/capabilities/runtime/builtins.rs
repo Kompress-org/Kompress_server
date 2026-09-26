@@ -3,6 +3,7 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 
 static MODULES: &[Module] = &[
+    Module::Companies(crate::modules::companies::CompaniesCapability),
     Module::Accounting(AccountingCapability),
     Module::ExchangeRates(ExchangeRatesCapability),
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),
