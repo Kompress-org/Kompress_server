@@ -4,8 +4,8 @@ CREATE TABLE auth_security_policy (
     idle_seconds BIGINT,
     reauthenticate_seconds BIGINT,
     refresh_unused_seconds BIGINT NOT NULL DEFAULT 2592000,
-    login_groups JSONB NOT NULL DEFAULT '[[1],[2]]',
-    sensitive_groups JSONB NOT NULL DEFAULT '[[1],[2],[3]]'
+    login_groups JSONB NOT NULL DEFAULT '[]',
+    sensitive_groups JSONB NOT NULL DEFAULT '[]'
 );
 INSERT INTO auth_security_policy (singleton) VALUES (TRUE);
 

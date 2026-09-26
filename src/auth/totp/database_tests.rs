@@ -157,6 +157,65 @@ async fn authenticated_user_without_credentials_can_set_first_password() {
 }
 
 #[tokio::test]
+async fn passwordless_superadmin_can_operate_save_lax_rules_and_tighten_them() {
+    let (service, user, token) = fixture().await;
+    sqlx::query("UPDATE users SET password_hash = NULL, role = 'superadmin' WHERE id = $1")
+        .bind(user).execute(&service.pool).await.unwrap();
+    sqlx::query("UPDATE connection_sessions SET password_verified_at = NULL WHERE user_id = $1")
+        .bind(user).execute(&service.pool).await.unwrap();
+    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    crate::auth::middleware::authenticate(&service.pool, &mut normal).await.unwrap();
+    crate::auth::security_policy::require(&service.pool, &normal).await.unwrap();
+    let mut settings = service.get_security_settings(normal).await.unwrap().into_inner();
+    assert!(settings.can_edit && settings.login_satisfied && settings.sensitive_satisfied);
+    assert!(settings.available_methods.is_empty());
+    settings.login_policy = Some(AuthenticationPolicy { groups: vec![] });
+    settings.sensitive_policy = settings.login_policy.clone();
+    let body = SetSecuritySettingsRequest {
+        policy: Some(settings), current_password: String::new(), proof: None,
+        scope: SecurityPolicyScope::Server as i32,
+    };
+    let mut saved = service.set_security_settings(request(&service.pool, &token, body).await).await.unwrap().into_inner();
+    assert!(saved.login_satisfied && saved.sensitive_satisfied);
+    assert!(saved.minimum_login_policy.as_ref().unwrap().groups.is_empty());
+    assert!(saved.minimum_sensitive_policy.as_ref().unwrap().groups.is_empty());
+    saved.login_policy = Some(AuthenticationPolicy { groups: vec![AuthenticationGroup { methods: vec![AuthenticationMethod::Password as i32] }] });
+    saved.sensitive_policy = saved.login_policy.clone();
+    let body = SetSecuritySettingsRequest {
+        policy: Some(saved), current_password: String::new(), proof: None,
+        scope: SecurityPolicyScope::Server as i32,
+    };
+    assert_eq!(service.set_security_settings(request(&service.pool, &token, body.clone()).await).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    let unchanged = service.get_security_settings(request(&service.pool, &token, TwoFactorEmpty {}).await).await.unwrap().into_inner();
+    assert!(unchanged.minimum_login_policy.unwrap().groups.is_empty());
+    assert!(unchanged.minimum_sensitive_policy.unwrap().groups.is_empty());
+    sqlx::query("UPDATE users SET password_hash = $2 WHERE id = $1")
+        .bind(user).bind(bcrypt::hash("test-password", 4).unwrap()).execute(&service.pool).await.unwrap();
+    let mut saved = service.set_security_settings(request(&service.pool, &token, body).await).await.unwrap().into_inner();
+    assert!(!saved.login_satisfied && !saved.sensitive_satisfied);
+    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    assert_eq!(crate::auth::middleware::authenticate(&service.pool, &mut normal).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    assert_eq!(crate::auth::security_policy::require(&service.pool, &normal).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    saved.login_policy = Some(AuthenticationPolicy { groups: vec![] });
+    saved.sensitive_policy = saved.login_policy.clone();
+    let mut relax = SetSecuritySettingsRequest {
+        policy: Some(saved), current_password: String::new(), proof: None,
+        scope: SecurityPolicyScope::Server as i32,
+    };
+    assert_eq!(service.set_security_settings(request(&service.pool, &token, relax.clone()).await).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
+    relax.current_password = "test-password".into();
+    let relaxed = service.set_security_settings(request(&service.pool, &token, relax).await).await.unwrap().into_inner();
+    assert!(relaxed.minimum_login_policy.unwrap().groups.is_empty());
+    assert!(relaxed.minimum_sensitive_policy.unwrap().groups.is_empty());
+    sqlx::query("UPDATE connection_sessions SET password_verified_at = NULL WHERE user_id = $1")
+        .bind(user).execute(&service.pool).await.unwrap();
+    let mut normal = request(&service.pool, &token, TwoFactorEmpty {}).await;
+    crate::auth::middleware::authenticate(&service.pool, &mut normal).await.unwrap();
+    crate::auth::security_policy::require(&service.pool, &normal).await.unwrap();
+    service.pool.close().await;
+}
+
+#[tokio::test]
 async fn users_can_save_personal_rules_but_cannot_weaken_superadmin_minimums() {
     let (service, user, token) = fixture().await;
     let code = seed_recovery(&service.pool, user).await;

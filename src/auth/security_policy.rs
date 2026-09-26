@@ -47,8 +47,8 @@ impl Rule {
         Self::from_values(&policy.groups.iter().map(|group| group.methods.clone()).collect::<Vec<_>>())
     }
     fn from_values(values: &[Vec<i32>]) -> Result<Self, Status> {
-        if values.is_empty() || values.len() > 32 {
-            return Err(Status::invalid_argument("Select between one and 32 authentication groups"));
+        if values.len() > 32 {
+            return Err(Status::invalid_argument("Select at most 32 authentication groups"));
         }
         let mut groups = Vec::new();
         for group in values {
@@ -67,9 +67,11 @@ impl Rule {
         Ok(Self(groups))
     }
     pub fn satisfied(&self, verified: Methods) -> bool {
-        self.0.iter().any(|group| verified.contains(*group))
+        self.0.is_empty() || self.0.iter().any(|group| verified.contains(*group))
     }
     pub fn and(&self, other: &Self) -> Self {
+        if self.0.is_empty() { return other.clone(); }
+        if other.0.is_empty() { return self.clone(); }
         let mut groups = Vec::new();
         for left in &self.0 {
             for right in &other.0 {
@@ -347,9 +349,23 @@ mod tests {
         let choice = Rule::from_values(&[vec![2]]).unwrap();
         assert_eq!(minimum.and(&choice).values(), vec![vec![2, 3]]);
     }
+
+    #[test]
+    fn empty_policy_requires_nothing_and_combines_as_identity() {
+        let empty = Rule::from_values(&[]).unwrap();
+        let choice = Rule::from_values(&[vec![2]]).unwrap();
+        assert!(empty.satisfied(Methods::default()));
+        assert!(Rule::parse(&empty.contract()).unwrap().satisfied(Methods::default()));
+        assert!(empty.and(&empty).satisfied(Methods::default()));
+        assert!(!empty.and(&choice).satisfied(Methods::default()));
+        assert!(!choice.and(&empty).satisfied(Methods::default()));
+        assert!(empty.and(&choice).satisfied(Methods::one(Method::Ssh)));
+        assert_eq!(empty.and(&choice).values(), choice.values());
+        assert_eq!(choice.and(&empty).values(), choice.values());
+    }
     #[test]
     fn invalid_empty_and_duplicate_groups_are_rejected() {
-        for values in [vec![], vec![vec![]], vec![vec![0]], vec![vec![99]], vec![vec![1, 1]], vec![vec![1, 3], vec![3, 1]]] {
+        for values in [vec![vec![]], vec![vec![0]], vec![vec![99]], vec![vec![1, 1]], vec![vec![1, 3], vec![3, 1]]] {
             assert!(Rule::from_values(&values).is_err());
         }
     }

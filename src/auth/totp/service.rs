@@ -364,7 +364,7 @@ impl TwoFactorAuth for TwoFactorService {
         let settings = body.policy.ok_or_else(|| Status::invalid_argument("Security policy is required"))?;
         let policy = Policy::parse(&settings)?;
         let login = settings.login_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
-        if login.as_ref().is_some_and(|rule| rule.satisfied(Methods::one(AuthenticationMethod::Totp))) {
+        if login.as_ref().is_some_and(|rule| !rule.satisfied(Methods::default()) && rule.satisfied(Methods::one(AuthenticationMethod::Totp))) {
             return Err(Status::invalid_argument("Everyday access must include a password or SSH key; authenticator-only verification is available for sensitive actions"));
         }
         let sensitive = settings.sensitive_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
