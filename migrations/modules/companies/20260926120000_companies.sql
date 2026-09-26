@@ -14,9 +14,9 @@ CREATE TABLE manual_companies (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
-    registration_number TEXT NOT NULL DEFAULT '',
+    registration_number TEXT DEFAULT '',
     country_code TEXT NOT NULL,
-    address TEXT NOT NULL DEFAULT ''
+    address TEXT DEFAULT ''
 );
 
 CREATE INDEX manual_companies_profile ON manual_companies (schema_id);

@@ -1,0 +1,126 @@
+use super::*;
+use common::proto::komp_ac::table_definition::{
+    self as td, table_definition_server::TableDefinition,
+};
+use uuid::Uuid;
+
+fn authenticated<T>(actor: Uuid, value: T) -> Request<T> {
+    let mut request = Request::new(value);
+    request.extensions_mut().insert(crate::auth::jwt::Claims {
+        sub: actor,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
+async fn cached_server_registry_details_are_authoritative_and_keep_full_payload(pool: PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    match rbac::init_rbac(&pool).await {
+        Ok(()) => {}
+        Err(crate::auth::error::AuthError::ConfigError(message))
+            if message == "RBAC already initialized" =>
+        {
+            rbac::reload(&pool).await.unwrap();
+        }
+        Err(error) => panic!("{error}"),
+    }
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let db = crate::db::DatabaseContext::uncached(pool.clone());
+    crate::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "company_test".into(),
+            table_name: "notes".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Note".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    crate::table_definition::grpc::TableDefinitionService::new(db)
+        .set_module_configuration(authenticated(
+            actor,
+            td::SetModuleConfigurationRequest {
+                scope: Some(td::ModuleScope {
+                    target: Some(td::module_scope::Target::ProfileName("company_test".into())),
+                }),
+                enabled_modules: vec![MODULE.into()],
+                ..Default::default()
+            },
+        ))
+        .await
+        .unwrap();
+    let payload = serde_json::json!({"id": 123, "identifiers": [{"value": "00123456"}],
+        "fullNames": [{"value": "Server verified company"}], "extra": {"preserved": true}});
+    let record = common::company_registry::parse_record(payload.clone()).unwrap();
+    let service = CompaniesService::new(pool.clone()).unwrap();
+    service
+        .recent
+        .lock()
+        .unwrap()
+        .push_back((Instant::now(), record.clone()));
+    let mut selection = SelectCompanyRequest {
+        profile_name: "company_test".into(),
+        key: record.suggestion().key,
+        preview: Some(CompanyDetails {
+            name: "Client spoof".into(),
+            ..record.details.clone()
+        }),
+    };
+    let response = service
+        .select_company(authenticated(actor, selection.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(response.preview_changed);
+    assert_eq!(response.id, 0);
+    assert_eq!(response.details, Some(record.details.clone()));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM registry_companies")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    selection.preview = response.details;
+    let response = service
+        .select_company(authenticated(actor, selection.clone()))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(response.id > 0);
+    assert!(!response.preview_changed);
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT payload FROM registry_companies WHERE id = 123")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, payload);
+    assert_eq!(
+        service
+            .select_company(authenticated(actor, selection.clone()))
+            .await
+            .unwrap()
+            .into_inner()
+            .id,
+        response.id
+    );
+    selection.key.as_mut().unwrap().source = 100;
+    assert_eq!(
+        service
+            .select_company(authenticated(actor, selection))
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::InvalidArgument
+    );
+}

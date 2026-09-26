@@ -21,6 +21,8 @@ mod support;
 mod module_system;
 #[path = "module_table_registration/profile_isolation.rs"]
 mod profile_isolation;
+#[path = "module_table_registration/companies.rs"]
+mod companies;
 
 fn request<T>(actor: Uuid, message: T) -> Request<T> {
     let mut request = Request::new(message);
