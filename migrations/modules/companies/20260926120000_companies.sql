@@ -1,11 +1,14 @@
 CREATE TABLE registry_companies (
-    id BIGINT PRIMARY KEY,
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    source INTEGER NOT NULL,
+    source_id TEXT NOT NULL,
     name TEXT NOT NULL,
     registration_number TEXT NOT NULL,
     country_code TEXT NOT NULL,
     address TEXT NOT NULL,
     payload JSONB NOT NULL,
-    fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (source, source_id)
 );
 
 CREATE INDEX registry_companies_registration ON registry_companies (registration_number);
@@ -26,7 +29,7 @@ CREATE TABLE company_selections (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE CASCADE,
     source INTEGER NOT NULL,
-    source_id BIGINT NOT NULL,
+    source_id TEXT NOT NULL,
     name TEXT NOT NULL,
     registration_number TEXT NOT NULL,
     country_code TEXT NOT NULL,

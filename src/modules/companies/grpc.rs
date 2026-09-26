@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::company_registry::{
-    MANUAL_TABLE, MODULE, REGISTRY_TABLE, RegistryClient, RegistryRecord, SELECTIONS_TABLE,
+    RegistryClient, RegistryRecord, merge_suggestions, validate_key,
 };
 use common::proto::komp_ac::companies::{companies_server::Companies, *};
 use sha2::{Digest, Sha256};
@@ -33,13 +33,13 @@ impl CompaniesService {
         })
     }
 
-    async fn enabled(&self, profile: &str) -> Result<(), Status> {
+    async fn enabled(&self, profile: &str, directory: CompanyDirectory) -> Result<(), Status> {
         crate::capabilities::runtime::selection::for_profile(&self.pool, profile)
             .await?
-            .require_modules(&[MODULE])
+            .require_modules(&[directory.module()])
     }
 
-    async fn detail(&self, id: i64) -> Result<RegistryRecord, Status> {
+    async fn detail(&self, key: &CompanyKey) -> Result<RegistryRecord, Status> {
         {
             let recent = self
                 .recent
@@ -47,7 +47,7 @@ impl CompaniesService {
                 .map_err(|_| Status::internal("Company cache unavailable"))?;
             if let Some((_, record)) = recent
                 .iter()
-                .find(|(time, record)| record.id == id && time.elapsed() < Duration::from_secs(120))
+                .find(|(time, record)| record.key == *key && time.elapsed() < Duration::from_secs(120))
             {
                 return Ok(record.clone());
             }
@@ -56,15 +56,15 @@ impl CompaniesService {
             .requests
             .try_acquire()
             .map_err(|_| Status::resource_exhausted("Company lookup is busy; retry shortly"))?;
-        let record = self.registry.detail(id).await.map_err(|error| {
-            tracing::warn!("RPO detail lookup failed: {error}");
-            Status::unavailable("Slovak company registry is unavailable; retry shortly")
+        let record = self.registry.detail(key).await.map_err(|error| {
+            tracing::warn!("Company registry detail lookup failed: {error}");
+            Status::unavailable("Company registry is unavailable; retry shortly")
         })?;
         let mut recent = self
             .recent
             .lock()
             .map_err(|_| Status::internal("Company cache unavailable"))?;
-        recent.retain(|(_, previous)| previous.id != id);
+        recent.retain(|(_, previous)| previous.key != *key);
         while recent.len() >= 16 {
             recent.pop_front();
         }
@@ -79,29 +79,30 @@ impl Companies for CompaniesService {
         &self,
         request: Request<SearchCompaniesRequest>,
     ) -> Result<Response<SearchCompaniesResponse>, Status> {
+        let directory = CompanyDirectory::parse(request.get_ref().directory).map_err(Status::invalid_argument)?;
         let profile = &request.get_ref().profile_name;
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object(profile, SELECTIONS_TABLE),
+            &table_object(profile, directory.selections_table()),
             action::READ,
         )
         .await?;
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object(profile, MANUAL_TABLE),
+            &table_object(profile, directory.manual_table()),
             action::READ,
         )
         .await?;
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object("global", REGISTRY_TABLE),
+            &table_object("global", directory.registry_table()),
             action::READ,
         )
         .await?;
-        self.enabled(profile).await?;
+        self.enabled(profile, directory).await?;
         let input = request.into_inner();
         let mode = RegistryLookup::try_from(input.registry_lookup)
             .ok()
@@ -124,20 +125,20 @@ impl Companies for CompaniesService {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let rows = sqlx::query(
-            "SELECT id, name, COALESCE(registration_number, '') AS registration_number, country_code,
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT id::TEXT AS source_id, name, COALESCE(registration_number, '') AS registration_number, country_code,
                     COALESCE(address, '') AS address, $3::INTEGER AS source
-             FROM manual_companies WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+             FROM {manual} WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
                AND deleted = FALSE AND (name ILIKE $2 OR registration_number ILIKE $2)
              UNION ALL
-             SELECT id, name, registration_number, country_code, address, $4::INTEGER AS source
-             FROM registry_companies WHERE name ILIKE $2 OR registration_number ILIKE $2
-             ORDER BY name, source, id LIMIT 20",
-        )
+             SELECT source_id, name, registration_number, country_code, address, source
+             FROM {registry} WHERE name ILIKE $2 OR registration_number ILIKE $2 OR source_id ILIKE $2
+             ORDER BY name, source, source_id LIMIT 20",
+            manual = directory.manual_table(), registry = directory.registry_table(),
+        )))
         .bind(&input.profile_name)
         .bind(pattern)
         .bind(CompanySource::Manual as i32)
-        .bind(CompanySource::SlovakRpo as i32)
         .fetch_all(&self.pool)
         .await
         .map_err(db)?;
@@ -147,7 +148,7 @@ impl Companies for CompaniesService {
                 Ok(CompanySuggestion {
                     key: Some(CompanyKey {
                         source: row.try_get("source").map_err(db)?,
-                        id: row.try_get("id").map_err(db)?,
+                        id: row.try_get("source_id").map_err(db)?,
                     }),
                     details: Some(details(row)?),
                 })
@@ -156,30 +157,22 @@ impl Companies for CompaniesService {
         let mut registry_unavailable = false;
         if mode == RegistryLookup::Fallback {
             let remote = match self.requests.try_acquire() {
-                Ok(_permit) => self.registry.search(query).await,
+                Ok(_permit) => self.registry.search(directory, query).await,
                 Err(_) => Err("Company lookup is busy".into()),
             };
             match remote {
                 Ok(remote) => {
-                    for suggestion in remote {
-                        if let Some(existing) = suggestions
-                            .iter_mut()
-                            .find(|saved| saved.key == suggestion.key)
-                        {
-                            *existing = suggestion;
-                        } else {
-                            suggestions.push(suggestion);
-                        }
-                    }
+                    suggestions = merge_suggestions(suggestions, remote.suggestions);
+                    registry_unavailable = remote.registry_unavailable;
                 }
                 Err(error) => {
-                    tracing::warn!("RPO suggestion lookup failed: {error}");
+                    tracing::warn!("Company suggestion lookup failed: {error}");
                     registry_unavailable = true;
                 }
             }
         }
         Ok(Response::new(SearchCompaniesResponse {
-            suggestions,
+            suggestions: merge_suggestions(Vec::new(), suggestions),
             registry_unavailable,
         }))
     }
@@ -189,38 +182,35 @@ impl Companies for CompaniesService {
         request: Request<SelectCompanyRequest>,
     ) -> Result<Response<SelectCompanyResponse>, Status> {
         let input = request.get_ref();
-        let key = input
-            .key
-            .as_ref()
-            .filter(|key| key.id > 0)
-            .ok_or_else(|| Status::invalid_argument("A company selection is required"))?;
-        let source = CompanySource::try_from(key.source)
-            .ok()
-            .filter(|source| *source != CompanySource::Unspecified)
-            .ok_or_else(|| Status::invalid_argument("Unknown company source"))?;
+        let directory = CompanyDirectory::parse(input.directory).map_err(Status::invalid_argument)?;
+        let key = input.key.as_ref().ok_or_else(|| Status::invalid_argument("A company selection is required"))?;
+        let source = validate_key(key).map_err(Status::invalid_argument)?;
+        if !directory.allows(source) {
+            return Err(Status::invalid_argument("Company source does not belong to this directory"));
+        }
         rbac::authorize(
             &self.pool,
             &request,
-            &table_object(&input.profile_name, SELECTIONS_TABLE),
+            &table_object(&input.profile_name, directory.selections_table()),
             action::READ,
         )
         .await?;
         let source_object = match source {
-            CompanySource::Manual => table_object(&input.profile_name, MANUAL_TABLE),
-            CompanySource::SlovakRpo => table_object("global", REGISTRY_TABLE),
+            CompanySource::Manual => table_object(&input.profile_name, directory.manual_table()),
+            CompanySource::SlovakRpo | CompanySource::CzechAres | CompanySource::Gleif => table_object("global", directory.registry_table()),
             CompanySource::Unspecified => unreachable!(),
         };
         rbac::authorize(&self.pool, &request, &source_object, action::READ).await?;
-        self.enabled(&input.profile_name).await?;
-        let remote = if source == CompanySource::SlovakRpo {
-            Some(self.detail(key.id).await?)
+        self.enabled(&input.profile_name, directory).await?;
+        let remote = if source != CompanySource::Manual {
+            Some(self.detail(key).await?)
         } else {
             None
         };
         let mut tx = self.pool.begin().await.map_err(db)?;
         crate::capabilities::runtime::selection::for_profile_on(&mut tx, &input.profile_name)
             .await?
-            .require_modules(&[MODULE])?;
+            .require_modules(&[directory.module()])?;
         let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
             .bind(&input.profile_name)
             .fetch_one(&mut *tx)
@@ -229,10 +219,10 @@ impl Companies for CompaniesService {
         let company = if let Some(record) = &remote {
             record.details.clone()
         } else {
-            let row = sqlx::query("SELECT name, COALESCE(registration_number, '') AS registration_number, country_code,
-                    COALESCE(address, '') AS address FROM manual_companies
-                WHERE id = $1 AND schema_id = $2 AND deleted = FALSE FOR SHARE")
-                .bind(key.id).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
+            let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT name, COALESCE(registration_number, '') AS registration_number, country_code,
+                    COALESCE(address, '') AS address FROM {}
+                WHERE id = $1 AND schema_id = $2 AND deleted = FALSE FOR SHARE", directory.manual_table())))
+                .bind(key.id.parse::<i64>().map_err(|_| Status::invalid_argument("Invalid manual company ID"))?).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
                 .ok_or_else(|| Status::not_found("Manual company is unavailable"))?;
             details(&row)?
         };
@@ -244,12 +234,13 @@ impl Companies for CompaniesService {
             }));
         }
         if let Some(record) = remote {
-            sqlx::query(
-                "INSERT INTO registry_companies (id, name, registration_number, country_code, address, payload)
-                 VALUES ($1, $2, $3, $4, $5, $6)
-                 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, registration_number = EXCLUDED.registration_number,
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "INSERT INTO {} (source, source_id, name, registration_number, country_code, address, payload)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 ON CONFLICT (source, source_id) DO UPDATE SET name = EXCLUDED.name, registration_number = EXCLUDED.registration_number,
                     country_code = EXCLUDED.country_code, address = EXCLUDED.address, payload = EXCLUDED.payload, fetched_at = now()",
-            ).bind(record.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
+                directory.registry_table(),
+            ))).bind(source as i32).bind(&record.key.id).bind(&company.name).bind(&company.registration_number).bind(&company.country_code)
                 .bind(&company.address).bind(record.payload).execute(&mut *tx).await.map_err(db)?;
         }
         let hash = format!(
@@ -264,11 +255,12 @@ impl Companies for CompaniesService {
                 .map_err(crate::error::internal)?
             )
         );
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO company_selections (schema_id, source, source_id, name, registration_number, country_code, address, content_hash)
+        let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO {} (schema_id, source, source_id, name, registration_number, country_code, address, content_hash)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
              ON CONFLICT (schema_id, source, source_id, content_hash) DO UPDATE SET content_hash = EXCLUDED.content_hash RETURNING id",
-        ).bind(schema_id).bind(source as i32).bind(key.id).bind(&company.name).bind(&company.registration_number)
+            directory.selections_table(),
+        ))).bind(schema_id).bind(source as i32).bind(&key.id).bind(&company.name).bind(&company.registration_number)
             .bind(&company.country_code).bind(&company.address).bind(hash).fetch_one(&mut *tx).await.map_err(db)?;
         tx.commit().await.map_err(db)?;
         Ok(Response::new(SelectCompanyResponse {

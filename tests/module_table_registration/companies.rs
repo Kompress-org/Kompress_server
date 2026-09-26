@@ -4,6 +4,44 @@ use server::modules::companies::grpc::CompaniesService;
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn company_directories_enable_independently_and_keep_manual_rows_separate(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    set_modules(&db, actor, "directories", &["companies_sk_cz"]).await.unwrap();
+    let service = CompaniesService::new(pool.clone()).unwrap();
+    let search = |directory: CompanyDirectory| SearchCompaniesRequest {
+        profile_name: "directories".into(), query: "Shared".into(),
+        registry_lookup: RegistryLookup::SavedOnly.into(), directory: directory.into(),
+    };
+    assert!(service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.is_ok());
+    assert!(service.search_companies(request(actor, search(CompanyDirectory::International))).await.is_err());
+    set_modules(&db, actor, "directories", &["companies"]).await.unwrap();
+    assert!(service.search_companies(request(actor, search(CompanyDirectory::International))).await.is_ok());
+    assert!(service.search_companies(request(actor, search(CompanyDirectory::SkCz))).await.is_err());
+    set_modules(&db, actor, "directories", &["companies", "companies_sk_cz"]).await.unwrap();
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(16);
+    for (directory, country) in [(CompanyDirectory::SkCz, "CZ"), (CompanyDirectory::International, "DE")] {
+        server::tables_data::post_table_data(&db, data::PostTableDataRequest {
+            profile_name: "directories".into(), table_name: directory.manual_table().into(),
+            data: HashMap::from([("name".into(), text("Shared name")), ("country_code".into(), text(country))]),
+        }, &indexer).await.unwrap();
+    }
+    for (directory, country) in [(CompanyDirectory::SkCz, "CZ"), (CompanyDirectory::International, "DE")] {
+        let found = service.search_companies(request(actor, search(directory))).await.unwrap().into_inner();
+        assert_eq!(found.suggestions.len(), 1);
+        let row = &found.suggestions[0];
+        assert_eq!(row.details.as_ref().unwrap().country_code, country);
+        let selection = service.select_company(request(actor, SelectCompanyRequest {
+            profile_name: "directories".into(), directory: directory.into(),
+            key: row.key.clone(), preview: row.details.clone(),
+        })).await.unwrap().into_inner();
+        assert!(selection.id > 0);
+        assert_eq!(selection.details.as_ref().unwrap().country_code, country);
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_details(
     pool: PgPool,
 ) {
@@ -36,6 +74,7 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         profile_name: profile.into(),
         query: "Manual".into(),
         registry_lookup: RegistryLookup::SavedOnly.into(),
+        directory: CompanyDirectory::International.into(),
     };
     assert_eq!(
         service
@@ -61,8 +100,9 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             .is_empty()
     );
     let suggestion = found.suggestions[0].clone();
-    assert_eq!(suggestion.key.unwrap().id, id);
+    assert_eq!(suggestion.key.as_ref().unwrap().id, id.to_string());
     let mut selection = SelectCompanyRequest {
+        directory: CompanyDirectory::International.into(),
         profile_name: "first".into(),
         key: suggestion.key,
         preview: suggestion.details,

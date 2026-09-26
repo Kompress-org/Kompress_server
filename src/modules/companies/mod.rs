@@ -2,13 +2,13 @@ pub mod grpc;
 
 use crate::capabilities::contracts::{Capability, RowInput};
 use crate::catalog::module_tables::exposure::ExposedTable;
-use common::company_registry::{MANUAL_TABLE, MODULE, REGISTRY_TABLE, SELECTIONS_TABLE};
+use common::proto::komp_ac::companies::CompanyDirectory;
 use prost_types::value::Kind;
 use sqlx::PgPool;
 use tonic::Status;
 
 #[derive(Clone, Copy)]
-pub(crate) struct CompaniesCapability;
+pub(crate) struct CompaniesCapability(pub CompanyDirectory);
 
 impl Capability for CompaniesCapability {
     type DefinitionState = ();
@@ -21,20 +21,24 @@ impl Capability for CompaniesCapability {
     type ProfileBlueprint = ();
 
     fn id(&self) -> &'static str {
-        MODULE
+        self.0.module()
     }
 
     fn migrations(&self) -> Option<sqlx::migrate::Migrator> {
-        Some(sqlx::migrate!("./migrations/modules/companies"))
+        Some(match self.0 {
+            CompanyDirectory::SkCz => sqlx::migrate!("./migrations/modules/companies_sk_cz"),
+            CompanyDirectory::International => sqlx::migrate!("./migrations/modules/companies"),
+            CompanyDirectory::Unspecified => unreachable!(),
+        })
     }
 
     fn tables(&self) -> Vec<ExposedTable> {
         vec![
-            ExposedTable::shared(MANUAL_TABLE)
+            ExposedTable::shared(self.0.manual_table())
                 .columns(["name", "registration_number", "country_code", "address"])
                 .catalog_managed()
-                .display_columns(["name", "registration_number", "address"]),
-            ExposedTable::shared(SELECTIONS_TABLE)
+                .display_columns(["name", "registration_number", "country_code", "address"]),
+            ExposedTable::shared(self.0.selections_table())
                 .columns([
                     "name",
                     "registration_number",
@@ -43,32 +47,42 @@ impl Capability for CompaniesCapability {
                     "source",
                     "source_id",
                 ])
-                .display_columns(["name", "registration_number", "address"]),
+                .display_columns(["name", "registration_number", "country_code", "address"]),
         ]
     }
 
     fn global_tables(&self) -> Vec<ExposedTable> {
         vec![
-            ExposedTable::global(REGISTRY_TABLE)
+            ExposedTable::global(self.0.registry_table())
                 .columns([
                     "name",
                     "registration_number",
                     "country_code",
                     "address",
+                    "source",
+                    "source_id",
                     "payload",
                     "fetched_at",
                 ])
                 .created_at("fetched_at")
-                .display_columns(["name", "registration_number", "address"]),
+                .display_columns(["name", "registration_number", "country_code", "address"]),
         ]
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[MANUAL_TABLE]
+        match self.0 {
+            CompanyDirectory::SkCz => &["sk_cz_manual_companies"],
+            CompanyDirectory::International => &["manual_companies"],
+            CompanyDirectory::Unspecified => unreachable!(),
+        }
     }
 
     fn reserved_tables(&self) -> &'static [&'static str] {
-        &[MANUAL_TABLE, REGISTRY_TABLE, SELECTIONS_TABLE]
+        match self.0 {
+            CompanyDirectory::SkCz => &["sk_cz_manual_companies", "sk_cz_registry_companies", "sk_cz_company_selections"],
+            CompanyDirectory::International => &["manual_companies", "registry_companies", "company_selections"],
+            CompanyDirectory::Unspecified => unreachable!(),
+        }
     }
 
     async fn activate(
@@ -85,7 +99,7 @@ impl Capability for CompaniesCapability {
     }
 
     async fn row_input(&self, _pool: &PgPool, input: &mut RowInput<'_, ()>) -> Result<(), Status> {
-        if input.table.table_name != MANUAL_TABLE {
+        if input.table.table_name != self.0.manual_table() {
             return Ok(());
         }
         for (name, value) in input.data.iter() {
