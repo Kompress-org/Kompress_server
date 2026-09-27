@@ -30,6 +30,22 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     entry: PostQuantityEntry,
 ) -> Result<QuantityLedgerEntry, Status> {
+    post_with_inventory_permit(tx, entry, None).await
+}
+
+pub(crate) async fn post_inventory_quantity_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: PostQuantityEntry,
+    permit: &crate::modules::inventory_valuation::LedgerPermit,
+) -> Result<QuantityLedgerEntry, Status> {
+    post_with_inventory_permit(tx, entry, Some(permit)).await
+}
+
+async fn post_with_inventory_permit(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: PostQuantityEntry,
+    permit: Option<&crate::modules::inventory_valuation::LedgerPermit>,
+) -> Result<QuantityLedgerEntry, Status> {
     let entry = validate_entry(entry)?;
     let relation = resolve_quantity_ledger_relation_in_transaction(tx, &entry.profile_name).await?;
 
@@ -72,6 +88,10 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         Decimal::ZERO
     };
 
+    crate::modules::inventory_valuation::authorize_ledger_change(
+        tx, relation.schema_id(), &entry, previous_balance, permit,
+    ).await?;
+
     let (subtract, add) = match entry.change {
         QuantityChange::Add(amount) => (None, Some(amount)),
         QuantityChange::Subtract(amount) => (Some(amount), None),
@@ -111,6 +131,23 @@ fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Dec
         QuantityChange::Add(amount) => previous.exact_add(amount),
         QuantityChange::Subtract(amount) => previous.exact_sub(amount),
     }.ok_or_else(|| Status::out_of_range("Quantity balance cannot be represented exactly"))
+}
+
+pub(crate) async fn lock_current_quantity_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    name: &str,
+) -> Result<Option<QuantityLedgerEntry>, Status> {
+    let relation = resolve_quantity_ledger_relation_in_transaction(tx, profile_name).await?;
+    let lock_name = format!("{}\u{1f}{}", relation.profile_name(), name);
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_name).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
+         FROM {} WHERE name = $1 ORDER BY id DESC LIMIT 1", relation.table()
+    )))
+    .bind(name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    row.as_ref().map(|row| entry_from_row(relation.profile_name(), row)).transpose()
 }
 
 pub async fn get_current_quantity(

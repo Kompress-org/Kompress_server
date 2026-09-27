@@ -6,4 +6,5 @@ pub mod documents_typst;
 pub mod documents_text;
 pub mod financial_reports_basic;
 pub mod pricing;
+pub mod inventory_valuation;
 pub mod bank_reconciliation;

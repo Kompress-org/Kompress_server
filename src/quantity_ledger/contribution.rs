@@ -356,7 +356,6 @@ async fn resolve_target(
         quantity_type,
         unit,
     };
-    lock_target_row(tx, profile_name, &target).await?;
     Ok(target)
 }
 
@@ -472,6 +471,9 @@ async fn apply_delta(
     if delta.is_zero() {
         return Ok(());
     }
+    crate::modules::inventory_valuation::require_unmanaged_stream(
+        tx, profile_name, &format!("column:{}:{}:{}", target.table_definition_id, target.row_id, target.physical_column),
+    ).await?;
     lock_target_row(tx, profile_name, target).await?;
     let change = if delta.is_sign_positive() {
         QuantityChange::Add(delta)

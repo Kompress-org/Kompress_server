@@ -132,4 +132,4 @@ macro_rules! module_storage_contract_tests {
     };
 }
 
-module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation);
+module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation);

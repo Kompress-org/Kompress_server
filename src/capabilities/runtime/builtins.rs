@@ -7,6 +7,7 @@ static MODULES: &[Module] = &[
     Module::Companies(crate::modules::companies::CompaniesCapability(common::proto::komp_ac::companies::CompanyDirectory::International)),
     Module::Companies(crate::modules::companies_sk_cz::CAPABILITY),
     Module::Pricing(crate::modules::pricing::PricingCapability),
+    Module::InventoryValuation(crate::modules::inventory_valuation::InventoryValuationCapability),
     Module::Accounting(AccountingCapability),
     Module::ExchangeRates(ExchangeRatesCapability),
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),

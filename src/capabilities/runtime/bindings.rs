@@ -14,6 +14,7 @@ use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::pricing::PricingCapability;
 
 use std::sync::Arc;
@@ -104,6 +105,7 @@ pub(crate) enum ModuleValueBinding {
     FinancialReports(<ReportsCapability as Capability>::ValueBinding),
     BankReconciliation(<BankReconciliationCapability as Capability>::ValueBinding),
     Companies(<CompaniesCapability as Capability>::ValueBinding),
+    InventoryValuation(<InventoryValuationCapability as Capability>::ValueBinding),
     Pricing(<PricingCapability as Capability>::ValueBinding),
 }
 
@@ -117,6 +119,7 @@ impl ModuleValueBinding {
             Self::FinancialReports(module) => ValueBinding::add_input_names(module, names),
             Self::BankReconciliation(module) => ValueBinding::add_input_names(module, names),
             Self::Companies(module) => ValueBinding::add_input_names(module, names),
+            Self::InventoryValuation(module) => ValueBinding::add_input_names(module, names),
             Self::Pricing(module) => ValueBinding::add_input_names(module, names),
         }
     }
@@ -130,6 +133,7 @@ impl ModuleValueBinding {
             Self::FinancialReports(module) => ValueBinding::expose_name(module, name),
             Self::BankReconciliation(module) => ValueBinding::expose_name(module, name),
             Self::Companies(module) => ValueBinding::expose_name(module, name),
+            Self::InventoryValuation(module) => ValueBinding::expose_name(module, name),
             Self::Pricing(module) => ValueBinding::expose_name(module, name),
         }
     }
@@ -161,6 +165,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Companies(module) => {
+                ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
+            }
+            Self::InventoryValuation(module) => {
                 ValueBinding::expose_output(module, pool, profile_name, record_id, data).await
             }
             Self::Pricing(module) => {
@@ -195,6 +202,9 @@ impl ModuleValueBinding {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Companies(module) => {
+                ValueBinding::expose_search_output(module, pool, profile_name, data).await
+            }
+            Self::InventoryValuation(module) => {
                 ValueBinding::expose_search_output(module, pool, profile_name, data).await
             }
             Self::Pricing(module) => {
@@ -279,6 +289,17 @@ impl ModuleValueBinding {
                 .await
             }
             Self::Companies(module) => {
+                ValueBinding::decorate_read_response(
+                    module,
+                    pool,
+                    profile_name,
+                    table_definition_id,
+                    record_id,
+                    response,
+                )
+                .await
+            }
+            Self::InventoryValuation(module) => {
                 ValueBinding::decorate_read_response(
                     module,
                     pool,

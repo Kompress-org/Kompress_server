@@ -1,0 +1,339 @@
+use jiff::civil::Date;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use sqlx::{PgConnection, Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::column_types::money::require_iso_currency_code;
+
+use super::binding::{Binding, ColumnKind};
+use super::configuration_model::*;
+use super::model::EffectiveTime;
+use super::tables;
+
+#[derive(Clone, Debug)]
+pub(super) struct Settings {
+    pub id: i64,
+    pub schema_id: i64,
+    pub currency: String,
+    pub costing: CostingPolicy,
+    pub precision: TemporalPrecision,
+    pub cutover: EffectiveTime,
+    pub provisional_closure: ProvisionalClosure,
+    pub closed_period: ClosedPeriodTreatment,
+    pub sales_enabled: bool,
+    pub accounting_enabled: bool,
+}
+
+impl Settings {
+    pub async fn load(connection: &mut PgConnection, schema_id: i64) -> Result<Self, Status> {
+        let rows = sqlx::query(
+            "SELECT id, currency, costing_policy, temporal_precision, cutover_date::TEXT,
+                    cutover_instant, provisional_closure, closed_period_treatment, sales_enabled, accounting_enabled
+             FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+        ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+        if rows.len() != 1 {
+            return Err(Status::failed_precondition(
+                "Configure exactly one inventory valuation settings row for this profile",
+            ));
+        }
+        let row = &rows[0];
+        let text = |column: &str| {
+            row.try_get::<String, _>(column)
+                .map_err(crate::error::internal)
+        };
+        let currency = text("currency")?;
+        require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
+        let precision = TemporalPrecision::parse(&text("temporal_precision")?)?;
+        let date: Option<String> = row
+            .try_get("cutover_date")
+            .map_err(crate::error::internal)?;
+        let instant: Option<jiff_sqlx::Timestamp> = row
+            .try_get("cutover_instant")
+            .map_err(crate::error::internal)?;
+        let cutover = match (precision, date, instant) {
+            (TemporalPrecision::Date, Some(date), None) => EffectiveTime::Date(
+                Date::strptime("%Y-%m-%d", &date)
+                    .map_err(|_| Status::invalid_argument("Invalid inventory cutover date"))?,
+            ),
+            (TemporalPrecision::Instant, None, Some(instant)) => {
+                EffectiveTime::Instant(instant.to_jiff())
+            }
+            _ => {
+                return Err(Status::invalid_argument(
+                    "Choose exactly one cutover value matching the configured temporal precision",
+                ));
+            }
+        };
+        Ok(Self {
+            id: row.try_get("id").map_err(crate::error::internal)?,
+            schema_id,
+            currency,
+            costing: CostingPolicy::parse(&text("costing_policy")?)?,
+            precision,
+            cutover,
+            provisional_closure: ProvisionalClosure::parse(&text("provisional_closure")?)?,
+            closed_period: ClosedPeriodTreatment::parse(&text("closed_period_treatment")?)?,
+            sales_enabled: row
+                .try_get("sales_enabled")
+                .map_err(crate::error::internal)?,
+            accounting_enabled: row
+                .try_get("accounting_enabled")
+                .map_err(crate::error::internal)?,
+        })
+    }
+
+    pub fn snapshot(&self) -> Value {
+        json!({ "currency": self.currency, "costing_policy": self.costing,
+            "temporal_precision": self.precision, "cutover": self.cutover.to_string(),
+            "provisional_closure": self.provisional_closure, "closed_period_treatment": self.closed_period,
+            "sales_enabled": self.sales_enabled, "accounting_enabled": self.accounting_enabled })
+    }
+}
+
+pub(super) async fn lock(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('inventory-profile:' || $1::TEXT, 0))",
+    )
+    .bind(schema_id.to_string())
+    .execute(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    Ok(())
+}
+
+pub(super) async fn row(
+    tx: &mut Transaction<'_, Postgres>,
+    phase: RowPhase,
+    context: &RowContext<'_, ()>,
+) -> Result<(), Status> {
+    if !tables::EDITABLE.contains(&context.table.table_name) {
+        return Ok(());
+    }
+    let schema_id = context.table.schema_id;
+    if phase == RowPhase::BeforeWrite {
+        lock(tx, schema_id).await?;
+        if context.mutation == RowMutation::Delete {
+            let id = record_id(context)?;
+            let used: bool = match context.table.table_name {
+                tables::SETTINGS => sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE)
+                         OR EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1)
+                         OR EXISTS (SELECT 1 FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2)",
+                ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
+                tables::BINDINGS => sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)",
+                ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
+                _ => false,
+            };
+            if used {
+                return Err(Status::failed_precondition(
+                    "Inventory configuration is referenced by bindings or retained history; it cannot be deleted",
+                ));
+            }
+        }
+        return Ok(());
+    }
+    if context.mutation == RowMutation::Delete {
+        return Ok(());
+    }
+    let id = record_id(context)?;
+    let table = match context.table.table_name {
+        tables::SETTINGS => tables::SETTINGS,
+        tables::BINDINGS => tables::BINDINGS,
+        _ => return Ok(()),
+    };
+    let name: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT name FROM {table} WHERE schema_id = $1 AND id = $2"
+    )))
+    .bind(schema_id)
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(crate::error::internal)?;
+    if name.trim().is_empty() || name.len() > 2048 || name.chars().any(char::is_control) {
+        return Err(Status::invalid_argument(
+            "Enter an inventory configuration name containing at most 2048 printable bytes",
+        ));
+    }
+    let actor = context.actor_id.ok_or_else(|| {
+        Status::unauthenticated("Inventory configuration changes require an authenticated actor")
+    })?;
+    let settings = Settings::load(&mut **tx, schema_id).await?;
+    validate_connections(tx, &settings, context.table.profile_name).await?;
+    if table == tables::SETTINGS {
+        let snapshot = settings.snapshot();
+        let previous: Option<Value> = sqlx::query_scalar("SELECT snapshot FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2 ORDER BY id DESC LIMIT 1")
+            .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        let history: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1)",
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(crate::error::internal)?;
+        if history {
+            let previous = previous.as_ref().ok_or_else(|| {
+                Status::data_loss("Inventory history has no accepted policy revision")
+            })?;
+            for field in [
+                "currency",
+                "costing_policy",
+                "temporal_precision",
+                "cutover",
+            ] {
+                if previous.get(field) != snapshot.get(field) {
+                    return Err(Status::failed_precondition(
+                        "Currency, costing and cutover changes require an explicit inventory migration once pools exist",
+                    ));
+                }
+            }
+        }
+        sqlx::query(
+            "INSERT INTO inventory_policy_revisions (schema_id, settings_id, source_revision, policy_version, fingerprint, snapshot, accepted_by)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        ).bind(schema_id).bind(id).bind(context.revision).bind(i64::from(super::engine::CALCULATION_POLICY_VERSION))
+            .bind(fingerprint(&snapshot)?).bind(snapshot).bind(actor).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    } else {
+        let binding = Binding::load(&mut **tx, schema_id, id).await?;
+        let fingerprint = binding.fingerprint()?;
+        let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)")
+            .bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if history {
+            let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1")
+                .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+            if previous.as_deref() != Some(fingerprint.as_str()) {
+                return Err(Status::failed_precondition(
+                    "Posted binding roles and units require an explicit migration; create a new binding for a new workflow",
+                ));
+            }
+        }
+        if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str())
+        {
+            return Err(Status::failed_precondition(
+                "Run inventory adoption preflight before enabling this binding; its source, unit or workflow configuration changed",
+            ));
+        }
+        if !binding.enabled {
+            sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2")
+                .bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+        sqlx::query(
+            "INSERT INTO inventory_binding_revisions (schema_id, binding_id, source_revision, fingerprint, snapshot, accepted_by)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        ).bind(schema_id).bind(id).bind(context.revision).bind(fingerprint)
+            .bind(serde_json::to_value(&binding).map_err(crate::error::internal)?).bind(actor)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    validate_bindings(&mut **tx, &settings).await
+}
+
+pub(super) async fn validate_bindings(
+    connection: &mut PgConnection,
+    settings: &Settings,
+) -> Result<(), Status> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
+    )
+    .bind(settings.schema_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    let mut sources = std::collections::BTreeSet::new();
+    let mut units = std::collections::BTreeMap::new();
+    for id in ids {
+        let binding = Binding::load(&mut *connection, settings.schema_id, id).await?;
+        if binding.enabled
+            && binding.preflight_fingerprint.as_deref() != Some(binding.fingerprint()?.as_str())
+        {
+            return Err(Status::failed_precondition(
+                "An enabled inventory binding's catalog or workflow changed; disable it and repeat adoption preflight",
+            ));
+        }
+        let kind = match settings.precision {
+            TemporalPrecision::Date => ColumnKind::Date,
+            TemporalPrecision::Instant => ColumnKind::Instant,
+        };
+        if binding.date.kind != kind {
+            return Err(Status::invalid_argument(
+                "Binding business date precision must match the profile inventory policy",
+            ));
+        }
+        let item_table = binding
+            .item
+            .target_table_id
+            .ok_or_else(|| Status::invalid_argument("Item role has no target directory"))?;
+        if units
+            .insert(item_table, binding.units.base.clone())
+            .is_some_and(|previous| previous != binding.units.base)
+        {
+            return Err(Status::invalid_argument(
+                "Bindings into the same item directory require the same base stock unit; configure explicit input conversions",
+            ));
+        }
+        if binding.enabled
+            && binding.effect.moves_quantity()
+            && !sources.insert(binding.source_table_id)
+        {
+            return Err(Status::already_exists(
+                "Two enabled bindings cannot post the same source row's physical stock movement",
+            ));
+        }
+    }
+    Ok(())
+}
+
+async fn validate_connections(
+    tx: &mut Transaction<'_, Postgres>,
+    settings: &Settings,
+    profile: &str,
+) -> Result<(), Status> {
+    if settings.accounting_enabled {
+        crate::capabilities::runtime::selection::require_enabled_on(
+            &mut **tx,
+            profile,
+            "accounting",
+        )
+        .await?;
+        let currency =
+            crate::modules::accounting::inventory::valuation_currency(tx, settings.schema_id)
+                .await?;
+        if currency != settings.currency {
+            return Err(Status::invalid_argument(
+                "Inventory valuation currency must match this profile's accounting currency",
+            ));
+        }
+    } else {
+        let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1 AND state <> 'disabled')")
+            .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if pending {
+            return Err(Status::failed_precondition(
+                "Retained inventory accounting obligations must remain connected",
+            ));
+        }
+    }
+    if !settings.sales_enabled {
+        let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_document_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit'))")
+            .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if linked {
+            return Err(Status::failed_precondition(
+                "Retained sales allocations must remain connected",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn record_id(context: &RowContext<'_, ()>) -> Result<i64, Status> {
+    context
+        .record_id
+        .ok_or_else(|| Status::internal("Inventory configuration row has no identity"))
+}
+
+fn fingerprint(value: &Value) -> Result<String, Status> {
+    Ok(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(value).map_err(crate::error::internal)?)
+    ))
+}

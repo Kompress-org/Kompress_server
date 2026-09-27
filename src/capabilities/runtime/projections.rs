@@ -10,6 +10,7 @@ use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::inventory_valuation::InventoryValuationCapability;
 use crate::modules::pricing::PricingCapability;
 
 pub(crate) enum ModuleIndexProjection {
@@ -20,6 +21,7 @@ pub(crate) enum ModuleIndexProjection {
     FinancialReports(<ReportsCapability as Capability>::IndexProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::IndexProjection),
     Companies(<CompaniesCapability as Capability>::IndexProjection),
+    InventoryValuation(<InventoryValuationCapability as Capability>::IndexProjection),
     Pricing(<PricingCapability as Capability>::IndexProjection),
 }
 
@@ -37,6 +39,7 @@ impl IndexProjection for ModuleIndexProjection {
             Self::FinancialReports(module) => IndexProjection::apply(module, row_id, row),
             Self::BankReconciliation(module) => IndexProjection::apply(module, row_id, row),
             Self::Companies(module) => IndexProjection::apply(module, row_id, row),
+            Self::InventoryValuation(module) => IndexProjection::apply(module, row_id, row),
             Self::Pricing(module) => IndexProjection::apply(module, row_id, row),
         }
     }
@@ -50,6 +53,7 @@ pub(crate) enum ModulePublicProjection {
     FinancialReports(<ReportsCapability as Capability>::PublicProjection),
     BankReconciliation(<BankReconciliationCapability as Capability>::PublicProjection),
     Companies(<CompaniesCapability as Capability>::PublicProjection),
+    InventoryValuation(<InventoryValuationCapability as Capability>::PublicProjection),
     Pricing(<PricingCapability as Capability>::PublicProjection),
 }
 
@@ -63,6 +67,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::FinancialReports(module) => PublicProjection::apply(module, row_id, output),
             Self::BankReconciliation(module) => PublicProjection::apply(module, row_id, output),
             Self::Companies(module) => PublicProjection::apply(module, row_id, output),
+            Self::InventoryValuation(module) => PublicProjection::apply(module, row_id, output),
             Self::Pricing(module) => PublicProjection::apply(module, row_id, output),
         }
     }
@@ -75,6 +80,7 @@ impl PublicProjection for ModulePublicProjection {
             Self::FinancialReports(module) => module.row_display_columns(columns),
             Self::BankReconciliation(module) => module.row_display_columns(columns),
             Self::Companies(module) => module.row_display_columns(columns),
+            Self::InventoryValuation(module) => module.row_display_columns(columns),
             Self::Pricing(module) => module.row_display_columns(columns),
         }
     }

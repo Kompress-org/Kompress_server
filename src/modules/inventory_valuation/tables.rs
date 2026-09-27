@@ -1,0 +1,188 @@
+use crate::catalog::module_tables::exposure::ExposedTable;
+
+pub(super) const SETTINGS: &str = "inventory_settings";
+pub(super) const BINDINGS: &str = "inventory_bindings";
+pub(super) const POLICIES: &str = "inventory_policy_revisions";
+pub(super) const BINDING_REVISIONS: &str = "inventory_binding_revisions";
+pub(super) const POOLS: &str = "inventory_pools";
+pub(super) const OPERATIONS: &str = "inventory_operations";
+pub(super) const EVENTS: &str = "inventory_events";
+pub(super) const COST_ACCEPTANCES: &str = "inventory_cost_acceptances";
+pub(super) const CALCULATIONS: &str = "inventory_calculations";
+pub(super) const QUANTITY_TARGETS: &str = "inventory_quantity_targets";
+pub(super) const QUANTITY_CONTRIBUTIONS: &str = "inventory_quantity_contributions";
+pub(super) const DOCUMENT_ALLOCATIONS: &str = "inventory_document_allocations";
+pub(super) const ACCOUNTING_OBLIGATIONS: &str = "inventory_accounting_obligations";
+pub(super) const EDITABLE: &[&str] = &[SETTINGS, BINDINGS];
+pub(super) const ALL: &[&str] = &[
+    SETTINGS,
+    BINDINGS,
+    POLICIES,
+    BINDING_REVISIONS,
+    POOLS,
+    OPERATIONS,
+    EVENTS,
+    COST_ACCEPTANCES,
+    CALCULATIONS,
+    QUANTITY_TARGETS,
+    QUANTITY_CONTRIBUTIONS,
+    DOCUMENT_ALLOCATIONS,
+    ACCOUNTING_OBLIGATIONS,
+];
+
+pub(super) const BINDING_COLUMNS: &[&str] = &[
+    "header_link_column_id",
+    "item_column_id",
+    "quantity_column_id",
+    "date_column_id",
+    "location_column_id",
+    "destination_column_id",
+    "amount_column_id",
+    "original_column_id",
+    "posting_column_id",
+    "ownership_column_id",
+];
+
+pub(super) fn declarations() -> Vec<ExposedTable> {
+    let settings = ExposedTable::shared(SETTINGS)
+        .columns([
+            "name",
+            "currency",
+            "costing_policy",
+            "temporal_precision",
+            "cutover_date",
+            "cutover_instant",
+            "provisional_closure",
+            "closed_period_treatment",
+            "sales_enabled",
+            "accounting_enabled",
+        ])
+        .catalog_managed()
+        .display_by("name")
+        .logical_type("costing_policy", "inventory_costing_policy")
+        .logical_type("temporal_precision", "inventory_temporal_precision")
+        .logical_type("provisional_closure", "inventory_provisional_closure")
+        .logical_type(
+            "closed_period_treatment",
+            "inventory_closed_period_treatment",
+        );
+    let mut binding_columns = vec![
+        "name",
+        "source_table_id",
+        "header_table_id",
+        "effect",
+        "posting_trigger",
+        "amount_semantics",
+        "ownership",
+        "base_unit",
+        "input_unit",
+        "unit_numerator",
+        "unit_denominator",
+        "enabled",
+    ];
+    binding_columns.extend_from_slice(BINDING_COLUMNS);
+    let mut bindings = ExposedTable::shared(BINDINGS)
+        .columns(binding_columns)
+        .catalog_managed()
+        .display_by("name")
+        .logical_type("source_table_id", "inventory_table_ref")
+        .logical_type("header_table_id", "inventory_table_ref")
+        .logical_type("effect", "inventory_binding_effect")
+        .logical_type("posting_trigger", "inventory_posting_trigger")
+        .logical_type("amount_semantics", "inventory_amount_semantics")
+        .logical_type("ownership", "inventory_ownership");
+    for column in BINDING_COLUMNS {
+        bindings = bindings.logical_type(*column, "inventory_column_ref");
+    }
+    vec![
+        settings,
+        bindings,
+        ExposedTable::shared(POLICIES).columns([
+            "settings_id",
+            "source_revision",
+            "policy_version",
+            "fingerprint",
+            "accepted_by",
+        ]),
+        ExposedTable::shared(BINDING_REVISIONS).columns([
+            "binding_id",
+            "source_revision",
+            "fingerprint",
+            "accepted_by",
+        ]),
+        ExposedTable::shared(POOLS).columns([
+            "item_table_id",
+            "item_row_id",
+            "base_unit",
+            "currency",
+            "generation",
+            "active_calculation_id",
+        ]),
+        ExposedTable::shared(OPERATIONS).columns(["actor_id", "operation_kind"]),
+        ExposedTable::shared(EVENTS).columns([
+            "pool_id",
+            "operation_id",
+            "binding_id",
+            "effective_date",
+            "effective_instant",
+            "effective_sequence",
+            "kind",
+            "quantity",
+            "original_event_id",
+            "actor_id",
+        ]),
+        ExposedTable::shared(COST_ACCEPTANCES).columns([
+            "pool_id",
+            "operation_id",
+            "receipt_event_id",
+            "previous_acceptance_id",
+            "actor_id",
+        ]),
+        ExposedTable::shared(CALCULATIONS).columns([
+            "pool_id",
+            "operation_id",
+            "previous_calculation_id",
+            "expected_generation",
+            "policy_revision_id",
+            "calculation_policy_version",
+            "state",
+            "activated_at",
+        ]),
+        ExposedTable::shared(QUANTITY_TARGETS).columns([
+            "pool_id",
+            "quantity_type",
+            "unit",
+            "adopted_quantity",
+            "opening_mode",
+            "adoption_calculation_id",
+            "adoption_operation_id",
+        ]),
+        ExposedTable::shared(QUANTITY_CONTRIBUTIONS).columns([
+            "operation_id",
+            "target_id",
+            "calculation_id",
+            "event_id",
+            "ledger_entry_id",
+            "signed_quantity",
+        ]),
+        ExposedTable::shared(DOCUMENT_ALLOCATIONS).columns([
+            "operation_id",
+            "event_id",
+            "allocation_kind",
+            "quantity",
+            "amount",
+            "currency",
+            "reverses_id",
+        ]),
+        ExposedTable::shared(ACCOUNTING_OBLIGATIONS).columns([
+            "calculation_id",
+            "event_id",
+            "state",
+            "recognition_date",
+            "amount",
+            "currency",
+            "journal_id",
+            "previous_obligation_id",
+        ]),
+    ]
+}

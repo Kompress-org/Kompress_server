@@ -137,21 +137,6 @@ async fn delete_table_data_attempt(
             "Archive this row before deleting it because current records still use its version",
         ));
     }
-    crate::quantity_ledger::reverse_row_effects(
-        &mut tx,
-        &request.profile_name,
-        resolved.table_definition_id,
-        request.record_id,
-    )
-    .await?;
-    crate::boolean_ledger::reverse_row_effects(
-        &mut tx,
-        &request.profile_name,
-        resolved.table_definition_id,
-        request.record_id,
-    )
-    .await?;
-
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
             schema_id: resolved.schema_id,
@@ -171,6 +156,21 @@ async fn delete_table_data_attempt(
     crate::capabilities::registry().row(
         &mut tx, crate::capabilities::RowPhase::BeforeWrite, &capability_context,
     ).await?;
+
+    crate::quantity_ledger::reverse_row_effects(
+        &mut tx,
+        &request.profile_name,
+        resolved.table_definition_id,
+        request.record_id,
+    )
+    .await?;
+    crate::boolean_ledger::reverse_row_effects(
+        &mut tx,
+        &request.profile_name,
+        resolved.table_definition_id,
+        request.record_id,
+    )
+    .await?;
 
     // Perform soft delete using qualified table name
     let query = format!(
