@@ -7,17 +7,13 @@ use common::proto::komp_ac::table_definition::{
 use server::table_definition::delete_table;
 use server::table_definition::get_alias_change_history;
 use server::table_definition::post_table_definition;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
     format!(
         "{}_{}",
         prefix,
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should be after unix epoch")
-            .as_nanos()
+        jiff::Timestamp::now().as_nanosecond()
     )
 }
 

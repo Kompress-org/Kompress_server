@@ -709,10 +709,7 @@ async fn rebuild_table(
 
 fn rebuild_paths(profile_name: &str) -> (PathBuf, PathBuf, PathBuf) {
     let root = common::search::search_index_root();
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
+    let nonce = jiff::Timestamp::now().as_nanosecond();
     (
         common::search::search_index_path(&root, profile_name),
         root.join(format!(".{profile_name}.rebuild-{}-{nonce}", std::process::id())),

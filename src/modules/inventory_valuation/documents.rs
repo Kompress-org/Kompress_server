@@ -68,16 +68,37 @@ fn columns(binding: &Binding, table: i64) -> Vec<&Column> {
         .collect()
 }
 
+enum FieldValue {
+    Text(String),
+    Temporal(EffectiveTime),
+}
+
+impl FieldValue {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(value) => Some(value),
+            Self::Temporal(_) => None,
+        }
+    }
+
+    fn snapshot(&self) -> String {
+        match self {
+            Self::Text(value) => value.clone(),
+            Self::Temporal(value) => value.to_string(),
+        }
+    }
+}
+
 struct Record {
     dependency: SourceDependency,
-    fields: PhysicalRow<Option<String>>,
+    fields: PhysicalRow<Option<FieldValue>>,
 }
 
 impl Record {
-    fn value(&self, column: &Column) -> Result<&str, Status> {
+    fn field(&self, column: &Column) -> Result<&FieldValue, Status> {
         self.fields
             .get(&column.physical)
-            .and_then(|value| value.as_deref())
+            .and_then(|value| value.as_ref())
             .ok_or_else(|| {
                 Status::failed_precondition(format!(
                     "Enter the inventory value for column {} on record {}",
@@ -86,10 +107,14 @@ impl Record {
             })
     }
 
+    fn value(&self, column: &Column) -> Result<&str, Status> {
+        self.field(column)?.text().ok_or_else(|| Status::data_loss("Expected a non-temporal inventory field"))
+    }
+
     fn snapshot(&self) -> BTreeMap<String, Option<String>> {
         self.fields
             .iter()
-            .map(|(key, value)| (key.clone(), value.clone()))
+            .map(|(key, value)| (key.clone(), value.as_ref().map(FieldValue::snapshot)))
             .collect()
     }
 }
@@ -105,12 +130,9 @@ async fn load_record(
     let mut select = vec!["row_revision".to_owned()];
     for column in &fields {
         let name = quote(&column.physical);
-        select.push(if column.kind == ColumnKind::Instant {
-            format!(
-                "to_char({name} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS {name}"
-            )
-        } else {
-            format!("{name}::TEXT AS {name}")
+        select.push(match column.kind {
+            ColumnKind::Date | ColumnKind::Instant => name,
+            _ => format!("{name}::TEXT AS {name}"),
         });
     }
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -128,11 +150,15 @@ async fn load_record(
     })?;
     let mut values = HashMap::new();
     for column in fields {
-        values.insert(
-            column.physical.clone(),
-            row.try_get::<Option<String>, _>(column.physical.as_str())
-                .map_err(crate::error::internal)?,
-        );
+        let value = match column.kind {
+            ColumnKind::Date => row.try_get::<Option<jiff_sqlx::Date>, _>(column.physical.as_str())
+                .map(|value| value.map(|date| FieldValue::Temporal(EffectiveTime::Date(date.to_jiff())))),
+            ColumnKind::Instant => row.try_get::<Option<jiff_sqlx::Timestamp>, _>(column.physical.as_str())
+                .map(|value| value.map(|instant| FieldValue::Temporal(EffectiveTime::Instant(instant.to_jiff())))),
+            _ => row.try_get::<Option<String>, _>(column.physical.as_str())
+                .map(|value| value.map(FieldValue::Text)),
+        }.map_err(crate::error::internal)?;
+        values.insert(column.physical.clone(), value);
     }
     Ok(Record {
         dependency: SourceDependency {
@@ -180,11 +206,30 @@ fn value<'a>(
     }
 }
 
+fn temporal(line: &Record, header: Option<&Record>, column: &Column) -> Result<EffectiveTime, Status> {
+    let record = if column.table_id == line.dependency.source.table_id {
+        line
+    } else {
+        header.ok_or_else(|| Status::failed_precondition("Inventory document header is required"))?
+    };
+    match record.field(column)? {
+        FieldValue::Temporal(value) => Ok(*value),
+        _ => Err(Status::data_loss("Expected a temporal inventory field")),
+    }
+}
+
+fn date(line: &Record, header: Option<&Record>, column: &Column) -> Result<jiff::civil::Date, Status> {
+    match temporal(line, header, column)? {
+        EffectiveTime::Date(date) => Ok(date),
+        _ => Err(Status::data_loss("Expected an inventory date without a time")),
+    }
+}
+
 fn flag(record: &Record, column: &Column) -> Result<bool, Status> {
     match record
         .fields
         .get(&column.physical)
-        .and_then(|value| value.as_deref())
+        .and_then(|value| value.as_ref()).and_then(FieldValue::text)
     {
         Some("true") => Ok(true),
         None | Some("false") => Ok(false),
@@ -200,7 +245,8 @@ fn unchanged(
 ) -> bool {
     columns(binding, table).iter().all(|column| {
         let before = saved.get(&column.physical).and_then(|value| value.as_deref());
-        let after = current.fields.get(&column.physical).and_then(|value| value.as_deref());
+        let after = current.fields.get(&column.physical).and_then(|value| value.as_ref()).map(FieldValue::snapshot);
+        let after = after.as_deref();
         if before == after { return true; }
         match (column.kind, before, after) {
             (ColumnKind::Decimal | ColumnKind::Money, Some(before), Some(after)) => {
@@ -529,25 +575,7 @@ async fn post(
             parse_decimal_exact(line.value(&binding.quantity)?)
                 .map_err(Status::invalid_argument)?,
         )?;
-        let effective = match binding.date.kind {
-            ColumnKind::Date => EffectiveTime::Date(
-                value(&line, header.as_ref(), &binding.date)?
-                    .parse()
-                    .map_err(|_| Status::invalid_argument("Invalid inventory business date"))?,
-            ),
-            ColumnKind::Instant => EffectiveTime::Instant(
-                value(&line, header.as_ref(), &binding.date)?
-                    .parse()
-                    .map_err(|_| {
-                        Status::invalid_argument("Invalid inventory business timestamp")
-                    })?,
-            ),
-            _ => {
-                return Err(Status::data_loss(
-                    "Inventory date mapping has an invalid type",
-                ));
-            }
-        };
+        let effective = temporal(&line, header.as_ref(), &binding.date)?;
         let location = location(binding.location.as_ref(), &line, header.as_ref())?;
         let sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
         let original = if let Some(column) = &binding.original {
@@ -586,7 +614,7 @@ async fn post(
                     Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
                 } else {
                     if let Some(amount) = &binding.amount {
-                        if line.fields.get(&amount.physical).and_then(|value| value.as_deref()).is_some_and(|value| !value.is_empty()) {
+                        if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
                             return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty"));
                         }
                     }
@@ -666,8 +694,7 @@ async fn post(
                 movement,
                 external_identity: Some(key),
                 accounting_date: binding.accounting_date.as_ref().map(|column| {
-                    value(&line, header.as_ref(), column)?.parse().map(super::accounting::BusinessDate)
-                        .map_err(|_| Status::invalid_argument("Invalid inventory accounting business date"))
+                    date(&line, header.as_ref(), column).map(super::accounting::BusinessDate)
                 }).transpose()?,
             });
     }
@@ -730,14 +757,14 @@ fn finality(binding: &Binding, line: &Record, header: Option<&Record>) -> Result
         "false" => Ok(CostFinality::Final),
         "true" => {
             let reason = binding.estimate_reason.as_ref().ok_or_else(|| Status::failed_precondition("Map the provisional cost reason"))?;
-            let date = binding.estimate_date.as_ref().ok_or_else(|| Status::failed_precondition("Map the provisional cost estimate date"))?;
+            let estimate_date = binding.estimate_date.as_ref().ok_or_else(|| Status::failed_precondition("Map the provisional cost estimate date"))?;
             let reason = value(line, header, reason)?;
             if reason.trim().is_empty() || reason.len() > 2048 || reason.chars().any(char::is_control) {
                 return Err(Status::invalid_argument("Provisional purchase costs require a printable estimate reason of at most 2048 bytes"));
             }
             Ok(CostFinality::Provisional {
                 reason: reason.to_owned(),
-                estimated_on: value(line, header, date)?.parse().map_err(|_| Status::invalid_argument("Enter the provisional cost estimate date"))?,
+                estimated_on: date(line, header, estimate_date)?,
             })
         }
         _ => Err(Status::invalid_argument("Provisional cost flag must be an explicit boolean")),

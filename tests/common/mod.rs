@@ -105,10 +105,7 @@ pub fn superadmin_request<T>(message: T) -> Request<T> {
 pub fn unique_profile_name() -> String {
     format!(
         "test_profile_{}_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
+        jiff::Timestamp::now().as_nanosecond(),
         rand::rng()
             .sample_iter(&Alphanumeric)
             .take(8)
@@ -187,10 +184,7 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> Dat
     let database_name = format!(
         "komp_ac_test_{}_{}_{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos(),
+        jiff::Timestamp::now().as_nanosecond(),
         rand::rng()
             .sample_iter(&Alphanumeric)
             .take(8)

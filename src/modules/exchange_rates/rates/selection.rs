@@ -164,7 +164,7 @@ fn parse_date(value: &str) -> Result<Date, ExchangeRateError> {
             "specific_rate_date cannot contain surrounding whitespace",
         ));
     }
-    Date::strptime("%Y-%m-%d", value).map_err(|_| invalid("specific_rate_date must use YYYY-MM-DD"))
+    crate::column_types::temporal::parse_civil_date(value, "Date").map_err(|_| invalid("specific_rate_date must use YYYY-MM-DD"))
 }
 fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
     if value.is_some() {

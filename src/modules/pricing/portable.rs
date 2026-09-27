@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
@@ -266,7 +265,7 @@ impl Configuration {
                 value
                     .as_ref()
                     .map(|value| {
-                        Date::strptime("%Y-%m-%d", value)
+                        crate::column_types::temporal::parse_civil_date(value, "Date")
                             .map_err(|_| Status::invalid_argument("Invalid price list date"))
                     })
                     .transpose()
@@ -648,8 +647,12 @@ pub(super) async fn apply(
     }
     let mut lists = HashMap::new();
     for list in &configuration.lists {
+        let from = list.valid_from.as_deref().map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid from"))
+            .transpose()?.map(jiff_sqlx::Date::from);
+        let until = list.valid_until.as_deref().map(|value| crate::column_types::temporal::parse_civil_date(value, "Valid until"))
+            .transpose()?.map(jiff_sqlx::Date::from);
         let id: i64 = sqlx::query_scalar("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id")
-            .bind(schema).bind(&list.name).bind(sources[&list.source]).bind(list.valid_from.as_deref().map(str::parse::<Date>).transpose().map_err(crate::error::internal)?.map(jiff_sqlx::Date::from)).bind(list.valid_until.as_deref().map(str::parse::<Date>).transpose().map_err(crate::error::internal)?.map(jiff_sqlx::Date::from))
+            .bind(schema).bind(&list.name).bind(sources[&list.source]).bind(from).bind(until)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         lists.insert(list.key, id);
     }

@@ -1,5 +1,4 @@
 use server::db::DatabaseContext;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, EmptyTableColumn, EmptyTableDefinition, PostTableDefinitionRequest, PutTableDefinitionRequest,
@@ -14,10 +13,7 @@ fn unique_profile_name(prefix: &str) -> String {
     format!(
         "{}_{}",
         prefix,
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should be after unix epoch")
-            .as_nanos()
+        jiff::Timestamp::now().as_nanosecond()
     )
 }
 

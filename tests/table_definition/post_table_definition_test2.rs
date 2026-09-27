@@ -217,10 +217,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
     // FIXED: Use different prefixes to avoid FK column collisions
-    let unique_suffix = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis()
+    let unique_suffix = jiff::Timestamp::now().as_millisecond()
         % 1000000;
     let customers_table = format!("customers_{}", unique_suffix);
     let suppliers_table = format!("suppliers_{}", unique_suffix); // Different prefix
@@ -326,10 +323,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: DatabaseContext) {
 #[parallel(db)]
 async fn test_multiple_links_to_the_same_table(#[future] pool: DatabaseContext) {
     let pool = pool.await;
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let unique_id = jiff::Timestamp::now().as_nanosecond();
     let customers_table = format!("customers_{}", unique_id);
 
     // Create the prerequisite table

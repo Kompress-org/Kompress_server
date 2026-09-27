@@ -15,7 +15,7 @@ fn money(value: &str, currency: &str) -> IsoMoney {
 }
 
 fn date(value: &str) -> Date {
-    Date::strptime("%Y-%m-%d", value).unwrap()
+    value.parse::<Date>().unwrap()
 }
 
 fn customer() -> RecordIdentity {

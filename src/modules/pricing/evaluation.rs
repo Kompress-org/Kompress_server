@@ -1,4 +1,3 @@
-use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -82,7 +81,7 @@ pub(super) async fn input(
         )?,
         customer,
         quantity: parse_decimal_exact(quantity).map_err(Status::invalid_argument)?,
-        date: Date::strptime("%Y-%m-%d", &date)
+        date: crate::column_types::temporal::parse_civil_date(&date, "Date")
             .map_err(|_| Status::invalid_argument("Enter a valid pricing date"))?,
     };
     input.validate()?;

@@ -12,7 +12,6 @@ use common::proto::komp_ac::table_validation::{
 };
 use server::table_definition::post_table_definition;
 use server::table_validation::grpc::TableValidationSvc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
 struct ValidationTestContext {
@@ -24,10 +23,7 @@ struct ValidationTestContext {
 fn unique_table_name() -> String {
     format!(
         "validation_demo_{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should be after unix epoch")
-            .as_nanos()
+        jiff::Timestamp::now().as_nanosecond()
     )
 }
 

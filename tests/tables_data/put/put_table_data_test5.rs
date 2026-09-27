@@ -269,7 +269,7 @@ async fn test_update_with_various_valid_timestamp_formats(
             .await
             .unwrap();
 
-        let expected_timestamp = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", timestamp_str)
+        let expected_timestamp = timestamp_str.parse::<jiff::civil::DateTime>()
             .unwrap()
             .to_zoned(jiff::tz::TimeZone::UTC)
             .unwrap()

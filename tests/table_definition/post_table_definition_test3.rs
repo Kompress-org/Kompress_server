@@ -27,10 +27,7 @@ async fn assert_table_definition_does_not_exist(pool: &DatabaseContext, profile_
 async fn test_fail_on_column_name_collision_with_fk(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .subsec_nanos();
+    let unique_id = jiff::Timestamp::now().subsec_nanosecond();
     let customers_table = format!("customers_collision_{}", unique_id);
     let orders_table = format!("orders_collision_{}", unique_id);
 
@@ -283,10 +280,7 @@ async fn test_behavior_on_empty_profile_name(#[future] pool: DatabaseContext) {
 async fn test_race_condition_on_table_creation(#[future] pool: DatabaseContext) {
     let pool = pool.await;
 
-    let unique_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
+    let unique_id = jiff::Timestamp::now().as_nanosecond();
 
     let request1 = PostTableDefinitionRequest {
         rate_source_id: String::new(),

@@ -3,7 +3,6 @@ use crate::db::DatabaseConfig;
 use sqlx::PgPool;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 #[derive(Clone, Debug)]
 pub struct DumpArchive {
@@ -52,8 +51,8 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
         let modified_at_unix_seconds = metadata
             .modified()
             .ok()
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |duration| duration.as_secs() as i64);
+            .and_then(|modified| jiff::Timestamp::try_from(modified).ok())
+            .map_or(0, |timestamp| timestamp.as_second());
         archives.push(DumpArchive {
             file_name,
             size_bytes: metadata.len(),

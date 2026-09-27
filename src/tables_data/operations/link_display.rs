@@ -22,6 +22,8 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{PgPool, Row};
+use futures::TryStreamExt;
+use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use std::collections::{HashMap, hash_map::Entry};
 use tonic::Status;
 
@@ -42,7 +44,7 @@ struct LinkTarget {
     /// Physical columns behind the target's `row_display_columns`, in their
     /// declared order. Empty when the target nominated none, which is what
     /// makes it impossible to name one of its rows by anything but an id.
-    display_physical_names: Vec<String>,
+    display_columns: Vec<(String, Option<TemporalType>)>,
 }
 
 /// Link metadata and label lookups already paid for, reused across the rows of
@@ -116,7 +118,7 @@ pub(crate) async fn resolve_link_display_values(
                 ))
             })?;
 
-        if link.display_physical_names.is_empty() {
+        if link.display_columns.is_empty() {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' can only be given as a row id: table '{}' has no row display columns",
                 link.display_name, link.target_table
@@ -185,7 +187,7 @@ pub(crate) async fn resolve_import_link_display_values(
         if label.is_empty() {
             continue;
         }
-        if link.display_physical_names.is_empty() {
+        if link.display_columns.is_empty() {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' can only be given as a row id: table '{}' has no row display columns",
                 link.display_name, link.target_table
@@ -238,29 +240,48 @@ async fn resolve_label(
         return Ok(*id);
     }
 
-    // Every display column cast to text and joined the way the row's label is
-    // written everywhere else: single spaces, empty parts dropped rather than
-    // left as gaps.
-    let parts = link
-        .display_physical_names
-        .iter()
-        .map(|name| format!("NULLIF({}::TEXT, '')", quote(name)))
-        .collect::<Vec<_>>()
-        .join(", ");
-    // Two rows are as much as this needs to see: one answers the lookup, the
-    // second is the whole of what makes the answer unusable.
-    let sql = format!(
-        "SELECT id FROM {} candidate WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
-        link.read_source,
-        parts,
-    );
-    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(label)
-        .fetch_all(db_pool)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to look up linked row by name: {error}"))
-        })?;
+    let rows = if link.display_columns.iter().any(|(_, temporal)| temporal.is_some()) {
+        let selections = link.display_columns.iter().map(|(name, temporal)| {
+            let column = quote(name);
+            if temporal.is_some() { column } else { format!("{column}::TEXT AS {column}") }
+        }).collect::<Vec<_>>().join(", ");
+        let sql = format!("SELECT id, {selections} FROM {} candidate WHERE deleted = FALSE", link.read_source);
+        let mut candidates = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch(db_pool);
+        let mut matches = Vec::new();
+        while let Some(row) = candidates.try_next().await.map_err(crate::error::internal)? {
+            let parts = link.display_columns.iter().map(|(name, temporal)| match temporal {
+                Some(kind) => read_temporal_text(&row, name, *kind),
+                None => row.try_get::<Option<String>, _>(name.as_str())
+                    .map(|value| value.unwrap_or_default()).map_err(crate::error::internal),
+            }).collect::<Result<Vec<_>, Status>>()?;
+            if parts.iter().filter(|part| !part.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ") == label {
+                matches.push(row);
+                if matches.len() == 2 { break; }
+            }
+        }
+        matches
+    } else {
+        let parts = link
+            .display_columns
+            .iter()
+            .map(|(name, _)| format!("NULLIF({}::TEXT, '')", quote(name)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // Two rows are as much as this needs to see: one answers the lookup, the
+        // second is the whole of what makes the answer unusable.
+        let sql = format!(
+            "SELECT id FROM {} candidate WHERE concat_ws(' ', {}) = $1 AND deleted = FALSE LIMIT 2",
+            link.read_source,
+            parts,
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(label)
+            .fetch_all(db_pool)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to look up linked row by name: {error}"))
+            })?
+    };
 
     let target_row_id = match rows.as_slice() {
         [row] => row.try_get::<i64, _>("id").map_err(|error| {
@@ -322,7 +343,7 @@ async fn load_link_targets(
             target_schema: row.try_get("target_schema").map_err(row_error)?,
             target_table: row.try_get("target_table").map_err(row_error)?,
             read_source: crate::catalog::shared::table_source::load(db_pool, target_id).await?.read_sql(),
-            display_physical_names: display_physical_names(
+            display_columns: display_columns(
                 db_pool,
                 target_id,
                 &display_names,
@@ -339,17 +360,17 @@ async fn load_link_targets(
 /// physical names are what a query has to speak. A display column with no
 /// mapping is a broken definition rather than a column to quietly skip, since
 /// skipping it would silently widen what a label matches.
-async fn display_physical_names(
+async fn display_columns(
     db_pool: &PgPool,
     table_definition_id: i64,
     display_names: &[String],
-) -> Result<Vec<String>, Status> {
+) -> Result<Vec<(String, Option<TemporalType>)>, Status> {
     if display_names.is_empty() {
         return Ok(Vec::new());
     }
 
     let rows = sqlx::query(
-        r#"SELECT display_name, physical_name
+        r#"SELECT display_name, physical_name, field_type
            FROM table_definition_columns
            WHERE table_definition_id = $1"#,
     )
@@ -366,7 +387,8 @@ async fn display_physical_names(
             |error| crate::error::internal(format!("Invalid column mapping: {error}"));
         let display: String = row.try_get("display_name").map_err(row_error)?;
         let physical: String = row.try_get("physical_name").map_err(row_error)?;
-        physical_by_display.insert(display, physical);
+        let field_type: String = row.try_get("field_type").map_err(row_error)?;
+        physical_by_display.insert(display, (physical, TemporalType::parse(&field_type).ok()));
     }
 
     display_names
@@ -426,4 +448,32 @@ mod tests {
         assert_eq!(display_label(&string(" 42")).as_deref(), Some(" 42"));
         assert_eq!(display_label(&string("aaa ")).as_deref(), Some("aaa "));
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn temporal_labels_use_canonical_values(pool: PgPool) {
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(1)
+            .connect_with((*pool.connect_options()).clone()).await.unwrap();
+        sqlx::query("SET DateStyle TO 'SQL, DMY'").execute(&pool).await.unwrap();
+        sqlx::query("SET TIME ZONE 'Pacific/Honolulu'").execute(&pool).await.unwrap();
+        sqlx::query("CREATE TEMP TABLE temporal_labels (id BIGINT, label TEXT, day DATE, moment TIMESTAMPTZ, deleted BOOLEAN DEFAULT FALSE)")
+            .execute(&pool).await.unwrap();
+        let day: jiff::civil::Date = "2024-02-29".parse().unwrap();
+        let moment: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
+        sqlx::query("INSERT INTO temporal_labels (id, label, day, moment) VALUES (1, 'Receipt', $1, $2)")
+            .bind(jiff_sqlx::Date::from(day)).bind(jiff_sqlx::Timestamp::from(moment)).execute(&pool).await.unwrap();
+        let link = LinkTarget {
+            link_name: "1".into(), display_name: "Document".into(), target_schema: "pg_temp".into(),
+            target_table: "temporal_labels".into(), read_source: "temporal_labels".into(),
+            display_columns: vec![("label".into(), None), ("day".into(), Some(TemporalType::parse("date").unwrap())),
+                ("moment".into(), Some(TemporalType::parse("instant(6)").unwrap()))],
+        };
+        let label = "Receipt 2024-02-29 2026-03-29T01:30:00.123456Z";
+        assert_eq!(resolve_label(&pool, &link, label, None).await.unwrap(), 1);
+        assert!(resolve_label(&pool, &link, "Receipt 29/02/2024", None).await.is_err());
+        sqlx::query("INSERT INTO temporal_labels SELECT 2, label, day, moment, FALSE FROM temporal_labels WHERE id = 1")
+            .execute(&pool).await.unwrap();
+        assert!(resolve_label(&pool, &link, label, None).await.unwrap_err().message().contains("more than one row"));
+        pool.close().await;
+    }
+
 }

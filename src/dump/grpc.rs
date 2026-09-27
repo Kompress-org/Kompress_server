@@ -18,7 +18,6 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
@@ -689,8 +688,5 @@ async fn run_pgbackrest(binary: &str, args: Vec<String>, password: &str) -> Resu
 }
 
 fn unix_seconds() -> i64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs() as i64,
-        Err(_) => 0,
-    }
+    jiff::Timestamp::now().as_second()
 }

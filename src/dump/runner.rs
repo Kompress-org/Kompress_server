@@ -56,7 +56,7 @@ pub async fn run(
         ..config.clone()
     };
 
-    let file_name = format!("dump-{}-{}.dump", utc_stamp(), Uuid::new_v4());
+    let file_name = format!("dump-{}-{}.dump", jiff::Timestamp::now(), Uuid::new_v4());
     dump_into(&config, database, &file_name).await
 }
 
@@ -226,11 +226,6 @@ async fn sha256_file(path: &Path) -> Result<String, String> {
         hasher.update(&buffer[..read]);
     }
     Ok(format!("{:x}", hasher.finalize()))
-}
-
-/// `YYYYMMDDTHHMMSSZ`, so dumps sort by name in the order they were taken.
-fn utc_stamp() -> String {
-    jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string()
 }
 
 #[cfg(test)]

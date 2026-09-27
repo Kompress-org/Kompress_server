@@ -48,7 +48,7 @@ ring = "0.17.14"
 data-encoding = "2.11.0"
 subtle = "2.6.1"
 totp-rs = { version = "6.0.0", default-features = false, features = ["std", "gen_secret", "qr", "zeroize"] }
-sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "rust_decimal", "time", "uuid"] }
+sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "rust_decimal", "uuid"] }
 tokio = { version = "1.52.3", features = ["full", "macros"] }
 tonic = "0.14.6"
 tonic-reflection = "0.14.6"
@@ -60,7 +60,6 @@ tower = { version = "0.5.3", default-features = false }
 http = "1.4.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
-time = { version = "0.3.47", features = ["local-offset"] }
 
 steel-derive = "0.8.2"
 steel-core = { version = "0.8.2", features = ["anyhow", "dylibs", "sync"] }

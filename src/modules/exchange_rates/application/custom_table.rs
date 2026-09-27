@@ -1,4 +1,3 @@
-use jiff::civil::Date;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use crate::catalog::shared::row_data::{ColumnNames, PhysicalRow};
@@ -75,7 +74,7 @@ fn required_string<'a>(data: &'a PhysicalRow<Value>, names: &ColumnNames, field:
     }
 }
 fn validate_date(value: &str) -> Result<(), Status> {
-    Date::strptime("%Y-%m-%d", value).map(|_| ()).map_err(|_| {
+    crate::column_types::temporal::parse_civil_date(value, "Date").map(|_| ()).map_err(|_| {
         Status::invalid_argument("rate_date must be a valid date in YYYY-MM-DD format")
     })
 }

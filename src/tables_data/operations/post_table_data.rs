@@ -1048,9 +1048,7 @@ async fn post_table_data_attempt(
     }
 
     for projection in projection_writes {
-        params.add(projection.value).map_err(|error| {
-            crate::error::internal(format!("Failed to bind projection value: {error}"))
-        })?;
+        projection.add_to(&mut params)?;
         columns_list.push(super::link_projections::quote(
             &projection.output_physical_name,
         ));

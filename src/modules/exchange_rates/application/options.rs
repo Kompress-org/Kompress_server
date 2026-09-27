@@ -65,7 +65,7 @@ impl Selection {
         let specific_rate_date = value
             .specific_rate_date
             .map(|value| {
-                Date::strptime("%Y-%m-%d", &value)
+                value.parse::<Date>()
                     .ok()
                     .filter(|date| date.to_string() == value)
                     .ok_or_else(|| {

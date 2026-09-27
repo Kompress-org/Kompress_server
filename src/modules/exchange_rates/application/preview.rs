@@ -1,7 +1,6 @@
 use common::proto::komp_ac::exchange_rates::{
     PreviewDirectConversionRequest, PreviewDirectConversionResponse,
 };
-use jiff::civil::Date;
 use sqlx::PgPool;
 use tonic::Status;
 
@@ -28,7 +27,7 @@ pub async fn preview_direct_conversion(
         ));
     }
     let conversion_basis_date_text = request.conversion_basis_date.as_str();
-    let conversion_basis_date = Date::strptime("%Y-%m-%d", conversion_basis_date_text)
+    let conversion_basis_date = crate::column_types::temporal::parse_civil_date(conversion_basis_date_text, "Date")
         .ok()
         .filter(|date| date.to_string() == conversion_basis_date_text)
         .ok_or_else(|| Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD"))?;

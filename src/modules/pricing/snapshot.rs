@@ -108,7 +108,7 @@ impl RevisionSnapshot {
 
 fn validity(from: &Option<String>, until: &Option<String>) -> Result<Validity, Status> {
     let parse = |value: &str| {
-        Date::strptime("%Y-%m-%d", value)
+        crate::column_types::temporal::parse_civil_date(value, "Date")
             .map_err(|_| Status::data_loss("Stored price list date is invalid"))
     };
     let validity = Validity {

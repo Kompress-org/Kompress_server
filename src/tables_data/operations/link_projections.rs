@@ -1,6 +1,7 @@
 use crate::catalog::shared::row_data::PhysicalRow;
 use prost_types::{Value as ProtoValue, value::Kind};
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{Arguments, Postgres, Row, Transaction};
+use crate::column_types::temporal::{TemporalType, SqlxTemporalValue, add_null_for_sqlx, read_for_sqlx, read_temporal_text};
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -11,6 +12,18 @@ pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
     pub(crate) sql_type: String,
     pub(crate) value: Option<String>,
+    temporal_type: Option<TemporalType>,
+    temporal_value: Option<SqlxTemporalValue>,
+}
+
+impl ProjectionWrite {
+    pub(crate) fn add_to(&self, arguments: &mut sqlx::postgres::PgArguments) -> Result<(), Status> {
+        match (self.temporal_type, &self.temporal_value) {
+            (Some(_), Some(value)) => value.clone().add_to(arguments),
+            (Some(kind), None) => add_null_for_sqlx(arguments, kind),
+            (None, _) => arguments.add(self.value.clone()),
+        }.map_err(crate::error::internal)
+    }
 }
 
 pub(crate) struct LinkWrites {
@@ -33,6 +46,7 @@ struct ProjectionMetadata {
     source_physical_name: String,
     sql_type: String,
     source_display_name: String,
+    temporal_type: Option<TemporalType>,
     source_version_column: Option<String>,
     output_version_column: Option<String>,
 }
@@ -179,11 +193,9 @@ pub(crate) async fn resolve_writes_with_versions(
                     .iter()
                     .enumerate()
                     .flat_map(|(index, projection)| {
-                        let mut selections = vec![format!(
-                            "({})::TEXT AS {}",
-                            source_value(&projection.source_physical_name),
-                            quote(&format!("projection_{index}")),
-                        )];
+                        let source_expression = source_value(&projection.source_physical_name);
+                        let expression = if projection.temporal_type.is_some() { source_expression } else { format!("({source_expression})::TEXT") };
+                        let mut selections = vec![format!("{expression} AS {}", quote(&format!("projection_{index}")))];
                         if let Some(version) = &projection.source_version_column {
                             selections.push(format!("{} AS {}", source_value(version), quote(&format!("projection_version_{index}"))));
                         }
@@ -238,7 +250,14 @@ pub(crate) async fn resolve_writes_with_versions(
                         versions.insert(output_version, version);
                         inherited_versions.insert(projection.output_physical_name.clone(), version);
                     }
-                    let value: Option<String> = row.try_get(format!("projection_{index}").as_str()).map_err(row_error)?;
+                    let alias = format!("projection_{index}");
+                    let (value, temporal_value) = if let Some(kind) = projection.temporal_type {
+                        let native = read_for_sqlx(&row, &alias, kind)?;
+                        let text = native.as_ref().map(|_| read_temporal_text(&row, &alias, kind)).transpose()?;
+                        (text, native)
+                    } else {
+                        (row.try_get::<Option<String>, _>(alias.as_str()).map_err(row_error)?, None)
+                    };
                     effective_data.insert(projection.output_physical_name.clone(), ProtoValue {
                         kind: Some(value.clone().map(Kind::StringValue).unwrap_or(Kind::NullValue(0))),
                     });
@@ -246,6 +265,8 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value,
+                        temporal_type: projection.temporal_type,
+                        temporal_value,
                     });
                 }
                 Some(version)
@@ -261,6 +282,8 @@ pub(crate) async fn resolve_writes_with_versions(
                         output_physical_name: projection.output_physical_name,
                         sql_type: projection.sql_type,
                         value: None,
+                        temporal_type: projection.temporal_type,
+                        temporal_value: None,
                     }
                 }));
                 None
@@ -386,6 +409,7 @@ async fn load_links(
                     output_physical_name: row.try_get("output_physical").map_err(row_error)?,
                     source_physical_name: row.try_get("source_physical").map_err(row_error)?,
                     sql_type: map_field_type(&field_type)?,
+                    temporal_type: TemporalType::parse(&field_type).ok(),
                     source_display_name: row.try_get("source_display").map_err(row_error)?,
                     source_version_column: row.try_get("source_version_column").map_err(row_error)?,
                     output_version_column: row.try_get("output_version_column").map_err(row_error)?,
@@ -516,4 +540,32 @@ mod tests {
             );
         }
     }
+
+    #[sqlx::test(migrations = false)]
+    async fn temporal_projections_ignore_database_display_settings(pool: sqlx::PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL DateStyle TO 'SQL, DMY'").execute(&mut *tx).await.unwrap();
+        sqlx::query("SET LOCAL TIME ZONE 'Pacific/Honolulu'").execute(&mut *tx).await.unwrap();
+        let original: jiff::Timestamp = "2026-03-29T03:30:00.123456+02:00".parse().unwrap();
+        let calendar_date: jiff::civil::Date = "2024-02-29".parse().unwrap();
+        let row = sqlx::query("SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, NULL::TIMESTAMPTZ AS missing")
+            .bind(jiff_sqlx::Date::from(calendar_date)).bind(jiff_sqlx::Timestamp::from(original))
+            .fetch_one(&mut *tx).await.unwrap();
+        let mut arguments = sqlx::postgres::PgArguments::default();
+        for (name, kind) in [("day", "date"), ("moment", "instant(6)"), ("missing", "instant(6)")] {
+            let temporal_type = TemporalType::parse(kind).unwrap();
+            let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
+            let value = temporal_value.as_ref().map(|_| read_temporal_text(&row, name, temporal_type).unwrap());
+            ProjectionWrite {
+                output_physical_name: name.into(), sql_type: map_field_type(kind).unwrap(), value,
+                temporal_type: Some(temporal_type), temporal_value,
+            }.add_to(&mut arguments).unwrap();
+        }
+        let copied = sqlx::query_with("SELECT $1::DATE AS day, $2::TIMESTAMPTZ AS moment, $3::TIMESTAMPTZ AS missing", arguments)
+            .fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(copied.get::<jiff_sqlx::Date, _>("day").to_jiff(), calendar_date);
+        assert_eq!(copied.get::<jiff_sqlx::Timestamp, _>("moment").to_jiff(), original);
+        assert!(copied.get::<Option<jiff_sqlx::Timestamp>, _>("missing").is_none());
+    }
+
 }

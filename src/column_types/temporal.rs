@@ -21,6 +21,7 @@ pub struct TemporalType {
     precision: u8,
 }
 
+#[derive(Debug, Clone)]
 pub enum SqlxTemporalValue {
     Timestamp(jiff_sqlx::Timestamp),
     DateTime(jiff_sqlx::DateTime),
@@ -179,7 +180,7 @@ fn require_configured_precision(
     Ok(())
 }
 
-fn parse_civil_date(value: &str, value_name: &str) -> Result<civil::Date, Status> {
+pub(crate) fn parse_civil_date(value: &str, value_name: &str) -> Result<civil::Date, Status> {
     if value.contains('T')
         || value.contains(' ')
         || value.contains('[')
@@ -191,9 +192,13 @@ fn parse_civil_date(value: &str, value_name: &str) -> Result<civil::Date, Status
             value_name
         )));
     }
-    value.parse::<civil::Date>().map_err(|error| {
+    let date = value.parse::<civil::Date>().map_err(|error| {
         Status::invalid_argument(format!("Invalid {}: {}", value_name.to_lowercase(), error))
-    })
+    })?;
+    if date.to_string() != value {
+        return Err(Status::invalid_argument(format!("{value_name} must use a canonical calendar date")));
+    }
+    Ok(date)
 }
 
 fn parse_civil_time(value: &str, value_name: &str) -> Result<civil::Time, Status> {
@@ -423,6 +428,26 @@ pub fn format_interval_for_kind(
     }
 }
 
+pub fn read_for_sqlx(
+    row: &PgRow,
+    column: &str,
+    temporal_type: TemporalType,
+) -> Result<Option<SqlxTemporalValue>, Status> {
+    let value = match temporal_type.kind() {
+        TemporalKind::Instant | TemporalKind::UserDateTime => row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>(column).map(|value| value.map(SqlxTemporalValue::Timestamp)),
+        TemporalKind::RawDateTime => row
+            .try_get::<Option<jiff_sqlx::DateTime>, _>(column).map(|value| value.map(SqlxTemporalValue::DateTime)),
+        TemporalKind::Date => row
+            .try_get::<Option<jiff_sqlx::Date>, _>(column).map(|value| value.map(SqlxTemporalValue::Date)),
+        TemporalKind::Time => row
+            .try_get::<Option<jiff_sqlx::Time>, _>(column).map(|value| value.map(SqlxTemporalValue::Time)),
+        TemporalKind::Duration | TemporalKind::Period => row
+            .try_get::<Option<PgInterval>, _>(column).map(|value| value.map(SqlxTemporalValue::Interval)),
+    };
+    value.map_err(crate::error::internal)
+}
+
 pub fn read_temporal_text(
     row: &PgRow,
     column: &str,
@@ -485,6 +510,14 @@ mod tests {
 
     fn field_type(value: &str) -> TemporalType {
         TemporalType::parse(value).unwrap()
+    }
+
+    #[test]
+    fn calendar_date_input_rejects_datetime_suffixes() {
+        assert_eq!(super::parse_civil_date("2024-02-29", "Date").unwrap().to_string(), "2024-02-29");
+        for value in ["2024-02-29T12:00:00Z", "2024-02-29t12:00:00z", "20240229", "2023-02-29"] {
+            assert!(super::parse_civil_date(value, "Date").is_err(), "{value}");
+        }
     }
 
     fn timestamp(value: SqlxTemporalValue) -> jiff::Timestamp {

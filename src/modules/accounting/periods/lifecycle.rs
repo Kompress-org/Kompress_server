@@ -879,7 +879,7 @@ pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Dat
             "{field_name} is required"
         )));
     }
-    Date::strptime("%Y-%m-%d", trimmed).map_err(|_| {
+    crate::column_types::temporal::parse_civil_date(trimmed, "Date").map_err(|_| {
         Status::invalid_argument(format!(
             "{field_name} must be a valid calendar date in YYYY-MM-DD format"
         ))

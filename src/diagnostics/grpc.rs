@@ -210,3 +210,39 @@ impl From<InternalErrorRow> for InternalError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamp_filter_boundaries_are_validated_before_querying() {
+        for value in [i64::MIN, i64::MAX] {
+            for payload in [
+                ListInternalErrorsRequest { occurred_from_unix_seconds: value, ..Default::default() },
+                ListInternalErrorsRequest { occurred_to_unix_seconds: value, ..Default::default() },
+            ] {
+                assert_eq!(parse_filters(&payload).unwrap_err().code(), tonic::Code::InvalidArgument);
+            }
+        }
+        let filters = parse_filters(&ListInternalErrorsRequest {
+            occurred_from_unix_seconds: -1,
+            occurred_to_unix_seconds: 1,
+            ..Default::default()
+        }).unwrap();
+        assert_eq!(filters.occurred_from.unwrap().to_jiff().as_second(), -1);
+        assert_eq!(filters.occurred_to.unwrap().to_jiff().as_second(), 1);
+        let empty = parse_filters(&ListInternalErrorsRequest::default()).unwrap();
+        assert!(empty.occurred_from.is_none() && empty.occurred_to.is_none());
+    }
+
+    #[test]
+    fn diagnostic_output_preserves_milliseconds_before_the_epoch() {
+        let timestamp: Timestamp = "1969-12-31T23:59:59.123456Z".parse().unwrap();
+        let error = InternalError::from(InternalErrorRow {
+            reference_id: Uuid::nil(), user_id: None, username: None, grpc_method: None,
+            detail: String::new(), occurred_at: timestamp.into(),
+        });
+        assert_eq!(error.occurred_at_unix_milliseconds, -876);
+    }
+}

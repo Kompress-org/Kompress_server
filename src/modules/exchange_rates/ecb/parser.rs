@@ -138,7 +138,7 @@ fn parse_row(
             "series key does not match the observation dimensions",
         );
     }
-    let rate_date = Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| {
+    let rate_date = crate::column_types::temporal::parse_civil_date(&row.time_period, "Date").map_err(|_| {
         ExchangeRateError::ProviderData(format!(
             "ECB CSV row {row_number}: TIME_PERIOD must use YYYY-MM-DD"
         ))

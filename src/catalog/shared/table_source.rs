@@ -116,6 +116,7 @@ impl TableSource {
         use crate::catalog::module_tables::table_spec::ColumnType;
         match self.column_type(column) {
             Some(ColumnType::Uuid | ColumnType::Json) => self.write_parameter(column, index),
+            _ if crate::column_types::temporal::is_temporal_sql_type(sql_type) => format!("${index}"),
             _ => format!("(${index}::TEXT)::{sql_type}"),
         }
     }

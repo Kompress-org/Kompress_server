@@ -64,8 +64,8 @@ async fn persist_events(
             .to_owned();
         sqlx::query(
             "INSERT INTO inventory_events (id, schema_id, pool_id, operation_id, effective_date, effective_sequence, kind, quantity, payload, source_snapshot, actor_id)
-             OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5::TEXT::DATE, $6, $7, $8, $9, '{}', $10)",
-        ).bind(event.id.0).bind(fixture.operation.schema_id).bind(fixture.pool_id).bind(fixture.operation.id).bind(event.order.time.to_string())
+             OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '{}', $10)",
+        ).bind(event.id.0).bind(fixture.operation.schema_id).bind(fixture.pool_id).bind(fixture.operation.id).bind(match event.order.time { EffectiveTime::Date(date) => jiff_sqlx::Date::from(date), EffectiveTime::Instant(_) => panic!("Expected a date fixture") })
             .bind(i64::try_from(event.order.sequence).unwrap()).bind(kind).bind(quantity).bind(serde_json::to_value(event).unwrap()).bind(fixture.operation.actor_id)
             .execute(&mut **tx).await.unwrap();
     }

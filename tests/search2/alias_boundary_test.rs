@@ -15,16 +15,12 @@ use server::table_definition::post_table_definition;
 use search::SearcherService;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::{Code, Request};
 
 fn unique_profile_name() -> String {
     format!(
         "search_alias_{}",
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("system time should be after unix epoch")
-            .as_nanos()
+        jiff::Timestamp::now().as_nanosecond()
     )
 }
 
