@@ -81,7 +81,7 @@ mod tests {
         let options = original.clone();
         drop(original);
         assert_eq!(options.fingerprint(), selection.encode_to_vec());
-        let crate::capabilities::ModuleRowOptions::Accounting(payload) = options.values();
+        let payload = options.values().accounting.as_deref().unwrap();
         assert_eq!(&payload.0, &selection);
         let disabled = registry().selected(&[]).unwrap();
         assert_eq!(disabled.validate_row_options(Some(options.values())).unwrap_err().code(), tonic::Code::FailedPrecondition);

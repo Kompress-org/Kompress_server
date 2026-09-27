@@ -5,6 +5,7 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 static MODULES: &[Module] = &[
     Module::Companies(crate::modules::companies::CompaniesCapability(common::proto::komp_ac::companies::CompanyDirectory::International)),
     Module::Companies(crate::modules::companies_sk_cz::CAPABILITY),
+    Module::Pricing(crate::modules::pricing::PricingCapability),
     Module::Accounting(AccountingCapability),
     Module::ExchangeRates(ExchangeRatesCapability),
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),

@@ -406,7 +406,7 @@ fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status
     }
 }
 
-fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
+pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
     match &value.kind {
         Some(Kind::NullValue(_)) | None => Ok(None),
         Some(Kind::NumberValue(value))

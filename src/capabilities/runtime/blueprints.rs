@@ -9,6 +9,7 @@ use serde::Serialize;
 
 use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
+use crate::modules::pricing::PricingCapability;
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 
@@ -16,6 +17,7 @@ use crate::modules::documents_text::TextCapability;
 pub(crate) enum ModuleBlueprint {
     Accounting(<AccountingCapability as Capability>::ProfileBlueprint),
     ExchangeRates(<ExchangeRatesCapability as Capability>::ProfileBlueprint),
+    Pricing(<PricingCapability as Capability>::ProfileBlueprint),
     DocumentsTypst(<TypstCapability as Capability>::ProfileBlueprint),
     DocumentsText(<TextCapability as Capability>::ProfileBlueprint),
 }
@@ -24,6 +26,7 @@ pub(crate) enum ModuleBlueprint {
 pub(crate) enum ModuleImportPlan {
     Accounting(Vec<BlueprintStep<<<AccountingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     ExchangeRates(Vec<BlueprintStep<<<ExchangeRatesCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
+    Pricing(Vec<BlueprintStep<<<PricingCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsTypst(Vec<BlueprintStep<<<TypstCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
     DocumentsText(Vec<BlueprintStep<<<TextCapability as Capability>::ProfileBlueprint as ProfileBlueprint>::ImportOperation>>),
 }
@@ -33,6 +36,7 @@ impl ModuleImportPlan {
         match self {
             Self::Accounting(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::ExchangeRates(steps) => steps.iter().map(BlueprintStep::action).collect(),
+            Self::Pricing(steps) => steps.iter().map(BlueprintStep::action).collect(),
             Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => steps.iter().map(BlueprintStep::action).collect(),
         }
     }
@@ -55,6 +59,7 @@ impl ModuleImportPlan {
         match self {
             Self::Accounting(steps) => execute_steps(steps, tx, phase, context).await,
             Self::ExchangeRates(steps) => execute_steps(steps, tx, phase, context).await,
+            Self::Pricing(steps) => execute_steps(steps, tx, phase, context).await,
             Self::DocumentsTypst(steps) | Self::DocumentsText(steps) => execute_steps(steps, tx, phase, context).await,
         }
     }
@@ -65,6 +70,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::template_count(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::template_count(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::template_count(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::template_count(module, settings),
         }
@@ -74,6 +80,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::ExchangeRates(module) => ProfileBlueprint::validate_tables(module, settings, tables),
+            Self::Pricing(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::DocumentsTypst(module) => ProfileBlueprint::validate_tables(module, settings, tables),
             Self::DocumentsText(module) => ProfileBlueprint::validate_tables(module, settings, tables),
         }
@@ -83,6 +90,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::fields(module),
+            Self::Pricing(module) => ProfileBlueprint::fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::fields(module),
         }
@@ -92,6 +100,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::table_fields(module),
             Self::ExchangeRates(module) => ProfileBlueprint::table_fields(module),
+            Self::Pricing(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::table_fields(module),
             Self::DocumentsText(module) => ProfileBlueprint::table_fields(module),
         }
@@ -101,6 +110,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::ExchangeRates(module) => ProfileBlueprint::provisioned_local_tables(module),
+            Self::Pricing(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsTypst(module) => ProfileBlueprint::provisioned_local_tables(module),
             Self::DocumentsText(module) => ProfileBlueprint::provisioned_local_tables(module),
         }
@@ -114,6 +124,9 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate_table(module, table, settings),
             Self::ExchangeRates(module) => {
+                ProfileBlueprint::validate_table(module, table, settings)
+            }
+            Self::Pricing(module) => {
                 ProfileBlueprint::validate_table(module, table, settings)
             }
             Self::DocumentsTypst(module) => {
@@ -135,6 +148,9 @@ impl ModuleBlueprint {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::binding_column(module, settings, role)
             }
+            Self::Pricing(module) => {
+                ProfileBlueprint::binding_column(module, settings, role)
+            }
             Self::DocumentsTypst(module) => {
                 ProfileBlueprint::binding_column(module, settings, role)
             }
@@ -148,6 +164,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::validate(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::validate(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::validate(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::validate(module, settings),
         }
@@ -160,6 +177,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::normalize(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize(module, settings),
         }
@@ -172,6 +190,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::ExchangeRates(module) => ProfileBlueprint::normalize_table(module, settings),
+            Self::Pricing(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsTypst(module) => ProfileBlueprint::normalize_table(module, settings),
             Self::DocumentsText(module) => ProfileBlueprint::normalize_table(module, settings),
         }
@@ -186,6 +205,7 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::ExchangeRates(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
+            Self::Pricing(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::DocumentsTypst(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
             Self::DocumentsText(module) => ProfileBlueprint::export(module, tx, schema_id, table_ids).await,
         }
@@ -199,6 +219,9 @@ impl ModuleBlueprint {
         match self {
             Self::Accounting(module) => ProfileBlueprint::export_table(module, tx, table_id).await,
             Self::ExchangeRates(module) => {
+                ProfileBlueprint::export_table(module, tx, table_id).await
+            }
+            Self::Pricing(module) => {
                 ProfileBlueprint::export_table(module, tx, table_id).await
             }
             Self::DocumentsTypst(module) => {
@@ -223,6 +246,9 @@ impl ModuleBlueprint {
             Self::ExchangeRates(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
+            Self::Pricing(module) => {
+                ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
+            }
             Self::DocumentsTypst(module) => {
                 ProfileBlueprint::table_dependencies(module, tx, schema_id, table).await
             }
@@ -241,6 +267,7 @@ impl ModuleBlueprint {
         Ok(match self {
             Self::Accounting(module) => ModuleImportPlan::Accounting(module.plan(tx, context, settings).await?),
             Self::ExchangeRates(module) => ModuleImportPlan::ExchangeRates(module.plan(tx, context, settings).await?),
+            Self::Pricing(module) => ModuleImportPlan::Pricing(module.plan(tx, context, settings).await?),
             Self::DocumentsTypst(module) => ModuleImportPlan::DocumentsTypst(module.plan(tx, context, settings).await?),
             Self::DocumentsText(module) => ModuleImportPlan::DocumentsText(module.plan(tx, context, settings).await?),
         })

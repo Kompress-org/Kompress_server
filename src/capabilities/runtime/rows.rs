@@ -6,7 +6,7 @@ use super::*;
 impl CapabilityRegistry {
     pub(crate) fn validate_row_options(&self, options: Option<&ModuleRowOptions>) -> Result<(), Status> {
         if let Some(options) = options {
-            self.require_modules(&[options.module_id()])?;
+            self.require_modules(&options.module_ids())?;
         }
         Ok(())
     }

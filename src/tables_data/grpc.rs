@@ -91,7 +91,7 @@ pub(crate) async fn read_authorized_table_data(
 
 /// Authorizes one data-plane action against the table named in the request,
 /// resolved to its family root, and returns the acting user.
-async fn authorize_table_action<T>(
+pub(crate) async fn authorize_table_action<T>(
     db_pool: &DatabaseContext,
     request: &Request<T>,
     profile_name: &str,
@@ -140,7 +140,7 @@ async fn readable_link_targets(
 /// do that. A timestamp difference must not turn an otherwise safe retry into a payload conflict.
 /// Clients should still preserve the original timestamp so stale operations cannot extend their
 /// own replay window.
-fn require_post_operation<T>(request: &Request<T>, now: Timestamp) -> Result<Uuid, Status> {
+pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) -> Result<Uuid, Status> {
     let idempotency_key = request
         .metadata()
         .get(IDEMPOTENCY_KEY_HEADER)
@@ -190,12 +190,12 @@ fn require_post_operation<T>(request: &Request<T>, now: Timestamp) -> Result<Uui
     Ok(idempotency_key)
 }
 
-struct UserTablePreferences {
-    timezone: String,
-    phone_country: String,
+pub(crate) struct UserTablePreferences {
+    pub(crate) timezone: String,
+    pub(crate) phone_country: String,
 }
 
-async fn load_user_table_preferences(
+pub(crate) async fn load_user_table_preferences(
     db_pool: &DatabaseContext,
     user_id: Uuid,
 ) -> Result<UserTablePreferences, Status> {

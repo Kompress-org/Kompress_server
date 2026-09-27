@@ -13,6 +13,7 @@ use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::companies::CompaniesCapability;
+use crate::modules::pricing::PricingCapability;
 
 use std::sync::Arc;
 
@@ -45,6 +46,7 @@ pub(crate) enum ModuleDefinition {
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::DefinitionState>),
     Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::DefinitionState>),
+    Pricing(PricingCapability, Option<<PricingCapability as Capability>::DefinitionState>),
 }
 
 impl std::fmt::Debug for ModuleDefinition {
@@ -56,6 +58,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
     }
 }
@@ -67,6 +70,7 @@ pub(crate) enum ModuleWriteState {
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::WriteState>),
     Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::WriteState>),
+    Pricing(PricingCapability, Option<<PricingCapability as Capability>::WriteState>),
 }
 
 impl std::fmt::Debug for ModuleWriteState {
@@ -78,6 +82,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
     }
 }
@@ -89,6 +94,7 @@ pub(crate) enum ModuleWriteOutput {
     DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
     FinancialReports(ReportsCapability, <ReportsCapability as Capability>::WriteOutput),
     Companies(CompaniesCapability, <CompaniesCapability as Capability>::WriteOutput),
+    Pricing(PricingCapability, <PricingCapability as Capability>::WriteOutput),
 }
 
 impl std::fmt::Debug for ModuleWriteOutput {
@@ -100,6 +106,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
+            Self::Pricing(_, _) => formatter.write_str("Pricing"),
         }
     }
 }
@@ -113,6 +120,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, _) => module.id(),
             Self::FinancialReports(module, _) => module.id(),
             Self::Companies(module, _) => module.id(),
+            Self::Pricing(module, _) => module.id(),
         }
     }
 
@@ -124,6 +132,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::FinancialReports(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::Companies(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::Pricing(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
         }
     }
 
@@ -135,6 +144,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Companies(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::Pricing(module, state) => Capability::column_policy(module, column, state.as_ref()),
         }
     }
 
@@ -152,6 +162,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::FinancialReports(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::Companies(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::Pricing(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
         }
     }
 }
@@ -165,6 +176,7 @@ impl ModuleWriteState {
             Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Companies(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::Pricing(module, state) => Capability::storage_error(module, error, state.as_ref()),
         }
     }
 }
@@ -178,25 +190,46 @@ impl ModuleWriteOutput {
             Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
             Self::FinancialReports(module, state) => Capability::decorate_response(module, state, response),
             Self::Companies(module, state) => Capability::decorate_response(module, state, response),
+            Self::Pricing(module, state) => Capability::decorate_response(module, state, response),
         }
     }
 }
 
-pub(crate) enum ModuleRowOptions {
-    Accounting(<AccountingCapability as Capability>::RowOptions),
+#[derive(Clone, Default)]
+pub(crate) struct ModuleRowOptions {
+    pub(crate) accounting: Option<Arc<<AccountingCapability as Capability>::RowOptions>>,
+    pub(crate) pricing: Option<Arc<<PricingCapability as Capability>::RowOptions>>,
 }
 
 impl ModuleRowOptions {
-    pub(crate) fn module_id(&self) -> &'static str {
-        match self {
-            Self::Accounting(_) => AccountingCapability.id(),
-        }
+    pub(crate) fn module_ids(&self) -> Vec<&'static str> {
+        let mut modules = Vec::new();
+        if self.accounting.is_some() { modules.push(AccountingCapability.id()); }
+        if self.pricing.is_some() { modules.push(PricingCapability.id()); }
+        modules
     }
 }
 
 impl std::fmt::Debug for ModuleRowOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("ModuleRowOptions").field("module", &self.module_id()).finish()
+        formatter.debug_struct("ModuleRowOptions").field("modules", &self.module_ids()).finish()
+    }
+}
+
+impl RowOptions {
+    pub(crate) fn with_pricing(existing: Option<Self>, options: crate::modules::pricing::SaveOptions) -> Result<Self, Status> {
+        let pricing_fingerprint = options.fingerprint()?;
+        let mut values = existing.as_ref().map(|options| options.values().clone()).unwrap_or_default();
+        if values.pricing.is_some() {
+            return Err(Status::invalid_argument("Pricing options were supplied twice"));
+        }
+        let prior = existing.as_ref().map(|options| options.fingerprint()).unwrap_or_default();
+        let mut fingerprint = b"record-options:pricing:v1".to_vec();
+        fingerprint.extend_from_slice(&(prior.len() as u64).to_be_bytes());
+        fingerprint.extend_from_slice(prior);
+        fingerprint.extend_from_slice(&pricing_fingerprint);
+        values.pricing = Some(Arc::new(options));
+        Ok(Self::new(values, fingerprint))
     }
 }
 
@@ -215,7 +248,7 @@ impl RowOptionsRequest {
         match self {
             Self::Accounting(selection) => {
                 let (options, fingerprint) = AccountingCapability.row_options(selection);
-                RowOptions::new(ModuleRowOptions::Accounting(options), fingerprint)
+                RowOptions::new(ModuleRowOptions { accounting: Some(Arc::new(options)), ..Default::default() }, fingerprint)
             }
         }
     }
