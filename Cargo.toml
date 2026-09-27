@@ -27,6 +27,7 @@ tantivy = { workspace = true, optional = true }
 prost = "0.14.4"
 prost-types = { workspace = true }
 csv = "1.4.0"
+quick-xml = "0.39.4"
 dotenvy = "0.15.7"
 jiff = { version = "0.2.15", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jiff-sqlx = { version = "0.2.0", features = ["postgres"] }
