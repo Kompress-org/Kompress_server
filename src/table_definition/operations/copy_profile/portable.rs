@@ -382,14 +382,16 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
 
 fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     crate::reporting::blueprint::validate(&blueprint.reports)?;
+    let selected = crate::capabilities::registry().selected(&blueprint.modules)?;
     let mut module_tables = HashSet::new();
     for table in &blueprint.module_tables {
-        if !blueprint.modules.contains(&table.module) || !module_tables.insert((&table.module, &table.table)) {
+        let owner = crate::capabilities::runtime::TableOwner::try_from(table.module.as_str())?;
+        if !selected.permits_table_owner(owner) || !module_tables.insert((&table.module, &table.table)) {
             return Err(Status::invalid_argument("Module table must have a selected owner and occur only once"));
         }
         table.validate()?;
     }
-    crate::capabilities::registry().selected(&blueprint.modules)?.validate_profile_blueprint(&blueprint.profile.settings)?;
+    selected.validate_profile_blueprint(&blueprint.profile.settings)?;
     let mut identities = HashSet::new();
     for table in &blueprint.tables {
         validate_table_identifier(&table.name, TableIdentifierKind::Reference { label: "Blueprint table name" })?;
@@ -1525,6 +1527,25 @@ mod tests {
             projections: Vec::new(), validations: Vec::new(), scripts: Vec::new(),
             settings: Default::default(),
         }
+    }
+
+    #[test]
+    fn core_module_tables_do_not_require_optional_module_selection() {
+        let mut original = blueprint(Vec::new());
+        original.module_tables.push(crate::catalog::module_tables::processing::ModuleTableConfiguration {
+            module: "core".into(), table: crate::quantity_ledger::QUANTITY_LEDGER_TABLE_NAME.into(),
+            columns: Vec::new(), row_display_override: None, validations: Vec::new(), scripts: Vec::new(),
+        });
+        let serialized = serde_json::to_string(&original).unwrap();
+        assert_eq!(parse_blueprint(&serialized).unwrap(), original);
+
+        original.module_tables.push(original.module_tables[0].clone());
+        assert_eq!(validate_contract(&original).unwrap_err().code(), tonic::Code::InvalidArgument);
+        original.module_tables.pop();
+        original.module_tables[0].module = "documents_text".into();
+        assert_eq!(validate_contract(&original).unwrap_err().code(), tonic::Code::InvalidArgument);
+        original.module_tables[0].module = "unknown_module".into();
+        assert_eq!(validate_contract(&original).unwrap_err().code(), tonic::Code::InvalidArgument);
     }
 
     fn legacy_custom_rates() -> TableContract {

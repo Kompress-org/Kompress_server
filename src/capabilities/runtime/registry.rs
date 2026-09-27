@@ -5,6 +5,44 @@ use tonic::Status;
 
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(crate) enum TableOwner {
+    Core,
+    Module(Module),
+}
+
+impl TryFrom<&str> for TableOwner {
+    type Error = Status;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "core" => Ok(Self::Core),
+            _ => registry().entries.into_iter().find(|module| module.id() == value)
+                .map(Self::Module)
+                .ok_or_else(|| Status::invalid_argument(format!("Unknown table owner '{value}'"))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod table_owner_tests {
+    use super::*;
+
+    #[test]
+    fn table_owner_selection_uses_registered_modules() {
+        let installed = registry();
+        let empty = CapabilityRegistry::new(Vec::new());
+        assert!(empty.permits_table_owner(TableOwner::try_from("core").unwrap()));
+        for id in installed.ids() {
+            let owner = TableOwner::try_from(id).unwrap();
+            assert!(installed.permits_table_owner(owner));
+            assert!(!empty.permits_table_owner(owner));
+        }
+        assert!(TableOwner::try_from("unknown_module").is_err());
+        assert!(TableOwner::try_from("").is_err());
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct CapabilityRegistry {
     pub(in crate::capabilities) entries: Vec<super::Module>,
@@ -50,6 +88,13 @@ impl CapabilityRegistry {
 
     pub(crate) fn contains(&self, id: &str) -> bool {
         self.entries.iter().any(|entry| entry.id() == id)
+    }
+
+    pub(crate) fn permits_table_owner(&self, owner: TableOwner) -> bool {
+        match owner {
+            TableOwner::Core => true,
+            TableOwner::Module(module) => self.contains(module.id()),
+        }
     }
 
     pub(crate) fn selected(&self, ids: &[String]) -> Result<Self, Status> {

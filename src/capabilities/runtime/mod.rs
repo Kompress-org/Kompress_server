@@ -23,7 +23,7 @@ pub(crate) use configuration::ModuleScope;
 pub(crate) use conversion::ModuleConversion;
 pub(crate) use dispatch::Module;
 pub(crate) use projections::{ModuleIndexProjection, ModulePublicProjection};
-pub(crate) use registry::CapabilityRegistry;
+pub(crate) use registry::{CapabilityRegistry, TableOwner};
 pub(crate) use selection::{for_profile, for_profile_on, for_schema, for_schema_on, for_table, for_table_on};
 pub(crate) use state::{ModuleDefinition, ModuleWriteState, ModuleWriteOutput, ModuleRowOptions, RowOptions, RowOptionsRequest};
 

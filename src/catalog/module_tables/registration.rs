@@ -35,7 +35,8 @@ pub async fn register(
     spec: &TableSpec,
 ) -> Result<i64, Status> {
     let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
-    if owner_module != "core" && !selected.ids().contains(&owner_module) {
+    let owner = crate::capabilities::runtime::TableOwner::try_from(owner_module)?;
+    if !selected.permits_table_owner(owner) {
         return Err(Status::failed_precondition(
             "The table's module is not enabled",
         ));
