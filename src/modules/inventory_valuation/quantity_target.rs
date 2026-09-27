@@ -294,15 +294,15 @@ pub(super) async fn adopt(
                     "Stock location must belong to this profile",
                 ));
             }
-            let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT EXISTS (SELECT 1 FROM {} AS location WHERE id = $1 AND deleted = FALSE)",
-                source.read_sql()
+            let exists: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT",
+                source.physical_relation(), source.scope_predicate()
             )))
             .bind(identity.row_id)
-            .fetch_one(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await
-            .map_err(crate::error::internal)?;
-            if !exists {
+            .map_err(super::operations::lock_error)?;
+            if exists.is_none() {
                 return Err(Status::invalid_argument(
                     "Stock location row does not exist",
                 ));
@@ -501,6 +501,12 @@ pub(super) async fn guard_row(
     let Some(row_id) = context.record_id else {
         return Ok(());
     };
+    if context.mutation == RowMutation::Delete {
+        let key = serde_json::to_string(&Location::Site(RecordIdentity { table_id: context.table.table_definition_id, row_id })).map_err(crate::error::internal)?;
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_quantity_targets WHERE schema_id = $1 AND location_key = $2)")
+            .bind(context.table.schema_id).bind(key).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if used { return Err(Status::failed_precondition("This stock location is retained by inventory setup or history and cannot be deleted")); }
+    }
     let columns: Vec<i64> = sqlx::query_scalar(
         "SELECT target_column_id FROM inventory_quantity_targets WHERE schema_id = $1 AND target_table_id = $2 AND target_row_id = $3 ORDER BY target_column_id",
     ).bind(context.table.schema_id).bind(context.table.table_definition_id).bind(row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;

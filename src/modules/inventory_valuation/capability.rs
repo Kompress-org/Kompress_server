@@ -138,6 +138,7 @@ impl Capability for InventoryValuationCapability {
                      OR EXISTS (SELECT 1 FROM inventory_events WHERE source_table_id = $1)
                      OR EXISTS (SELECT 1 FROM inventory_quantity_targets WHERE target_table_id = $1)
                      OR EXISTS (SELECT 1 FROM inventory_document_allocations WHERE source_table_id = $1)
+                     OR EXISTS (SELECT 1 FROM inventory_quantity_targets WHERE location_key::JSONB #>> '{value,table_id}' = $1::TEXT)
                      OR EXISTS (SELECT 1 FROM inventory_bindings binding
                          JOIN table_definition_links link ON link.column_id = ANY(ARRAY[
                              binding.item_column_id, binding.location_column_id, binding.destination_column_id, binding.original_column_id])

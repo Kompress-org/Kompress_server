@@ -1182,7 +1182,7 @@ async fn post_table_data_attempt(
     }
 
     let revision_sql = format!("SELECT row_revision FROM {} current_source WHERE id = $1", qualified_table);
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql.clone()))
         .bind(inserted_id)
         .fetch_one(&mut **tx)
         .await
@@ -1203,6 +1203,8 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
     ).await?;
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+        .bind(inserted_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     enqueue_search_index_job(
         &mut *tx,
         &profile_name,

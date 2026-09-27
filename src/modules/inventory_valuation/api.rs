@@ -32,7 +32,7 @@ async fn readable(
     }
 }
 
-async fn pool_description(
+pub(super) async fn pool_description(
     tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     role: &str,
@@ -50,7 +50,22 @@ async fn pool_description(
     let unlocated = targets
         .iter()
         .find(|target| target.location == Location::Unlocated);
+    let mut locations = Vec::new();
+    for target in &targets {
+        if matches!(target.location, Location::InTransit(_)) { continue; }
+        let table_name = if let Location::Site(record) = target.location {
+            rbac::authorize_catalogue_read_on(&mut **tx, role, record.table_id).await?;
+            table_source::load(&mut **tx, record.table_id).await?.relation
+        } else { String::new() };
+        locations.push(api::StockTarget {
+            id: target.id.to_string(), location: Some(contract::location_value(target.location)), table_name,
+            opening_mode: match target.mode { OpeningMode::CreateQuantity => api::OpeningMode::CreateQuantity, OpeningMode::AttachExistingQuantity => api::OpeningMode::AttachExisting } as i32,
+            adopted_quantity: target.adopted.normalize().to_string(),
+            quantity_type: match target.quantity_type { QuantityType::Integer => api::StockQuantityType::Integer, QuantityType::Decimal => api::StockQuantityType::Decimal, QuantityType::Money => return Err(Status::data_loss("Physical stock target cannot use money quantities")) } as i32,
+        });
+    }
     Ok(api::Pool {
+        locations,
         id: id.to_string(),
         item: Some(api::RecordReference {
             table_id: table.to_string(),
@@ -118,7 +133,21 @@ pub(super) async fn workspace(
         {
             output.configuration_tables.push(reference);
         } else if kind == ManagedTableKind::Dynamic {
+            output.document_tables.push(api::DocumentTable {
+                table: Some(reference.clone()), fields: super::binding_api::fields(&mut tx, id).await?,
+            });
             output.item_tables.push(reference);
+        }
+    }
+    if output.configuration_tables.iter().any(|table| table.name == tables::BINDINGS) {
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
+            .bind(schema).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
+        for id in ids {
+            match super::binding_api::read(&mut tx, schema, context.role, id).await {
+                Ok(binding) => output.bindings.push(binding),
+                Err(error) if error.code() == tonic::Code::PermissionDenied => {},
+                Err(error) => return Err(error),
+            }
         }
     }
     let configured: bool = sqlx::query_scalar(
@@ -212,7 +241,7 @@ pub(super) async fn workspace(
 pub(super) async fn create_pool(
     pool: &PgPool,
     context: &OperationContext<'_>,
-    input: api::CreatePoolRequest,
+    mut input: api::CreatePoolRequest,
 ) -> Result<api::Pool, Status> {
     operations::authorize(pool, context, None).await?;
     for table in [tables::POOLS, tables::QUANTITY_TARGETS, tables::OPERATIONS] {
@@ -255,6 +284,9 @@ pub(super) async fn create_pool(
         row_id: contract::id(&item.row_id)?,
     };
     let mode = contract::mode(input.opening_mode)?;
+    if input.ledger_name.is_empty() && mode == OpeningMode::CreateQuantity {
+        input.ledger_name = format!("inventory:{}:{}", identity.table_id, identity.row_id);
+    }
     let quantity_type = match api::StockQuantityType::try_from(input.quantity_type) {
         Ok(api::StockQuantityType::Integer) => QuantityType::Integer,
         Ok(api::StockQuantityType::Decimal) => QuantityType::Decimal,
@@ -393,6 +425,16 @@ pub(super) async fn preview(
             None => snapshot::Inputs::new(after.pool.clone(), vec![], vec![]).evaluate()?,
         };
         let difference = impact::compare(&before, &after)?;
+        let evidence = super::explanations::load(
+            &mut tx, schema, plan.pool_id, context.role, current.snapshot.inputs().events(),
+            Some((&plan.events, preview.operation_id, &result.reason)),
+        ).await?;
+        let mut events = contract::movements(
+            &plan.events.iter().map(|event| event.event.clone()).collect::<Vec<_>>(), &after,
+        );
+        for event in &mut events {
+            event.evidence = evidence.get(&EventId(contract::id(&event.event_id)?)).cloned();
+        }
         result.pools.push(api::PoolImpact {
             pool_id: plan.pool_id.to_string(),
             calculation_id: current.id.to_string(),
@@ -419,16 +461,10 @@ pub(super) async fn preview(
                     }),
                     carrying_delta: change.carrying_delta.amount().normalize().to_string(),
                     allocations_changed: change.allocation_changed,
+                    evidence: evidence.get(&change.event).cloned(),
                 })
                 .collect(),
-            events: contract::movements(
-                &plan
-                    .events
-                    .iter()
-                    .map(|event| event.event.clone())
-                    .collect::<Vec<_>>(),
-                &after,
-            ),
+            events,
             accounting: plan
                 .accounting
                 .iter()
@@ -523,7 +559,17 @@ pub(super) async fn position(
             .cloned()
             .collect();
         events.sort_by_key(|event| event.order);
+        let evidence = super::explanations::load(&mut tx, schema, id, context.role, &events, None).await?;
         result.movements = contract::movements(&events, &replay);
+        for movement in &mut result.movements {
+            movement.evidence = evidence.get(&EventId(contract::id(&movement.event_id)?)).cloned();
+            if !movement.accepted_cost_revision_id.is_empty() {
+                let revision = contract::id(&movement.accepted_cost_revision_id)?;
+                movement.cost_revision_reason = calculation.snapshot.inputs().cost_revisions().iter()
+                    .find(|cost| cost.id == revision)
+                    .ok_or_else(|| Status::data_loss("Accepted inventory cost revision is missing"))?.reason.clone();
+            }
+        }
         result.remaining = Some(contract::amounts(
             replay.acquisition,
             replay.carrying,
@@ -533,13 +579,7 @@ pub(super) async fn position(
             .physical
             .iter()
             .map(|(location, quantity)| api::PhysicalQuantity {
-                location: match location {
-                    Location::Unlocated => "Unlocated".into(),
-                    Location::Site(record) => {
-                        format!("Location {} / {}", record.table_id, record.row_id)
-                    }
-                    Location::InTransit(event) => format!("In transit from {}", event.0),
-                },
+                location: Some(contract::location_value(*location)),
                 quantity: quantity.normalize().to_string(),
             })
             .collect();

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use serde::{Deserialize, Serialize};
@@ -271,6 +271,7 @@ pub(super) async fn preflight(
                 | BindingEffect::Transfer
                 | BindingEffect::Dispatch
                 | BindingEffect::Arrival
+                | BindingEffect::StockCount
         )
     {
         return Err(Status::failed_precondition(
@@ -498,6 +499,7 @@ async fn post(
     }
     let mut pools: BTreeMap<i64, PoolChange> = BTreeMap::new();
     let mut sources = BTreeMap::new();
+    let mut counted_locations = BTreeSet::new();
     for line in lines {
         reject_script_stock(
             tx,
@@ -520,7 +522,7 @@ async fn post(
             }
         }
         let item = identity(&line, &binding.item)?;
-        let (pool_id, currency): (i64, String) = sqlx::query_as("SELECT id, currency FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
+        let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
             .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
             .ok_or_else(|| Status::failed_precondition(format!("Set up opening stock and the stock quantity target for item {} before posting", item.row_id)))?;
         let quantity = binding.units.convert(
@@ -547,6 +549,7 @@ async fn post(
             }
         };
         let location = location(binding.location.as_ref(), &line, header.as_ref())?;
+        let sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
         let original = if let Some(column) = &binding.original {
             let original = identity(&line, column)?;
             rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
@@ -563,30 +566,7 @@ async fn post(
         };
         let movement = match binding.effect {
             BindingEffect::Receipt => {
-                let column = binding
-                    .amount
-                    .as_ref()
-                    .ok_or_else(|| Status::failed_precondition("Map the accepted purchase cost"))?;
-                if column.currency.as_deref() != Some(currency.as_str()) {
-                    return Err(Status::failed_precondition(
-                        "Accept an inventory currency conversion before posting this purchase cost",
-                    ));
-                }
-                let amount = money_from_decimal(
-                    parse_decimal_exact(line.value(column)?).map_err(Status::invalid_argument)?,
-                    &currency,
-                )
-                .map_err(Status::invalid_argument)?;
-                let total = match binding.amount_semantics {
-                    AmountSemantics::LineTotal => amount,
-                    AmountSemantics::UnitCost => MoneyCalculation::from(amount)
-                        .mul(
-                            parse_decimal_exact(line.value(&binding.quantity)?)
-                                .map_err(Status::invalid_argument)?,
-                        )
-                        .and_then(|amount| amount.finish(MoneyRounding::HalfUp))
-                        .map_err(Status::out_of_range)?,
-                };
+                let total = accepted_cost(binding, &line, &currency, quantity)?;
                 Movement::Receipt {
                     location,
                     portions: vec![CostPortion {
@@ -595,6 +575,24 @@ async fn post(
                         finality: finality(binding, &line, header.as_ref())?,
                     }],
                 }
+            }
+            BindingEffect::StockCount => {
+                if !counted_locations.insert((pool_id, location)) {
+                    return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location"));
+                }
+                let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location).await?;
+                let surplus = if quantity > before {
+                    let difference = super::allocation::subtract(quantity, before)?;
+                    Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
+                } else {
+                    if let Some(amount) = &binding.amount {
+                        if line.fields.get(&amount.physical).and_then(|value| value.as_deref()).is_some_and(|value| !value.is_empty()) {
+                            return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty"));
+                        }
+                    }
+                    None
+                };
+                Movement::StockCount { location, counted: quantity, surplus }
             }
             BindingEffect::Delivery | BindingEffect::Scrap => Movement::Issue {
                 location,
@@ -664,8 +662,7 @@ async fn post(
             .events
             .push(EventDraft {
                 effective,
-                sequence: u64::try_from(line.dependency.source.row_id)
-                    .map_err(crate::error::internal)?,
+                sequence,
                 movement,
                 external_identity: Some(key),
                 accounting_date: binding.accounting_date.as_ref().map(|column| {
@@ -693,6 +690,38 @@ async fn post(
 
 fn require_original(original: Option<EventId>) -> Result<EventId, Status> {
     original.ok_or_else(|| Status::failed_precondition("Select the original inventory movement"))
+}
+
+fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity: rust_decimal::Decimal) -> Result<crate::column_types::money::IsoMoney, Status> {
+    let column = binding.amount.as_ref().ok_or_else(|| Status::failed_precondition("Map the accepted stock cost"))?;
+    if column.currency.as_deref() != Some(currency) {
+        return Err(Status::failed_precondition("Accept an inventory currency conversion before posting this cost"));
+    }
+    let amount = money_from_decimal(parse_decimal_exact(line.value(column)?).map_err(Status::invalid_argument)?, currency)
+        .map_err(Status::invalid_argument)?;
+    match binding.amount_semantics {
+        AmountSemantics::LineTotal => Ok(amount),
+        AmountSemantics::UnitCost => MoneyCalculation::from(amount).mul(base_quantity)
+            .and_then(|amount| amount.mul(binding.units.denominator))
+            .and_then(|amount| amount.div(binding.units.numerator))
+            .and_then(|amount| amount.finish(MoneyRounding::HalfUp)).map_err(Status::out_of_range),
+    }
+}
+
+async fn count_balance(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, pool: i64, active: Option<i64>,
+    effective: EffectiveTime, sequence: u64, location: Location,
+) -> Result<rust_decimal::Decimal, Status> {
+    let Some(active) = active else { return Ok(rust_decimal::Decimal::ZERO); };
+    let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
+    calculation.snapshot.verify()?;
+    let inputs = calculation.snapshot.inputs();
+    let events: Vec<_> = inputs.events().iter()
+        .filter(|event| (event.order.time, event.order.sequence) <= (effective, sequence)).cloned().collect();
+    let ids: BTreeSet<_> = events.iter().map(|event| event.id).collect();
+    let costs = inputs.cost_revisions().iter().filter(|cost| ids.contains(&cost.receipt)).cloned().collect();
+    let before = super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate()?;
+    Ok(before.physical.get(&location).copied().unwrap_or_default())
 }
 
 fn finality(binding: &Binding, line: &Record, header: Option<&Record>) -> Result<CostFinality, Status> {

@@ -190,6 +190,17 @@ async fn load_pool(
             "Inventory item row is no longer available",
         ));
     }
+    for target in super::quantity_target::load(tx, schema_id, pool_id).await? {
+        if let Location::Site(location) = target.location {
+            rbac::authorize_catalogue_read_on(&mut **tx, role, location.table_id).await?;
+            let source = table_source::load(&mut **tx, location.table_id).await?;
+            if source.schema_id != schema_id { return Err(Status::data_loss("Stock location belongs to another profile")); }
+            let exists: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT", source.physical_relation(), source.scope_predicate()
+            ))).bind(location.row_id).fetch_optional(&mut **tx).await.map_err(lock_error)?;
+            if exists.is_none() { return Err(Status::failed_precondition("A configured stock location is no longer available")); }
+        }
+    }
     let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
     if currency != settings.currency {
         return Err(Status::data_loss(
@@ -246,12 +257,9 @@ async fn authorize_preview(
     preview: &Preview,
 ) -> Result<(), Status> {
     for plan in &preview.prepared.pools {
-        for source in plan.events.iter().filter_map(|event| event.source.as_ref()) {
-            rbac::authorize_catalogue_read_on(&mut **tx, role, source.line.source.table_id).await?;
-            if let Some(header) = &source.header {
-                rbac::authorize_catalogue_read_on(&mut **tx, role, header.source.table_id).await?;
-            }
-        }
+        let calculation = calculation::load(&mut **tx, schema_id, plan.pool_id, plan.calculation_id).await?;
+        super::explanations::load(tx, schema_id, plan.pool_id, role, calculation.snapshot.inputs().events(),
+            Some((&plan.events, preview.operation_id, &preview.prepared.reason))).await?;
         if !plan.accounting.is_empty() {
             let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
                 .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -425,6 +433,21 @@ pub(super) async fn prepare_on(
             accepted_costs.push(revision);
         }
         let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs))?;
+        let targets = super::quantity_target::load(tx, schema_id, change.pool_id).await?;
+        for prepared in &accepted_events {
+            if let Movement::Dispatch { from, to, .. } = prepared.event.movement {
+                let source = targets.iter().find(|target| target.location == from)
+                    .ok_or_else(|| Status::failed_precondition("Set up the dispatch stock location before posting"))?;
+                if !targets.iter().any(|target| target.location == to) {
+                    return Err(Status::failed_precondition("Set up the destination stock location before posting"));
+                }
+                super::quantity_target::adopt(tx, operation, super::quantity_target::Adoption {
+                    pool_id: change.pool_id, location: Location::InTransit(prepared.event.id),
+                    target: super::quantity_target::TargetSpec::Ledger { name: format!("inventory:{}:transit:{}", change.pool_id, prepared.event.id.0), quantity_type: source.quantity_type },
+                    mode: OpeningMode::CreateQuantity, expected_quantity: Decimal::ZERO,
+                }).await?;
+            }
+        }
         let quantity_target_ids = sqlx::query_scalar("SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id")
             .bind(schema_id).bind(change.pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
         let calculation = calculation::stage(
@@ -453,6 +476,7 @@ pub(super) async fn prepare_on(
     sqlx::query("UPDATE inventory_operations SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3")
         .bind(&value).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     let result = preview(id, "ready", value)?;
+    authorize_preview(tx, schema_id, context.role, &result).await?;
     Ok(result)
 }
 

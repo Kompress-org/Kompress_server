@@ -127,7 +127,28 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
         .collect()
 }
 
+pub(super) fn location(value: Option<api::StockLocation>) -> Result<Location, Status> {
+    let Some(value) = value else { return Ok(Location::Unlocated); };
+    match api::LocationKind::try_from(value.kind) {
+        Ok(api::LocationKind::Unlocated) if value.record.is_none() && value.dispatch_event_id.is_empty() => Ok(Location::Unlocated),
+        Ok(api::LocationKind::Site) if value.dispatch_event_id.is_empty() => {
+            let record = value.record.ok_or_else(|| Status::invalid_argument("Choose the stock location record"))?;
+            Ok(Location::Site(RecordIdentity { table_id: id(&record.table_id)?, row_id: id(&record.row_id)? }))
+        }
+        _ => Err(Status::invalid_argument("Choose an unlocated or physical stock location; transit is controlled by dispatch and arrival documents")),
+    }
+}
+
+pub(super) fn location_value(value: Location) -> api::StockLocation {
+    match value {
+        Location::Unlocated => api::StockLocation { kind: api::LocationKind::Unlocated as i32, record: None, dispatch_event_id: String::new() },
+        Location::Site(record) => api::StockLocation { kind: api::LocationKind::Site as i32, record: Some(api::RecordReference { table_id: record.table_id.to_string(), row_id: record.row_id.to_string() }), dispatch_event_id: String::new() },
+        Location::InTransit(event) => api::StockLocation { kind: api::LocationKind::InTransit as i32, record: None, dispatch_event_id: event.0.to_string() },
+    }
+}
+
 fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
+    let location = location(value.location)?;
     let effective = time(
         value
             .effective
@@ -154,12 +175,12 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
             let portions = portions(value.portions)?;
             if kind == api::EntryKind::Receipt {
                 Movement::Receipt {
-                    location: Location::Unlocated,
+                    location,
                     portions,
                 }
             } else {
                 Movement::Opening {
-                    location: Location::Unlocated,
+                    location,
                     portions,
                     mode: mode(value.opening_mode)?,
                     acquisition_order: EffectiveOrder {
@@ -179,7 +200,7 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
                 ));
             }
             Movement::Issue {
-                location: Location::Unlocated,
+                location,
                 quantity: decimal(&value.quantity)?,
                 kind: if kind == api::EntryKind::Delivery {
                     OutgoingKind::Delivery
@@ -316,6 +337,8 @@ pub(super) fn movements(events: &[Event], result: &ReplayResult) -> Vec<api::Mov
     events
         .iter()
         .map(|event| api::Movement {
+            evidence: None,
+            cost_revision_reason: String::new(),
             event_id: event.id.0.to_string(),
             effective: Some(time_value(event.order.time)),
             sequence: event.order.sequence.to_string(),
@@ -367,13 +390,7 @@ pub(super) fn movements(events: &[Event], result: &ReplayResult) -> Vec<api::Mov
                 .into_iter()
                 .flat_map(|effects| effects.iter())
                 .map(|(location, quantity)| api::PhysicalQuantity {
-                    location: match location {
-                        Location::Unlocated => "Unlocated".into(),
-                        Location::Site(record) => {
-                            format!("Location {} / {}", record.table_id, record.row_id)
-                        }
-                        Location::InTransit(event) => format!("In transit from {}", event.0),
-                    },
+                    location: Some(location_value(*location)),
                     quantity: quantity.normalize().to_string(),
                 })
                 .collect(),
