@@ -75,6 +75,7 @@ impl Capability for InventoryValuationCapability {
         if tables::EDITABLE.contains(&input.table.table_name) {
             configuration::lock(tx, input.table.schema_id).await?;
         }
+        super::documents::lock_source(tx, input.table.schema_id, input.table.table_definition_id).await?;
         Ok(None)
     }
 
@@ -86,6 +87,7 @@ impl Capability for InventoryValuationCapability {
     ) -> Result<Option<()>, Status> {
         configuration::row(tx, phase, context).await?;
         super::quantity_target::guard_row(tx, phase, context).await?;
+        super::documents::row(tx, phase, context).await?;
         Ok(None)
     }
 
@@ -233,7 +235,8 @@ async fn referenced_columns(
              EXISTS (SELECT 1 FROM inventory_bindings binding WHERE column_meta.id = ANY(ARRAY[
                  binding.header_link_column_id, binding.item_column_id, binding.quantity_column_id, binding.date_column_id,
                  binding.location_column_id, binding.destination_column_id, binding.amount_column_id,
-                 binding.original_column_id, binding.posting_column_id, binding.ownership_column_id]))
+                 binding.original_column_id, binding.posting_column_id, binding.ownership_column_id,
+                 binding.provisional_column_id, binding.estimate_reason_column_id, binding.estimate_date_column_id, binding.accounting_date_column_id]))
              OR EXISTS (SELECT 1 FROM inventory_quantity_targets WHERE target_column_id = column_meta.id)
          ) ORDER BY column_meta.id",
     ).bind(table_id).fetch_all(connection).await.map_err(crate::error::internal)

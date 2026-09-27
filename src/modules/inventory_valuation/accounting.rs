@@ -219,7 +219,11 @@ pub(super) async fn prepare(
                 }
                 current
             }
-            None => Rule::select(&mut **tx, setup.profile_id, change.kind, None).await?,
+            None => {
+                let binding = events.iter().find(|event| event.event.id == change.event)
+                    .and_then(|event| event.source.as_ref()).map(|source| source.binding.binding_id);
+                Rule::select(&mut **tx, setup.profile_id, change.kind, binding).await?
+            }
         };
         rule.validate(tx, &settings).await?;
         let effect = change

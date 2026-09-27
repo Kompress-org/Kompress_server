@@ -12,6 +12,7 @@ mod calculation;
 mod capability;
 mod configuration;
 mod configuration_model;
+mod documents;
 mod engine;
 mod impact;
 pub(crate) mod grpc;
@@ -38,6 +39,8 @@ mod accounting_effects_tests;
 mod accounting_tests;
 #[cfg(test)]
 mod api_tests;
+#[cfg(test)]
+mod document_tests;
 #[cfg(test)]
 mod recognition_tests;
 #[cfg(test)]

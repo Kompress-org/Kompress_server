@@ -92,6 +92,7 @@ pub(super) struct PreparedEvent {
     pub event: Event,
     pub external_identity: Option<String>,
     pub accounting_date: Option<super::accounting::BusinessDate>,
+    pub source: Option<super::documents::SourceEvidence>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

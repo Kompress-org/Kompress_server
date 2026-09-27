@@ -220,9 +220,9 @@ pub(super) async fn row(
         }
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str())
         {
-            return Err(Status::failed_precondition(
-                "Run inventory adoption preflight before enabling this binding; its source, unit or workflow configuration changed",
-            ));
+            super::documents::preflight(tx, &binding).await?;
+            sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = $1 WHERE schema_id = $2 AND id = $3")
+                .bind(&fingerprint).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
         if !binding.enabled {
             sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2")

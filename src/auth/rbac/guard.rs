@@ -363,11 +363,21 @@ pub(crate) async fn authorize_catalogue_read_on(
     role: &str,
     id: i64,
 ) -> Result<(), Status> {
+    authorize_catalogue_on(connection, role, id, action::READ).await
+}
+
+pub(crate) async fn authorize_catalogue_on(
+    connection: &mut sqlx::PgConnection,
+    role: &str,
+    id: i64,
+    action: &str,
+) -> Result<(), Status> {
+    reject_structural_write(role, action)?;
     let object = table_definition_object(connection, id).await?
         .ok_or_else(|| Status::permission_denied("The source account catalogue is no longer accessible"))?;
-    if enforce(role, &object, action::READ).map_err(crate::error::internal)? {
+    if enforce(role, &object, action).map_err(crate::error::internal)? {
         Ok(())
     } else {
-        Err(denied(role, &object, action::READ))
+        Err(denied(role, &object, action))
     }
 }

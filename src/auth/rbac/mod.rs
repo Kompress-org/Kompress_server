@@ -71,4 +71,4 @@ pub use roles::{
     outranks, rank,
 };
 
-pub(crate) use guard::authorize_catalogue_read_on;
+pub(crate) use guard::{authorize_catalogue_on, authorize_catalogue_read_on};

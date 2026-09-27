@@ -11,8 +11,14 @@ use super::configuration_tests::{save, settings_request};
 use super::{api, api_contract, operations};
 use crate::capabilities::contracts::OperationContext;
 
-async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::CreatePoolRequest) {
-    let (db, actor) = super::configuration_tests::setup(pool).await;
+pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::CreatePoolRequest) {
+    let (db, _) = super::configuration_tests::setup(pool).await;
+    let actor: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ('inventory_operator', 'accountant', 'SK') RETURNING id")
+        .fetch_one(pool).await.unwrap();
+    for action in ["read", "insert", "update", "delete"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ('accountant', 'data:inventory_first/*', $1)")
+            .bind(action).execute(pool).await.unwrap();
+    }
     match crate::auth::rbac::init_rbac(pool).await {
         Ok(()) => {}
         Err(crate::auth::error::AuthError::ConfigError(message))
@@ -70,7 +76,7 @@ async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::CreatePoolReq
     (
         OperationContext {
             actor_id: actor,
-            role: "superadmin",
+            role: "accountant",
             profile_name: "inventory_first",
         },
         wire::CreatePoolRequest {

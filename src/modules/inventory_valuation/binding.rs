@@ -17,6 +17,7 @@ use super::configuration_model::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum ColumnKind {
+    Text,
     Integer,
     Decimal,
     Money,
@@ -110,6 +111,10 @@ pub(super) struct Binding {
     pub original: Option<Column>,
     pub posting: Option<Column>,
     pub owned: Option<Column>,
+    pub provisional: Option<Column>,
+    pub estimate_reason: Option<Column>,
+    pub estimate_date: Option<Column>,
+    pub accounting_date: Option<Column>,
     pub effect: BindingEffect,
     pub trigger: PostingTrigger,
     pub amount_semantics: AmountSemantics,
@@ -202,6 +207,7 @@ impl Binding {
                 ColumnKind::Link
             } else {
                 match field_type.to_ascii_lowercase().as_str() {
+                    "text" => ColumnKind::Text,
                     "int" | "bigint" => ColumnKind::Integer,
                     "numeric" => ColumnKind::Decimal,
                     "money" => ColumnKind::Money,
@@ -270,6 +276,10 @@ impl Binding {
             original: optional("original_column_id")?,
             posting: optional("posting_column_id")?,
             owned: optional("ownership_column_id")?,
+            provisional: optional("provisional_column_id")?,
+            estimate_reason: optional("estimate_reason_column_id")?,
+            estimate_date: optional("estimate_date_column_id")?,
+            accounting_date: optional("accounting_date_column_id")?,
             effect: BindingEffect::parse(&text("effect")?)?,
             trigger: PostingTrigger::parse(&text("posting_trigger")?)?,
             amount_semantics: AmountSemantics::parse(&text("amount_semantics")?)?,
@@ -288,6 +298,23 @@ impl Binding {
                 .map_err(crate::error::internal)?,
         };
         binding.validate()?;
+        if let Some(posting) = &binding.posting {
+            let (definition, alias): (serde_json::Value, String) = sqlx::query_as(
+                "SELECT definition.columns, column_meta.display_name FROM table_definitions definition
+                 JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+                 WHERE definition.id = $1 AND column_meta.id = $2",
+            ).bind(posting.table_id).bind(posting.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
+                serde_json::from_value(definition).map_err(crate::error::internal)?;
+            if columns.iter().find(|column| column.name == alias).is_none_or(|column| !matches!(
+                common::proto::komp_ac::table_definition::BooleanLedgerOperator::try_from(column.boolean_ledger),
+                Ok(common::proto::komp_ac::table_definition::BooleanLedgerOperator::Unspecified)
+            )) {
+                return Err(Status::failed_precondition(
+                    "Inventory posting requires an ordinary boolean field; a boolean-ledger projection cannot post a stock document",
+                ));
+            }
+        }
         for column in columns
             .values()
             .filter(|column| column.kind == ColumnKind::Link)
@@ -367,6 +394,16 @@ impl Binding {
                 "This inventory document role requires an original-movement link",
             ));
         }
+        match (&self.provisional, &self.estimate_reason, &self.estimate_date) {
+            (None, None, None) => {}
+            (Some(flag), Some(reason), Some(date)) if self.effect == BindingEffect::Receipt => {
+                flag.require(&[ColumnKind::Boolean])?;
+                reason.require(&[ColumnKind::Text])?;
+                date.require(&[ColumnKind::Date])?;
+            }
+            _ => return Err(Status::invalid_argument("Provisional receipts require a boolean flag, estimate reason and estimate date mapping")),
+        }
+        if let Some(date) = &self.accounting_date { date.require(&[ColumnKind::Date])?; }
         if matches!(
             self.effect,
             BindingEffect::Transfer | BindingEffect::Dispatch
@@ -419,6 +456,8 @@ impl Binding {
             .chain(self.original.iter())
             .chain(self.posting.iter())
             .chain(self.owned.iter());
+        let roles = roles.chain(self.provisional.iter()).chain(self.estimate_reason.iter())
+            .chain(self.estimate_date.iter()).chain(self.accounting_date.iter());
         let mut ids = BTreeSet::new();
         for column in roles {
             if column.id <= 0

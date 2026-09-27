@@ -49,6 +49,10 @@ pub(super) const BINDING_COLUMNS: &[&str] = &[
     "original_column_id",
     "posting_column_id",
     "ownership_column_id",
+    "provisional_column_id",
+    "estimate_reason_column_id",
+    "estimate_date_column_id",
+    "accounting_date_column_id",
 ];
 
 pub(super) fn declarations() -> Vec<ExposedTable> {
