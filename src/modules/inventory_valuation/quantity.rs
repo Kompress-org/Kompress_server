@@ -5,12 +5,15 @@ use serde_json::{Value, json};
 use sqlx::{Acquire, Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::column_types::money_calculation::rational;
 use crate::column_types::stored_decimal;
-use crate::quantity_ledger::{PostQuantityEntry, QuantityChange, QuantityType, ledger};
+use crate::quantity_ledger::{
+    PostQuantityEntry, QuantityChange, QuantityOwner, QuantityType, ledger,
+};
 
 use super::allocation::{add, subtract};
 use super::calculation::{self, Calculation, Operation};
-use super::model::{EventId, Location, Movement, OpeningMode, ReplayResult};
+use super::model::{EventId, Movement, OpeningMode, ReplayResult};
 use super::quantity_target::{self, Target};
 use super::snapshot::Inputs;
 
@@ -30,17 +33,20 @@ pub(crate) async fn authorize_ledger_change(
     previous_balance: Decimal,
     permit: Option<&LedgerPermit>,
 ) -> Result<(), Status> {
-    let target: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND ledger_name = $2",
+    let owner: Option<(i16, i64)> = sqlx::query_as(
+        "SELECT owner_kind, owner_id FROM quantity_ledger_owners WHERE schema_id = $1 AND name = $2",
     )
     .bind(schema_id)
     .bind(&entry.name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
+    let target = owner
+        .map(|(kind, id)| QuantityOwner::from_code(kind).map(|owner| (owner, id)))
+        .transpose()?;
     match (target, permit) {
         (None, None) => Ok(()),
-        (Some(target_id), Some(permit))
+        (Some((QuantityOwner::InventoryValuation, target_id)), Some(permit))
             if permit.schema_id == schema_id
                 && permit.target_id == target_id
                 && permit.entry == *entry
@@ -132,7 +138,7 @@ fn change_for(
     let delta = subtract(after_quantity, expected)?;
     let mut event_changes = Vec::new();
     let mut event_ids = Vec::new();
-    let mut total = Decimal::ZERO;
+    let mut total = rational(Decimal::ZERO);
     for event in before
         .quantity_effects
         .keys()
@@ -154,13 +160,13 @@ fn change_for(
             .unwrap_or_default();
         let change = subtract(new, old)?;
         if !change.is_zero() {
-            total = add(total, change)?;
+            total += rational(change);
             event_ids.push(event);
             event_changes
                 .push(json!({ "event": event, "quantity": change.normalize().to_string() }));
         }
     }
-    if subtract(total, adopted)? != delta {
+    if total - rational(adopted) != rational(delta) {
         return Err(Status::data_loss(
             "Inventory event quantities do not reconcile to the ledger change",
         ));
@@ -217,12 +223,13 @@ async fn apply_inner(
         None => Inputs::new(setup.clone(), vec![], vec![]).evaluate()?,
     };
     let after = calculation.snapshot.verify()?;
-    let event_ids = calculation
-        .snapshot
-        .inputs()
-        .events()
-        .iter()
-        .map(|event| event.id.0)
+    let event_ids = before
+        .quantity_effects
+        .keys()
+        .chain(after.quantity_effects.keys())
+        .map(|event| event.0)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect::<Vec<_>>();
     let retained_events: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND id = ANY($3)",
@@ -375,6 +382,11 @@ async fn apply_inner(
         } else {
             None
         };
+        if change.event.is_some() && event_id.is_none() {
+            return Err(Status::data_loss(
+                "Inventory quantity contribution references a missing retained event",
+            ));
+        }
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO inventory_quantity_contributions (schema_id, operation_id, target_id, calculation_id, event_id, ledger_entry_id, signed_quantity, evidence)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",

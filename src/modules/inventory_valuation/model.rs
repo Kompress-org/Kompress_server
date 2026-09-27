@@ -324,12 +324,20 @@ pub(super) struct MovementCost {
 }
 
 #[derive(Clone, Debug)]
+pub(super) struct ValueEffect {
+    pub acquisition: IsoMoney,
+    pub carrying: IsoMoney,
+    pub provisional: bool,
+}
+
+#[derive(Clone, Debug)]
 pub(super) struct ReplayResult {
     pub pool: Pool,
     pub layers: Vec<Layer>,
     pub outgoing: BTreeMap<EventId, MovementCost>,
     pub physical: BTreeMap<Location, Decimal>,
     pub quantity_effects: BTreeMap<EventId, BTreeMap<Location, Decimal>>,
+    pub value_effects: BTreeMap<EventId, ValueEffect>,
     pub acquisition: IsoMoney,
     pub carrying: IsoMoney,
     pub provisional: bool,

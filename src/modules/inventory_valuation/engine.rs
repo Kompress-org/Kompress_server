@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rust_decimal::Decimal;
 use tonic::Status;
 
-use crate::column_types::money::{IsoMoney, add_money};
+use crate::column_types::money::{IsoMoney, add_money, subtract_money};
 
 use super::allocation::{
     CostBalance, CostSlice, add, distribute, positive, subtract, validate_amount,
@@ -138,6 +138,9 @@ pub(super) fn replay(
     };
     let mut supplier_returned = BTreeMap::<EventId, Decimal>::new();
     let mut quantity_effects = BTreeMap::new();
+    let mut value_effects = BTreeMap::new();
+    let mut acquisition = zero(pool);
+    let mut carrying = zero(pool);
     for event in ordered {
         let physical_before = state.physical.clone();
         match &event.movement {
@@ -304,14 +307,27 @@ pub(super) fn replay(
             }
         }
         quantity_effects.insert(event.id, effects);
+        let mut acquisition_after = zero(pool);
+        let mut carrying_after = zero(pool);
+        let adjusted = state.adjustments.iter().find(|adjustment| adjustment.event == event.id);
+        let mut provisional = state.outgoing.get(&event.id).is_some_and(|cost| cost.provisional);
+        for layer in &state.layers {
+            acquisition_after = add_money(acquisition_after, layer.balance.acquisition()).map_err(Status::out_of_range)?;
+            carrying_after = add_money(carrying_after, layer.balance.carrying()).map_err(Status::out_of_range)?;
+            if layer.id.incoming == event.id || adjusted.is_some_and(|adjustment| adjustment.layers.iter().any(|changed| changed.layer == layer.id)) {
+                provisional |= layer.finality.is_provisional();
+            }
+        }
+        value_effects.insert(event.id, ValueEffect {
+            acquisition: subtract_money(acquisition_after, acquisition).map_err(Status::out_of_range)?,
+            carrying: subtract_money(carrying_after, carrying).map_err(Status::out_of_range)?,
+            provisional,
+        });
+        acquisition = acquisition_after;
+        carrying = carrying_after;
     }
-    let mut acquisition = zero(pool);
-    let mut carrying = zero(pool);
     let mut provisional = false;
     for layer in &state.layers {
-        acquisition =
-            add_money(acquisition, layer.balance.acquisition()).map_err(Status::out_of_range)?;
-        carrying = add_money(carrying, layer.balance.carrying()).map_err(Status::out_of_range)?;
         provisional |= layer.balance.available() > Decimal::ZERO && layer.finality.is_provisional();
     }
     Ok(ReplayResult {
@@ -320,6 +336,7 @@ pub(super) fn replay(
         outgoing: state.outgoing,
         physical: state.physical,
         quantity_effects,
+        value_effects,
         acquisition,
         carrying,
         provisional,

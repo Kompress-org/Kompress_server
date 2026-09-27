@@ -207,6 +207,9 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(common::proto::komp_ac::companies::companies_server::CompaniesServer::new(companies_service)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::pricing::pricing_server::PricingServer::new(pricing_service)
             .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE)))
+        .add_service(auth_layer.wrap(common::proto::komp_ac::inventory_valuation::inventory_valuation_server::InventoryValuationServer::new(
+            crate::modules::inventory_valuation::grpc::InventoryValuationService { db_pool: db_pool.clone() })
+            .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE)))
         .add_service(auth_layer.wrap(common::proto::komp_ac::bank_reconciliation::bank_reconciliation_server::BankReconciliationServer::new(
             crate::modules::bank_reconciliation::grpc::BankReconciliationService { db_pool: db_pool.clone() })
             .max_decoding_message_size(9 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)))

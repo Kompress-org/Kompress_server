@@ -77,6 +77,36 @@ async fn post_journal_with_actor(
     request: PostJournalRequest,
     actor: Option<Uuid>,
 ) -> Result<Journal, Status> {
+    let profile_name = request.profile_name.clone();
+    let mut tx = db_pool.begin().await.map_err(crate::error::internal)?;
+    let journal_id = post_journal_in_transaction(&mut tx, request, actor).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    load_journal(db_pool, &profile_name, journal_id, false).await
+}
+
+pub(crate) async fn post_journal_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    request: PostJournalRequest,
+    actor: Option<Uuid>,
+) -> Result<i64, Status> {
+    let mut savepoint = sqlx::Acquire::begin(&mut **tx).await.map_err(crate::error::internal)?;
+    match post_journal_changes(&mut savepoint, request, actor).await {
+        Ok(id) => {
+            savepoint.commit().await.map_err(crate::error::internal)?;
+            Ok(id)
+        }
+        Err(error) => {
+            savepoint.rollback().await.map_err(crate::error::internal)?;
+            Err(error)
+        }
+    }
+}
+
+async fn post_journal_changes(
+    tx: &mut Transaction<'_, Postgres>,
+    request: PostJournalRequest,
+    actor: Option<Uuid>,
+) -> Result<i64, Status> {
     let PostJournalRequest {
         profile_name,
         journal_id,
@@ -86,7 +116,7 @@ async fn post_journal_with_actor(
         journal_name,
         accounting_date,
     } = request;
-    let relations = resolve_accounting_relations(db_pool, &profile_name).await?;
+    let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
     let (journal_name, create_accounting_date) = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
@@ -115,14 +145,11 @@ async fn post_journal_with_actor(
         }
     };
 
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start journal transaction: {}", error))
-    })?;
-    let accounting_currency = accounting_currency(&mut tx, &relations).await?;
+    let accounting_currency = accounting_currency(tx, &relations).await?;
     let (journal_id, posting_currency, transaction_date) = match journal_id {
         None => {
             let create_accounting_date = create_accounting_date.ok_or_else(|| crate::error::internal("New journal has no accounting date"))?;
-            let period_id = resolve_accounting_period(&mut tx, relations.schema_id(), create_accounting_date).await?;
+            let period_id = resolve_accounting_period(tx, relations.schema_id(), create_accounting_date).await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO {} (schema_id, journal_name, currency, description, accounting_period_id)
                    VALUES ({profile_id}, $1, $2, $3, $4)
@@ -134,16 +161,16 @@ async fn post_journal_with_actor(
             .bind(&accounting_currency)
             .bind(&description)
             .bind(period_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
             (journal_id, currency, create_accounting_date)
         }
         Some(journal_id) => {
-            let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
-            let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+            let journal_currency = lock_mutable_journal(tx, &relations, journal_id).await?;
+            let period_id = ensure_journal_period_mutable(tx, &relations, journal_id).await?;
             let accounting_date = create_accounting_date.ok_or_else(|| Status::invalid_argument("A posting date is required"))?;
-            if resolve_accounting_period(&mut tx, relations.schema_id(), accounting_date).await? != period_id {
+            if resolve_accounting_period(tx, relations.schema_id(), accounting_date).await? != period_id {
                 return Err(Status::invalid_argument("The posting date belongs to a different accounting period than the journal"));
             }
             if journal_currency != accounting_currency {
@@ -165,8 +192,8 @@ async fn post_journal_with_actor(
         .map(|line| line.conversion_options.clone())
         .collect::<Vec<_>>();
     let posting = validate_manual_posting(&posting_currency, lines)?;
-    let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
-    let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
+    let first_line_number = next_line_number(tx, &relations, journal_id).await?;
+    let lines_definition_id = journal_lines_definition_id(tx, &relations).await?;
     let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
     for (index, (line, conversion_options)) in posting
         .lines()
@@ -182,9 +209,9 @@ async fn post_journal_with_actor(
 
         // A line arriving in another currency is converted into the profile accounting
         // currency and its direct-rate evidence is retained atomically.
-        let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let line_id = reserve_journal_line_id(tx, &relations).await?;
         let prepared_amount = prepare_journal_amount(
-            &mut tx,
+            tx,
             &relations,
             lines_definition_id,
             line_id,
@@ -196,7 +223,7 @@ async fn post_journal_with_actor(
         )
         .await?;
         let account_id = crate::modules::accounting::accounts::tracking::resolve_account_path_id(
-            &mut tx,
+            tx,
             &relations,
             line.account(),
             line.currency_code(),
@@ -222,21 +249,21 @@ async fn post_journal_with_actor(
         .bind(prepared_amount.original_currency)
         .bind(prepared_amount.conversion_evidence_id)
         .bind(prepared_amount.conversion_table_definition_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
         inserted_line_ids.push(line_id);
     }
-    refresh_journal_totals(&mut tx, &relations, journal_id).await?;
+    refresh_journal_totals(tx, &relations, journal_id).await?;
     crate::modules::accounting::accounts::tracking::record_inserted_journal_lines(
-        &mut tx,
+        tx,
         &relations,
         &inserted_line_ids,
     )
     .await?;
 
     enqueue_search_index_job(
-        &mut tx,
+        tx,
         &profile_name,
         JOURNAL_TABLE_NAME,
         journal_id,
@@ -247,10 +274,7 @@ async fn post_journal_with_actor(
         crate::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit journal posting: {}", error))
-    })?;
-    load_journal(db_pool, &profile_name, journal_id, false).await
+    Ok(journal_id)
 }
 
 pub async fn close_journal(
@@ -782,6 +806,7 @@ pub async fn correct_journal(
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
     let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
+    crate::modules::inventory_valuation::guard_accounting_journal(&mut tx, relations.schema_id(), journal_id).await?;
     let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
     if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await? != period_id {
         return Err(Status::invalid_argument("The correction date belongs to a different accounting period than the journal"));
@@ -1033,6 +1058,7 @@ pub async fn soft_delete_source_lines(
 
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
+        crate::modules::inventory_valuation::guard_accounting_journal(tx, relations.schema_id(), journal_id).await?;
         let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
         ensure_journal_period_mutable(tx, &relations, journal_id).await?;
         if was_closed {
@@ -1264,6 +1290,7 @@ async fn lock_mutable_journal(
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let closed: bool = row.try_get("closed").map_err(row_error)?;
+    crate::modules::inventory_valuation::guard_accounting_journal(tx, relations.schema_id(), journal_id).await?;
     if closed {
         return Err(Status::failed_precondition(format!(
             "Journal {} is closed",
@@ -1781,6 +1808,46 @@ mod tests {
                 OR to_regclass('company.currency_conversions') IS NOT NULL"#,
         ).fetch_one(&pool).await.unwrap();
         assert!(!rate_storage);
+
+        let mut before = Vec::new();
+        for table in ["general_ledger", "journal_lines", "quantity_ledger", "search_index_outbox"] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool).await.unwrap();
+            before.push((table, count));
+        }
+        let request = PostJournalRequest {
+            profile_name: "company".into(), journal_name: "ATOMIC".into(), currency: "EUR".into(),
+            lines: vec![
+                JournalLineInput { account: "311".into(), side: JournalSide::Debit.into(), amount: "30".into(), ..Default::default() },
+                JournalLineInput { account: "604".into(), side: JournalSide::Credit.into(), amount: "30".into(), ..Default::default() },
+            ], ..Default::default()
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let id = post_journal_in_transaction(&mut tx, request.clone(), Some(actor)).await.unwrap();
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM journal_lines WHERE journal_entry_id = $1")
+            .bind(id).fetch_one(&mut *tx).await.unwrap(), 2);
+        assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM general_ledger WHERE id = $1")
+            .bind(id).fetch_one(&pool).await.unwrap(), 0);
+        tx.rollback().await.unwrap();
+        for (table, count) in &before {
+            assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool).await.unwrap(), *count);
+        }
+
+        let mut invalid = request.clone();
+        invalid.lines[1].account = "999".into();
+        let mut tx = pool.begin().await.unwrap();
+        assert!(post_journal_in_transaction(&mut tx, invalid, Some(actor)).await.is_err());
+        // Even callers that retain their transaction cannot commit a partial journal.
+        tx.commit().await.unwrap();
+        for (table, count) in &before {
+            assert_eq!(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+                .fetch_one(&pool).await.unwrap(), *count);
+        }
+        let mut tx = pool.begin().await.unwrap();
+        let id = post_journal_in_transaction(&mut tx, request, Some(actor)).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(load_journal(&pool, "company", id, false).await.unwrap().lines.len(), 2);
     }
 
     #[test]

@@ -14,11 +14,14 @@ pub(super) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::generated("inventory_binding_effect"),
     ColumnTypeSpec::generated("inventory_table_ref"),
     ColumnTypeSpec::generated("inventory_column_ref"),
+    ColumnTypeSpec::generated("inventory_account_ref"),
+    ColumnTypeSpec::generated("inventory_accounting_effect"),
+    ColumnTypeSpec::generated("inventory_recognition_trigger"),
 ];
 
 pub(super) fn storage_type(field_type: &str) -> Option<&'static str> {
     match field_type.to_ascii_lowercase().as_str() {
-        "inventory_table_ref" | "inventory_column_ref" => Some("BIGINT"),
+        "inventory_table_ref" | "inventory_column_ref" | "inventory_account_ref" => Some("BIGINT"),
         value if options(value).is_some() => Some("TEXT"),
         _ => None,
     }
@@ -34,6 +37,8 @@ pub(super) fn options(field_type: &str) -> Option<IntrinsicOptions> {
         "inventory_amount_semantics" => AmountSemantics::VALUES,
         "inventory_ownership" => Ownership::VALUES,
         "inventory_binding_effect" => BindingEffect::VALUES,
+        "inventory_accounting_effect" => super::accounting_effects::EffectKind::VALUES,
+        "inventory_recognition_trigger" => RecognitionTrigger::VALUES,
         _ => return None,
     };
     Some(IntrinsicOptions {

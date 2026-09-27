@@ -7,7 +7,7 @@ use tonic::Status;
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::table_source::{self, TableSource, quote};
 use crate::column_types::stored_decimal;
-use crate::quantity_ledger::{QuantityLedgerEntry, QuantityType, ledger};
+use crate::quantity_ledger::{QuantityLedgerEntry, QuantityOwner, QuantityType, ledger};
 
 use super::calculation::Operation;
 use super::model::{Location, OpeningMode, RecordIdentity};
@@ -68,8 +68,8 @@ pub(crate) async fn require_unmanaged_stream(
     name: &str,
 ) -> Result<(), Status> {
     let managed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM inventory_quantity_targets target JOIN schemas profile ON profile.id = target.schema_id
-         WHERE profile.name = $1 AND target.ledger_name = $2)",
+        "SELECT EXISTS (SELECT 1 FROM quantity_ledger_owners owner JOIN schemas profile ON profile.id = owner.schema_id
+         WHERE profile.name = $1 AND owner.name = $2)",
     ).bind(profile).bind(name).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if managed {
         return Err(conflict());
@@ -377,18 +377,23 @@ pub(super) async fn adopt(
         &unit,
         adoption.expected_quantity,
     )?;
+    require_unmanaged_stream(tx, &profile, &ledger_name).await?;
     let mode = match adoption.mode {
         OpeningMode::CreateQuantity => "create_quantity",
         OpeningMode::AttachExistingQuantity => "attach_existing_quantity",
     };
-    sqlx::query_scalar(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO inventory_quantity_targets (schema_id, pool_id, location_key, target_table_id, target_row_id, target_column_id,
              ledger_name, quantity_type, unit, adopted_quantity, opening_mode, adoption_operation_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id",
     ).bind(operation.schema_id).bind(adoption.pool_id).bind(location_key)
         .bind(projection.as_ref().map(|column| column.identity.row.table_id)).bind(projection.as_ref().map(|column| column.identity.row.row_id))
-        .bind(projection.as_ref().map(|column| column.identity.column_id)).bind(ledger_name).bind(quantity_type.code()).bind(unit)
-        .bind(adoption.expected_quantity).bind(mode).bind(operation.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+        .bind(projection.as_ref().map(|column| column.identity.column_id)).bind(&ledger_name).bind(quantity_type.code()).bind(unit)
+        .bind(adoption.expected_quantity).bind(mode).bind(operation.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query("INSERT INTO quantity_ledger_owners (schema_id, name, owner_kind, owner_id) VALUES ($1, $2, $3, $4)")
+        .bind(operation.schema_id).bind(ledger_name).bind(QuantityOwner::InventoryValuation.code()).bind(id)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(id)
 }
 
 pub(super) async fn load(
@@ -397,11 +402,25 @@ pub(super) async fn load(
     pool_id: i64,
 ) -> Result<Vec<Target>, Status> {
     let rows = sqlx::query(
-        "SELECT id, location_key, target_table_id, target_row_id, target_column_id, ledger_name, quantity_type, unit,
-                adopted_quantity, opening_mode, adoption_calculation_id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id",
+        "SELECT target.id, target.location_key, target.target_table_id, target.target_row_id, target.target_column_id,
+                target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity, target.opening_mode,
+                target.adoption_calculation_id, owner.owner_kind, owner.owner_id
+         FROM inventory_quantity_targets target LEFT JOIN quantity_ledger_owners owner ON owner.schema_id = target.schema_id AND owner.name = target.ledger_name
+         WHERE target.schema_id = $1 AND target.pool_id = $2 ORDER BY target.id",
     ).bind(schema_id).bind(pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut targets = Vec::with_capacity(rows.len());
     for row in rows {
+        let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
+        let owner_kind: Option<i16> = row.try_get("owner_kind").map_err(crate::error::internal)?;
+        let owner_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;
+        if owner_kind.map(QuantityOwner::from_code).transpose()?
+            != Some(QuantityOwner::InventoryValuation)
+            || owner_id != Some(id)
+        {
+            return Err(Status::data_loss(
+                "Inventory quantity target is missing its matching ledger ownership",
+            ));
+        }
         let ids: (Option<i64>, Option<i64>, Option<i64>) = (
             row.try_get("target_table_id")
                 .map_err(crate::error::internal)?,

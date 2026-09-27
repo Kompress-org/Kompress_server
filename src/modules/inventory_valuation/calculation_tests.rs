@@ -128,6 +128,8 @@ async fn staged_calculation_is_durable_idempotent_and_does_not_publish_stock(poo
     .unwrap();
     assert_eq!(retry.id, first.id);
     assert_eq!(retry.state, CalculationState::Ready);
+    assert_eq!(retry.impact["accounting_effects"][0]["kind"], "receipt");
+    assert_eq!(retry.impact["accounting_effects"][0]["carrying_delta"]["amount"], "50");
     assert_eq!(
         retry.snapshot.saved_projection(),
         first.snapshot.saved_projection()

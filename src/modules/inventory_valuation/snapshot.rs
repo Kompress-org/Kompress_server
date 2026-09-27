@@ -243,6 +243,9 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
         }).collect::<Vec<_>>();
         json!({ "event": event, "effects": effects })
     }).collect::<Vec<_>>();
+    let value_effects = result.value_effects.iter().map(|(event, effect)| {
+        json!({ "event": event, "acquisition": amount(effect.acquisition), "carrying": amount(effect.carrying), "provisional": effect.provisional })
+    }).collect::<Vec<_>>();
     let adjustments = result
         .adjustments
         .iter()
@@ -257,7 +260,7 @@ pub(super) fn projection(result: &ReplayResult) -> Value {
         .collect::<Vec<_>>();
     json!({ "pool": result.pool, "layers": layers, "outgoing": outgoing, "physical": physical,
         "acquisition": amount(result.acquisition), "carrying": amount(result.carrying), "provisional": result.provisional,
-        "accepted_cost_revisions": revisions, "adjustments": adjustments, "quantity_effects": quantity_effects })
+        "accepted_cost_revisions": revisions, "adjustments": adjustments, "quantity_effects": quantity_effects, "value_effects": value_effects })
 }
 
 pub(super) fn impact_projection(impact: &CorrectionImpact) -> Value {

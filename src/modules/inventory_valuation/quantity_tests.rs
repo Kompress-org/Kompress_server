@@ -177,7 +177,115 @@ async fn attaching_existing_stock_never_posts_it_again_and_retries_are_idempoten
     )
     .await
     .unwrap();
+    ledger::post_quantity_entry_in_transaction(
+        &mut tx,
+        PostQuantityEntry {
+            profile_name: "inventory_first".into(),
+            name: "unmanaged_money".into(),
+            quantity_type: QuantityType::Money,
+            unit: "EUR".into(),
+            change: QuantityChange::Add(dec!(1.25)),
+        },
+    )
+    .await
+    .unwrap();
     tx.rollback().await.unwrap();
+}
+
+#[test]
+fn physical_event_evidence_distinguishes_dispatch_arrival_count_and_value_changes() {
+    let date = EffectiveTime::Date(jiff::civil::Date::new(2026, 1, 1).unwrap());
+    let pool = Pool {
+        profile_id: 1,
+        item: RecordIdentity {
+            table_id: 1,
+            row_id: 1,
+        },
+        unit: "kg".into(),
+        currency: rusty_money::iso::EUR,
+        cutover: date,
+    };
+    let location = Location::Site(RecordIdentity {
+        table_id: 2,
+        row_id: 1,
+    });
+    let event = |id, movement| Event {
+        id: EventId(id),
+        order: EffectiveOrder {
+            time: date,
+            sequence: id as u64,
+            event: EventId(id),
+        },
+        movement,
+    };
+    let money =
+        |amount| crate::column_types::money::IsoMoney::from_decimal(amount, rusty_money::iso::EUR);
+    let result = super::engine::replay(
+        &pool,
+        &[
+            event(
+                1,
+                Movement::Receipt {
+                    location: Location::Unlocated,
+                    portions: vec![CostPortion {
+                        quantity: dec!(10),
+                        total: money(dec!(50)),
+                        finality: CostFinality::Final,
+                    }],
+                },
+            ),
+            event(
+                2,
+                Movement::Dispatch {
+                    from: Location::Unlocated,
+                    to: location,
+                    quantity: dec!(4),
+                },
+            ),
+            event(
+                3,
+                Movement::Arrival {
+                    dispatch: EventId(2),
+                    quantity: dec!(2),
+                },
+            ),
+            event(
+                4,
+                Movement::StockCount {
+                    location,
+                    counted: dec!(1),
+                    surplus: None,
+                },
+            ),
+            event(
+                5,
+                Movement::ValueAdjustment {
+                    adjustment: ValueAdjustment::WriteDown {
+                        target: ValueTarget::Pool,
+                        amount: money(dec!(4)),
+                    },
+                    reason: "Damaged packaging".into(),
+                },
+            ),
+        ],
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        result.quantity_effects[&EventId(2)][&Location::Unlocated],
+        dec!(-4)
+    );
+    assert_eq!(
+        result.quantity_effects[&EventId(2)][&Location::InTransit(EventId(2))],
+        dec!(4)
+    );
+    assert_eq!(
+        result.quantity_effects[&EventId(3)][&Location::InTransit(EventId(2))],
+        dec!(-2)
+    );
+    assert_eq!(result.quantity_effects[&EventId(3)][&location], dec!(2));
+    assert_eq!(result.quantity_effects[&EventId(4)][&location], dec!(-1));
+    assert!(result.quantity_effects[&EventId(5)].is_empty());
 }
 
 #[sqlx::test(migrations = false)]
@@ -529,4 +637,138 @@ async fn adoption_and_a_racing_generic_write_cannot_both_accept_the_old_balance(
         .unwrap()
         .balance;
     assert_eq!(balance, if adopted.is_ok() { dec!(10) } else { dec!(11) });
+}
+
+#[sqlx::test(migrations = false)]
+async fn column_projection_uses_stable_identity_and_guards_generic_target_mutations(pool: PgPool) {
+    use super::quantity_target::ColumnTarget;
+    use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase, TableContext};
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+
+    let fixture = fixture(&pool).await;
+    let db = crate::db::DatabaseContext::uncached(pool.clone());
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::table_definition::post_table_definition(
+        &db,
+        PostTableDefinitionRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "stock_rows".into(),
+            columns: vec![ColumnDefinition {
+                name: "stock".into(),
+                field_type: "numeric".into(),
+                quantity_ledger: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let inserted = super::configuration_tests::save(
+        &pool,
+        fixture.operation.actor_id,
+        PostTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "stock_rows".into(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let (table_id, column_id, physical): (i64, i64, String) = sqlx::query_as(
+        "SELECT definition.id, column_meta.id, column_meta.physical_name FROM table_definitions definition
+         JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
+         WHERE definition.schema_id = $1 AND definition.table_name = 'stock_rows' AND column_meta.display_name = 'stock'",
+    ).bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let target = quantity_target::adopt(
+        &mut tx,
+        fixture.operation,
+        Adoption {
+            pool_id: fixture.pool_id,
+            location: Location::Unlocated,
+            target: TargetSpec::Column(ColumnTarget {
+                row: RecordIdentity {
+                    table_id,
+                    row_id: inserted.inserted_id,
+                },
+                column_id,
+            }),
+            mode: OpeningMode::CreateQuantity,
+            expected_quantity: Decimal::ZERO,
+        },
+    )
+    .await
+    .unwrap();
+    let snapshot = fixture.snapshot(50);
+    persist_events(&mut tx, &fixture, &snapshot).await;
+    let calculation = stage(&mut tx, &fixture, fixture.operation, snapshot, vec![target]).await;
+    quantity::apply(&mut tx, fixture.operation, &calculation)
+        .await
+        .unwrap();
+    let qualified = "\"inventory_first\".\"stock_rows\"";
+    let sql = format!(
+        "SELECT {}::NUMERIC FROM {qualified} WHERE id = $1",
+        crate::catalog::shared::table_source::quote(&physical)
+    );
+    let value: Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(inserted.inserted_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(value, dec!(10));
+    // Rename metadata to a physical-looking alias while keeping the physical identity.
+    sqlx::query("UPDATE table_definition_columns SET display_name = '1', canonical_display_name = '1' WHERE id = $1").bind(column_id).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE table_definitions SET columns = jsonb_set(columns, '{0,name}', '\"1\"') WHERE id = $1").bind(table_id).execute(&mut *tx).await.unwrap();
+    assert_eq!(
+        quantity_target::load(&mut tx, fixture.operation.schema_id, fixture.pool_id)
+            .await
+            .unwrap()[0]
+            .ledger_name,
+        format!("column:{table_id}:{}:{physical}", inserted.inserted_id)
+    );
+    let context = RowContext {
+        table: TableContext {
+            schema_id: fixture.operation.schema_id,
+            profile_name: "inventory_first",
+            table_definition_id: table_id,
+            table_name: "stock_rows",
+            qualified_table: qualified,
+        },
+        mutation: RowMutation::Delete,
+        record_id: Some(inserted.inserted_id),
+        revision: inserted.row_revision,
+        actor_id: Some(fixture.operation.actor_id),
+        previous: None,
+        changes: None,
+        options: None,
+    };
+    assert!(
+        quantity_target::guard_row(&mut tx, RowPhase::BeforeWrite, &context)
+            .await
+            .is_err()
+    );
+    let sql = format!(
+        "UPDATE {qualified} SET {} = 99 WHERE id = $1",
+        crate::catalog::shared::table_source::quote(&physical)
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(inserted.inserted_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let changed = RowContext {
+        mutation: RowMutation::Update,
+        ..context
+    };
+    assert!(
+        quantity_target::guard_row(&mut tx, RowPhase::AfterWrite, &changed)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
 }

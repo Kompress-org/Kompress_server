@@ -111,6 +111,9 @@ pub(super) async fn row(
     if !tables::EDITABLE.contains(&context.table.table_name) {
         return Ok(());
     }
+    if context.table.table_name == tables::ACCOUNTING_RULES {
+        return super::accounting_rules::row(tx, phase, context).await;
+    }
     let schema_id = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
         lock(tx, schema_id).await?;
@@ -123,7 +126,8 @@ pub(super) async fn row(
                          OR EXISTS (SELECT 1 FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 tables::BINDINGS => sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)",
+                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)
+                         OR EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 _ => false,
             };
@@ -188,6 +192,11 @@ pub(super) async fn row(
                         "Currency, costing and cutover changes require an explicit inventory migration once pools exist",
                     ));
                 }
+            }
+            if settings.accounting_enabled && previous.get("accounting_enabled") != Some(&Value::Bool(true)) {
+                let valued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1 AND active_calculation_id IS NOT NULL)")
+                    .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                if valued { return Err(Status::failed_precondition("Reconcile existing inventory to its accounting opening position before enabling recognition")); }
             }
         }
         sqlx::query(
@@ -290,6 +299,7 @@ async fn validate_connections(
     profile: &str,
 ) -> Result<(), Status> {
     if settings.accounting_enabled {
+        crate::modules::accounting::inventory::lock_inventory_periods(tx, settings.schema_id).await?;
         crate::capabilities::runtime::selection::require_enabled_on(
             &mut **tx,
             profile,

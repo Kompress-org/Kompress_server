@@ -204,6 +204,8 @@ impl Capability for InventoryValuationCapability {
             ));
         }
         for name in [
+            tables::ACCOUNTING_RULE_REVISIONS,
+            tables::ACCOUNTING_RULES,
             tables::BINDING_REVISIONS,
             tables::POLICIES,
             tables::BINDINGS,

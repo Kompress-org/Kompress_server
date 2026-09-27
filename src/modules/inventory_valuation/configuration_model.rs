@@ -20,6 +20,7 @@ choice!(TemporalPrecision { Date => "date", Instant => "instant" });
 choice!(ProvisionalClosure { Block => "block", AllowWithDisclosure => "allow_with_disclosure" });
 choice!(ClosedPeriodTreatment { RequireChoice => "require_choice", CurrentOpenPeriod => "current_open_period", AuthorizedReopen => "authorized_reopen" });
 choice!(PostingTrigger { Explicit => "explicit", BooleanTransition => "boolean_transition" });
+choice!(RecognitionTrigger { Immediate => "immediate", ExplicitRecognition => "explicit_recognition" });
 choice!(AmountSemantics { UnitCost => "unit_cost", LineTotal => "line_total" });
 choice!(Ownership { ProfileOwned => "profile_owned", RequireOwnedFlag => "require_owned_flag" });
 choice!(BindingEffect {

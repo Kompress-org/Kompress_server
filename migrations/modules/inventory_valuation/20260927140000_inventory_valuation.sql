@@ -46,6 +46,31 @@ CREATE TABLE inventory_bindings (
 CREATE INDEX inventory_bindings_source ON inventory_bindings (schema_id, source_table_id);
 CREATE INDEX inventory_bindings_header ON inventory_bindings (schema_id, header_table_id);
 
+CREATE TABLE inventory_accounting_rules (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    name TEXT NOT NULL,
+    effect TEXT NOT NULL,
+    binding_id BIGINT REFERENCES inventory_bindings(id),
+    asset_account_id BIGINT NOT NULL,
+    offset_account_id BIGINT NOT NULL,
+    recognition_trigger TEXT NOT NULL DEFAULT 'immediate',
+    enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+
+CREATE TABLE inventory_accounting_rule_revisions (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    rule_id BIGINT NOT NULL REFERENCES inventory_accounting_rules(id),
+    source_revision BIGINT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    snapshot JSONB NOT NULL,
+    accepted_by UUID NOT NULL REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX inventory_accounting_rule_revisions_source ON inventory_accounting_rule_revisions (schema_id, rule_id, id);
+
 CREATE TABLE inventory_policy_revisions (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
@@ -94,7 +119,10 @@ CREATE TABLE inventory_operations (
     request_fingerprint TEXT NOT NULL,
     operation_kind TEXT NOT NULL,
     reason TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'preparing',
+    prepared JSONB,
     result JSONB NOT NULL,
+    applied_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (schema_id, actor_id, request_key)
 );
@@ -193,7 +221,7 @@ CREATE TABLE inventory_quantity_contributions (
     target_id BIGINT NOT NULL REFERENCES inventory_quantity_targets(id),
     calculation_id BIGINT NOT NULL REFERENCES inventory_calculations(id),
     event_id BIGINT REFERENCES inventory_events(id),
-    ledger_entry_id BIGINT,
+    ledger_entry_id BIGINT REFERENCES quantity_ledger(id),
     signed_quantity NUMERIC NOT NULL,
     evidence JSONB NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -226,6 +254,8 @@ CREATE TABLE inventory_accounting_obligations (
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     calculation_id BIGINT NOT NULL REFERENCES inventory_calculations(id),
     event_id BIGINT REFERENCES inventory_events(id),
+    effect TEXT NOT NULL,
+    rule_id BIGINT NOT NULL REFERENCES inventory_accounting_rules(id),
     state TEXT NOT NULL,
     recognition_date DATE NOT NULL,
     amount NUMERIC NOT NULL,
@@ -237,3 +267,29 @@ CREATE TABLE inventory_accounting_obligations (
 );
 
 CREATE INDEX inventory_accounting_obligations_pending ON inventory_accounting_obligations (schema_id, state, recognition_date);
+CREATE INDEX inventory_accounting_obligations_event ON inventory_accounting_obligations (schema_id, event_id, effect, id);
+
+CREATE TABLE inventory_recognition_runs (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    actor_id UUID NOT NULL REFERENCES users(id),
+    request_key UUID NOT NULL,
+    request_fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL,
+    prepared JSONB NOT NULL,
+    result JSONB,
+    applied_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (schema_id, actor_id, request_key)
+);
+
+CREATE TABLE inventory_recognition_items (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    run_id BIGINT NOT NULL REFERENCES inventory_recognition_runs(id),
+    obligation_id BIGINT NOT NULL REFERENCES inventory_accounting_obligations(id),
+    journal_id BIGINT NOT NULL,
+    evidence JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (schema_id, obligation_id)
+);

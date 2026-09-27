@@ -275,7 +275,7 @@ pub(super) async fn stage(
     let version = pool_version(&mut **tx, pool_id, setup).await?;
     let policy = policy_revision(&mut **tx, setup).await?;
     dependencies.check(&mut **tx, operation.schema_id, pool_id).await?;
-    let before = match version.active_id {
+    let (before_events, before) = match version.active_id {
         Some(id) => {
             let previous = load(&mut **tx, operation.schema_id, pool_id, id).await?;
             if previous.state != CalculationState::Active
@@ -285,11 +285,14 @@ pub(super) async fn stage(
                     "Inventory pool points to an inconsistent active calculation",
                 ));
             }
-            previous.snapshot.verify()?
+            (previous.snapshot.inputs().events().to_vec(), previous.snapshot.verify()?)
         }
-        None => Inputs::new(setup.clone(), vec![], vec![]).evaluate()?,
+        None => (vec![], Inputs::new(setup.clone(), vec![], vec![]).evaluate()?),
     };
-    let impact = impact_projection(&super::impact::compare(&before, &after)?);
+    let mut impact = impact_projection(&super::impact::compare(&before, &after)?);
+    impact["accounting_effects"] = serde_json::to_value(super::accounting_effects::changes(
+        &before_events, &before, snapshot.inputs().events(), &after,
+    )?).map_err(crate::error::internal)?;
     let dependency_fingerprint =
         dependency_fingerprint(&snapshot, &version, policy, &dependencies)?;
     let (inputs, result) = snapshot.encode()?;

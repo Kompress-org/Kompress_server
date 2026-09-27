@@ -381,6 +381,7 @@ async fn resolve_mutable_journal(
     let journal_id: i64 = journal
         .try_get("id")
         .map_err(|error| crate::error::internal(format!("Failed to read journal id: {error}")))?;
+    crate::modules::inventory_valuation::guard_accounting_journal(tx, relations.schema_id(), journal_id).await?;
     if journal
         .try_get::<bool, _>("closed")
         .map_err(|error| crate::error::internal(format!("Failed to read journal state: {error}")))?

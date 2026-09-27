@@ -1,0 +1,335 @@
+use common::proto::komp_ac::{
+    inventory_valuation as wire, table_definition as td, tables_data as data,
+};
+use prost_types::{Value, value::Kind};
+use rust_decimal_macros::dec;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use uuid::Uuid;
+
+use super::configuration_tests::{save, settings_request};
+use super::{api, api_contract, operations};
+use crate::capabilities::contracts::OperationContext;
+
+async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::CreatePoolRequest) {
+    let (db, actor) = super::configuration_tests::setup(pool).await;
+    match crate::auth::rbac::init_rbac(pool).await {
+        Ok(()) => {}
+        Err(crate::auth::error::AuthError::ConfigError(message))
+            if message == "RBAC already initialized" =>
+        {
+            crate::auth::rbac::reload(pool).await.unwrap()
+        }
+        Err(error) => panic!("{error}"),
+    }
+    save(pool, actor, settings_request("inventory_first", "EUR"))
+        .await
+        .unwrap();
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'inventory_first'").fetch_one(pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    crate::quantity_ledger::provision_quantity_ledger_system_table(&mut tx, schema, "inventory_first").await.unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
+        .execute(pool)
+        .await
+        .unwrap();
+    crate::table_definition::post_table_definition(
+        &db,
+        td::PostTableDefinitionRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "items".into(),
+            columns: vec![td::ColumnDefinition {
+                name: "Label".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["Label".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = (SELECT id FROM schemas WHERE name = 'inventory_first') AND table_name = 'items'")
+        .fetch_one(pool).await.unwrap();
+    let row = save(
+        pool,
+        actor,
+        data::PostTableDataRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "items".into(),
+            data: HashMap::from([(
+                "Label".into(),
+                Value {
+                    kind: Some(Kind::StringValue("Stock item".into())),
+                },
+            )]),
+        },
+    )
+    .await
+    .unwrap();
+    (
+        OperationContext {
+            actor_id: actor,
+            role: "superadmin",
+            profile_name: "inventory_first",
+        },
+        wire::CreatePoolRequest {
+            profile_name: "inventory_first".into(),
+            request_key: Uuid::new_v4().to_string(),
+            item: Some(wire::RecordReference {
+                table_id: table.to_string(),
+                row_id: row.inserted_id.to_string(),
+            }),
+            unit: "kg".into(),
+            ledger_name: "public_stock".into(),
+            opening_mode: wire::OpeningMode::CreateQuantity as i32,
+            existing_quantity: "0".into(),
+            quantity_type: wire::StockQuantityType::Decimal as i32,
+            reason: "Accept inventory control for this stock".into(),
+        },
+    )
+}
+
+fn entry(day: &str, quantity: &str, amount: Option<&str>) -> wire::Entry {
+    wire::Entry {
+        kind: if amount.is_some() {
+            wire::EntryKind::Receipt
+        } else {
+            wire::EntryKind::Delivery
+        } as i32,
+        effective: Some(wire::EffectiveTime {
+            kind: wire::TimeKind::Date as i32,
+            value: day.into(),
+        }),
+        sequence: "1".into(),
+        quantity: if amount.is_none() {
+            quantity.into()
+        } else {
+            String::new()
+        },
+        portions: amount
+            .map(|amount| {
+                vec![wire::CostPortion {
+                    quantity: quantity.into(),
+                    amount: amount.into(),
+                    currency: "EUR".into(),
+                    finality: wire::Finality::Final as i32,
+                    ..Default::default()
+                }]
+            })
+            .unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+async fn accept(
+    pool: &PgPool,
+    actor: &OperationContext<'_>,
+    input: wire::PreviewRequest,
+) -> wire::OperationPreview {
+    let key = api_contract::key(&input.request_key).unwrap();
+    let preview = operations::prepare(pool, actor, key, api_contract::request(input).unwrap())
+        .await
+        .unwrap();
+    let result = api::preview(pool, actor, preview.clone()).await.unwrap();
+    operations::apply(pool, actor, preview.operation_id, &preview.fingerprint)
+        .await
+        .unwrap();
+    result
+}
+
+#[sqlx::test(migrations = false)]
+async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_recorded_history(
+    pool: PgPool,
+) {
+    let (actor, creation) = setup(&pool).await;
+    let stock = api::create_pool(&pool, &actor, creation.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        api::create_pool(&pool, &actor, creation).await.unwrap().id,
+        stock.id
+    );
+    let original = accept(
+        &pool,
+        &actor,
+        wire::PreviewRequest {
+            profile_name: actor.profile_name.into(),
+            request_key: Uuid::new_v4().to_string(),
+            kind: wire::OperationKind::Movements as i32,
+            reason: "Receive and deliver".into(),
+            pools: vec![wire::PoolChange {
+                pool_id: stock.id.clone(),
+                entries: vec![
+                    entry("2026-01-01", "10", Some("50")),
+                    entry("2026-01-02", "6", None),
+                ],
+                costs: vec![],
+            }],
+            accounting: None,
+        },
+    )
+    .await;
+    assert_eq!(original.pools[0].after.as_ref().unwrap().carrying, "20");
+    assert_eq!(
+        original.pools[0].movements[0]
+            .after
+            .as_ref()
+            .unwrap()
+            .carrying,
+        "30"
+    );
+    let receipt = &original.pools[0].events[0].event_id;
+    let corrected = accept(
+        &pool,
+        &actor,
+        wire::PreviewRequest {
+            profile_name: actor.profile_name.into(),
+            request_key: Uuid::new_v4().to_string(),
+            kind: wire::OperationKind::AcceptCosts as i32,
+            reason: "Final freight cost".into(),
+            pools: vec![wire::PoolChange {
+                pool_id: stock.id.clone(),
+                entries: vec![],
+                costs: vec![wire::CostCorrection {
+                    receipt_event_id: receipt.clone(),
+                    previous_revision_id: String::new(),
+                    portions: vec![wire::CostPortion {
+                        quantity: "10".into(),
+                        amount: "60".into(),
+                        currency: "EUR".into(),
+                        finality: wire::Finality::Final as i32,
+                        ..Default::default()
+                    }],
+                    reason: "Additional acquisition charge".into(),
+                    mode: wire::CorrectionMode::RestateHistory as i32,
+                }],
+            }],
+            accounting: None,
+        },
+    )
+    .await;
+    assert_eq!(corrected.pools[0].after.as_ref().unwrap().carrying, "24");
+    let query = wire::PositionRequest {
+        profile_name: actor.profile_name.into(),
+        pool_id: stock.id.clone(),
+        calculation_id: String::new(),
+        cutoff: None,
+    };
+    let current = api::position(&pool, &actor, query.clone()).await.unwrap();
+    assert_eq!(current.remaining.as_ref().unwrap().carrying, "24");
+    assert_eq!(current.physical[0].quantity, "4");
+    assert_eq!(
+        current.movements[1].allocations[0]
+            .amounts
+            .as_ref()
+            .unwrap()
+            .carrying,
+        "36"
+    );
+    let recorded = api::position(
+        &pool,
+        &actor,
+        wire::PositionRequest {
+            calculation_id: original.pools[0].calculation_id.clone(),
+            ..query.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(recorded.remaining.as_ref().unwrap().carrying, "20");
+    let workspace = api::workspace(&pool, &actor).await.unwrap();
+    assert_eq!(workspace.pools.len(), 1);
+    assert_eq!(workspace.operations.len(), 2);
+    assert!(
+        workspace
+            .item_tables
+            .iter()
+            .any(|table| table.name == "items")
+    );
+    let mut cross_profile = OperationContext {
+        actor_id: actor.actor_id,
+        role: actor.role,
+        profile_name: "inventory_second",
+    };
+    assert!(
+        api::position(&pool, &cross_profile, query.clone())
+            .await
+            .is_err()
+    );
+    cross_profile.profile_name = actor.profile_name;
+    cross_profile.actor_id = Uuid::new_v4();
+    assert_eq!(
+        api::position(&pool, &cross_profile, query)
+            .await
+            .unwrap_err()
+            .code(),
+        tonic::Code::PermissionDenied
+    );
+}
+
+#[sqlx::test(migrations = false)]
+async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it(pool: PgPool) {
+    let (actor, mut creation) = setup(&pool).await;
+    let mut tx = pool.begin().await.unwrap();
+    crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
+        &mut tx,
+        crate::quantity_ledger::PostQuantityEntry {
+            profile_name: actor.profile_name.into(),
+            name: creation.ledger_name.clone(),
+            quantity_type: crate::quantity_ledger::QuantityType::Decimal,
+            unit: "kg".into(),
+            change: crate::quantity_ledger::QuantityChange::Add(dec!(10)),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    creation.opening_mode = wire::OpeningMode::AttachExisting as i32;
+    creation.existing_quantity = "9".into();
+    assert!(
+        api::create_pool(&pool, &actor, creation.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_pools")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        0
+    );
+    creation.existing_quantity = "10".into();
+    let stock = api::create_pool(&pool, &actor, creation).await.unwrap();
+    let mut opening = entry("2026-01-01", "10", Some("50"));
+    opening.kind = wire::EntryKind::Opening as i32;
+    opening.acquisition_time = opening.effective.clone();
+    opening.acquisition_sequence = "1".into();
+    opening.opening_mode = wire::OpeningMode::AttachExisting as i32;
+    accept(
+        &pool,
+        &actor,
+        wire::PreviewRequest {
+            profile_name: actor.profile_name.into(),
+            request_key: Uuid::new_v4().to_string(),
+            kind: wire::OperationKind::Opening as i32,
+            reason: "Existing quantities with opening cost".into(),
+            pools: vec![wire::PoolChange {
+                pool_id: stock.id,
+                entries: vec![opening],
+                costs: vec![],
+            }],
+            accounting: None,
+        },
+    )
+    .await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM quantity_ledger WHERE name = 'public_stock'"
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+}

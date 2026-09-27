@@ -91,6 +91,9 @@ fn retained_backdating_results_keep_both_allocations_and_costs() {
     let after = corrected.verify().unwrap();
     assert_eq!(*before.outgoing[&EventId(2)].carrying.amount(), dec!(35));
     assert_eq!(*after.outgoing[&EventId(2)].carrying.amount(), dec!(25));
+    assert_eq!(*before.value_effects[&EventId(2)].carrying.amount(), dec!(-35));
+    assert_eq!(*after.value_effects[&EventId(2)].carrying.amount(), dec!(-25));
+    assert_eq!(corrected.saved_projection()["value_effects"][1]["carrying"]["amount"], "-25");
     assert_ne!(original.input_fingerprint(), corrected.input_fingerprint());
     let impact = impact_projection(&super::impact::compare(&before, &after).unwrap());
     assert_eq!(impact["movements"][0]["carrying_delta"]["amount"], "-10");

@@ -392,6 +392,7 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        crate::modules::inventory_valuation::guard_accounting_row(tx, phase, context).await?;
         super::periods::balance_carry_forward::guard_transfer_write(tx, phase, context).await?;
         let record_id = || {
             context
