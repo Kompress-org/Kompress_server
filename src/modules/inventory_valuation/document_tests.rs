@@ -23,7 +23,7 @@ fn flag(value: bool) -> Value {
 }
 
 #[sqlx::test(migrations = false)]
-async fn correcting_posted_document_stock_preserves_source_evidence_and_prevents_reposting(pool: PgPool) {
+async fn document_review_rolls_back_preview_and_saves_invoice_and_stock_together(pool: PgPool) {
     let (actor, setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.as_ref().unwrap().row_id.clone();
     let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
@@ -31,29 +31,116 @@ async fn correcting_posted_document_stock_preserves_source_evidence_and_prevents
     let document = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
     let source_line = line(&pool, actor.actor_id, "receipts", document, &item, "100", "500").await.unwrap();
     update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
-    let position = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id.clone(), ..Default::default() }).await.unwrap();
-    let original = &position.movements[0];
-    let mut replacement = original.entry.clone().unwrap();
-    replacement.portions[0].quantity = "10".into();
-    replacement.portions[0].amount = "50".into();
-    let request = super::api_contract::request(wire::PreviewRequest {
-        kind: wire::OperationKind::CorrectMovements as i32, reason: "Extra zero entered on receipt".into(),
-        pools: vec![wire::PoolChange { pool_id: stock.id.clone(), corrections: vec![wire::MovementCorrection {
-            event_id: original.event_id.clone(), expected_calculation_id: position.calculation_id.clone(),
-            action: wire::MovementCorrectionAction::Replace as i32, replacement: Some(replacement),
-        }], ..Default::default() }], ..Default::default()
-    }).unwrap();
-    let preview = super::operations::prepare(&pool, &actor, Uuid::new_v4(), request).await.unwrap();
-    super::operations::apply(&pool, &actor, preview.operation_id, &preview.fingerprint).await.unwrap();
-    update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
-    let corrected = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() }).await.unwrap();
+    let position_request = wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() };
+    let original = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+    let edits = HashMap::from([("quantity".into(), text("10")), ("accepted_cost".into(), text("50"))]);
+    let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts", source_line, edits.clone(), "").await.unwrap();
+    let preview = preview.unwrap();
+    assert_eq!(preview.pools[0].corrections[0].before.as_ref().unwrap().portions[0].quantity, "100");
+    assert_eq!(preview.pools[0].corrections[0].after.as_ref().unwrap().portions[0].quantity, "10");
+    let before = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+    assert_eq!(before.physical[0].quantity, "100");
+    let (_, repeated) = reviewed_update(&pool, actor.actor_id, "receipts", source_line, edits.clone(), "").await.unwrap();
+    assert_eq!(repeated.unwrap().fingerprint, preview.fingerprint);
+    let (saved, preview_again) = reviewed_update(&pool, actor.actor_id, "receipts", source_line, edits, &preview.fingerprint).await.unwrap();
+    assert!(saved.success);
+    assert!(preview_again.is_none());
+    let corrected = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
     assert_eq!(corrected.physical[0].quantity, "10");
     assert_eq!(corrected.remaining.unwrap().carrying, "50");
-    assert_eq!(corrected.movements[0].evidence, original.evidence);
-    assert_eq!(corrected.corrections[0].before.as_ref().unwrap().portions[0].quantity, "100");
-    assert_eq!(corrected.corrections[0].after.as_ref().unwrap().portions[0].quantity, "10");
+    assert_eq!(corrected.movements[0].evidence, original.movements[0].evidence);
     assert_eq!(count_events(&pool).await, 1);
-    assert!(update(&pool, actor.actor_id, "receipts", source_line, HashMap::from([("quantity".into(), text("11"))])).await.is_err());
+    // A harmless edit must use the newly accepted source snapshot.
+    let (saved, review) = reviewed_update(&pool, actor.actor_id, "receipts", source_line, HashMap::from([("note".into(), text("corrected"))]), "").await.unwrap();
+    assert!(saved.success);
+    assert!(review.is_none());
+    let second = HashMap::from([("quantity".into(), text("11")), ("accepted_cost".into(), text("55"))]);
+    let (_, next) = reviewed_update(&pool, actor.actor_id, "receipts", source_line, second.clone(), "").await.unwrap();
+    let next = next.unwrap();
+    assert_eq!(next.pools[0].corrections[0].before.as_ref().unwrap().portions[0].quantity, "10");
+    reviewed_update(&pool, actor.actor_id, "receipts", source_line, second, &next.fingerprint).await.unwrap();
+    let corrected = super::api::position(&pool, &actor, position_request).await.unwrap();
+    assert_eq!(corrected.physical[0].quantity, "11");
+    assert_eq!(corrected.corrections.len(), 2);
+}
+
+#[sqlx::test(migrations = false)]
+async fn document_review_rejects_changed_input_and_header_reviews_all_lines(pool: PgPool) {
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    let document = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
+    let first = line(&pool, actor.actor_id, "receipts", document, &item, "100", "500").await.unwrap();
+    line(&pool, actor.actor_id, "receipts", document, &item, "20", "100").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let edits = HashMap::from([("quantity".into(), text("10")), ("accepted_cost".into(), text("50"))]);
+    let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts", first, edits, "").await.unwrap();
+    let changed = HashMap::from([("quantity".into(), text("12")), ("accepted_cost".into(), text("60"))]);
+    assert!(reviewed_update(&pool, actor.actor_id, "receipts", first, changed, &preview.unwrap().fingerprint).await.is_err());
+    let edits = HashMap::from([("business_date".into(), text("2026-01-04"))]);
+    let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts_headers", document, edits.clone(), "").await.unwrap();
+    let preview = preview.unwrap();
+    assert_eq!(preview.pools[0].corrections.len(), 2);
+    reviewed_update(&pool, actor.actor_id, "receipts_headers", document, edits, &preview.fingerprint).await.unwrap();
+    let position = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() }).await.unwrap();
+    assert_eq!(position.physical[0].quantity, "120");
+    assert!(position.movements.iter().all(|movement| movement.effective.as_ref().unwrap().value == "2026-01-04"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn document_review_rejects_historical_shortages_without_changing_the_invoice(pool: PgPool) {
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    setup_binding(&pool, actor.actor_id, "deliveries", "delivery").await;
+    let receipt = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
+    let source = line(&pool, actor.actor_id, "receipts", receipt, &item, "100", "500").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", receipt, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let delivery = header(&pool, actor.actor_id, "deliveries", "2026-01-03").await;
+    line(&pool, actor.actor_id, "deliveries", delivery, &item, "80", "").await.unwrap();
+    update(&pool, actor.actor_id, "deliveries_headers", delivery, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let edits = HashMap::from([("quantity".into(), text("10")), ("accepted_cost".into(), text("50"))]);
+    let error = reviewed_update(&pool, actor.actor_id, "receipts", source, edits, "").await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let position = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() }).await.unwrap();
+    assert_eq!(position.physical[0].quantity, "20");
+    assert!(position.corrections.is_empty());
+    // If the failed preview had changed the invoice, this ordinary write would fail its source guard.
+    update(&pool, actor.actor_id, "receipts", source, HashMap::from([("note".into(), text("still original"))])).await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn document_review_rejects_inventory_that_changed_during_confirmation(pool: PgPool) {
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    let first = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
+    let source = line(&pool, actor.actor_id, "receipts", first, &item, "100", "500").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", first, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let edits = HashMap::from([("quantity".into(), text("10")), ("accepted_cost".into(), text("50"))]);
+    let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts", source, edits.clone(), "").await.unwrap();
+    let second = header(&pool, actor.actor_id, "receipts", "2026-01-03").await;
+    line(&pool, actor.actor_id, "receipts", second, &item, "5", "25").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", second, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    assert!(reviewed_update(&pool, actor.actor_id, "receipts", source, edits, &preview.unwrap().fingerprint).await.is_err());
+    let position = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() }).await.unwrap();
+    assert_eq!(position.physical[0].quantity, "105");
+    assert!(position.corrections.is_empty());
+}
+
+async fn reviewed_update(
+    pool: &PgPool, actor: Uuid, table: &str, id: i64, fields: HashMap<String, Value>, accepted: &str,
+) -> Result<(data::PutTableDataResponse, Option<wire::OperationPreview>), Status> {
+    let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT row_revision FROM inventory_first.{} WHERE id = $1", crate::catalog::shared::table_source::quote(table))))
+        .bind(id).fetch_one(pool).await.unwrap();
+    let (sender, _receiver) = tokio::sync::mpsc::channel(8);
+    crate::tables_data::operations::put_table_data::put_table_data_with_review(
+        pool, data::PutTableDataRequest { profile_name: "inventory_first".into(), table_name: table.into(), id, data: fields, expected_revision: revision },
+        &sender, "UTC", None, true, &["inventory_first".into()], None, Some(actor), Some((accepted, None)),
+    ).await
 }
 
 fn column(name: &str, kind: &str) -> td::ColumnDefinition {

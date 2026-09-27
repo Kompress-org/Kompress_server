@@ -34,6 +34,7 @@ mod snapshot_codec;
 mod tables;
 
 pub(crate) use capability::InventoryValuationCapability;
+pub(crate) use documents::review_update;
 pub(crate) use accounting_closure::guard_accounting_close;
 pub(crate) use accounting_guard::{guard_accounting_journal, guard_accounting_row};
 pub(crate) use quantity::{LedgerPermit, authorize_ledger_change};

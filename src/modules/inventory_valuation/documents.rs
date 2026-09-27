@@ -264,7 +264,9 @@ async fn retained(
     id: i64,
 ) -> Result<Vec<SourceEvidence>, Status> {
     let snapshots: Vec<serde_json::Value> = sqlx::query_scalar(
-        "SELECT source_snapshot->'source' FROM inventory_events WHERE schema_id = $1 AND (
+        "SELECT COALESCE((SELECT revision.evidence->'source' FROM inventory_movement_revisions revision
+            WHERE revision.event_id = inventory_events.id ORDER BY revision.id DESC LIMIT 1), source_snapshot->'source')
+        FROM inventory_events WHERE schema_id = $1 AND (
             (source_table_id = $2 AND source_row_id = $3)
             OR (source_snapshot #>> '{source,header,source,table_id}' = $2::TEXT AND source_snapshot #>> '{source,header,source,row_id}' = $3::TEXT)) ORDER BY id",
     ).bind(schema).bind(table).bind(id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
@@ -390,7 +392,7 @@ pub(super) async fn row(
     if context.mutation == RowMutation::Delete {
         if !history.is_empty() {
             return Err(Status::failed_precondition(
-                "This record has posted inventory; use Returns and corrections on the Inventory page instead of deleting it",
+                "This record has posted inventory and cannot be deleted while its inventory history is retained",
             ));
         }
         return Ok(());
@@ -408,7 +410,7 @@ pub(super) async fn row(
         };
         if !unchanged(&binding, table, saved, &current) {
             return Err(Status::failed_precondition(
-                "This edit changes posted inventory facts; use Returns and corrections on the Inventory page. Unrelated fields remain editable",
+                "This edit changes posted inventory facts and requires a coordinated document and inventory correction. Unrelated fields remain editable",
             ));
         }
     }
@@ -480,6 +482,24 @@ pub(super) async fn row(
     Ok(())
 }
 
+async fn validate_accounting_owner(tx: &mut Transaction<'_, Postgres>, binding: &Binding) -> Result<(), Status> {
+    if configuration::Settings::load(&mut **tx, binding.schema_id)
+        .await?
+        .accounting_enabled
+    {
+        let independently_posted: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE schema_id = $1 AND (table_definition_id = $2 OR table_definition_id = $3))",
+        ).bind(binding.schema_id).bind(binding.source_table_id).bind(binding.header_table_id)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if independently_posted {
+            return Err(Status::failed_precondition(
+                "This document already has ordinary accounting posting; its inventory/accounting effect ownership must be reconciled before enabling a second posting path",
+            ));
+        }
+    }
+    Ok(())
+}
+
 async fn post(
     tx: &mut Transaction<'_, Postgres>,
     actor: &OperationContext<'_>,
@@ -495,20 +515,7 @@ async fn post(
     for table in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
         rbac::authorize_catalogue_read_on(&mut **tx, actor.role, table).await?;
     }
-    if configuration::Settings::load(&mut **tx, binding.schema_id)
-        .await?
-        .accounting_enabled
-    {
-        let independently_posted: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions WHERE schema_id = $1 AND (table_definition_id = $2 OR table_definition_id = $3))",
-        ).bind(binding.schema_id).bind(binding.source_table_id).bind(binding.header_table_id)
-            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if independently_posted {
-            return Err(Status::failed_precondition(
-                "This document already has ordinary accounting posting; its inventory/accounting effect ownership must be reconciled before enabling a second posting path",
-            ));
-        }
-    }
+    validate_accounting_owner(tx, binding).await?;
     let accepted_revision_id: i64 = sqlx::query_scalar("SELECT id FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 AND fingerprint = $3 ORDER BY id DESC LIMIT 1")
         .bind(binding.schema_id).bind(binding.id).bind(&fingerprint).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Inventory binding has no accepted configuration revision"))?;
@@ -560,148 +567,9 @@ async fn post(
                 "A document line already has an accepted inventory movement",
             ));
         }
-        if let Some(owned) = &binding.owned {
-            if value(&line, header.as_ref(), owned)? != "true" {
-                return Err(Status::failed_precondition(
-                    "This line is not confirmed as profile-owned stock",
-                ));
-            }
-        }
-        let item = identity(&line, &binding.item)?;
-        let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
-            .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::failed_precondition(format!("Set up opening stock and the stock quantity target for item {} before posting", item.row_id)))?;
-        let quantity = binding.units.convert(
-            parse_decimal_exact(line.value(&binding.quantity)?)
-                .map_err(Status::invalid_argument)?,
-        )?;
-        let effective = temporal(&line, header.as_ref(), &binding.date)?;
-        let location = location(binding.location.as_ref(), &line, header.as_ref())?;
-        let sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
-        let original = if let Some(column) = &binding.original {
-            let original = identity(&line, column)?;
-            rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
-            let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
-                .bind(binding.schema_id).bind(pool_id).bind(original.table_id).bind(original.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-            let active_events = match active {
-                Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active).await?.snapshot.inputs().events().iter().map(|event| event.id.0).collect::<BTreeSet<_>>(),
-                None => BTreeSet::new(),
-            };
-            let ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id)).collect();
-            let [id] = ids.as_slice() else {
-                return Err(Status::failed_precondition(
-                    "Select an original line with exactly one accepted movement for this item",
-                ));
-            };
-            Some(EventId(*id))
-        } else {
-            None
-        };
-        let movement = match binding.effect {
-            BindingEffect::Receipt => {
-                let total = accepted_cost(binding, &line, &currency, quantity)?;
-                Movement::Receipt {
-                    location,
-                    portions: vec![CostPortion {
-                        quantity,
-                        total,
-                        finality: finality(binding, &line, header.as_ref())?,
-                    }],
-                }
-            }
-            BindingEffect::StockCount => {
-                if !counted_locations.insert((pool_id, location)) {
-                    return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location"));
-                }
-                let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location).await?;
-                let surplus = if quantity > before {
-                    let difference = super::allocation::subtract(quantity, before)?;
-                    Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
-                } else {
-                    if let Some(amount) = &binding.amount {
-                        if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
-                            return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty"));
-                        }
-                    }
-                    None
-                };
-                Movement::StockCount { location, counted: quantity, surplus }
-            }
-            BindingEffect::Delivery | BindingEffect::Scrap => Movement::Issue {
-                location,
-                quantity,
-                kind: if binding.effect == BindingEffect::Delivery {
-                    OutgoingKind::Delivery
-                } else {
-                    OutgoingKind::Scrap
-                },
-            },
-            BindingEffect::CustomerReturn => Movement::CustomerReturn {
-                location,
-                quantity,
-                issue: require_original(original)?,
-            },
-            BindingEffect::SupplierReturn => Movement::SupplierReturn {
-                location,
-                quantity,
-                receipt: require_original(original)?,
-                policy: SupplierReturnPolicy::OriginalReceiptAvailableCost,
-            },
-            BindingEffect::Transfer => Movement::Transfer {
-                from: location,
-                to: location_value(binding.destination.as_ref(), &line, header.as_ref())?,
-                quantity,
-            },
-            BindingEffect::Dispatch => Movement::Dispatch {
-                from: location,
-                to: location_value(binding.destination.as_ref(), &line, header.as_ref())?,
-                quantity,
-            },
-            BindingEffect::Arrival => Movement::Arrival {
-                dispatch: require_original(original)?,
-                quantity,
-            },
-            _ => {
-                return Err(Status::failed_precondition(
-                    "This document role requires its explicit inventory adapter",
-                ));
-            }
-        };
-        let key = format!(
-            "document:{}:{}",
-            binding.source_table_id, line.dependency.source.row_id
-        );
-        sources.insert(
-            key.clone(),
-            SourceEvidence {
-                binding: BindingDependency {
-                    binding_id: binding.id,
-                    accepted_revision_id,
-                    fingerprint: fingerprint.clone(),
-                },
-                line: line.dependency.clone(),
-                header: header.as_ref().map(|record| record.dependency.clone()),
-                fields: line.snapshot(),
-                header_fields: header.as_ref().map(Record::snapshot).unwrap_or_default(),
-            },
-        );
-        pools
-            .entry(pool_id)
-            .or_insert_with(|| PoolChange { corrections: vec![],
-                pool_id,
-                events: vec![],
-                costs: vec![],
-            })
-            .events
-            .push(EventDraft { replaces: None,
-                effective,
-                sequence,
-                movement,
-                external_identity: Some(key),
-                accounting_date: binding.accounting_date.as_ref().map(|column| {
-                    date(&line, header.as_ref(), column).map(super::accounting::BusinessDate)
-                }).transpose()?,
-            });
+        let (pool_id, draft, evidence) = derive_line(tx, actor, binding, &line, header.as_ref(), accepted_revision_id, &fingerprint, &mut counted_locations).await?;
+        sources.insert(draft.external_identity.clone().unwrap(), evidence);
+        pools.entry(pool_id).or_insert_with(|| PoolChange { pool_id, events: vec![], costs: vec![], corrections: vec![] }).events.push(draft);
     }
     let preview = operations::prepare_on(
         tx,
@@ -718,6 +586,145 @@ async fn post(
     .await?;
     operations::apply_on(tx, actor, preview.operation_id, &preview.fingerprint).await?;
     Ok(())
+}
+
+async fn derive_line(
+    tx: &mut Transaction<'_, Postgres>, actor: &OperationContext<'_>, binding: &Binding,
+    line: &Record, header: Option<&Record>, accepted_revision_id: i64, fingerprint: &str,
+    counted_locations: &mut BTreeSet<(i64, Location)>,
+) -> Result<(i64, EventDraft, SourceEvidence), Status> {
+    if let Some(owned) = &binding.owned {
+        if value(&line, header, owned)? != "true" {
+            return Err(Status::failed_precondition(
+                "This line is not confirmed as profile-owned stock",
+            ));
+        }
+    }
+    let item = identity(&line, &binding.item)?;
+    let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
+        .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::failed_precondition(format!("Set up opening stock and the stock quantity target for item {} before posting", item.row_id)))?;
+    let quantity = binding.units.convert(
+        parse_decimal_exact(line.value(&binding.quantity)?)
+            .map_err(Status::invalid_argument)?,
+    )?;
+    let effective = temporal(&line, header, &binding.date)?;
+    let location = location(binding.location.as_ref(), &line, header)?;
+    let sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
+    let original = if let Some(column) = &binding.original {
+        let original = identity(&line, column)?;
+        rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
+            .bind(binding.schema_id).bind(pool_id).bind(original.table_id).bind(original.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let active_events = match active {
+            Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active).await?.snapshot.inputs().events().iter().map(|event| event.id.0).collect::<BTreeSet<_>>(),
+            None => BTreeSet::new(),
+        };
+        let ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id)).collect();
+        let [id] = ids.as_slice() else {
+            return Err(Status::failed_precondition(
+                "Select an original line with exactly one accepted movement for this item",
+            ));
+        };
+        Some(EventId(*id))
+    } else {
+        None
+    };
+    let movement = match binding.effect {
+        BindingEffect::Receipt => {
+            let total = accepted_cost(binding, &line, &currency, quantity)?;
+            Movement::Receipt {
+                location,
+                portions: vec![CostPortion {
+                    quantity,
+                    total,
+                    finality: finality(binding, &line, header)?,
+                }],
+            }
+        }
+        BindingEffect::StockCount => {
+            if !counted_locations.insert((pool_id, location)) {
+                return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location"));
+            }
+            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source).await?;
+            let surplus = if quantity > before {
+                let difference = super::allocation::subtract(quantity, before)?;
+                Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
+            } else {
+                if let Some(amount) = &binding.amount {
+                    if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
+                        return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty"));
+                    }
+                }
+                None
+            };
+            Movement::StockCount { location, counted: quantity, surplus }
+        }
+        BindingEffect::Delivery | BindingEffect::Scrap => Movement::Issue {
+            location,
+            quantity,
+            kind: if binding.effect == BindingEffect::Delivery {
+                OutgoingKind::Delivery
+            } else {
+                OutgoingKind::Scrap
+            },
+        },
+        BindingEffect::CustomerReturn => Movement::CustomerReturn {
+            location,
+            quantity,
+            issue: require_original(original)?,
+        },
+        BindingEffect::SupplierReturn => Movement::SupplierReturn {
+            location,
+            quantity,
+            receipt: require_original(original)?,
+            policy: SupplierReturnPolicy::OriginalReceiptAvailableCost,
+        },
+        BindingEffect::Transfer => Movement::Transfer {
+            from: location,
+            to: location_value(binding.destination.as_ref(), &line, header)?,
+            quantity,
+        },
+        BindingEffect::Dispatch => Movement::Dispatch {
+            from: location,
+            to: location_value(binding.destination.as_ref(), &line, header)?,
+            quantity,
+        },
+        BindingEffect::Arrival => Movement::Arrival {
+            dispatch: require_original(original)?,
+            quantity,
+        },
+        _ => {
+            return Err(Status::failed_precondition(
+                "This document role requires its explicit inventory adapter",
+            ));
+        }
+    };
+    let key = format!(
+        "document:{}:{}",
+        binding.source_table_id, line.dependency.source.row_id
+    );
+    let evidence = SourceEvidence {
+        binding: BindingDependency {
+            binding_id: binding.id,
+            accepted_revision_id,
+            fingerprint: fingerprint.to_owned(),
+        },
+        line: line.dependency.clone(),
+        header: header.map(|record| record.dependency.clone()),
+        fields: line.snapshot(),
+        header_fields: header.map(Record::snapshot).unwrap_or_default(),
+    };
+    let draft = EventDraft { replaces: None,
+        effective,
+        sequence,
+        movement,
+        external_identity: Some(key),
+        accounting_date: binding.accounting_date.as_ref().map(|column| {
+            date(&line, header, column).map(super::accounting::BusinessDate)
+        }).transpose()?,
+    };
+    Ok((pool_id, draft, evidence))
 }
 
 fn require_original(original: Option<EventId>) -> Result<EventId, Status> {
@@ -742,14 +749,16 @@ fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity
 
 async fn count_balance(
     tx: &mut Transaction<'_, Postgres>, schema: i64, pool: i64, active: Option<i64>,
-    effective: EffectiveTime, sequence: u64, location: Location,
+    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity,
 ) -> Result<rust_decimal::Decimal, Status> {
     let Some(active) = active else { return Ok(rust_decimal::Decimal::ZERO); };
     let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
     calculation.snapshot.verify()?;
     let inputs = calculation.snapshot.inputs();
+    let replaced: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
+        .bind(schema).bind(pool).bind(source_line.table_id).bind(source_line.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let events: Vec<_> = inputs.events().iter()
-        .filter(|event| (event.order.time, event.order.sequence) <= (effective, sequence)).cloned().collect();
+        .filter(|event| !replaced.contains(&event.id.0) && (event.order.time, event.order.sequence) <= (effective, sequence)).cloned().collect();
     let ids: BTreeSet<_> = events.iter().map(|event| event.id).collect();
     let costs = inputs.cost_revisions().iter().filter(|cost| ids.contains(&cost.receipt)).cloned().collect();
     let before = super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate()?;
@@ -805,4 +814,104 @@ fn location_value(
         ));
     }
     location(column, line, header)
+}
+
+pub(crate) async fn review_update(
+    tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, table: i64, id: i64,
+    actor_id: Uuid, accepted: &str, accounting: Option<common::proto::komp_ac::inventory_valuation::AccountingOptions>,
+    request_signature: &serde_json::Value,
+) -> Result<Option<common::proto::komp_ac::inventory_valuation::OperationPreview>, Status> {
+    use super::operation_model::{MovementChange, MovementCorrection};
+    let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
+        .bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !enabled {
+        if !accepted.is_empty() { return Err(Status::failed_precondition("Inventory review is no longer available for this profile")); }
+        return Ok(None);
+    }
+    lock_source(tx, schema, table).await?;
+    let history = retained(tx, schema, table, id).await?;
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+        .bind(actor_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let actor = OperationContext { actor_id, role: &role, profile_name: profile };
+    let mut pools: BTreeMap<i64, PoolChange> = BTreeMap::new();
+    let mut sources = BTreeMap::new();
+    let mut seen = BTreeSet::new();
+    let mut counted = BTreeSet::new();
+    for evidence in history {
+        if !seen.insert((evidence.binding.binding_id, evidence.line.source)) { continue; }
+        let binding = Binding::load(&mut **tx, schema, evidence.binding.binding_id).await?;
+        let current = load_record(tx, &binding, table, id).await?;
+        let saved = if evidence.line.source.table_id == table { &evidence.fields } else { &evidence.header_fields };
+        if unchanged(&binding, table, saved, &current) { continue; }
+        if binding.fingerprint()? != evidence.binding.fingerprint {
+            return Err(Status::failed_precondition("The document binding changed; reconcile its configuration before editing posted stock"));
+        }
+        validate_accounting_owner(tx, &binding).await?;
+        let line = load_record(tx, &binding, evidence.line.source.table_id, evidence.line.source.row_id).await?;
+        let header = match &evidence.header {
+            Some(header) => Some(load_record(tx, &binding, header.source.table_id, header.source.row_id).await?),
+            None => None,
+        };
+        if let Some(link) = &binding.header_link {
+            if Some(identity(&line, link)?) != header.as_ref().map(|header| header.dependency.source) {
+                return Err(Status::failed_precondition("A posted line must remain on its original document"));
+            }
+        }
+        let posting = binding.posting.as_ref().ok_or_else(|| Status::data_loss("Missing document posting flag"))?;
+        if !flag(header.as_ref().unwrap_or(&line), posting)? {
+            return Err(Status::failed_precondition("Keep the document posted when correcting its values; record a real return separately"));
+        }
+        reject_script_stock(tx, table, Some(id)).await?;
+        reject_script_stock(tx, binding.source_table_id, Some(line.dependency.source.row_id)).await?;
+        let (pool_id, mut replacement, source) = derive_line(tx, &actor, &binding, &line, header.as_ref(),
+            evidence.binding.accepted_revision_id, &evidence.binding.fingerprint, &mut counted).await?;
+        let active: Option<i64> = sqlx::query_scalar("SELECT active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(pool_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let active = active.ok_or_else(|| Status::failed_precondition("The item's opening stock has not been accepted"))?;
+        let calculation = super::calculation::load(&mut **tx, schema, pool_id, active).await?;
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
+            .bind(schema).bind(pool_id).bind(line.dependency.source.table_id).bind(line.dependency.source.row_id)
+            .fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let events: Vec<_> = calculation.snapshot.inputs().events().iter().filter(|event| ids.contains(&event.id.0)).collect();
+        let [event] = events.as_slice() else {
+            return Err(Status::failed_precondition("This edit must retain the posted item's identity and its active movement"));
+        };
+        replacement.external_identity = None;
+        sources.insert(format!("correction:{}", event.id.0), source);
+        pools.entry(pool_id).or_insert_with(|| PoolChange { pool_id, events: vec![], costs: vec![], corrections: vec![] })
+            .corrections.push(MovementCorrection { event: event.id, expected_calculation: active, change: MovementChange::Replace { replacement } });
+    }
+    if pools.is_empty() {
+        if !accepted.is_empty() { return Err(Status::failed_precondition("The document preview is no longer applicable; review the edit again")); }
+        return Ok(None);
+    }
+    let accounting = super::api_contract::request(common::proto::komp_ac::inventory_valuation::PreviewRequest {
+        kind: common::proto::komp_ac::inventory_valuation::OperationKind::CorrectMovements as i32,
+        accounting, ..Default::default()
+    })?.accounting;
+    let request = ManualRequest { kind: OperationKind::CorrectMovements, reason: format!("Edit posted document {table}/{id}"), pools: pools.into_values().collect(), accounting };
+    let preview = operations::prepare_on(tx, &actor, Uuid::new_v4(), request, &sources).await?;
+    // Allocated calculation and obligation IDs are not part of what the user reviews.
+    let review = serde_json::json!({
+        "reason": preview.prepared.reason, "accounting": preview.prepared.accounting,
+        "pools": preview.prepared.pools.iter().map(|pool| serde_json::json!({
+            "pool": pool.pool_id, "dependencies": pool.dependency_fingerprint,
+            "events": pool.events, "costs": pool.costs, "corrections": pool.corrections,
+            "accounting": pool.accounting.iter().map(|obligation| serde_json::json!({
+                "previous": obligation.previous, "change": obligation.change, "rule": obligation.rule,
+                "business_date": obligation.business_date, "recognition": obligation.recognition, "state": obligation.state,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    let fingerprint = super::snapshot::fingerprint(&serde_json::json!({"actor": actor_id, "profile": profile, "request": request_signature, "review": review}))?;
+    let displayed = if accepted != fingerprint {
+        if !accepted.is_empty() { return Err(Status::failed_precondition("Inventory or accounting changed since the preview; save again to review the current consequences")); }
+        let mut displayed = super::api::preview_on(tx, &actor, preview.clone()).await?;
+        displayed.operation_id.clear();
+        displayed.fingerprint = fingerprint;
+        Some(displayed)
+    } else { None };
+    // The caller also runs every ordinary document hook, then rolls back an unaccepted review.
+    operations::apply_on(tx, &actor, preview.operation_id, &preview.fingerprint).await?;
+    Ok(displayed)
 }

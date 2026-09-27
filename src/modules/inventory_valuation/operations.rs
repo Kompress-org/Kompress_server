@@ -395,7 +395,7 @@ pub(super) async fn prepare_on(
         let mut corrections = super::movement_corrections::revise(active, &mut events, &mut costs, &change.corrections)?;
         for (correction, draft) in corrections.iter_mut().zip(&change.corrections) {
             let (source, date) = super::movement_corrections::source(tx, schema_id, correction.before.id, context.role).await?;
-            correction.source = source;
+            correction.source = sources.get(&format!("correction:{}", correction.before.id.0)).cloned().or(source);
             correction.accounting_date = match &draft.change {
                 MovementChange::Replace { replacement } => replacement.accounting_date,
                 MovementChange::Void => date,
@@ -485,12 +485,14 @@ pub(super) async fn prepare_on(
         }
         let quantity_target_ids = sqlx::query_scalar("SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id")
             .bind(schema_id).bind(change.pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let mut dependency_events = accepted_events.clone();
+        dependency_events.extend(correction_events(&corrections));
         let mut dependencies = Dependencies {
-            sources: super::documents::source_dependencies(&accepted_events),
-            bindings: super::documents::binding_dependencies(&accepted_events),
+            sources: super::documents::source_dependencies(&dependency_events),
+            bindings: super::documents::binding_dependencies(&dependency_events),
             quantity_target_ids,
         };
-        if request.kind == OperationKind::CorrectMovements {
+        if request.kind == OperationKind::CorrectMovements && sources.is_empty() {
             dependencies.bindings.clear();
             for dependency in &mut dependencies.sources {
                 let source = table_source::load(&mut **tx, dependency.source.table_id).await?;

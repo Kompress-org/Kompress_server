@@ -78,6 +78,9 @@ impl InventoryValuation for InventoryValuationService {
             role: &role,
             profile_name: &profile,
         };
+        if input.kind == api::OperationKind::CorrectMovements as i32 {
+            return Err(Status::failed_precondition("Edit the source document and review its inventory consequences before saving"));
+        }
         let key = contract::key(&input.request_key)?;
         let result =
             operations::prepare(&self.db_pool, &context, key, contract::request(input)?).await?;
@@ -118,6 +121,10 @@ impl InventoryValuation for InventoryValuationService {
             role: &role,
             profile_name: &input.profile_name,
         };
+        let operation = operations::get_preview(&self.db_pool, &context, contract::id(&input.operation_id)?).await?;
+        if operation.prepared.kind == super::operation_model::OperationKind::CorrectMovements {
+            return Err(Status::failed_precondition("Save the source document through its reviewed edit workflow"));
+        }
         Ok(Response::new(service::applied(
             operations::apply(
                 &self.db_pool,

@@ -395,7 +395,15 @@ pub(super) async fn preview(
     preview: Preview,
 ) -> Result<api::OperationPreview, Status> {
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    let schema = operations::scope(&mut tx, context.profile_name).await?;
+    let result = preview_on(&mut tx, context, preview).await?;
+    tx.commit().await.map_err(crate::error::internal)?;
+    Ok(result)
+}
+
+pub(super) async fn preview_on(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, context: &OperationContext<'_>, preview: Preview,
+) -> Result<api::OperationPreview, Status> {
+    let schema = operations::scope(tx, context.profile_name).await?;
     let mut result = api::OperationPreview {
         operation_id: preview.operation_id.to_string(),
         fingerprint: preview.fingerprint,
@@ -413,12 +421,12 @@ pub(super) async fn preview(
         pools: Vec::new(),
     };
     for plan in preview.prepared.pools {
-        pool_description(&mut tx, schema, context.role, plan.pool_id).await?;
+        let pool = pool_description(tx, schema, context.role, plan.pool_id).await?;
         let current =
-            calculation::load(&mut *tx, schema, plan.pool_id, plan.calculation_id).await?;
+            calculation::load(&mut **tx, schema, plan.pool_id, plan.calculation_id).await?;
         let after = current.snapshot.verify()?;
         let before = match current.previous_id {
-            Some(id) => calculation::load(&mut *tx, schema, plan.pool_id, id)
+            Some(id) => calculation::load(&mut **tx, schema, plan.pool_id, id)
                 .await?
                 .snapshot
                 .verify()?,
@@ -426,9 +434,9 @@ pub(super) async fn preview(
         };
         let difference = impact::compare(&before, &after)?;
         let mut explained = current.snapshot.inputs().events().to_vec();
-        explained.extend(plan.corrections.iter().flatten().map(|correction| correction.before.clone()));
+        explained.extend(plan.corrections.iter().flatten().filter(|correction| correction.after.is_none()).map(|correction| correction.before.clone()));
         let evidence = super::explanations::load(
-            &mut tx, schema, plan.pool_id, context.role, &explained,
+            tx, schema, plan.pool_id, context.role, &explained,
             Some((&plan.events, preview.operation_id, &result.reason)),
         ).await?;
         let mut events = contract::movements(
@@ -438,6 +446,7 @@ pub(super) async fn preview(
             event.evidence = evidence.get(&EventId(contract::id(&event.event_id)?)).cloned();
         }
         result.pools.push(api::PoolImpact {
+            pool: Some(pool),
             pool_id: plan.pool_id.to_string(),
             calculation_id: current.id.to_string(),
             before: Some(contract::amounts(
@@ -495,7 +504,6 @@ pub(super) async fn preview(
                 .collect(),
         });
     }
-    tx.commit().await.map_err(crate::error::internal)?;
     Ok(result)
 }
 

@@ -137,6 +137,18 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_review(
+        db_pool, request, indexer_tx, user_timezone, phone_country, confirmed, &expected_affected_profiles,
+        capability_options, selected_by_user_id, None,
+    ).await.map(|(saved, _)| saved)
+}
+
+pub(crate) async fn put_table_data_with_review(
+    db_pool: &PgPool, request: PutTableDataRequest, indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str, phone_country: Option<&str>, confirmed: bool, expected_affected_profiles: &[String],
+    capability_options: Option<crate::capabilities::RowOptions>, selected_by_user_id: Option<Uuid>,
+    review: Option<(&str, Option<common::proto::komp_ac::inventory_valuation::AccountingOptions>)>,
+) -> Result<(PutTableDataResponse, Option<common::proto::komp_ac::inventory_valuation::OperationPreview>), Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
             db_pool,
@@ -145,9 +157,10 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
             user_timezone,
             phone_country,
             confirmed,
-            &expected_affected_profiles,
+            expected_affected_profiles,
             capability_options.clone(),
             selected_by_user_id,
+            review.clone(),
         )
         .await;
         match result {
@@ -174,7 +187,14 @@ async fn put_table_data_attempt(
     expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-) -> Result<PutTableDataResponse, Status> {
+    review: Option<(&str, Option<common::proto::komp_ac::inventory_valuation::AccountingOptions>)>,
+) -> Result<(PutTableDataResponse, Option<common::proto::komp_ac::inventory_valuation::OperationPreview>), Status> {
+    let request_signature = serde_json::json!({
+        "profile": request.profile_name, "table": request.table_name, "id": request.id, "revision": request.expected_revision,
+        "data": request.data.iter().map(|(name, value)| (name, prost::Message::encode_to_vec(value))).collect::<std::collections::BTreeMap<_, _>>(),
+        "options": capability_options.as_ref().map(|options| options.fingerprint()),
+        "confirmed": confirmed, "affected_profiles": expected_affected_profiles,
+    });
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -1028,13 +1048,13 @@ async fn put_table_data_attempt(
     }
 
     if set_clauses.is_empty() {
-        return Ok(PutTableDataResponse {
+        return Ok((PutTableDataResponse {
             success: true,
             message: "No fields to update.".into(),
             updated_id: record_id,
             row_revision: current_revision,
             journal_id: None,
-        });
+        }, None));
     }
 
     // Execute the UPDATE query
@@ -1143,6 +1163,12 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
+    let inventory_preview = if let Some((accepted, accounting)) = review {
+        let actor = selected_by_user_id.ok_or_else(|| Status::unauthenticated("Document review requires an authenticated actor"))?;
+        crate::modules::inventory_valuation::review_update(
+            &mut tx, &profile_name, schema_id, table_def.id, updated_id, actor, accepted, accounting, &request_signature,
+        ).await?
+    } else { None };
     let capability_output = crate::capabilities::registry().row(
         &mut tx,
         crate::capabilities::RowPhase::AfterWrite,
@@ -1159,6 +1185,10 @@ async fn put_table_data_attempt(
     ).await?;
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if let Some(preview) = inventory_preview {
+        tx.rollback().await.map_err(crate::error::internal)?;
+        return Ok((PutTableDataResponse { success: false, message: "Review inventory consequences before saving".into(), updated_id: record_id, row_revision: current_revision, journal_id: None }, Some(preview)));
+    }
     enqueue_search_index_job(
         &mut tx,
         &profile_name,
@@ -1190,7 +1220,7 @@ async fn put_table_data_attempt(
     crate::capabilities::registry().decorate_response(
         &capability_output, &mut crate::capabilities::RowResponse::Update(&mut response),
     );
-    Ok(response)
+    Ok((response, None))
 }
 
 fn quote_identifier(identifier: &str) -> String {
