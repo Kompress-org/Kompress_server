@@ -820,6 +820,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     let physical_update = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             id: inserted.inserted_id,
@@ -835,6 +836,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             id: inserted.inserted_id,

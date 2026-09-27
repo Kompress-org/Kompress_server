@@ -234,6 +234,7 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
         string_to_proto_value("Updated Company"),
     );
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -284,6 +285,7 @@ async fn test_update_table_data_whitespace_trimming(#[future] test_context: Test
     );
     update_data.insert("telefon".to_string(), string_to_proto_value("  12345  "));
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -328,6 +330,7 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
     // Whitespace-only input is stored verbatim now (no empty/whitespace -> NULL).
     update_data.insert("telefon".to_string(), string_to_proto_value("   "));
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -372,6 +375,7 @@ async fn test_update_text_named_telefon_has_no_name_based_length_limit(
         string_to_proto_value("1".repeat(16).as_str()),
     );
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -415,6 +419,7 @@ async fn test_update_with_invalid_column_name(#[future] test_context: TestContex
         string_to_proto_value("invalid"),
     );
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -444,6 +449,7 @@ async fn test_update_with_empty_data_request(#[future] test_context: TestContext
 
     // Act
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -491,6 +497,7 @@ async fn test_update_sql_injection_protection(#[future] test_context: TestContex
         string_to_proto_value(injection_attempt),
     );
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -529,6 +536,7 @@ async fn test_update_nonexistent_record_error(#[future] test_context: TestContex
         string_to_proto_value("No one to update"),
     );
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: nonexistent_id,
@@ -575,6 +583,7 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
                 string_to_proto_value(&format!("City-{}", i)),
             );
             let request = PutTableDataRequest {
+                inventory_review: None,
                 profile_name: context.profile_name.clone(),
                 table_name: context.table_name.clone(),
                 id: record_id,
@@ -619,6 +628,7 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
     let mut invalid_data = HashMap::new();
     invalid_data.insert("deleted".to_string(), string_to_proto_value("true"));
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -640,6 +650,7 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
     let mut valid_data = HashMap::new();
     valid_data.insert("deleted".to_string(), bool_to_proto_value(true));
     let request = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -741,6 +752,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             id: inserted.inserted_id,

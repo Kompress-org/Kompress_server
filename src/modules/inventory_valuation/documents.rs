@@ -243,18 +243,32 @@ fn unchanged(
     saved: &BTreeMap<String, Option<String>>,
     current: &Record,
 ) -> bool {
-    columns(binding, table).iter().all(|column| {
-        let before = saved.get(&column.physical).and_then(|value| value.as_deref());
-        let after = current.fields.get(&column.physical).and_then(|value| value.as_ref()).map(FieldValue::snapshot);
-        let after = after.as_deref();
-        if before == after { return true; }
-        match (column.kind, before, after) {
-            (ColumnKind::Decimal | ColumnKind::Money, Some(before), Some(after)) => {
-                matches!((parse_decimal_exact(before), parse_decimal_exact(after)), (Ok(a), Ok(b)) if a == b)
-            }
-            _ => false,
+    columns(binding, table).iter().all(|column| unchanged_column(column, saved, current))
+}
+
+fn unchanged_column(column: &Column, saved: &BTreeMap<String, Option<String>>, current: &Record) -> bool {
+    let before = saved.get(&column.physical).and_then(|value| value.as_deref());
+    let after = current.fields.get(&column.physical).and_then(|value| value.as_ref()).map(FieldValue::snapshot);
+    let after = after.as_deref();
+    if before == after { return true; }
+    match (column.kind, before, after) {
+        (ColumnKind::Decimal | ColumnKind::Money, Some(before), Some(after)) => {
+            matches!((parse_decimal_exact(before), parse_decimal_exact(after)), (Ok(a), Ok(b)) if a == b)
         }
-    })
+        _ => false,
+    }
+}
+
+fn receipt_cost_unchanged(binding: &Binding, saved: &SourceEvidence, line: &Record, header: Option<&Record>) -> bool {
+    std::iter::once(&binding.quantity).chain(binding.amount.iter())
+        .chain(binding.provisional.iter()).chain(binding.estimate_reason.iter()).chain(binding.estimate_date.iter())
+        .all(|column| {
+            if column.table_id == line.dependency.source.table_id {
+                unchanged_column(column, &saved.fields, line)
+            } else {
+                header.is_some_and(|header| unchanged_column(column, &saved.header_fields, header))
+            }
+        })
 }
 
 async fn retained(
@@ -878,8 +892,16 @@ pub(crate) async fn review_update(
         };
         replacement.external_identity = None;
         sources.insert(format!("correction:{}", event.id.0), source);
+        let change = match &replacement.movement {
+            Movement::Receipt { location, .. } if receipt_cost_unchanged(&binding, &evidence, &line, header.as_ref()) => {
+                MovementChange::AmendReceiptDetails {
+                    effective: replacement.effective, location: *location, accounting_date: replacement.accounting_date,
+                }
+            }
+            _ => MovementChange::Replace { replacement },
+        };
         pools.entry(pool_id).or_insert_with(|| PoolChange { pool_id, events: vec![], costs: vec![], corrections: vec![] })
-            .corrections.push(MovementCorrection { event: event.id, expected_calculation: active, change: MovementChange::Replace { replacement } });
+            .corrections.push(MovementCorrection { event: event.id, expected_calculation: active, change });
     }
     if pools.is_empty() {
         if !accepted.is_empty() { return Err(Status::failed_precondition("The document preview is no longer applicable; review the edit again")); }

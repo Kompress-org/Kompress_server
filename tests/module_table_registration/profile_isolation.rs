@@ -143,6 +143,7 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         let foreign = &entries[1 - index];
         for values in [HashMap::new(), HashMap::from([("computed".into(), text("injected"))])] {
             let update = data::PutTableDataRequest {
+                inventory_review: None,
                 profile_name: profile.into(), table_name: "entries".into(), id: foreign.inserted_id,
                 expected_revision: foreign.row_revision, data: values,
             };
@@ -183,6 +184,7 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
         values.insert(private.into(), text(&foreign_owner.to_string()));
         assert_eq!(fixture.insert("first", "entries", values.clone()).await.unwrap_err().code(), Code::InvalidArgument);
         assert_eq!(fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: "first".into(), table_name: "entries".into(), id: row.inserted_id,
             expected_revision: row.row_revision, data: values.clone(),
         })).await.unwrap_err().code(), Code::InvalidArgument);
@@ -217,6 +219,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
     fixture.get("second", "entries", entries[1].inserted_id).await.unwrap();
     fixture.rename_input("first", fixture.table_ids[0], "Memo🙂").await;
     let updated = fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: entries[0].inserted_id,
         expected_revision: archives[0].row_revision, data: HashMap::from([("Memo🙂".into(), text("first changed"))]),
     })).await.unwrap().into_inner();
@@ -395,6 +398,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
         profile_name: "second".into(), table_name: "entries".into(),
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.put_table_data(request(writer, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "second".into(), table_name: "entries".into(), id: foreign.inserted_id,
         expected_revision: foreign.row_revision, data: HashMap::from([("computed".into(), text("Injected"))]),
     })).await.unwrap_err().code(), Code::PermissionDenied);
@@ -438,6 +442,7 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
     })).await.unwrap().into_inner();
     assert!(impact.affected_profiles.is_empty());
     let updated = fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "first".into(), table_name: "targets".into(), id: first.inserted_id, expected_revision: first.row_revision,
         data: HashMap::from([("Target label".into(), text("First changed"))]),
     })).await.unwrap().into_inner();
@@ -489,6 +494,7 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
         }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
     })).await.unwrap();
     let update = |index: usize, profile: &str, value: &str| data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: profile.into(), table_name: "entries".into(), id: entries[index].inserted_id,
         expected_revision: entries[index].row_revision, data: HashMap::from([("computed".into(), text(value))]),
     };

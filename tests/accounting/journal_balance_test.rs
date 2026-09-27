@@ -333,6 +333,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "renamed_journal_rows".to_string(),
             id: inserted.inserted_id,
@@ -572,6 +573,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     let null_update_error = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
@@ -592,6 +594,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
@@ -1011,6 +1014,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     let error = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             id: debit.inserted_id,

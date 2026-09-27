@@ -309,6 +309,7 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
     assert!(error.message().contains("exchange_rates"));
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     let error = put_table_data(&pool, PutTableDataRequest {
+        inventory_review: None,
         profile_name: profile_name.clone(), table_name: "custom_exchange_rates".into(), id: rate.inserted_id,
         data: HashMap::from([("note".into(), string_value("changed"))]), expected_revision: rate.row_revision,
     }, &indexer).await.unwrap_err();
@@ -394,6 +395,7 @@ async fn update_custom_rate(
     put_table_data(
         pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile_name.to_string(),
             table_name: "custom_exchange_rates".to_string(),
             id: rate_id,
@@ -889,6 +891,7 @@ async fn updating_a_rate_into_an_active_duplicate_is_refused() {
     let duplicate = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name,
             table_name: "custom_exchange_rates".to_string(),
             id: monday.inserted_id,
@@ -1325,6 +1328,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             ]),
         }, &indexer).await.unwrap();
         let updated = put_table_data(&pool, PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
             id: rule.inserted_id, expected_revision: rule.row_revision,
             data: HashMap::from([("reason".into(), string_value("Reviewed manually"))]),

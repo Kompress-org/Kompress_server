@@ -126,7 +126,14 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
                 ));
             }
         }
-        for event in pool.events.iter().chain(pool.corrections.iter().filter_map(|correction| match &correction.change { MovementChange::Replace { replacement } => Some(replacement), MovementChange::Void => None })) {
+        for correction in &pool.corrections {
+            if let MovementChange::AmendReceiptDetails { effective: EffectiveTime::Instant(time), .. } = &correction.change {
+                if time.subsec_nanosecond() % 1000 != 0 {
+                    return Err(Status::invalid_argument("Inventory timestamp exceeds stored microsecond precision"));
+                }
+            }
+        }
+        for event in pool.events.iter().chain(pool.corrections.iter().filter_map(|correction| match &correction.change { MovementChange::Replace { replacement } => Some(replacement), MovementChange::Void | MovementChange::AmendReceiptDetails { .. } => None })) {
             i64::try_from(event.sequence).map_err(|_| {
                 Status::out_of_range("Inventory event ordering sequence is too large")
             })?;
@@ -398,6 +405,7 @@ pub(super) async fn prepare_on(
             correction.source = sources.get(&format!("correction:{}", correction.before.id.0)).cloned().or(source);
             correction.accounting_date = match &draft.change {
                 MovementChange::Replace { replacement } => replacement.accounting_date,
+                MovementChange::AmendReceiptDetails { accounting_date, .. } => *accounting_date,
                 MovementChange::Void => date,
             };
         }

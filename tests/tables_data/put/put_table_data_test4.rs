@@ -363,6 +363,7 @@ async fn test_update_bigint_successful_roundtrip_values(
         update_data.insert("extreme_value".to_string(), bigint_to_proto_value(value));
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: created.id,
@@ -435,6 +436,7 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
         update_data.insert("extreme_value".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: record_id,
@@ -489,6 +491,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
         update_data.insert(column_name.to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
@@ -519,6 +522,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
         update_data.insert(column_name.to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
@@ -573,6 +577,7 @@ async fn test_update_concurrent_mixed_integer_updates(
                 update_data.insert("nullable_bigint".to_string(), bigint_to_proto_value(i as i64 * 9999999999));
             }
             let request = PutTableDataRequest {
+                inventory_review: None,
                 profile_name: context.profile_name.clone(),
                 table_name: context.mixed_integer_table.clone(),
                 id: record_id,
@@ -631,6 +636,7 @@ async fn test_update_ultra_high_precision_decimals(
         update_data.insert(field.to_string(), string_to_proto_value(value_str));
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
@@ -713,6 +719,7 @@ async fn test_update_rapid_integer_updates_stress(
         update_data.insert("timestamp_val".to_string(), string_to_proto_value(&format!("2024-01-{:02}T{:02}:00:00", (i % 28) + 1, i % 24)));
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.stress_table.clone(),
             id: *record_id,
@@ -789,6 +796,7 @@ async fn test_update_concurrent_stress_mixed_data_types(
             update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue((i * 3) % 2 == 0)) });
 
             let request = PutTableDataRequest {
+                inventory_review: None,
                 profile_name: context.profile_name.clone(),
                 table_name: context.stress_table.clone(),
                 id: record_id,
@@ -879,6 +887,7 @@ async fn test_update_complex_mixed_data_type_combinations(
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Complex combo: {}", description)));
 
         let request = PutTableDataRequest {
+            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: created.id,

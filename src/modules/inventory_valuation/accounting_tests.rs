@@ -40,6 +40,7 @@ pub(super) async fn update(
     crate::tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         pool,
         data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: "inventory_first".into(),
             table_name: table.into(),
             id,

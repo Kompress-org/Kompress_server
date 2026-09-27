@@ -117,6 +117,15 @@ pub(super) fn revise(
         }
         let after = match &correction.change {
             MovementChange::Void => None,
+            MovementChange::AmendReceiptDetails { effective, location, .. } => {
+                let mut after = before.clone();
+                let Movement::Receipt { location: current, .. } = &mut after.movement else {
+                    return Err(Status::invalid_argument("Receipt detail changes require an existing receipt"));
+                };
+                *current = *location;
+                after.order.time = *effective;
+                Some(after)
+            },
             MovementChange::Replace { replacement } => {
                 if replacement.replaces.is_some() || replacement.external_identity.is_some() {
                     return Err(Status::invalid_argument(
@@ -148,7 +157,12 @@ pub(super) fn revise(
                 })
             }
         };
-        costs.retain(|cost| cost.receipt != correction.event);
+        match &correction.change {
+            MovementChange::AmendReceiptDetails { .. } => {}
+            MovementChange::Replace { .. } | MovementChange::Void => {
+                costs.retain(|cost| cost.receipt != correction.event);
+            }
+        }
         match &after {
             Some(after) => events[index] = after.clone(),
             None => {

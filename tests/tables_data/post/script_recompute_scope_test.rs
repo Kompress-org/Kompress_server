@@ -185,6 +185,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,
@@ -200,6 +201,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: s
     let line_update = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,

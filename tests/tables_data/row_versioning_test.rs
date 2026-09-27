@@ -103,6 +103,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             id: inserted.inserted_id,
@@ -706,6 +707,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     let refused = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
             id: current.inserted_id,
@@ -754,6 +756,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     let changed_impact = put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
             id: current.inserted_id,
@@ -836,6 +839,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: first_profile.clone(),
             table_name: global_table.clone(),
             id: current.inserted_id,
@@ -1005,6 +1009,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let refused = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
@@ -1051,6 +1056,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let updated_company = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,
@@ -1436,6 +1442,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.clone(),
             table_name: companies.clone(),
             id: company.inserted_id,

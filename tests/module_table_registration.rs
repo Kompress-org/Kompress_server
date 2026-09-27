@@ -2231,10 +2231,12 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[1]),
     }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
     assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
         expected_revision: inserted[1].row_revision, data: HashMap::from([("computed".into(), text("foreign"))]),
     }, &indexer).await.unwrap_err().code(), Code::NotFound);
     let updated = server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
         expected_revision: inserted[0].row_revision,
         data: HashMap::from([
@@ -2366,6 +2368,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         profile_name: "second".into(), table_name: "targets".into(), id: targets[1].inserted_id,
     })).await.unwrap().into_inner().affected_profiles.is_empty());
     assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
+        inventory_review: None,
         profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
         expected_revision: targets[0].row_revision,
         data: HashMap::from([("Target label".into(), text("Changed"))]),
@@ -2706,6 +2709,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     assert_ne!(journals[0], journals[1]);
     for (id, revision, side) in first_entries {
         server::tables_data::put_table_data(&db, data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: "first".into(), table_name: "entries".into(), id,
             expected_revision: revision, data: HashMap::from([(side.into(), text("15.00"))]),
         }, &indexer).await.unwrap();

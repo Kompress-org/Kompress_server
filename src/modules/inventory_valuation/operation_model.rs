@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::model::{
-    CorrectionMode, CostPortion, EffectiveTime, Event, EventId, Movement, ReceiptCostRevision,
+    CorrectionMode, CostPortion, EffectiveTime, Event, EventId, Location, Movement, ReceiptCostRevision,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -82,6 +82,11 @@ pub(super) struct PoolChange {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum MovementChange {
+    AmendReceiptDetails {
+        effective: EffectiveTime,
+        location: Location,
+        accounting_date: Option<super::accounting::BusinessDate>,
+    },
     Replace { replacement: EventDraft },
     Void,
 }

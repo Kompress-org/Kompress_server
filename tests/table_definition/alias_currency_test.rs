@@ -391,6 +391,7 @@ async fn cached_money_renames_preserve_identity_values_metadata_and_scripts() {
     data.remove(&fixture.aliases[0]);
     data.insert("TOTAL".into(), text("-12.3455"));
     put_table_data(&fixture.db, PutTableDataRequest {
+        inventory_review: None,
         profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
         expected_revision: inserted.row_revision, data,
     }, &fixture.indexer).await.expect("updates must still execute scripts against the same money columns");
@@ -473,6 +474,7 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
         assert_eq!(error.code(), Code::InvalidArgument, "POST accepted or misclassified {rejected}");
         assert_eq!(fixture.data_snapshot().await, before);
         let error = put_table_data(&fixture.db, PutTableDataRequest {
+            inventory_review: None,
             profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
             expected_revision: inserted.row_revision, data: data.clone(),
         }, &fixture.indexer).await.expect_err("PUT must reject unresolved or duplicate aliases");
@@ -697,6 +699,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
             assert!(error.message().contains(&format!("column '{}'", fixture.aliases[column_index])));
             assert_eq!(fixture.data_snapshot().await, before);
             let error = put_table_data(&fixture.db, PutTableDataRequest {
+                inventory_review: None,
                 profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
                 expected_revision: inserted.row_revision, data,
             }, &fixture.indexer).await.expect_err("invalid updates must not reach script snapshot conversion");
@@ -750,6 +753,7 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
         ))).bind(inserted.inserted_id).fetch_one(&fixture.db).await.unwrap();
         assert_eq!(old, ("keep this row".into(), None, None));
         put_table_data(&fixture.db, PutTableDataRequest {
+            inventory_review: None,
             profile_name: fixture.profile.clone(), table_name: table.into(), id: inserted.inserted_id,
             expected_revision: inserted.row_revision,
             data: HashMap::from([("Inherited".into(), text("12.3455")), ("Explicit".into(), text("12.3455"))]),

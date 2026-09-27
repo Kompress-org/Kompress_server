@@ -137,18 +137,6 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_with_review(
-        db_pool, request, indexer_tx, user_timezone, phone_country, confirmed, &expected_affected_profiles,
-        capability_options, selected_by_user_id, None,
-    ).await.map(|(saved, _)| saved)
-}
-
-pub(crate) async fn put_table_data_with_review(
-    db_pool: &PgPool, request: PutTableDataRequest, indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str, phone_country: Option<&str>, confirmed: bool, expected_affected_profiles: &[String],
-    capability_options: Option<crate::capabilities::RowOptions>, selected_by_user_id: Option<Uuid>,
-    review: Option<(&str, Option<common::proto::komp_ac::inventory_valuation::AccountingOptions>)>,
-) -> Result<(PutTableDataResponse, Option<common::proto::komp_ac::inventory_valuation::OperationPreview>), Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
             db_pool,
@@ -157,10 +145,9 @@ pub(crate) async fn put_table_data_with_review(
             user_timezone,
             phone_country,
             confirmed,
-            expected_affected_profiles,
+            &expected_affected_profiles,
             capability_options.clone(),
             selected_by_user_id,
-            review.clone(),
         )
         .await;
         match result {
@@ -187,14 +174,14 @@ async fn put_table_data_attempt(
     expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
-    review: Option<(&str, Option<common::proto::komp_ac::inventory_valuation::AccountingOptions>)>,
-) -> Result<(PutTableDataResponse, Option<common::proto::komp_ac::inventory_valuation::OperationPreview>), Status> {
+) -> Result<PutTableDataResponse, Status> {
     let request_signature = serde_json::json!({
         "profile": request.profile_name, "table": request.table_name, "id": request.id, "revision": request.expected_revision,
         "data": request.data.iter().map(|(name, value)| (name, prost::Message::encode_to_vec(value))).collect::<std::collections::BTreeMap<_, _>>(),
         "options": capability_options.as_ref().map(|options| options.fingerprint()),
         "confirmed": confirmed, "affected_profiles": expected_affected_profiles,
     });
+    let review = request.inventory_review.unwrap_or_default();
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -1048,13 +1035,17 @@ async fn put_table_data_attempt(
     }
 
     if set_clauses.is_empty() {
-        return Ok((PutTableDataResponse {
+        if !review.fingerprint.is_empty() {
+            return Err(Status::failed_precondition("The confirmed edit changed; save again to review its consequences"));
+        }
+        return Ok(PutTableDataResponse {
             success: true,
+            inventory_preview: None,
             message: "No fields to update.".into(),
             updated_id: record_id,
             row_revision: current_revision,
             journal_id: None,
-        }, None));
+        });
     }
 
     // Execute the UPDATE query
@@ -1163,12 +1154,14 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
-    let inventory_preview = if let Some((accepted, accounting)) = review {
-        let actor = selected_by_user_id.ok_or_else(|| Status::unauthenticated("Document review requires an authenticated actor"))?;
+    let inventory_preview = if let Some(actor) = selected_by_user_id {
         crate::modules::inventory_valuation::review_update(
-            &mut tx, &profile_name, schema_id, table_def.id, updated_id, actor, accepted, accounting, &request_signature,
+            &mut tx, &profile_name, schema_id, table_def.id, updated_id, actor, &review.fingerprint, review.accounting, &request_signature,
         ).await?
-    } else { None };
+    } else {
+        if !review.fingerprint.is_empty() { return Err(Status::unauthenticated("Document confirmation requires an authenticated actor")); }
+        None
+    };
     let capability_output = crate::capabilities::registry().row(
         &mut tx,
         crate::capabilities::RowPhase::AfterWrite,
@@ -1187,7 +1180,7 @@ async fn put_table_data_attempt(
         .bind(updated_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if let Some(preview) = inventory_preview {
         tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok((PutTableDataResponse { success: false, message: "Review inventory consequences before saving".into(), updated_id: record_id, row_revision: current_revision, journal_id: None }, Some(preview)));
+        return Ok(PutTableDataResponse { success: false, message: "Review inventory consequences before saving".into(), updated_id: record_id, row_revision: current_revision, journal_id: None, inventory_preview: Some(preview) });
     }
     enqueue_search_index_job(
         &mut tx,
@@ -1212,6 +1205,7 @@ async fn put_table_data_attempt(
 
     let mut response = PutTableDataResponse {
         success: true,
+        inventory_preview: None,
         message: "Data updated successfully".into(),
         updated_id,
         row_revision,
@@ -1220,7 +1214,7 @@ async fn put_table_data_attempt(
     crate::capabilities::registry().decorate_response(
         &capability_output, &mut crate::capabilities::RowResponse::Update(&mut response),
     );
-    Ok((response, None))
+    Ok(response)
 }
 
 fn quote_identifier(identifier: &str) -> String {

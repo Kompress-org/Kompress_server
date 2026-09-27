@@ -217,6 +217,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
     let put_error = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: table.to_string(),
             id: inserted.inserted_id,
@@ -634,6 +635,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     let updated = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
@@ -671,6 +673,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     let unchanged = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
@@ -696,6 +699,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     let moved = put_table_data(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,

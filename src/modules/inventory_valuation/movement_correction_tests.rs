@@ -486,3 +486,42 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
         dec!(5)
     );
 }
+
+#[test]
+fn receipt_detail_changes_cannot_supply_costs_and_preserve_every_cost_revision() {
+    let original = receipt(1, dec!(100), dec!(500));
+    let event = Event { id: EventId(1), order: EffectiveOrder { time: day(1), sequence: 1, event: EventId(1) }, movement: original.movement };
+    let portion = |amount| CostPortion {
+        quantity: dec!(100), total: crate::column_types::money::money_from_decimal(amount, "EUR").unwrap(), finality: CostFinality::Final,
+    };
+    let revisions = vec![
+        ReceiptCostRevision { id: 1, receipt: event.id, previous_revision: None, portions: vec![portion(dec!(550))], reason: "First accepted cost".into(), mode: CorrectionMode::RestateHistory },
+        ReceiptCostRevision { id: 2, receipt: event.id, previous_revision: Some(1), portions: vec![portion(dec!(600))], reason: "Latest accepted cost".into(), mode: CorrectionMode::RestateHistory },
+    ];
+    let destination = Location::Site(RecordIdentity { table_id: 10, row_id: 20 });
+    let change = MovementChange::AmendReceiptDetails { effective: day(3), location: destination, accounting_date: None };
+    for field in ["portions", "quantity", "amount", "finality"] {
+        let mut forged = serde_json::to_value(&change).unwrap();
+        forged[field] = serde_json::json!("cost mutation");
+        assert!(serde_json::from_value::<MovementChange>(forged).is_err());
+    }
+    for count in 0..=revisions.len() {
+        let mut events = vec![event.clone()];
+        let mut costs = revisions[..count].to_vec();
+        let retained = serde_json::to_value(&costs).unwrap();
+        let corrections = super::movement_corrections::revise(Some(7), &mut events, &mut costs, &[
+            MovementCorrection { event: event.id, expected_calculation: 7, change: change.clone() },
+        ]).unwrap();
+        assert_eq!(serde_json::to_value(&costs).unwrap(), retained);
+        let Movement::Receipt { portions: before, .. } = &corrections[0].before.movement else { panic!("Expected receipt"); };
+        let Movement::Receipt { portions: after, location } = &events[0].movement else { panic!("Expected receipt"); };
+        assert_eq!(serde_json::to_value(before).unwrap(), serde_json::to_value(after).unwrap());
+        assert_eq!(*location, destination);
+        assert_eq!(events[0].order.time, day(3));
+        assert_eq!(events[0].order.sequence, event.order.sequence);
+        assert_eq!(events[0].id, event.id);
+        if let Some(latest) = costs.last() {
+            assert_eq!(serde_json::to_value(after).unwrap(), serde_json::to_value(&latest.portions).unwrap());
+        }
+    }
+}

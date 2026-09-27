@@ -131,16 +131,87 @@ async fn document_review_rejects_inventory_that_changed_during_confirmation(pool
     assert!(position.corrections.is_empty());
 }
 
+#[sqlx::test(migrations = false)]
+async fn receipt_date_edits_preserve_accepted_costs_until_cost_fields_are_explicitly_changed(pool: PgPool) {
+    use super::model::{CorrectionMode, CostFinality, CostPortion, EventId};
+    use super::operation_model::{CostDraft, ManualRequest, OperationKind, PoolChange};
+    use rust_decimal_macros::dec;
+
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    let document = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
+    let source = line(&pool, actor.actor_id, "receipts", document, &item, "100", "500").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let position_request = wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id.clone(), ..Default::default() };
+    let original = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+    let costs = super::operations::prepare(&pool, &actor, Uuid::new_v4(), ManualRequest {
+        kind: OperationKind::AcceptCosts, reason: "Accept supplier cost of EUR 550".into(), accounting: None,
+        pools: vec![PoolChange {
+            pool_id: stock.id.parse().unwrap(), events: vec![], corrections: vec![],
+            costs: vec![CostDraft {
+                receipt: EventId(original.movements[0].event_id.parse().unwrap()), previous_revision: None,
+                portions: vec![
+                    CostPortion { quantity: dec!(40), total: crate::column_types::money::money_from_decimal(dec!(220), "EUR").unwrap(), finality: CostFinality::Final },
+                    CostPortion { quantity: dec!(60), total: crate::column_types::money::money_from_decimal(dec!(330), "EUR").unwrap(), finality: CostFinality::Provisional { reason: "Freight estimate".into(), estimated_on: "2026-01-02".parse().unwrap() } },
+                ], reason: "Supplier cost and freight estimate".into(), mode: CorrectionMode::RestateHistory,
+            }],
+        }],
+    }).await.unwrap();
+    super::operations::apply(&pool, &actor, costs.operation_id, &costs.fingerprint).await.unwrap();
+    let accepted = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+    assert_eq!(accepted.remaining.as_ref().unwrap().carrying, "550");
+    let accepted_portions = &accepted.movements[0].entry.as_ref().unwrap().portions;
+    let revision = &accepted.movements[0].accepted_cost_revision_id;
+    assert!(!revision.is_empty());
+    let ordinary = update(&pool, actor.actor_id, "receipts", source, HashMap::from([
+        ("quantity".into(), text("100.00")), ("accepted_cost".into(), text("500.00")), ("note".into(), text("full form submitted")),
+    ])).await.unwrap();
+    assert!(ordinary.success);
+    assert!(ordinary.inventory_preview.is_none());
+
+    for date in ["2026-01-03", "2026-01-04"] {
+        let edits = HashMap::from([("business_date".into(), text(date))]);
+        let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts_headers", document, edits.clone(), "").await.unwrap();
+        let preview = preview.unwrap();
+        assert_eq!(&preview.pools[0].corrections[0].after.as_ref().unwrap().portions, accepted_portions);
+        assert_eq!(preview.pools[0].after.as_ref().unwrap().carrying, "550");
+        let unchanged = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+        assert_eq!(&unchanged.movements[0].accepted_cost_revision_id, revision);
+        reviewed_update(&pool, actor.actor_id, "receipts_headers", document, edits, &preview.fingerprint).await.unwrap();
+        let saved = super::api::position(&pool, &actor, position_request.clone()).await.unwrap();
+        assert_eq!(saved.remaining.as_ref().unwrap().carrying, "550");
+        assert_eq!(&saved.movements[0].entry.as_ref().unwrap().portions, accepted_portions);
+        assert_eq!(&saved.movements[0].accepted_cost_revision_id, revision);
+        assert_eq!(saved.movements[0].effective.as_ref().unwrap().value, date);
+    }
+
+    let edits = HashMap::from([("accepted_cost".into(), text("600"))]);
+    let (_, preview) = reviewed_update(&pool, actor.actor_id, "receipts", source, edits.clone(), "").await.unwrap();
+    let preview = preview.unwrap();
+    assert_eq!(preview.pools[0].after.as_ref().unwrap().carrying, "600");
+    reviewed_update(&pool, actor.actor_id, "receipts", source, edits, &preview.fingerprint).await.unwrap();
+    let saved = super::api::position(&pool, &actor, position_request).await.unwrap();
+    assert_eq!(saved.remaining.unwrap().carrying, "600");
+    assert!(saved.movements[0].accepted_cost_revision_id.is_empty());
+}
+
 async fn reviewed_update(
     pool: &PgPool, actor: Uuid, table: &str, id: i64, fields: HashMap<String, Value>, accepted: &str,
 ) -> Result<(data::PutTableDataResponse, Option<wire::OperationPreview>), Status> {
     let revision: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT row_revision FROM inventory_first.{} WHERE id = $1", crate::catalog::shared::table_source::quote(table))))
         .bind(id).fetch_one(pool).await.unwrap();
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
-    crate::tables_data::operations::put_table_data::put_table_data_with_review(
-        pool, data::PutTableDataRequest { profile_name: "inventory_first".into(), table_name: table.into(), id, data: fields, expected_revision: revision },
-        &sender, "UTC", None, true, &["inventory_first".into()], None, Some(actor), Some((accepted, None)),
-    ).await
+    let response = crate::tables_data::operations::put_table_data::put_table_data_confirmed_for_actor_timezone(
+        pool, data::PutTableDataRequest {
+            profile_name: "inventory_first".into(), table_name: table.into(), id, data: fields, expected_revision: revision,
+            inventory_review: (!accepted.is_empty()).then(|| wire::DocumentChangeReview { fingerprint: accepted.into(), accounting: None }),
+        },
+        actor, &sender, "UTC", None, vec!["inventory_first".into()],
+    ).await?;
+    let preview = response.inventory_preview.clone();
+    Ok((response, preview))
 }
 
 fn column(name: &str, kind: &str) -> td::ColumnDefinition {
@@ -316,6 +387,7 @@ async fn update(
     crate::tables_data::operations::put_table_data::put_table_data_confirmed_for_actor_timezone(
         pool,
         data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: "inventory_first".into(),
             table_name: table.into(),
             id,
@@ -452,8 +524,7 @@ async fn ordinary_document_posting_updates_stock_once_and_protects_source_facts(
             receipt_line,
             HashMap::from([("quantity".into(), text("11"))])
         )
-        .await
-        .is_err()
+        .await.unwrap().inventory_preview.is_some()
     );
     assert!(
         update(
@@ -493,6 +564,7 @@ async fn ordinary_document_posting_updates_stock_once_and_protects_source_facts(
     crate::tables_data::operations::put_table_data::put_table_data_for_actor_timezone(
         &pool,
         data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: actor.profile_name.into(),
             table_name: "inventory_bindings".into(),
             id: binding,
@@ -704,7 +776,9 @@ async fn mapped_provisional_receipts_require_estimate_evidence_and_keep_it_in_hi
     assert_eq!(position.remaining.as_ref().unwrap().carrying, "50");
     let snapshot: serde_json::Value = sqlx::query_scalar("SELECT payload FROM inventory_events").fetch_one(&pool).await.unwrap();
     assert_eq!(snapshot["movement"]["value"]["portions"][0]["finality"]["value"]["reason"], "Supplier quotation pending final invoice");
-    assert!(update(&pool, actor.actor_id, "receipts_headers", receipt, HashMap::from([("provisional".into(), flag(false))])).await.is_err());
+    let review = update(&pool, actor.actor_id, "receipts_headers", receipt, HashMap::from([("provisional".into(), flag(false))])).await.unwrap();
+    assert!(!review.success);
+    assert!(review.inventory_preview.is_some());
     let historical = position.calculation_id;
     let source = position.movements[0].evidence.clone();
     let receipt_id = position.movements[0].event_id.parse::<i64>().unwrap();

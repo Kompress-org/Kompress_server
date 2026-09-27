@@ -485,6 +485,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     server::tables_data::put_table_data(
         &context.pool,
         common::proto::komp_ac::tables_data::PutTableDataRequest {
+            inventory_review: None,
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,

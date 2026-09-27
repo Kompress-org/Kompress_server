@@ -278,6 +278,7 @@ async fn test_update_fails_on_soft_deleted_record(
     let mut update_data = HashMap::new();
     update_data.insert("name".to_string(), string_to_proto_value("Updated After Delete"));
     let put_req = PutTableDataRequest {
+        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         id: category_id,

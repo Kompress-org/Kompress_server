@@ -836,6 +836,7 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     let destination: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'new-result'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
+        inventory_review: None,
         profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id: rule_id,
         expected_revision: rule.row_version, data: HashMap::from([("result_account".into(), text(&destination.to_string()))]),
     }, &indexer).await.unwrap();

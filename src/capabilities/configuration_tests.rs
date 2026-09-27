@@ -503,6 +503,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         expected_revision: inserted.row_revision,
     }, actor).await.unwrap();
     crate::tables_data::put_table_data(&db, PutTableDataRequest {
+        inventory_review: None,
         profile_name: "books".into(), table_name: "accounts".into(), id: inserted.inserted_id,
         data: HashMap::from([("note".into(), text("after"))]), expected_revision: archived.row_revision,
     }, &indexer).await.unwrap();

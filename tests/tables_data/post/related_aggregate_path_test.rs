@@ -307,6 +307,7 @@ async fn aggregate_updates_use_pending_links_and_current_row_values(pool: sqlx::
         let result = put_table_data_confirmed_for_timezone(
             &pool,
             PutTableDataRequest {
+                inventory_review: None,
                 profile_name: PROFILE.to_string(),
                 table_name: "report".to_string(),
                 id: report.inserted_id,
@@ -362,6 +363,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: sqlx::
     put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
@@ -420,6 +422,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: sqlx::Pg
     put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
@@ -490,6 +493,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: sqlx::PgPool) {
     put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
+            inventory_review: None,
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
             id: invoice.inserted_id,
