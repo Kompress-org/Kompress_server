@@ -107,6 +107,7 @@ pub(super) struct Source {
     pub currency: Option<Column>,
     pub flow: api::Flow,
     pub account_value: String,
+    pub links: Vec<Column>,
 }
 
 pub(super) async fn source(
@@ -131,6 +132,8 @@ pub(super) async fn source(
         currency: optional(&columns, &mapping.currency_column_id)?,
         flow: model::flow(mapping.flow)?,
         account_value: binding.account_row_id.clone(),
+        links: columns.iter().filter(|column| column.linked.is_some_and(|target|
+            binding.sources.iter().any(|source| source.table_id == target.to_string()))).cloned().collect(),
     };
     require_type(&source.amount, &["money", "numeric"])?;
     require_type(&source.date, &["date"])?;
@@ -425,6 +428,7 @@ pub(super) struct Record {
     pub date: String,
     pub payment_reference: String,
     pub counterparty: String,
+    pub links: Vec<(String, String)>,
 }
 
 pub(super) fn record(
@@ -499,6 +503,11 @@ pub(super) fn record(
         date,
         payment_reference: optional(&source.reference),
         counterparty: optional(&source.counterparty),
+        links: source.links.iter().filter_map(|column| {
+            let value = row.get(&column.physical)?;
+            model::id(value).ok()?;
+            Some((column.linked?.to_string(), value.clone()))
+        }).collect(),
     })
 }
 
@@ -577,6 +586,7 @@ mod tests {
             currency: None,
             flow: api::Flow::DebitCredit,
             account_value: "42".into(),
+            links: Vec::new(),
         }
     }
 

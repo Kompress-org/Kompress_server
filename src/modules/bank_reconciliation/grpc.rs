@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{bindings, imports, matching, model, reconciliation, storage};
+use super::{bindings, imports, matching, model, reconciliation, review, storage};
 use crate::auth::rbac::{self, action};
 
 #[derive(Clone)]
@@ -43,6 +43,31 @@ impl BankReconciliationService {
 
 #[tonic::async_trait]
 impl BankReconciliation for BankReconciliationService {
+    async fn review_account(&self, request: Request<api::ReviewAccountRequest>) -> Result<Response<api::AccountReview>, Status> {
+        let profile = &request.get_ref().profile_name;
+        let (role, actor) = self.authorize(&request, profile, "bank_reconciliation_runs", action::INSERT).await?;
+        self.authorize_review(&role, profile).await?;
+        if request.get_ref().mode == api::ReviewMode::ResolveCertain as i32 {
+            rbac::authorize_table_for_role(&self.db_pool, &role, profile, "bank_matches", action::INSERT).await?;
+        }
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = review::account(&mut tx, schema, &role, actor, input).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn resolve_transaction(&self, request: Request<api::ResolveTransactionRequest>) -> Result<Response<api::TransactionResolution>, Status> {
+        let profile = &request.get_ref().profile_name;
+        let (role, actor) = self.authorize(&request, profile, "bank_matches", action::INSERT).await?;
+        self.authorize_review(&role, profile).await?;
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = review::resolve(&mut tx, schema, &role, actor, input).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
     async fn get_workspace(
         &self,
         request: Request<api::WorkspaceRequest>,

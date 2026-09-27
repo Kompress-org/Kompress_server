@@ -178,12 +178,19 @@ pub(super) async fn preview(
     {
         return Err(Status::invalid_argument("Invalid statement filename"));
     }
-    let binding = storage::binding(connection, schema, &input.binding_id).await?;
-    bindings::authorize(connection, schema, role, &binding).await?;
     let mut statements = camt::parse(&input.contents)?;
+    let binding_id = if input.binding_id.is_empty() {
+        let statement = statements.first().and_then(|preview| preview.statement.as_ref())
+            .ok_or_else(|| Status::invalid_argument("No bank account found in this file"))?;
+        let id: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_bindings WHERE schema_id = $1 AND iban = $2 AND currency = $3")
+            .bind(schema).bind(&statement.iban).bind(&statement.currency).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+        id.ok_or_else(|| Status::failed_precondition("Set up this statement's bank account before importing"))?.to_string()
+    } else { input.binding_id.clone() };
+    let binding = storage::binding(connection, schema, &binding_id).await?;
+    bindings::authorize(connection, schema, role, &binding).await?;
     storage::lock(connection, schema).await?;
     let hash = model::sha256(&input.contents);
-    let old = sqlx::query("SELECT committed, token, actor FROM bank_imports
+    let old = sqlx::query("SELECT id, committed, token, actor FROM bank_imports
         WHERE schema_id = $1 AND binding_id = $2 AND sha256 = $3 AND (committed = TRUE OR actor = $4)
         ORDER BY committed DESC LIMIT 1")
         .bind(schema).bind(model::id(&binding.id)?).bind(&hash).bind(actor).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
@@ -194,6 +201,8 @@ pub(super) async fn preview(
         {
             return Ok(api::ImportPreview {
                 file_sha256: hash,
+                binding_id: binding.id.clone(),
+                existing_import_id: old.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
                 issues: vec![model::issue(
                     api::IssueKind::DuplicateFile,
                     "This original file has already been imported",
@@ -225,6 +234,8 @@ pub(super) async fn preview(
             .all(|statement| statement.issues.iter().all(|issue| !issue.blocking)),
         statements,
         issues: Vec::new(),
+        binding_id: binding.id.clone(),
+        existing_import_id: String::new(),
     };
     sqlx::query("INSERT INTO bank_imports (schema_id, binding_id, binding_revision, token, actor, filename, sha256, contents, preview)
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
