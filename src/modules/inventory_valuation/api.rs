@@ -425,8 +425,10 @@ pub(super) async fn preview(
             None => snapshot::Inputs::new(after.pool.clone(), vec![], vec![]).evaluate()?,
         };
         let difference = impact::compare(&before, &after)?;
+        let mut explained = current.snapshot.inputs().events().to_vec();
+        explained.extend(plan.corrections.iter().flatten().map(|correction| correction.before.clone()));
         let evidence = super::explanations::load(
-            &mut tx, schema, plan.pool_id, context.role, current.snapshot.inputs().events(),
+            &mut tx, schema, plan.pool_id, context.role, &explained,
             Some((&plan.events, preview.operation_id, &result.reason)),
         ).await?;
         let mut events = contract::movements(
@@ -465,6 +467,9 @@ pub(super) async fn preview(
                 })
                 .collect(),
             events,
+            corrections: plan.corrections.iter().flatten().map(|correction| contract::movement_revision(preview.operation_id, current.id, &result.reason, correction)).collect(),
+            physical_before: before.physical.iter().map(|(location, quantity)| api::PhysicalQuantity { location: Some(contract::location_value(*location)), quantity: quantity.normalize().to_string() }).collect(),
+            physical_after: after.physical.iter().map(|(location, quantity)| api::PhysicalQuantity { location: Some(contract::location_value(*location)), quantity: quantity.normalize().to_string() }).collect(),
             accounting: plan
                 .accounting
                 .iter()
@@ -558,7 +563,20 @@ pub(super) async fn position(
             .filter(|event| cutoff.is_none_or(|cutoff| event.order.time <= cutoff))
             .cloned()
             .collect();
+        for event in &mut events {
+            if let Some(cost) = calculation.snapshot.inputs().cost_revisions().iter().rev().find(|cost| cost.receipt == event.id) {
+                match &mut event.movement {
+                    Movement::Receipt { portions, .. } | Movement::Opening { portions, .. } => *portions = cost.portions.clone(),
+                    _ => {}
+                }
+            }
+        }
         events.sort_by_key(|event| event.order);
+        for (operation, revision, reason, correction) in super::movement_corrections::history(&mut tx, schema, id, calculation.expected_generation).await? {
+            if cutoff.is_some_and(|cutoff| correction.before.order.time > cutoff && correction.after.as_ref().is_none_or(|after| after.order.time > cutoff)) { continue; }
+            super::explanations::load(&mut tx, schema, id, context.role, std::slice::from_ref(&correction.before), None).await?;
+            result.corrections.push(contract::movement_revision(operation, revision, &reason, &correction));
+        }
         let evidence = super::explanations::load(&mut tx, schema, id, context.role, &events, None).await?;
         result.movements = contract::movements(&events, &replay);
         for movement in &mut result.movements {

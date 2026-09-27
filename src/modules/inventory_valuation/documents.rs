@@ -390,7 +390,7 @@ pub(super) async fn row(
     if context.mutation == RowMutation::Delete {
         if !history.is_empty() {
             return Err(Status::failed_precondition(
-                "This record has posted inventory; use an explicit stock correction instead of deleting it",
+                "This record has posted inventory; use Returns and corrections on the Inventory page instead of deleting it",
             ));
         }
         return Ok(());
@@ -408,7 +408,7 @@ pub(super) async fn row(
         };
         if !unchanged(&binding, table, saved, &current) {
             return Err(Status::failed_precondition(
-                "This edit changes posted inventory facts; use an explicit stock correction. Unrelated fields remain editable",
+                "This edit changes posted inventory facts; use Returns and corrections on the Inventory page. Unrelated fields remain editable",
             ));
         }
     }
@@ -583,6 +583,11 @@ async fn post(
             rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
             let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4 ORDER BY id")
                 .bind(binding.schema_id).bind(pool_id).bind(original.table_id).bind(original.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+            let active_events = match active {
+                Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active).await?.snapshot.inputs().events().iter().map(|event| event.id.0).collect::<BTreeSet<_>>(),
+                None => BTreeSet::new(),
+            };
+            let ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id)).collect();
             let [id] = ids.as_slice() else {
                 return Err(Status::failed_precondition(
                     "Select an original line with exactly one accepted movement for this item",
@@ -682,13 +687,13 @@ async fn post(
         );
         pools
             .entry(pool_id)
-            .or_insert_with(|| PoolChange {
+            .or_insert_with(|| PoolChange { corrections: vec![],
                 pool_id,
                 events: vec![],
                 costs: vec![],
             })
             .events
-            .push(EventDraft {
+            .push(EventDraft { replaces: None,
                 effective,
                 sequence,
                 movement,

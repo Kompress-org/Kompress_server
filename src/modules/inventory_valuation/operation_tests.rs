@@ -78,7 +78,7 @@ fn day(day: i8) -> EffectiveTime {
 }
 
 pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> EventDraft {
-    EventDraft {
+    EventDraft { replaces: None,
         effective: day(day_number),
         sequence: 1,
         movement: Movement::Receipt {
@@ -95,7 +95,7 @@ pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> Event
 }
 
 pub(super) fn issue(day_number: i8, quantity: Decimal) -> EventDraft {
-    EventDraft {
+    EventDraft { replaces: None,
         effective: day(day_number),
         sequence: 2,
         movement: Movement::Issue {
@@ -113,7 +113,7 @@ pub(super) fn movements(fixture: &Fixture, events: Vec<EventDraft>) -> ManualReq
         accounting: None,
         kind: OperationKind::PostMovements,
         reason: "Accepted manual stock operation".into(),
-        pools: vec![PoolChange {
+        pools: vec![PoolChange { corrections: vec![],
             pool_id: fixture.pool_id,
             events,
             costs: vec![],
@@ -298,7 +298,7 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
         accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight allocation".into(),
-        pools: vec![PoolChange {
+        pools: vec![PoolChange { corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {
@@ -454,7 +454,7 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     let second: i64 = sqlx::query_scalar("INSERT INTO inventory_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id")
         .bind(fixture.operation.schema_id).bind(second_table).bind(item.inserted_id).fetch_one(&pool).await.unwrap();
     let mut request = movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]);
-    request.pools.push(PoolChange {
+    request.pools.push(PoolChange { corrections: vec![],
         pool_id: second,
         events: vec![receipt(1, dec!(10), dec!(50))],
         costs: vec![],
@@ -597,7 +597,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
         accounting: None,
         kind: OperationKind::Opening,
         reason: "Opening stock already present in the quantity ledger".into(),
-        pools: vec![PoolChange {
+        pools: vec![PoolChange { corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![opening],
             costs: vec![],
@@ -674,7 +674,7 @@ async fn finality_only_acceptance_preserves_provisional_history_without_monetary
         accounting: None,
         kind: OperationKind::AcceptCosts,
         reason: "Supplier invoice confirms the estimate".into(),
-        pools: vec![PoolChange {
+        pools: vec![PoolChange { corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {

@@ -164,7 +164,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::Movements as i32,
             reason: "Receive and deliver".into(),
-            pools: vec![wire::PoolChange {
+            pools: vec![wire::PoolChange { corrections: vec![],
                 pool_id: stock.id.clone(),
                 entries: vec![
                     entry("2026-01-01", "10", Some("50")),
@@ -194,7 +194,7 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::AcceptCosts as i32,
             reason: "Final freight cost".into(),
-            pools: vec![wire::PoolChange {
+            pools: vec![wire::PoolChange { corrections: vec![],
                 pool_id: stock.id.clone(),
                 entries: vec![],
                 costs: vec![wire::CostCorrection {
@@ -320,7 +320,7 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
             request_key: Uuid::new_v4().to_string(),
             kind: wire::OperationKind::Opening as i32,
             reason: "Existing quantities with opening cost".into(),
-            pools: vec![wire::PoolChange {
+            pools: vec![wire::PoolChange { corrections: vec![],
                 pool_id: stock.id,
                 entries: vec![opening],
                 costs: vec![],

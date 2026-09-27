@@ -7,6 +7,7 @@ pub(super) const BINDING_REVISIONS: &str = "inventory_binding_revisions";
 pub(super) const POOLS: &str = "inventory_pools";
 pub(super) const OPERATIONS: &str = "inventory_operations";
 pub(super) const EVENTS: &str = "inventory_events";
+pub(super) const MOVEMENT_REVISIONS: &str = "inventory_movement_revisions";
 pub(super) const COST_ACCEPTANCES: &str = "inventory_cost_acceptances";
 pub(super) const CALCULATIONS: &str = "inventory_calculations";
 pub(super) const QUANTITY_TARGETS: &str = "inventory_quantity_targets";
@@ -26,6 +27,7 @@ pub(super) const ALL: &[&str] = &[
     POOLS,
     OPERATIONS,
     EVENTS,
+    MOVEMENT_REVISIONS,
     COST_ACCEPTANCES,
     CALCULATIONS,
     QUANTITY_TARGETS,
@@ -139,6 +141,7 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
             "active_calculation_id",
         ]),
         ExposedTable::shared(OPERATIONS).columns(["actor_id", "operation_kind", "state", "applied_at"]),
+        ExposedTable::shared(MOVEMENT_REVISIONS).columns(["pool_id", "event_id", "operation_id", "calculation_id", "actor_id"]),
         ExposedTable::shared(RECOGNITION_RUNS).columns(["actor_id", "state", "applied_at"]),
         ExposedTable::shared(RECOGNITION_ITEMS).columns(["run_id", "obligation_id", "journal_id"]),
         ExposedTable::shared(EVENTS).columns([

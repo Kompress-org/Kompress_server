@@ -6,6 +6,7 @@ use tonic::Status;
 
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::OperationContext;
+use crate::column_types::money::{IsoMoney, subtract_money};
 use crate::modules::accounting::inventory as books;
 
 use super::accounting_effects::{self, EffectChange, EffectKind};
@@ -186,16 +187,36 @@ pub(super) async fn prepare(
         None => Inputs::new(setup.clone(), vec![], vec![]),
     };
     let after = calculation.snapshot.inputs();
-    let changes = accounting_effects::changes(
+    let before_result = before.evaluate()?;
+    let after_result = calculation.snapshot.verify()?;
+    let mut changes = accounting_effects::changes(
         before.events(),
-        &before.evaluate()?,
+        &before_result,
         after.events(),
-        &calculation.snapshot.verify()?,
+        &after_result,
     )?;
+    let before_effects = accounting_effects::effects(before.events(), &before_result)?;
+    let after_effects = accounting_effects::effects(after.events(), &after_result)?;
+    for ((event, kind), new) in &after_effects {
+        let Some(date) = events.iter().find(|value| value.event.id == *event).and_then(|value| value.accounting_date) else { continue; };
+        let Some(old) = before_effects.get(&(*event, *kind)) else { continue; };
+        let Some(previous) = prior(tx, setup.profile_id, *event, *kind).await? else { continue; };
+        if previous.business_date == date { continue; }
+        changes.retain(|change| change.event != *event || change.kind != *kind);
+        let zero = IsoMoney::from_decimal(rust_decimal::Decimal::ZERO, old.carrying.currency());
+        changes.push(EffectChange { event: *event, kind: *kind, before: Some(old.clone()), after: None,
+            acquisition_delta: subtract_money(zero, old.acquisition).map_err(Status::out_of_range)?,
+            carrying_delta: subtract_money(zero, old.carrying).map_err(Status::out_of_range)? });
+        changes.push(EffectChange { event: *event, kind: *kind, before: None, after: Some(new.clone()),
+            acquisition_delta: new.acquisition, carrying_delta: new.carrying });
+    }
     let policy = period_policy(&settings, options)?;
-    let mut result = Vec::new();
+    let mut result: Vec<PreparedObligation> = Vec::new();
     for change in changes {
-        let previous = prior(tx, setup.profile_id, change.event, change.kind).await?;
+        let previous = match result.iter().rev().find(|value| value.change.event == change.event && value.change.kind == change.kind) {
+            Some(previous) => Some(previous.clone()),
+            None => prior(tx, setup.profile_id, change.event, change.kind).await?,
+        };
         if previous.is_none() && change.before.is_some() {
             return Err(Status::failed_precondition(
                 "Existing inventory has no accepted accounting baseline; reconcile its opening accounting position before applying corrections",
@@ -232,23 +253,18 @@ pub(super) async fn prepare(
             .as_ref()
             .or(change.before.as_ref())
             .ok_or_else(|| Status::data_loss("Inventory accounting change has no effect"))?;
-        let business_date = match &previous {
-            Some(previous) => previous.business_date,
-            None => match events
-                .iter()
-                .find(|event| event.event.id == change.event)
-                .and_then(|event| event.accounting_date)
-            {
-                Some(date) => date,
-                None => match effect.effective {
-                    EffectiveTime::Date(date) => BusinessDate(date),
-                    EffectiveTime::Instant(_) => {
-                        return Err(Status::invalid_argument(
-                            "Timestamp inventory movements require an explicit accounting business date",
-                        ));
-                    }
-                },
-            },
+        let business_date = if change.after.is_none() {
+            previous.as_ref().map(|previous| previous.business_date)
+                .ok_or_else(|| Status::data_loss("Reversed effect has no original accounting date"))?
+        } else {
+            let revised = events.iter().find(|event| event.event.id == change.event);
+            let unchanged_date = previous.as_ref().filter(|previous| previous.change.after.as_ref().is_some_and(|after| after.effective == effect.effective)).map(|previous| previous.business_date);
+            match effect.effective {
+                EffectiveTime::Date(date) => revised.and_then(|event| event.accounting_date).or(unchanged_date).unwrap_or(BusinessDate(date)),
+                EffectiveTime::Instant(_) => revised.and_then(|event| event.accounting_date)
+                    .or(unchanged_date)
+                    .ok_or_else(|| Status::invalid_argument("Timestamp inventory movements require an explicit accounting business date"))?,
+            }
         };
         if change.kind == EffectKind::Opening && previous.is_none() {
             match options.and_then(|options| options.opening) {
@@ -288,10 +304,8 @@ pub(super) async fn prepare(
         let id = match retained {
             Some(retained) => {
                 retained
-                    .iter()
-                    .find(|saved| {
-                        saved.change.event == change.event && saved.change.kind == change.kind
-                    })
+                    .get(result.len())
+                    .filter(|saved| saved.change.event == change.event && saved.change.kind == change.kind)
                     .ok_or_else(|| {
                         Status::failed_precondition(
                             "Inventory accounting impact changed; refresh the preview",

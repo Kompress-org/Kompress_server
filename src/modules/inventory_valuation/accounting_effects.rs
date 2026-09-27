@@ -198,6 +198,16 @@ pub(super) fn changes(
         {
             continue;
         }
+        if let (Some(old), Some(new)) = (old, new) {
+            if old.effective != new.effective {
+                changes.push(EffectChange { event, kind, before: Some(old.clone()), after: None,
+                    acquisition_delta: subtract_money(zero, old.acquisition).map_err(Status::out_of_range)?,
+                    carrying_delta: subtract_money(zero, old.carrying).map_err(Status::out_of_range)? });
+                changes.push(EffectChange { event, kind, before: None, after: Some(new.clone()),
+                    acquisition_delta: new.acquisition, carrying_delta: new.carrying });
+                continue;
+            }
+        }
         changes.push(EffectChange {
             event,
             kind,

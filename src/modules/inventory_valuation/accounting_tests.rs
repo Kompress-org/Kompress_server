@@ -172,7 +172,7 @@ pub(super) fn correction(fixture: &Fixture, receipt: EventId) -> ManualRequest {
         kind: OperationKind::AcceptCosts,
         reason: "Accepted freight cost".into(),
         accounting: None,
-        pools: vec![PoolChange {
+        pools: vec![PoolChange { corrections: vec![],
             pool_id: fixture.pool_id,
             events: vec![],
             costs: vec![CostDraft {

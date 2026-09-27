@@ -42,6 +42,7 @@ async fn authorize_on(
     let mut permissions = vec![(tables::CALCULATIONS, action::READ)];
     if let Some(kind) = kind {
         permissions.push((tables::OPERATIONS, action::INSERT));
+        if kind == OperationKind::CorrectMovements { permissions.push((tables::MOVEMENT_REVISIONS, action::INSERT)); }
         permissions.push((if kind == OperationKind::AcceptCosts { tables::COST_ACCEPTANCES } else { tables::EVENTS }, action::INSERT));
     }
     for (name, action) in permissions {
@@ -85,7 +86,7 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
     for pool in &request.pools {
         if pool.pool_id <= 0
             || !pools.insert(pool.pool_id)
-            || (pool.events.is_empty() && pool.costs.is_empty())
+            || (pool.events.is_empty() && pool.costs.is_empty() && pool.corrections.is_empty())
         {
             return Err(Status::invalid_argument(
                 "Inventory operation requires unique valid pools with accepted changes",
@@ -110,8 +111,9 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
                         .all(|event| matches!(event.movement, Movement::Opening { .. }))
             }
             OperationKind::AcceptCosts => pool.events.is_empty() && !pool.costs.is_empty(),
+            OperationKind::CorrectMovements => pool.costs.is_empty(),
         };
-        if !valid {
+        if !valid || (request.kind != OperationKind::CorrectMovements && !pool.corrections.is_empty()) {
             return Err(Status::invalid_argument(
                 "Inventory operation kind does not match its movement or cost inputs",
             ));
@@ -124,7 +126,7 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
                 ));
             }
         }
-        for event in &pool.events {
+        for event in pool.events.iter().chain(pool.corrections.iter().filter_map(|correction| match &correction.change { MovementChange::Replace { replacement } => Some(replacement), MovementChange::Void => None })) {
             i64::try_from(event.sequence).map_err(|_| {
                 Status::out_of_range("Inventory event ordering sequence is too large")
             })?;
@@ -148,6 +150,21 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
                 }
             }
         }
+    }
+    let cancelled: BTreeSet<_> = request.pools.iter().flat_map(|pool| &pool.corrections)
+        .filter(|correction| matches!(correction.change, MovementChange::Void)).map(|correction| correction.event).collect();
+    let mut replacements = BTreeSet::new();
+    for event in request.pools.iter().flat_map(|pool| &pool.events) {
+        if let Some(original) = event.replaces {
+            if request.kind != OperationKind::CorrectMovements || !cancelled.contains(&original) || !replacements.insert(original) {
+                return Err(Status::invalid_argument("A replacement item requires one cancelled original movement in the same correction"));
+            }
+        } else if request.kind == OperationKind::CorrectMovements {
+            return Err(Status::invalid_argument("New movements in a correction must identify the cancelled movement they replace"));
+        }
+    }
+    if request.kind == OperationKind::CorrectMovements && request.pools.iter().all(|pool| pool.corrections.is_empty()) {
+        return Err(Status::invalid_argument("Choose at least one posted movement to correct"));
     }
     Ok(())
 }
@@ -260,6 +277,9 @@ async fn authorize_preview(
         let calculation = calculation::load(&mut **tx, schema_id, plan.pool_id, plan.calculation_id).await?;
         super::explanations::load(tx, schema_id, plan.pool_id, role, calculation.snapshot.inputs().events(),
             Some((&plan.events, preview.operation_id, &preview.prepared.reason))).await?;
+        for correction in plan.corrections.iter().flatten() {
+            super::movement_corrections::source(tx, schema_id, correction.before.id, role).await?;
+        }
         if !plan.accounting.is_empty() {
             let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
                 .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -372,6 +392,15 @@ pub(super) async fn prepare_on(
             }
             None => (Vec::new(), Vec::new()),
         };
+        let mut corrections = super::movement_corrections::revise(active, &mut events, &mut costs, &change.corrections)?;
+        for (correction, draft) in corrections.iter_mut().zip(&change.corrections) {
+            let (source, date) = super::movement_corrections::source(tx, schema_id, correction.before.id, context.role).await?;
+            correction.source = source;
+            correction.accounting_date = match &draft.change {
+                MovementChange::Replace { replacement } => replacement.accounting_date,
+                MovementChange::Void => date,
+            };
+        }
         let mut accepted_events = Vec::new();
         let mut accepted_costs = Vec::new();
         for draft in change.events {
@@ -390,6 +419,9 @@ pub(super) async fn prepare_on(
             .fetch_one(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
+            let replacement_source = if let Some(original) = draft.replaces {
+                super::movement_corrections::source(tx, schema_id, original, context.role).await?.0
+            } else { None };
             let mut movement = draft.movement;
             if let Movement::Opening {
                 acquisition_order, ..
@@ -408,7 +440,8 @@ pub(super) async fn prepare_on(
             };
             events.push(event.clone());
             accepted_events.push(PreparedEvent {
-                source: draft.external_identity.as_ref().and_then(|key| sources.get(key)).cloned(),
+                replaces: draft.replaces,
+                source: replacement_source.or_else(|| draft.external_identity.as_ref().and_then(|key| sources.get(key)).cloned()),
                 event,
                 external_identity: draft.external_identity,
                 accounting_date: draft.accounting_date,
@@ -432,7 +465,9 @@ pub(super) async fn prepare_on(
             costs.push(revision.clone());
             accepted_costs.push(revision);
         }
-        let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs))?;
+        let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs)).map_err(|error| {
+            if corrections.is_empty() { error } else { Status::failed_precondition(format!("Correction cannot be applied: {}. Include any dependent mistaken movements in the same correction; actual returns keep their real date.", error.message())) }
+        })?;
         let targets = super::quantity_target::load(tx, schema_id, change.pool_id).await?;
         for prepared in &accepted_events {
             if let Movement::Dispatch { from, to, .. } = prepared.event.movement {
@@ -450,19 +485,32 @@ pub(super) async fn prepare_on(
         }
         let quantity_target_ids = sqlx::query_scalar("SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND pool_id = $2 ORDER BY id")
             .bind(schema_id).bind(change.pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        let mut dependencies = Dependencies {
+            sources: super::documents::source_dependencies(&accepted_events),
+            bindings: super::documents::binding_dependencies(&accepted_events),
+            quantity_target_ids,
+        };
+        if request.kind == OperationKind::CorrectMovements {
+            dependencies.bindings.clear();
+            for dependency in &mut dependencies.sources {
+                let source = table_source::load(&mut **tx, dependency.source.table_id).await?;
+                dependency.revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                    "SELECT row_revision FROM {} WHERE id = $1 AND {} AND deleted = FALSE",
+                    source.physical_relation(), source.scope_predicate()
+                ))).bind(dependency.source.row_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            }
+        }
         let calculation = calculation::stage(
             tx,
             operation,
             change.pool_id,
             snapshot,
-            Dependencies {
-                sources: super::documents::source_dependencies(&accepted_events),
-                bindings: super::documents::binding_dependencies(&accepted_events),
-                quantity_target_ids,
-            },
+            dependencies,
         )
         .await?;
-        let obligations = accounting::prepare(tx, context, &calculation, &accepted_events, prepared.accounting.as_ref(), None).await?;
+        let mut accounting_events = accepted_events.clone();
+        accounting_events.extend(correction_events(&corrections));
+        let obligations = accounting::prepare(tx, context, &calculation, &accounting_events, prepared.accounting.as_ref(), None).await?;
         prepared.pools.push(PreparedPool {
             pool_id: change.pool_id,
             calculation_id: calculation.id,
@@ -470,6 +518,7 @@ pub(super) async fn prepare_on(
             events: accepted_events,
             costs: accepted_costs,
             accounting: obligations,
+            corrections: Some(corrections),
         });
     }
     let value = serde_json::to_value(&prepared).map_err(crate::error::internal)?;
@@ -611,7 +660,7 @@ async fn persist(
         ).bind(event.id.0).bind(operation.schema_id).bind(plan.pool_id).bind(operation.id).bind(&prepared.external_identity).bind(date).bind(instant)
             .bind(i64::try_from(event.order.sequence).map_err(|_| Status::out_of_range("Inventory sequence overflow"))?).bind(kind).bind(quantity).bind(original.map(|event| event.0))
             .bind(serde_json::to_value(event).map_err(crate::error::internal)?)
-            .bind(json!({ "source": prepared.source, "reason": reason, "base_unit": setup.unit, "valuation_currency": setup.currency.iso_alpha_code, "accounting_date": prepared.accounting_date }))
+            .bind(json!({ "source": prepared.source, "reason": reason, "base_unit": setup.unit, "valuation_currency": setup.currency.iso_alpha_code, "accounting_date": prepared.accounting_date, "replaces_event_id": prepared.replaces }))
             .bind(operation.actor_id)
             .bind(prepared.source.as_ref().map(|source| source.binding.binding_id))
             .bind(prepared.source.as_ref().map(|source| source.line.source.table_id))
@@ -619,6 +668,7 @@ async fn persist(
             .bind(prepared.source.as_ref().map(|source| source.line.revision))
             .execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
+    super::movement_corrections::persist(tx, operation, plan, reason).await?;
     for cost in &plan.costs {
         sqlx::query(
             "INSERT INTO inventory_cost_acceptances (id, schema_id, pool_id, operation_id, receipt_event_id, previous_acceptance_id, reason, payload, actor_id)
@@ -701,7 +751,9 @@ pub(super) async fn apply_on(
             ));
         }
         calculation::check_preview_current(tx, &calculation).await?;
-        accounting::prepare(tx, context, &calculation, &plan.events, preview.prepared.accounting.as_ref(), Some(&plan.accounting)).await?;
+        let mut accounting_events = plan.events.clone();
+        accounting_events.extend(correction_events(plan.corrections.as_deref().unwrap_or_default()));
+        accounting::prepare(tx, context, &calculation, &accounting_events, preview.prepared.accounting.as_ref(), Some(&plan.accounting)).await?;
         calculations.push(calculation);
     }
     for (plan, calculation) in preview.prepared.pools.iter().zip(&calculations) {
@@ -760,4 +812,12 @@ pub(super) async fn apply_on(
     sqlx::query("UPDATE inventory_operations SET state = 'applied', applied_at = now(), result = $1 WHERE schema_id = $2 AND id = $3")
         .bind(serde_json::to_value(&result).map_err(crate::error::internal)?).bind(schema_id).bind(operation_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(result)
+}
+
+fn correction_events(corrections: &[PreparedCorrection]) -> impl Iterator<Item = PreparedEvent> + '_ {
+    corrections.iter().map(|correction| PreparedEvent {
+        replaces: None,
+        event: correction.after.as_ref().unwrap_or(&correction.before).clone(),
+        external_identity: None, accounting_date: correction.accounting_date, source: correction.source.clone(),
+    })
 }

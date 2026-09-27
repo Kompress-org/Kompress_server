@@ -22,6 +22,40 @@ fn flag(value: bool) -> Value {
     }
 }
 
+#[sqlx::test(migrations = false)]
+async fn correcting_posted_document_stock_preserves_source_evidence_and_prevents_reposting(pool: PgPool) {
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    let document = header(&pool, actor.actor_id, "receipts", "2026-01-02").await;
+    let source_line = line(&pool, actor.actor_id, "receipts", document, &item, "100", "500").await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let position = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id.clone(), ..Default::default() }).await.unwrap();
+    let original = &position.movements[0];
+    let mut replacement = original.entry.clone().unwrap();
+    replacement.portions[0].quantity = "10".into();
+    replacement.portions[0].amount = "50".into();
+    let request = super::api_contract::request(wire::PreviewRequest {
+        kind: wire::OperationKind::CorrectMovements as i32, reason: "Extra zero entered on receipt".into(),
+        pools: vec![wire::PoolChange { pool_id: stock.id.clone(), corrections: vec![wire::MovementCorrection {
+            event_id: original.event_id.clone(), expected_calculation_id: position.calculation_id.clone(),
+            action: wire::MovementCorrectionAction::Replace as i32, replacement: Some(replacement),
+        }], ..Default::default() }], ..Default::default()
+    }).unwrap();
+    let preview = super::operations::prepare(&pool, &actor, Uuid::new_v4(), request).await.unwrap();
+    super::operations::apply(&pool, &actor, preview.operation_id, &preview.fingerprint).await.unwrap();
+    update(&pool, actor.actor_id, "receipts_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let corrected = super::api::position(&pool, &actor, wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id, ..Default::default() }).await.unwrap();
+    assert_eq!(corrected.physical[0].quantity, "10");
+    assert_eq!(corrected.remaining.unwrap().carrying, "50");
+    assert_eq!(corrected.movements[0].evidence, original.evidence);
+    assert_eq!(corrected.corrections[0].before.as_ref().unwrap().portions[0].quantity, "100");
+    assert_eq!(corrected.corrections[0].after.as_ref().unwrap().portions[0].quantity, "10");
+    assert_eq!(count_events(&pool).await, 1);
+    assert!(update(&pool, actor.actor_id, "receipts", source_line, HashMap::from([("quantity".into(), text("11"))])).await.is_err());
+}
+
 fn column(name: &str, kind: &str) -> td::ColumnDefinition {
     td::ColumnDefinition {
         name: name.into(),
@@ -589,7 +623,7 @@ async fn mapped_provisional_receipts_require_estimate_evidence_and_keep_it_in_hi
     let receipt_id = position.movements[0].event_id.parse::<i64>().unwrap();
     let corrected = super::operations::prepare(&pool, &actor, Uuid::new_v4(), super::operation_model::ManualRequest {
         kind: super::operation_model::OperationKind::AcceptCosts, reason: "Accept final supplier cost".into(),
-        pools: vec![super::operation_model::PoolChange { pool_id: stock.id.parse().unwrap(), events: vec![], costs: vec![super::operation_model::CostDraft {
+        pools: vec![super::operation_model::PoolChange { corrections: vec![], pool_id: stock.id.parse().unwrap(), events: vec![], costs: vec![super::operation_model::CostDraft {
             receipt: super::model::EventId(receipt_id), previous_revision: None,
             portions: vec![super::model::CostPortion { quantity: rust_decimal_macros::dec!(10), total: crate::column_types::money::money_from_decimal(rust_decimal_macros::dec!(60), "EUR").unwrap(), finality: super::model::CostFinality::Final }],
             reason: "Accepted supplier invoice".into(), mode: super::model::CorrectionMode::RestateHistory,
@@ -647,7 +681,7 @@ async fn explanations_and_cost_previews_require_access_to_retained_source_lines_
     let original = super::api::position(&pool, &actor, request.clone()).await.unwrap();
     let correction = super::operation_model::ManualRequest {
         kind: super::operation_model::OperationKind::AcceptCosts, reason: "Final supplier cost".into(),
-        pools: vec![super::operation_model::PoolChange { pool_id: stock.id.parse().unwrap(), events: vec![], costs: vec![super::operation_model::CostDraft {
+        pools: vec![super::operation_model::PoolChange { corrections: vec![], pool_id: stock.id.parse().unwrap(), events: vec![], costs: vec![super::operation_model::CostDraft {
             receipt: super::model::EventId(original.movements[0].event_id.parse().unwrap()), previous_revision: None,
             portions: vec![super::model::CostPortion { quantity: rust_decimal_macros::dec!(10), total: crate::column_types::money::money_from_decimal(rust_decimal_macros::dec!(60), "EUR").unwrap(), finality: super::model::CostFinality::Final }],
             reason: "Accepted invoice".into(), mode: super::model::CorrectionMode::RestateHistory,
@@ -823,7 +857,7 @@ async fn location_setup_and_dispatch_arrivals_conserve_stock_and_value(pool: PgP
     let opening_time = wire::EffectiveTime { kind: wire::TimeKind::Date as i32, value: "2026-01-01".into() };
     let opening = super::api_contract::request(wire::PreviewRequest {
         profile_name: actor.profile_name.into(), request_key: Uuid::new_v4().to_string(), kind: wire::OperationKind::Opening as i32, reason: "Opening stock at the main warehouse".into(),
-        pools: vec![wire::PoolChange { pool_id: stock.id.clone(), costs: vec![], entries: vec![wire::Entry {
+        pools: vec![wire::PoolChange { corrections: vec![], pool_id: stock.id.clone(), costs: vec![], entries: vec![wire::Entry {
             kind: wire::EntryKind::Opening as i32, location: Some(wire::StockLocation { kind: wire::LocationKind::Site as i32, record: Some(wire::RecordReference { table_id: locations.to_string(), row_id: sites[0].to_string() }), dispatch_event_id: String::new() }),
             effective: Some(opening_time.clone()), sequence: "1".into(), acquisition_time: Some(opening_time), acquisition_sequence: "1".into(), opening_mode: wire::OpeningMode::CreateQuantity as i32,
             portions: vec![wire::CostPortion { quantity: "2".into(), amount: "10".into(), currency: "EUR".into(), finality: wire::Finality::Final as i32, ..Default::default() }], ..Default::default()

@@ -156,6 +156,9 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
     )?;
     let kind = api::EntryKind::try_from(value.kind)
         .map_err(|_| Status::invalid_argument("Invalid inventory entry kind"))?;
+    if kind == api::EntryKind::Arrival && location != Location::Unlocated {
+        return Err(Status::invalid_argument("An arrival uses its dispatch destination; do not supply another location"));
+    }
     if kind != api::EntryKind::Opening
         && (value.acquisition_time.is_some()
             || !value.acquisition_sequence.is_empty()
@@ -164,6 +167,11 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
         return Err(Status::invalid_argument(
             "Opening ordering and adoption mode belong only to opening stock",
         ));
+    }
+    let linked = matches!(kind, api::EntryKind::CustomerReturn | api::EntryKind::SupplierReturn | api::EntryKind::Arrival);
+    if !linked && !value.original_event_id.is_empty() { return Err(Status::invalid_argument("An original movement belongs only to a return or arrival")); }
+    if !matches!(kind, api::EntryKind::Transfer | api::EntryKind::Dispatch) && value.destination.is_some() {
+        return Err(Status::invalid_argument("A destination belongs only to a transfer or dispatch"));
     }
     let movement = match kind {
         api::EntryKind::Receipt | api::EntryKind::Opening => {
@@ -209,11 +217,30 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
                 },
             }
         }
+        api::EntryKind::CustomerReturn | api::EntryKind::SupplierReturn | api::EntryKind::Arrival
+        | api::EntryKind::Transfer | api::EntryKind::Dispatch => {
+            if !value.portions.is_empty() { return Err(Status::invalid_argument("Returns and transfers retain their original stock costs")); }
+            let quantity = decimal(&value.quantity)?;
+            match kind {
+                api::EntryKind::CustomerReturn => Movement::CustomerReturn { location, quantity, issue: EventId(id(&value.original_event_id)?) },
+                api::EntryKind::SupplierReturn => Movement::SupplierReturn { location, quantity, receipt: EventId(id(&value.original_event_id)?), policy: SupplierReturnPolicy::OriginalReceiptAvailableCost },
+                api::EntryKind::Arrival => Movement::Arrival { dispatch: EventId(id(&value.original_event_id)?), quantity },
+                api::EntryKind::Transfer => Movement::Transfer { from: location, to: self::location(value.destination)?, quantity },
+                api::EntryKind::Dispatch => Movement::Dispatch { from: location, to: self::location(value.destination)?, quantity },
+                _ => unreachable!(),
+            }
+        }
+        api::EntryKind::StockCount => {
+            let mut portions = portions(value.portions)?;
+            if portions.len() > 1 { return Err(Status::invalid_argument("A stock count has at most one surplus cost")); }
+            Movement::StockCount { location, counted: decimal(&value.quantity)?, surplus: portions.pop() }
+        }
         api::EntryKind::Unspecified => {
             return Err(Status::invalid_argument("Choose an inventory entry kind"));
         }
     };
     Ok(operation::EventDraft {
+        replaces: if value.replaces_event_id.is_empty() { None } else { Some(EventId(id(&value.replaces_event_id)?)) },
         effective,
         sequence: sequence(&value.sequence)?,
         movement,
@@ -231,6 +258,7 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
         Ok(api::OperationKind::Movements) => operation::OperationKind::PostMovements,
         Ok(api::OperationKind::Opening) => operation::OperationKind::Opening,
         Ok(api::OperationKind::AcceptCosts) => operation::OperationKind::AcceptCosts,
+        Ok(api::OperationKind::CorrectMovements) => operation::OperationKind::CorrectMovements,
         _ => {
             return Err(Status::invalid_argument(
                 "Choose a valid inventory operation",
@@ -243,6 +271,16 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
         .map(|pool| {
             Ok(operation::PoolChange {
                 pool_id: id(&pool.pool_id)?,
+                corrections: pool.corrections.into_iter().map(|correction| {
+                    let change = match api::MovementCorrectionAction::try_from(correction.action) {
+                        Ok(api::MovementCorrectionAction::Replace) => operation::MovementChange::Replace {
+                            replacement: entry(correction.replacement.ok_or_else(|| Status::invalid_argument("Supply the corrected movement"))?)?,
+                        },
+                        Ok(api::MovementCorrectionAction::Void) if correction.replacement.is_none() => operation::MovementChange::Void,
+                        _ => return Err(Status::invalid_argument("Choose replace or cancel for a movement correction")),
+                    };
+                    Ok(operation::MovementCorrection { event: EventId(id(&correction.event_id)?), expected_calculation: id(&correction.expected_calculation_id)?, change })
+                }).collect::<Result<_, Status>>()?,
                 events: pool
                     .entries
                     .into_iter()
@@ -338,6 +376,7 @@ pub(super) fn movements(events: &[Event], result: &ReplayResult) -> Vec<api::Mov
         .iter()
         .map(|event| api::Movement {
             evidence: None,
+            entry: editable_entry(event),
             cost_revision_reason: String::new(),
             event_id: event.id.0.to_string(),
             effective: Some(time_value(event.order.time)),
@@ -472,4 +511,48 @@ mod tests {
         receipt.quantity = "6".into();
         assert!(entry(receipt).is_err());
     }
+}
+
+pub(super) fn cost_portion(value: &CostPortion) -> api::CostPortion {
+    let (finality, estimate_reason, estimated_on) = match &value.finality {
+        CostFinality::Final => (api::Finality::Final, String::new(), String::new()),
+        CostFinality::Provisional { reason, estimated_on } => (api::Finality::Provisional, reason.clone(), estimated_on.to_string()),
+    };
+    api::CostPortion { quantity: value.quantity.normalize().to_string(), amount: value.total.amount().normalize().to_string(),
+        currency: value.total.currency().iso_alpha_code.into(), finality: finality as i32, estimate_reason, estimated_on }
+}
+
+pub(super) fn editable_entry(event: &Event) -> Option<api::Entry> {
+    let mut entry = api::Entry { effective: Some(time_value(event.order.time)), sequence: event.order.sequence.to_string(), ..Default::default() };
+    let (kind, location, quantity) = match &event.movement {
+        Movement::Receipt { location, portions } => {
+            entry.portions = portions.iter().map(cost_portion).collect();
+            (api::EntryKind::Receipt, Some(*location), None)
+        }
+        Movement::Opening { location, portions, acquisition_order, mode } => {
+            entry.portions = portions.iter().map(cost_portion).collect();
+            entry.acquisition_time = Some(time_value(acquisition_order.time)); entry.acquisition_sequence = acquisition_order.sequence.to_string();
+            entry.opening_mode = match mode { OpeningMode::CreateQuantity => api::OpeningMode::CreateQuantity, OpeningMode::AttachExistingQuantity => api::OpeningMode::AttachExisting } as i32;
+            (api::EntryKind::Opening, Some(*location), None)
+        }
+        Movement::Issue { location, quantity, kind } => (if *kind == OutgoingKind::Scrap { api::EntryKind::Scrap } else { api::EntryKind::Delivery }, Some(*location), Some(*quantity)),
+        Movement::CustomerReturn { location, quantity, issue } => { entry.original_event_id = issue.0.to_string(); (api::EntryKind::CustomerReturn, Some(*location), Some(*quantity)) }
+        Movement::SupplierReturn { location, quantity, receipt, policy: SupplierReturnPolicy::OriginalReceiptAvailableCost } => { entry.original_event_id = receipt.0.to_string(); (api::EntryKind::SupplierReturn, Some(*location), Some(*quantity)) }
+        Movement::Transfer { from, to, quantity } | Movement::Dispatch { from, to, quantity } => {
+            entry.destination = Some(location_value(*to));
+            (if matches!(event.movement, Movement::Dispatch { .. }) { api::EntryKind::Dispatch } else { api::EntryKind::Transfer }, Some(*from), Some(*quantity))
+        }
+        Movement::Arrival { dispatch, quantity } => { entry.original_event_id = dispatch.0.to_string(); (api::EntryKind::Arrival, None, Some(*quantity)) }
+        Movement::StockCount { location, counted, surplus } => { entry.portions = surplus.iter().map(cost_portion).collect(); (api::EntryKind::StockCount, Some(*location), Some(*counted)) }
+        Movement::ValueAdjustment { .. } | Movement::SupplierReturn { .. } => return None,
+    };
+    entry.kind = kind as i32;
+    entry.location = location.map(location_value);
+    entry.quantity = quantity.map(|value| value.normalize().to_string()).unwrap_or_default();
+    Some(entry)
+}
+
+pub(super) fn movement_revision(operation: i64, calculation: i64, reason: &str, correction: &operation::PreparedCorrection) -> api::MovementRevision {
+    api::MovementRevision { event_id: correction.before.id.0.to_string(), operation_id: operation.to_string(), calculation_id: calculation.to_string(),
+        reason: reason.into(), before: editable_entry(&correction.before), after: correction.after.as_ref().and_then(editable_entry) }
 }

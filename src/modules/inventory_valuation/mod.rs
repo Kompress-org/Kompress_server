@@ -20,6 +20,9 @@ mod engine;
 mod impact;
 pub(crate) mod grpc;
 mod model;
+mod movement_corrections;
+#[cfg(test)]
+mod movement_correction_tests;
 mod operation_model;
 mod operations;
 mod quantity;

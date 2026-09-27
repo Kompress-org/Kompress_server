@@ -11,6 +11,7 @@ pub(super) enum OperationKind {
     PostMovements,
     Opening,
     AcceptCosts,
+    CorrectMovements,
 }
 
 impl OperationKind {
@@ -20,6 +21,7 @@ impl OperationKind {
             Self::PostMovements => "post_movements",
             Self::Opening => "opening",
             Self::AcceptCosts => "accept_costs",
+            Self::CorrectMovements => "correct_movements",
         }
     }
 }
@@ -50,6 +52,7 @@ impl OperationState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EventDraft {
+    pub replaces: Option<EventId>,
     pub effective: EffectiveTime,
     pub sequence: u64,
     pub movement: Movement,
@@ -73,6 +76,31 @@ pub(super) struct PoolChange {
     pub pool_id: i64,
     pub events: Vec<EventDraft>,
     pub costs: Vec<CostDraft>,
+    pub corrections: Vec<MovementCorrection>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum MovementChange {
+    Replace { replacement: EventDraft },
+    Void,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MovementCorrection {
+    pub event: EventId,
+    pub expected_calculation: i64,
+    pub change: MovementChange,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PreparedCorrection {
+    pub before: Event,
+    pub after: Option<Event>,
+    pub source: Option<super::documents::SourceEvidence>,
+    pub accounting_date: Option<super::accounting::BusinessDate>,
 }
 
 // Manual inputs are explicitly accepted in the pool's base unit and valuation
@@ -89,6 +117,7 @@ pub(super) struct ManualRequest {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PreparedEvent {
+    pub replaces: Option<EventId>,
     pub event: Event,
     pub external_identity: Option<String>,
     pub accounting_date: Option<super::accounting::BusinessDate>,
@@ -104,6 +133,7 @@ pub(super) struct PreparedPool {
     pub events: Vec<PreparedEvent>,
     pub costs: Vec<ReceiptCostRevision>,
     pub accounting: Vec<super::accounting::PreparedObligation>,
+    pub corrections: Option<Vec<PreparedCorrection>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
