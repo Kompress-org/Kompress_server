@@ -126,24 +126,10 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
                 ));
             }
         }
-        for correction in &pool.corrections {
-            if let MovementChange::AmendReceiptDetails { effective: EffectiveTime::Instant(time), .. } = &correction.change {
-                if time.subsec_nanosecond() % 1000 != 0 {
-                    return Err(Status::invalid_argument("Inventory timestamp exceeds stored microsecond precision"));
-                }
-            }
-        }
         for event in pool.events.iter().chain(pool.corrections.iter().filter_map(|correction| match &correction.change { MovementChange::Replace { replacement } => Some(replacement), MovementChange::Void | MovementChange::AmendReceiptDetails { .. } => None })) {
             i64::try_from(event.sequence).map_err(|_| {
                 Status::out_of_range("Inventory event ordering sequence is too large")
             })?;
-            if let EffectiveTime::Instant(time) = event.effective {
-                if time.subsec_nanosecond() % 1000 != 0 {
-                    return Err(Status::invalid_argument(
-                        "Inventory timestamp exceeds stored microsecond precision",
-                    ));
-                }
-            }
             if let Some(identity) = &event.external_identity {
                 if identity.trim().is_empty()
                     || identity != identity.trim()
