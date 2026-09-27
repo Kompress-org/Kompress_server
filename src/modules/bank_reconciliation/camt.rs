@@ -23,7 +23,7 @@ struct Node {
 }
 
 impl Node {
-    fn children<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> {
+    fn children<'a>(&'a self, name: &str) -> impl Iterator<Item = &'a Node> {
         self.children.iter().filter(move |node| node.name == name)
     }
 

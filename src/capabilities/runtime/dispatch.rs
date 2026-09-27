@@ -970,7 +970,6 @@ impl Module {
             .map(ModuleIndexProjection::DocumentsText)
             .collect()),
             Self::FinancialReports(module) => Ok(Capability::index_projections(
-            Self::BankReconciliation(module) => Ok(Capability::index_projections(
                 module,
                 connection,
                 profile_name,
@@ -979,6 +978,15 @@ impl Module {
             .await?
             .into_iter()
             .map(ModuleIndexProjection::FinancialReports)
+            .collect()),
+            Self::BankReconciliation(module) => Ok(Capability::index_projections(
+                module,
+                connection,
+                profile_name,
+                table_definition_id,
+            )
+            .await?
+            .into_iter()
             .map(ModuleIndexProjection::BankReconciliation)
             .collect()),
             Self::Companies(module) => Ok(Capability::index_projections(

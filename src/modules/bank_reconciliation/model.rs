@@ -112,7 +112,7 @@ pub(super) fn iban(value: &str) -> Result<String, Status> {
         .collect::<String>()
         .to_ascii_uppercase();
     normalized
-        .parse::<iban_validate::Iban>()
+        .parse::<iban::Iban>()
         .map_err(|_| Status::invalid_argument("Invalid IBAN"))?;
     Ok(normalized)
 }
