@@ -4,7 +4,6 @@ use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, ArchiveTableDataResponse,
     TableUpdateImpactRequest, TableUpdateImpactResponse,
 };
-use jiff::Timestamp;
 use serde_json::Value;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments};
 use tonic::Status;
@@ -94,7 +93,7 @@ pub async fn archive_table_data(
     .await
     .map_err(internal("store row archive"))?
     .ok_or_else(|| Status::already_exists("This row version is already archived"))?;
-    let archived_at: time::OffsetDateTime = archive.try_get("archived_at").map_err(row_error)?;
+    let archived_at: jiff_sqlx::Timestamp = archive.try_get("archived_at").map_err(row_error)?;
     let affected_profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     let advance_sql = format!(
         "UPDATE {qualified_table} SET version = version + 1 WHERE id = $1 AND {scope} RETURNING version, row_revision"
@@ -121,12 +120,7 @@ pub async fn archive_table_data(
     Ok(ArchiveTableDataResponse {
         success: true,
         archived_version: version,
-        archived_at: Timestamp::new(
-            archived_at.unix_timestamp(),
-            archived_at.nanosecond() as i32,
-        )
-        .map_err(|error| crate::error::internal(format!("Invalid archive timestamp: {error}")))?
-        .to_string(),
+        archived_at: archived_at.to_jiff().to_string(),
         affected_profiles: affected_profiles.into_iter().collect(),
         current_version,
         row_revision: new_revision,

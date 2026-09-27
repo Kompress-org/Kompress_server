@@ -121,8 +121,8 @@ impl AssignmentSource {
     ) -> Result<Vec<CustomerAssignment>, Status> {
         let date = |column: &Option<SourceColumn>| {
             column.as_ref().map_or_else(
-                || "NULL::TEXT".to_owned(),
-                |column| format!("assignment.{}::TEXT", quote(&column.physical)),
+                || "NULL::DATE".to_owned(),
+                |column| format!("assignment.{}", quote(&column.physical)),
             )
         };
         let query = format!(

@@ -89,7 +89,7 @@ mod tests {
             today: jiff::civil::Date::new(2026, 9, 18).unwrap() };
         let asset = store::Asset { id: Uuid::new_v4(), schema_id: 1, created_by: actor.id,
             kind: ReportAssetKind::Dashboard.into(), draft: sqlx::types::Json(ReportDefinition::default()),
-            draft_revision: 1, published_version: 0, archived: false, updated_at: String::new() };
+            draft_revision: 1, published_version: 0, archived: false, updated_at: jiff::Timestamp::UNIX_EPOCH.into() };
         assert!(actor.require_edit(&asset).is_ok());
         assert!(actor.require_manage().is_err());
         actor.id = Uuid::new_v4();

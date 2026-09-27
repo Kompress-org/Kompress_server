@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
@@ -446,8 +447,8 @@ pub(super) async fn apply(
         sqlx::query("INSERT INTO inventory_recognition_items (schema_id, run_id, obligation_id, journal_id, evidence) VALUES ($1, $2, $3, $4, $5)")
             .bind(schema_id).bind(run_id).bind(obligation.id).bind(journal_id).bind(serde_json::to_value(item).map_err(crate::error::internal)?)
             .execute(&mut *tx).await.map_err(crate::error::internal)?;
-        let changed = sqlx::query("UPDATE inventory_accounting_obligations SET state = 'posted', recognition_date = $1::TEXT::DATE, journal_id = $2 WHERE schema_id = $3 AND id = $4 AND state = 'pending' AND journal_id IS NULL")
-            .bind(item.recognition.posting.0.to_string()).bind(journal_id).bind(schema_id).bind(obligation.id).execute(&mut *tx).await.map_err(crate::error::internal)?.rows_affected();
+        let changed = sqlx::query("UPDATE inventory_accounting_obligations SET state = 'posted', recognition_date = $1, journal_id = $2 WHERE schema_id = $3 AND id = $4 AND state = 'pending' AND journal_id IS NULL")
+            .bind(item.recognition.posting.0.to_sqlx()).bind(journal_id).bind(schema_id).bind(obligation.id).execute(&mut *tx).await.map_err(crate::error::internal)?.rows_affected();
         if changed != 1 {
             return Err(Status::aborted(
                 "Inventory obligation changed during recognition",

@@ -132,7 +132,7 @@ pub(super) async fn row<O>(
             }
         }
         tables::LISTS => {
-            let row = sqlx::query("SELECT source_id, publication, valid_from::TEXT, valid_until::TEXT FROM price_lists WHERE schema_id = $1 AND id = $2")
+            let row = sqlx::query("SELECT source_id, publication, valid_from, valid_until FROM price_lists WHERE schema_id = $1 AND id = $2")
                 .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             PriceSource::load(
                 &mut **tx,

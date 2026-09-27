@@ -97,14 +97,14 @@ impl ReportingServiceImpl {
             draft_revision: i64,
             published_version: i64,
             archived: bool,
-            updated_at: String,
+            updated_at: jiff_sqlx::Timestamp,
         }
         let schema_id = store::profile_id(&self.pool, &request.profile_name).await?;
         let rows: Vec<Listing> = sqlx::query_as(
             "SELECT asset.id, asset.kind, asset.created_by,
                 CASE WHEN ($2 OR asset.created_by = $4) THEN asset.draft ELSE version.definition END AS definition,
                 CASE WHEN ($2 OR asset.created_by = $4) THEN '[]'::jsonb ELSE version.datasets END AS datasets,
-                asset.draft_revision, asset.published_version, asset.archived, asset.updated_at::text AS updated_at
+                asset.draft_revision, asset.published_version, asset.archived, asset.updated_at
             FROM analytics_report_assets asset
             LEFT JOIN analytics_report_versions version ON version.asset_id = asset.id AND version.version = asset.published_version
             WHERE asset.schema_id = $1 AND ($2 OR asset.created_by = $4 OR version.version IS NOT NULL)
@@ -130,7 +130,7 @@ impl ReportingServiceImpl {
                 draft_revision: row.draft_revision,
                 published_version: row.published_version,
                 archived: row.archived,
-                updated_at: row.updated_at,
+                updated_at: row.updated_at.to_jiff().to_string(),
             };
             assets.push(store::summary(&asset, &asset.draft, actor)?);
         }
@@ -325,11 +325,11 @@ impl ReportingServiceImpl {
         struct Row {
             version: i64,
             definition: Json<ReportDefinition>,
-            created_at: String,
+            created_at: jiff_sqlx::Timestamp,
             created_by: String,
         }
         let rows: Vec<Row> = sqlx::query_as(
-            "SELECT version.version, version.definition, version.created_at::text AS created_at, actor.username AS created_by
+            "SELECT version.version, version.definition, version.created_at, actor.username AS created_by
             FROM analytics_report_versions version JOIN users actor ON actor.id = version.created_by
             WHERE version.asset_id = $1 ORDER BY version.version DESC",
         ).bind(asset.id).fetch_all(&self.pool).await.map_err(store::database_error)?;
@@ -339,7 +339,7 @@ impl ReportingServiceImpl {
                 .map(|row| ReportVersionSummary {
                     version: row.version as u64,
                     title: reporting::title(&row.definition).into(),
-                    created_at: row.created_at,
+                    created_at: row.created_at.to_jiff().to_string(),
                     created_by: row.created_by,
                 })
                 .collect(),

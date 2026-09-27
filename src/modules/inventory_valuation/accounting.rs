@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
@@ -403,9 +404,9 @@ pub(super) async fn apply(
             ));
         }
         sqlx::query("INSERT INTO inventory_accounting_obligations (id, schema_id, calculation_id, event_id, effect, rule_id, state, recognition_date, amount, currency, journal_id, previous_obligation_id, evidence)
-            OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8::TEXT::DATE, $9, $10, $11, $12, $13)")
+            OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)")
             .bind(obligation.id).bind(schema_id).bind(calculation.id).bind(obligation.change.event.0).bind(obligation.change.kind.storage()).bind(obligation.rule.id)
-            .bind(obligation.state.storage()).bind(obligation.recognition.as_ref().map_or(obligation.business_date, |date| date.posting).0.to_string())
+            .bind(obligation.state.storage()).bind(obligation.recognition.as_ref().map_or(obligation.business_date, |date| date.posting).0.to_sqlx())
             .bind(*obligation.change.carrying_delta.amount()).bind(&settings.currency).bind(journal).bind(obligation.previous)
             .bind(serde_json::to_value(obligation).map_err(crate::error::internal)?).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }

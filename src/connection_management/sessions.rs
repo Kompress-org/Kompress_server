@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::auth::{audit::{self, AuthEvent, AuthEventRecord}, jwt};
 use super::policy::{Policy, ACCESS_SECONDS};
 
-pub fn now() -> i64 { time::OffsetDateTime::now_utc().unix_timestamp() }
+pub fn now() -> i64 { jiff::Timestamp::now().as_second() }
 fn internal(error: impl std::fmt::Display) -> Status { crate::error::internal(error) }
 
 pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {

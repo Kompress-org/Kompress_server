@@ -232,8 +232,8 @@ impl PriceSource {
             customer = optional(&self.customer, "BIGINT"),
             quantity = quote(&self.quantity.physical),
             price = quote(&self.price.physical),
-            valid_from = optional(&self.valid_from, "TEXT"),
-            valid_until = optional(&self.valid_until, "TEXT"),
+            valid_from = optional(&self.valid_from, "DATE"),
+            valid_until = optional(&self.valid_until, "DATE"),
             source = self.table.read_sql(),
             list = quote(&self.list.physical),
         );
@@ -287,11 +287,7 @@ impl PriceSource {
 }
 
 pub(super) fn read_date(row: &sqlx::postgres::PgRow, column: &str) -> Result<Option<Date>, Status> {
-    row.try_get::<Option<String>, _>(column)
-        .map_err(crate::error::internal)?
-        .map(|value| {
-            Date::strptime("%Y-%m-%d", value)
-                .map_err(|_| Status::data_loss("Stored pricing date is invalid"))
-        })
-        .transpose()
+    row.try_get::<Option<jiff_sqlx::Date>, _>(column)
+        .map(|value| value.map(|date| date.to_jiff()))
+        .map_err(crate::error::internal)
 }

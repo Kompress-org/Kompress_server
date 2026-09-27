@@ -245,7 +245,7 @@ impl BankReconciliation for BankReconciliationService {
             result.matches.extend(matches);
         }
         let rows = sqlx::query("SELECT id, actor::TEXT, action, reason, match_id,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at
+            created_at
             FROM bank_audit_events WHERE schema_id = $1 AND binding_id = $2 AND (entry_id = ANY($3) OR entry_id IS NULL) ORDER BY id")
             .bind(schema).bind(model::id(&binding.id)?).bind(ids).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
         result.history = rows
@@ -259,7 +259,7 @@ impl BankReconciliation for BankReconciliationService {
                     actor: row.try_get("actor").map_err(crate::error::internal)?,
                     action: row.try_get("action").map_err(crate::error::internal)?,
                     reason: row.try_get("reason").map_err(crate::error::internal)?,
-                    created_at: row.try_get("created_at").map_err(crate::error::internal)?,
+                    created_at: row.try_get::<jiff_sqlx::Timestamp, _>("created_at").map_err(crate::error::internal)?.to_jiff().to_string(),
                     match_id: row
                         .try_get::<Option<i64>, _>("match_id")
                         .map_err(crate::error::internal)?

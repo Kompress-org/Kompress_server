@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use jiff::civil::Date;
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
@@ -34,8 +35,8 @@ pub(crate) async fn guard_accounting_close(
     if !settings.accounting_enabled {
         return Ok(());
     }
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1 AND state = 'pending' AND recognition_date <= $2::TEXT::DATE)")
-        .bind(schema_id).bind(cutoff.to_string()).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1 AND state = 'pending' AND recognition_date <= $2)")
+        .bind(schema_id).bind(cutoff.to_sqlx()).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if pending {
         return Err(Status::failed_precondition(
             "Inventory has pending accounting obligations through this period; recognize them before closing",

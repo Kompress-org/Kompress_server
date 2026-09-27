@@ -3,7 +3,7 @@ use common::proto::komp_ac::auth::{
     ListInternalErrorsResponse,
 };
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
-use time::OffsetDateTime;
+use jiff::Timestamp;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
@@ -15,8 +15,8 @@ struct Filters {
     user_id: Option<Uuid>,
     username: String,
     grpc_method: String,
-    occurred_from_unix_seconds: Option<i64>,
-    occurred_to_unix_seconds: Option<i64>,
+    occurred_from: Option<jiff_sqlx::Timestamp>,
+    occurred_to: Option<jiff_sqlx::Timestamp>,
 }
 
 #[derive(Debug, FromRow)]
@@ -26,7 +26,7 @@ struct InternalErrorRow {
     username: Option<String>,
     grpc_method: Option<String>,
     detail: String,
-    occurred_at: OffsetDateTime,
+    occurred_at: jiff_sqlx::Timestamp,
 }
 
 pub async fn list_internal_errors(
@@ -141,10 +141,16 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         user_id: parse_uuid(&payload.user_id, "user_id")?,
         username: payload.username.trim().to_string(),
         grpc_method: payload.grpc_method.trim().to_string(),
-        occurred_from_unix_seconds: (payload.occurred_from_unix_seconds != 0)
-            .then_some(payload.occurred_from_unix_seconds),
-        occurred_to_unix_seconds: (payload.occurred_to_unix_seconds != 0)
-            .then_some(payload.occurred_to_unix_seconds),
+        occurred_from: (payload.occurred_from_unix_seconds != 0)
+            .then(|| Timestamp::from_second(payload.occurred_from_unix_seconds)
+                .map(jiff_sqlx::Timestamp::from)
+                .map_err(|_| Status::invalid_argument("occurred_from_unix_seconds is outside the supported range")))
+            .transpose()?,
+        occurred_to: (payload.occurred_to_unix_seconds != 0)
+            .then(|| Timestamp::from_second(payload.occurred_to_unix_seconds)
+                .map(jiff_sqlx::Timestamp::from)
+                .map_err(|_| Status::invalid_argument("occurred_to_unix_seconds is outside the supported range")))
+            .transpose()?,
     })
 }
 
@@ -175,17 +181,15 @@ fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {
             .push(" AND error_entry.grpc_method ILIKE ")
             .push_bind(format!("%{}%", filters.grpc_method));
     }
-    if let Some(from) = filters.occurred_from_unix_seconds {
+    if let Some(from) = filters.occurred_from {
         query
-            .push(" AND error_entry.occurred_at >= to_timestamp(")
-            .push_bind(from)
-            .push(")");
+            .push(" AND error_entry.occurred_at >= ")
+            .push_bind(from);
     }
-    if let Some(to) = filters.occurred_to_unix_seconds {
+    if let Some(to) = filters.occurred_to {
         query
-            .push(" AND error_entry.occurred_at <= to_timestamp(")
-            .push_bind(to)
-            .push(")");
+            .push(" AND error_entry.occurred_at <= ")
+            .push_bind(to);
     }
 }
 
@@ -195,10 +199,7 @@ fn database_error(error: sqlx::Error) -> Status {
 
 impl From<InternalErrorRow> for InternalError {
     fn from(row: InternalErrorRow) -> Self {
-        let occurred_at_unix_milliseconds = i64::try_from(
-            row.occurred_at.unix_timestamp_nanos() / 1_000_000,
-        )
-        .unwrap_or_default();
+        let occurred_at_unix_milliseconds = row.occurred_at.to_jiff().as_millisecond();
         Self {
             reference_id: row.reference_id.to_string(),
             user_id: row.user_id.map_or_else(String::new, |id| id.to_string()),

@@ -15,7 +15,7 @@ pub(super) struct Asset {
     pub draft_revision: i64,
     pub published_version: i64,
     pub archived: bool,
-    pub updated_at: String,
+    pub updated_at: jiff_sqlx::Timestamp,
 }
 
 #[derive(sqlx::FromRow)]
@@ -63,7 +63,7 @@ pub(super) async fn profile_id(pool: &PgPool, profile: &str) -> Result<i64, Stat
 pub(super) async fn load(pool: &PgPool, reference: &ReportAssetRef) -> Result<Asset, Status> {
     sqlx::query_as(
         "SELECT asset.id, asset.schema_id, asset.created_by, asset.kind, asset.draft, asset.draft_revision,
-            asset.published_version, asset.archived, asset.updated_at::text AS updated_at
+            asset.published_version, asset.archived, asset.updated_at
         FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id
         WHERE asset.id = $1 AND profile.name = $2",
     )
@@ -81,7 +81,7 @@ pub(super) async fn lock(
 ) -> Result<Asset, Status> {
     sqlx::query_as(
         "SELECT asset.id, asset.schema_id, asset.created_by, asset.kind, asset.draft, asset.draft_revision,
-            asset.published_version, asset.archived, asset.updated_at::text AS updated_at
+            asset.published_version, asset.archived, asset.updated_at
         FROM analytics_report_assets asset JOIN schemas profile ON profile.id = asset.schema_id
         WHERE asset.id = $1 AND profile.name = $2 FOR UPDATE OF asset",
     )
@@ -126,7 +126,7 @@ pub(super) fn summary(
         draft_revision: asset.draft_revision as u64,
         published_version: asset.published_version as u64,
         archived: asset.archived,
-        updated_at: asset.updated_at.clone(),
+        updated_at: asset.updated_at.to_jiff().to_string(),
     })
 }
 
@@ -162,7 +162,7 @@ mod authoring_tests {
                 ..Default::default() }
         )) };
         let asset = Asset { id: Uuid::new_v4(), schema_id: 1, created_by: Uuid::new_v4(), kind: ReportAssetKind::Dashboard.into(), draft: Json(definition.clone()),
-            draft_revision: 1, published_version: 1, archived: false, updated_at: String::new() };
+            draft_revision: 1, published_version: 1, archived: false, updated_at: jiff::Timestamp::UNIX_EPOCH.into() };
         let actor = Actor { id: Uuid::new_v4(), role: "viewer".into(), manage: false,
             today: jiff::civil::Date::new(2026, 9, 16).unwrap() };
         let result = document(&asset, definition, vec![ReportDatasetSnapshot { dataset_id: "sales".into(), version: 0, definition: Some(query) }],

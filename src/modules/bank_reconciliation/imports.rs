@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
@@ -102,8 +103,8 @@ async fn validate(
                 true,
             ));
         }
-        let overlap: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date <= $3::TEXT::DATE AND to_date >= $4::TEXT::DATE)")
-            .bind(schema).bind(id).bind(&statement.to_date).bind(&statement.from_date).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        let overlap: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date <= $3 AND to_date >= $4)")
+            .bind(schema).bind(id).bind(model::date(&statement.to_date)?.to_sqlx()).bind(model::date(&statement.from_date)?.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         let staged_overlap = periods
             .iter()
             .any(|(from, to)| from <= &statement.to_date && to >= &statement.from_date);
@@ -439,8 +440,8 @@ pub(super) async fn commit(
         statement.import_id = id.to_string();
         statement.imported_at = imported_at.clone();
         let statement_id: i64 = sqlx::query_scalar("INSERT INTO bank_statements (schema_id, binding_id, import_id, bank_reference, from_date, to_date, statement, issues)
-            VALUES ($1, $2, $3, $4, $5::TEXT::DATE, $6::TEXT::DATE, $7, $8) RETURNING id")
-            .bind(schema).bind(binding_id).bind(id).bind(&statement.bank_reference).bind(&statement.from_date).bind(&statement.to_date).bind(statement.encode_to_vec())
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id")
+            .bind(schema).bind(binding_id).bind(id).bind(&statement.bank_reference).bind(model::date(&statement.from_date)?.to_sqlx()).bind(model::date(&statement.to_date)?.to_sqlx()).bind(statement.encode_to_vec())
             .bind(api::ImportPreview { issues: preview.issues, ..Default::default() }.encode_to_vec())
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         statement.id = statement_id.to_string();

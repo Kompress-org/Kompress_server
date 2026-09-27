@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
@@ -344,8 +345,8 @@ pub(super) async fn account(
     storage::lock(connection, schema).await?;
     let binding = storage::binding(connection, schema, &input.binding_id).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
-    let through: Option<String> = sqlx::query_scalar(
-        "SELECT MAX(to_date)::TEXT FROM bank_statements WHERE schema_id = $1 AND binding_id = $2",
+    let through: Option<jiff_sqlx::Date> = sqlx::query_scalar(
+        "SELECT MAX(to_date) FROM bank_statements WHERE schema_id = $1 AND binding_id = $2",
     )
     .bind(schema)
     .bind(model::id(&binding.id)?)
@@ -361,12 +362,13 @@ pub(super) async fn account(
     let Some(through) = through else {
         return Ok(result);
     };
+    let through = through.to_jiff().to_string();
     result.through_date = through.clone();
     let mut index = matching::CandidateIndex::load(connection, schema, role, &binding).await?;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT entry.id FROM bank_entries entry
         JOIN bank_statement_entries provenance ON provenance.entry_id = entry.id JOIN bank_statements statement ON statement.id = provenance.statement_id
-        WHERE entry.schema_id = $1 AND entry.binding_id = $2 AND statement.from_date >= $3::TEXT::DATE ORDER BY entry.id")
-        .bind(schema).bind(model::id(&binding.id)?).bind(&binding.ledger_start_date).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+        WHERE entry.schema_id = $1 AND entry.binding_id = $2 AND statement.from_date >= $3 ORDER BY entry.id")
+        .bind(schema).bind(model::id(&binding.id)?).bind(model::date(&binding.ledger_start_date)?.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         let (_, mut entry) = storage::entry(connection, schema, &id.to_string()).await?;
         let matches = storage::matches(connection, schema, id).await?;

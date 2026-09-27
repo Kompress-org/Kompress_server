@@ -29,7 +29,7 @@ pub(super) struct Settings {
 impl Settings {
     pub async fn load(connection: &mut PgConnection, schema_id: i64) -> Result<Self, Status> {
         let rows = sqlx::query(
-            "SELECT id, currency, costing_policy, temporal_precision, cutover_date::TEXT,
+            "SELECT id, currency, costing_policy, temporal_precision, cutover_date,
                     cutover_instant, provisional_closure, closed_period_treatment, sales_enabled, accounting_enabled
              FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
@@ -46,17 +46,14 @@ impl Settings {
         let currency = text("currency")?;
         require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
         let precision = TemporalPrecision::parse(&text("temporal_precision")?)?;
-        let date: Option<String> = row
+        let date: Option<jiff_sqlx::Date> = row
             .try_get("cutover_date")
             .map_err(crate::error::internal)?;
         let instant: Option<jiff_sqlx::Timestamp> = row
             .try_get("cutover_instant")
             .map_err(crate::error::internal)?;
         let cutover = match (precision, date, instant) {
-            (TemporalPrecision::Date, Some(date), None) => EffectiveTime::Date(
-                Date::strptime("%Y-%m-%d", &date)
-                    .map_err(|_| Status::invalid_argument("Invalid inventory cutover date"))?,
-            ),
+            (TemporalPrecision::Date, Some(date), None) => EffectiveTime::Date(date.to_jiff()),
             (TemporalPrecision::Instant, None, Some(instant)) => {
                 EffectiveTime::Instant(instant.to_jiff())
             }

@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use jiff::civil::Date;
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
@@ -22,7 +23,7 @@ pub(super) async fn publish(
     actor: Uuid,
 ) -> Result<PublishedRevision, Status> {
     let row = sqlx::query(
-        "SELECT name, source_id, publication, valid_from::TEXT, valid_until::TEXT
+        "SELECT name, source_id, publication, valid_from, valid_until
          FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE FOR UPDATE",
     )
     .bind(schema_id)
@@ -75,13 +76,13 @@ pub(super) async fn publish(
     let id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO pricing_list_revisions
              (schema_id, list_id, revision, valid_from, valid_until, currency, snapshot, fingerprint, published_by, list_name)
-         VALUES ($1, $2, $3, $4::TEXT::DATE, $5::TEXT::DATE, $6, $7, $8, $9, $10) RETURNING id",
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id",
     )
     .bind(schema_id)
     .bind(list_id)
     .bind(revision)
-    .bind(prices.validity.from.map(|date| date.to_string()))
-    .bind(prices.validity.until.map(|date| date.to_string()))
+    .bind(prices.validity.from.map(|date| date.to_sqlx()))
+    .bind(prices.validity.until.map(|date| date.to_sqlx()))
     .bind(&prices.currency)
     .bind(snapshot)
     .bind(&fingerprint)
@@ -110,13 +111,13 @@ pub(super) async fn effective(
          JOIN price_lists list ON list.id = revision.list_id AND list.schema_id = revision.schema_id
          WHERE revision.schema_id = $1 AND revision.list_id = $2 AND list.deleted = FALSE
            AND revision.withdrawn_at IS NULL
-           AND (revision.valid_from IS NULL OR revision.valid_from <= $3::TEXT::DATE)
-           AND (revision.valid_until IS NULL OR revision.valid_until >= $3::TEXT::DATE)
+           AND (revision.valid_from IS NULL OR revision.valid_from <= $3)
+           AND (revision.valid_until IS NULL OR revision.valid_until >= $3)
          ORDER BY revision.revision DESC LIMIT 1",
     )
     .bind(schema_id)
     .bind(list_id)
-    .bind(date.to_string())
+    .bind(date.to_sqlx())
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?;

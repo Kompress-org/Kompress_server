@@ -230,16 +230,7 @@ async fn sha256_file(path: &Path) -> Result<String, String> {
 
 /// `YYYYMMDDTHHMMSSZ`, so dumps sort by name in the order they were taken.
 fn utc_stamp() -> String {
-    let now = time::OffsetDateTime::now_utc();
-    format!(
-        "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
-        now.year(),
-        u8::from(now.month()),
-        now.day(),
-        now.hour(),
-        now.minute(),
-        now.second()
-    )
+    jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ").to_string()
 }
 
 #[cfg(test)]

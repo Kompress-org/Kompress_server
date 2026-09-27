@@ -502,15 +502,15 @@ pub(super) async fn capture(
             columns,
         });
     }
-    let list_rows = sqlx::query("SELECT id, name, source_id, valid_from::TEXT, valid_until::TEXT FROM price_lists WHERE schema_id = $1 AND source_id = ANY($2) AND deleted = FALSE ORDER BY name, id")
+    let list_rows = sqlx::query("SELECT id, name, source_id, valid_from, valid_until FROM price_lists WHERE schema_id = $1 AND source_id = ANY($2) AND deleted = FALSE ORDER BY name, id")
         .bind(schema).bind(&source_ids).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for row in list_rows {
         result.lists.push(List {
             key: row.try_get("id").map_err(crate::error::internal)?,
             name: row.try_get("name").map_err(crate::error::internal)?,
             source: row.try_get("source_id").map_err(crate::error::internal)?,
-            valid_from: row.try_get("valid_from").map_err(crate::error::internal)?,
-            valid_until: row.try_get("valid_until").map_err(crate::error::internal)?,
+            valid_from: source::read_date(&row, "valid_from")?.map(|date| date.to_string()),
+            valid_until: source::read_date(&row, "valid_until")?.map(|date| date.to_string()),
         });
     }
     let mut policy_keys = HashMap::new();
@@ -648,8 +648,8 @@ pub(super) async fn apply(
     }
     let mut lists = HashMap::new();
     for list in &configuration.lists {
-        let id: i64 = sqlx::query_scalar("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4::TEXT::DATE, $5::TEXT::DATE) RETURNING id")
-            .bind(schema).bind(&list.name).bind(sources[&list.source]).bind(&list.valid_from).bind(&list.valid_until)
+        let id: i64 = sqlx::query_scalar("INSERT INTO price_lists (schema_id, name, source_id, publication, valid_from, valid_until) VALUES ($1, $2, $3, 'draft', $4, $5) RETURNING id")
+            .bind(schema).bind(&list.name).bind(sources[&list.source]).bind(list.valid_from.as_deref().map(str::parse::<Date>).transpose().map_err(crate::error::internal)?.map(jiff_sqlx::Date::from)).bind(list.valid_until.as_deref().map(str::parse::<Date>).transpose().map_err(crate::error::internal)?.map(jiff_sqlx::Date::from))
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         lists.insert(list.key, id);
     }

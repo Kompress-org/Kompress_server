@@ -601,13 +601,13 @@ async fn persist(
             }
         }
         let (date, instant) = match event.order.time {
-            EffectiveTime::Date(date) => (Some(date.to_string()), None),
-            EffectiveTime::Instant(instant) => (None, Some(instant.to_string())),
+            EffectiveTime::Date(date) => (Some(jiff_sqlx::Date::from(date)), None),
+            EffectiveTime::Instant(instant) => (None, Some(jiff_sqlx::Timestamp::from(instant))),
         };
         sqlx::query(
             "INSERT INTO inventory_events (id, schema_id, pool_id, operation_id, external_identity, effective_date, effective_instant,
                  effective_sequence, kind, quantity, original_event_id, payload, source_snapshot, actor_id, binding_id, source_table_id, source_row_id, source_revision)
-             OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6::TEXT::DATE, $7::TEXT::TIMESTAMPTZ, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
+             OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)",
         ).bind(event.id.0).bind(operation.schema_id).bind(plan.pool_id).bind(operation.id).bind(&prepared.external_identity).bind(date).bind(instant)
             .bind(i64::try_from(event.order.sequence).map_err(|_| Status::out_of_range("Inventory sequence overflow"))?).bind(kind).bind(quantity).bind(original.map(|event| event.0))
             .bind(serde_json::to_value(event).map_err(crate::error::internal)?)

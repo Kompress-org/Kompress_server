@@ -10,7 +10,7 @@ pub use keys::init_jwt;
 
 use crate::auth::error::AuthError;
 use jsonwebtoken::{Header, Validation, decode, encode};
-use time::OffsetDateTime;
+use jiff::Timestamp;
 use uuid::Uuid;
 
 /// Mints an access token for `user_id`, stamped with the session `epoch` the
@@ -19,11 +19,11 @@ use uuid::Uuid;
 pub fn generate_token(user_id: Uuid, epoch: i32, session: Uuid, server: Uuid, expires: i64) -> Result<String, AuthError> {
     let keys = keys::keys()?;
 
-    let issued_at = OffsetDateTime::now_utc();
+    let issued_at = Timestamp::now();
     let claims = Claims {
         sub: user_id,
         exp: expires,
-        iat: issued_at.unix_timestamp(),
+        iat: issued_at.as_second(),
         epoch,
     };
 

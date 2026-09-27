@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::bank_reconciliation as api;
@@ -66,8 +67,8 @@ pub(super) async fn run(
         fingerprint.extend(record.amount.to_string().as_bytes());
         fingerprint.extend(record.date.as_bytes());
     }
-    let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3::TEXT::DATE AND to_date <= $4::TEXT::DATE ORDER BY from_date, to_date, id")
-        .bind(schema).bind(model::id(&binding.id)?).bind(&binding.ledger_start_date).bind(&input.through_date).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let rows = sqlx::query("SELECT id, statement, issues FROM bank_statements WHERE schema_id = $1 AND binding_id = $2 AND from_date >= $3 AND to_date <= $4 ORDER BY from_date, to_date, id")
+        .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let opening = model::decimal(&binding.ledger_opening_balance)?;
     let closing =
         model::sum(std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)))?;
