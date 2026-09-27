@@ -46,6 +46,8 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
 
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
@@ -85,7 +87,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     let error = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
         target_profile_name: target_profile.clone(), blueprint_json: edited.clone(),
         expected_plan_sha256: plan.plan_sha256,
-    }).await.expect_err("import without the required account catalogue must fail");
+    }, actor).await.expect_err("import without the required account catalogue must fail");
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("destination conflicts"), "unexpected import failure: {error:?}");
     let after = destination_snapshot(&target_pool, &target_profile).await;
@@ -142,6 +144,8 @@ async fn export(pool: &DatabaseContext, profile: &str) -> String {
 async fn portable_import_creates_missing_global_and_never_copies_rows() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     let global_profile_count: i64 = sqlx::query_scalar(
@@ -173,7 +177,7 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
         target_profile_name: target_profile.clone(),
         blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    }).await.expect("blueprint import");
+    }, actor).await.expect("blueprint import");
 
     let local_rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM \"{}\".\"{}\"", target_profile, LOCAL_TABLE,
@@ -190,6 +194,8 @@ async fn portable_import_creates_missing_global_and_never_copies_rows() {
 async fn portable_import_completes_manually_created_tables_and_preserves_rows() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
@@ -224,7 +230,7 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
         let result = import_profile_blueprint(&target_pool, ImportProfileBlueprintRequest {
             target_profile_name: target_profile.clone(), blueprint_json: blueprint_json.clone(),
             expected_plan_sha256: plan.plan_sha256,
-        }).await.expect("resumed import");
+        }, actor).await.expect("resumed import");
         assert_eq!(result.tables_created, expected_created);
     }
     let note: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -243,6 +249,8 @@ async fn portable_import_completes_manually_created_tables_and_preserves_rows() 
 async fn differing_global_contract_blocks_the_entire_import() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
@@ -265,7 +273,7 @@ async fn differing_global_contract_blocks_the_entire_import() {
         target_profile_name: target_profile.clone(),
         blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    }).await.expect_err("conflicting import must fail");
+    }, actor).await.expect_err("conflicting import must fail");
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     let target_exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
         .bind(target_profile).fetch_one(&target_pool).await.expect("target profile lookup");
@@ -277,6 +285,8 @@ async fn differing_global_contract_blocks_the_entire_import() {
 async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     create_source_contract(&source_pool, &source_profile).await;
@@ -291,7 +301,7 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
         target_profile_name: target_profile,
         blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    });
+    }, actor);
     let create = post_table_definition(&target_pool, PostTableDefinitionRequest {
         global: true,
         table_name: GLOBAL_TABLE.into(),
@@ -313,6 +323,8 @@ async fn concurrent_global_creation_cannot_duplicate_or_overwrite_the_global() {
 async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
     let source_pool = setup_isolated_db().await;
     let target_pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_pool).await.unwrap();
     let source_profile = unique_profile_name();
     let target_profile = unique_profile_name();
     crate::common::enable_profile_modules(&source_pool, &source_profile, &["accounting"]).await;
@@ -337,7 +349,7 @@ async fn portable_import_registers_account_catalog_and_ledger_foreign_key() {
         target_profile_name: target_profile.clone(),
         blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    }).await.expect("blueprint import");
+    }, actor).await.expect("blueprint import");
 
     let linked_table: (String, String) = sqlx::query_as(
         r#"SELECT target.table_name, target.table_kind

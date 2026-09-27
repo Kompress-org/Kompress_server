@@ -155,6 +155,8 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
     use server::table_definition::{copy_profile, export_profile_blueprint, import_profile_blueprint, plan_profile_blueprint_import};
 
     let pool = setup_isolated_db().await;
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
     let shared_table = format!("doc_c_{}", uuid::Uuid::new_v4().simple());
     post_table_definition(&pool, PostTableDefinitionRequest {
         global: true, table_name: shared_table.clone(),
@@ -242,7 +244,7 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
         let result = import_profile_blueprint(&pool, ImportProfileBlueprintRequest {
             target_profile_name: imported.clone(), blueprint_json: exported.blueprint_json,
             expected_plan_sha256: plan.plan_sha256,
-        }).await.unwrap();
+        }, actor).await.unwrap();
         assert_eq!(result.templates_reused, 1);
         for target in [copied, imported] {
             let enabled = list_enabled_document_templates(&pool, &target).await.unwrap();

@@ -560,6 +560,8 @@ async fn portable_money_blueprints_preserve_renamed_contracts_and_future_currenc
     assert_eq!(table["default_currency"], "JPY");
     let isolated = setup_isolated_db().await;
     let target_db = DatabaseContext::new(isolated.pool().clone());
+    let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&target_db).await.unwrap();
     let target_profile = unique_profile_name();
     enable_profile_modules(&target_db, &target_profile, &["accounting"]).await;
     let plan = plan_profile_blueprint_import(&target_db, PlanProfileBlueprintImportRequest {
@@ -569,7 +571,7 @@ async fn portable_money_blueprints_preserve_renamed_contracts_and_future_currenc
     let imported = import_profile_blueprint(&target_db, ImportProfileBlueprintRequest {
         target_profile_name: target_profile.clone(), blueprint_json: exported.blueprint_json,
         expected_plan_sha256: plan.plan_sha256,
-    }).await.expect("the blueprint must preserve the source table currency in another database");
+    }, actor).await.expect("the blueprint must preserve the source table currency in another database");
     assert_eq!(imported.tables_created, 1);
     let destination = source.destination(target_db, target_profile).await;
     destination.assert_future_defaults().await;

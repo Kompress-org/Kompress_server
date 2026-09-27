@@ -1335,9 +1335,9 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND definition.table_name = 'currency_revaluation_rules'",
         ).bind(profile).fetch_one(&pool).await.unwrap();
-        let structure = server::table_structure::get_table_structure(
-            &pool, common::proto::komp_ac::table_structure::GetTableStructureRequest {
-                profile_name: profile.clone(), table_names: vec!["currency_revaluation_rules".into()],
+        let descriptor = server::table_structure::get_table_import_descriptor(
+            &pool, common::proto::komp_ac::table_structure::GetTableImportDescriptorRequest {
+                profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
             },
         ).await.unwrap();
         for (physical, logical) in [
@@ -1346,7 +1346,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             ("rate_source", "account_revaluation_source"),
             ("period", "account_revaluation_period"),
         ] {
-            let column = structure.table_structures["currency_revaluation_rules"].columns.iter()
+            let column = descriptor.fields.iter()
                 .find(|column| column.name == physical).unwrap();
             assert_eq!(column.logical_type, logical);
         }

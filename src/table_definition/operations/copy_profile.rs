@@ -307,10 +307,6 @@ async fn execute_copy_profile(
     })
 }
 
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
 fn success_message(
     source_profile_name: &str,
     target_profile_name: &str,

@@ -1,3 +1,6 @@
+#[path = "common/mod.rs"]
+mod test_support;
+
 use common::proto::komp_ac::{
     search2, table_definition as td, table_structure, tables_data as data,
 };
@@ -2767,7 +2770,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
             period_end: String::new(),
         }).await.unwrap();
-        crate::common::close_balance_only_fixture(&db, CloseAccountingPeriodRequest {
+        test_support::close_balance_only_fixture(&db, CloseAccountingPeriodRequest {
             period_id: period.id, ..Default::default()
         }, admin).await.unwrap();
         let snapshot: (i64, i64) = sqlx::query_as(
