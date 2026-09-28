@@ -389,6 +389,7 @@ pub(crate) async fn validate_deactivation(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     owner_module: &str,
+    retain_rows: bool,
 ) -> Result<(), Status> {
     let ids = sqlx::query_scalar::<_, i64>(
         "SELECT definition.id FROM table_definitions definition JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
@@ -408,7 +409,7 @@ pub(crate) async fn validate_deactivation(
              WHERE link.linked_table_id = $1 AND source.deleted = FALSE AND NOT (source.id = ANY($2)))
              OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
         ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if has_rows || linked {
+        if (!retain_rows && has_rows) || linked {
             return Err(Status::failed_precondition(
                 "Module tables still contain rows, history, or incoming links",
             ));

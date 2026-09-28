@@ -136,7 +136,7 @@ async fn validate_deactivation(
             )));
         }
     }
-    crate::catalog::module_tables::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;
+    crate::catalog::module_tables::registration::validate_deactivation(tx, context.schema_id, module.id(), module.retain_rows_on_deactivation()).await?;
     module.validate_deactivation(tx, context).await
 }
 

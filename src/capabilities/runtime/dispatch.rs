@@ -29,9 +29,14 @@ pub(crate) enum Module {
     Companies(CompaniesCapability),
     InventoryValuation(InventoryValuationCapability),
     Pricing(PricingCapability),
+    Sales(crate::modules::sales::SalesCapability),
 }
 
 impl Module {
+    pub(crate) fn retain_rows_on_deactivation(&self) -> bool {
+        match self { Self::Sales(module) => module.retain_rows_on_deactivation(), _ => false }
+    }
+
     pub(crate) fn exposed_data(&self) -> &'static [DataExport] {
         match self {
             Self::Accounting(module) => module.exposed_data(),
@@ -40,6 +45,7 @@ impl Module {
             Self::DocumentsText(module) => module.exposed_data(),
             Self::FinancialReports(module) => module.exposed_data(),
             Self::BankReconciliation(module) => module.exposed_data(),
+            Self::Sales(module) => module.exposed_data(),
             Self::Companies(module) => module.exposed_data(),
             Self::InventoryValuation(module) => module.exposed_data(),
             Self::Pricing(module) => module.exposed_data(),
@@ -54,6 +60,7 @@ impl Module {
             Self::DocumentsText(module) => module.requested_data(),
             Self::FinancialReports(module) => module.requested_data(),
             Self::BankReconciliation(module) => module.requested_data(),
+            Self::Sales(module) => module.requested_data(),
             Self::Companies(module) => module.requested_data(),
             Self::InventoryValuation(module) => module.requested_data(),
             Self::Pricing(module) => module.requested_data(),
@@ -68,6 +75,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::tables(module),
             Self::FinancialReports(module) => Capability::tables(module),
             Self::BankReconciliation(module) => Capability::tables(module),
+            Self::Sales(module) => Capability::tables(module),
             Self::Companies(module) => Capability::tables(module),
             Self::InventoryValuation(module) => Capability::tables(module),
             Self::Pricing(module) => Capability::tables(module),
@@ -82,6 +90,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::global_tables(module),
             Self::FinancialReports(module) => Capability::global_tables(module),
             Self::BankReconciliation(module) => Capability::global_tables(module),
+            Self::Sales(module) => Capability::global_tables(module),
             Self::Companies(module) => Capability::global_tables(module),
             Self::InventoryValuation(module) => Capability::global_tables(module),
             Self::Pricing(module) => Capability::global_tables(module),
@@ -117,6 +126,7 @@ impl Module {
             Self::DocumentsText(_) => Some(crate::documents::DocumentFormat::PlainText),
             Self::FinancialReports(_) => None,
             Self::BankReconciliation(_) => None,
+            Self::Sales(_) => None,
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,
             Self::Pricing(_) => None,
@@ -127,7 +137,7 @@ impl Module {
     pub(crate) fn migration_id(&self) -> &'static str {
         match self {
             Self::DocumentsTypst(_) | Self::DocumentsText(_) => "documents",
-            Self::Accounting(_) | Self::ExchangeRates(_) | Self::FinancialReports(_) | Self::BankReconciliation(_) | Self::Companies(_) | Self::InventoryValuation(_) | Self::Pricing(_) => self.id(),
+            Self::Accounting(_) | Self::ExchangeRates(_) | Self::FinancialReports(_) | Self::BankReconciliation(_) | Self::Sales(_) | Self::Companies(_) | Self::InventoryValuation(_) | Self::Pricing(_) => self.id(),
         }
     }
 
@@ -139,6 +149,7 @@ impl Module {
             Self::DocumentsText(_) => None,
             Self::FinancialReports(_) => None,
             Self::BankReconciliation(_) => None,
+            Self::Sales(_) => None,
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,
             Self::Pricing(_) => None,
@@ -153,6 +164,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::id(module),
             Self::FinancialReports(module) => Capability::id(module),
             Self::BankReconciliation(module) => Capability::id(module),
+            Self::Sales(module) => Capability::id(module),
             Self::Companies(module) => Capability::id(module),
             Self::InventoryValuation(module) => Capability::id(module),
             Self::Pricing(module) => Capability::id(module),
@@ -167,6 +179,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::migrations(module),
             Self::FinancialReports(module) => Capability::migrations(module),
             Self::BankReconciliation(module) => Capability::migrations(module),
+            Self::Sales(module) => Capability::migrations(module),
             Self::Companies(module) => Capability::migrations(module),
             Self::InventoryValuation(module) => Capability::migrations(module),
             Self::Pricing(module) => Capability::migrations(module),
@@ -181,6 +194,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::profile_migrations(module),
             Self::FinancialReports(module) => Capability::profile_migrations(module),
             Self::BankReconciliation(module) => Capability::profile_migrations(module),
+            Self::Sales(module) => Capability::profile_migrations(module),
             Self::Companies(module) => Capability::profile_migrations(module),
             Self::InventoryValuation(module) => Capability::profile_migrations(module),
             Self::Pricing(module) => Capability::profile_migrations(module),
@@ -211,6 +225,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::activate(module, tx, context).await,
             Self::FinancialReports(module) => Capability::activate(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::activate(module, tx, context).await,
+            Self::Sales(module) => Capability::activate(module, tx, context).await,
             Self::Companies(module) => Capability::activate(module, tx, context).await,
             Self::InventoryValuation(module) => Capability::activate(module, tx, context).await,
             Self::Pricing(module) => Capability::activate(module, tx, context).await,
@@ -242,6 +257,9 @@ impl Module {
             Self::BankReconciliation(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
+            Self::Sales(module) => {
+                Capability::validate_deactivation(module, tx, context).await
+            }
             Self::Companies(module) => {
                 Capability::validate_deactivation(module, tx, context).await
             }
@@ -270,6 +288,7 @@ impl Module {
             }
             Self::FinancialReports(_) => None,
             Self::BankReconciliation(_) => None,
+            Self::Sales(_) => None,
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,
             Self::Pricing(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Pricing),
@@ -284,6 +303,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_roles(module),
             Self::FinancialReports(module) => Capability::column_roles(module),
             Self::BankReconciliation(module) => Capability::column_roles(module),
+            Self::Sales(module) => Capability::column_roles(module),
             Self::Companies(module) => Capability::column_roles(module),
             Self::InventoryValuation(module) => Capability::column_roles(module),
             Self::Pricing(module) => Capability::column_roles(module),
@@ -308,6 +328,9 @@ impl Module {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::BankReconciliation(module) => {
+                Capability::allows_system_column_alias(module, canonical_alias)
+            }
+            Self::Sales(module) => {
                 Capability::allows_system_column_alias(module, canonical_alias)
             }
             Self::Companies(module) => {
@@ -347,6 +370,9 @@ impl Module {
             Self::BankReconciliation(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
+            Self::Sales(module) => {
+                Capability::resolve_column_role(module, tx, table_definition_id, role).await
+            }
             Self::Companies(module) => {
                 Capability::resolve_column_role(module, tx, table_definition_id, role).await
             }
@@ -367,6 +393,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::operations(module),
             Self::FinancialReports(module) => Capability::operations(module),
             Self::BankReconciliation(module) => Capability::operations(module),
+            Self::Sales(module) => Capability::operations(module),
             Self::Companies(module) => Capability::operations(module),
             Self::InventoryValuation(module) => Capability::operations(module),
             Self::Pricing(module) => Capability::operations(module),
@@ -381,6 +408,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_types(module),
             Self::FinancialReports(module) => Capability::column_types(module),
             Self::BankReconciliation(module) => Capability::column_types(module),
+            Self::Sales(module) => Capability::column_types(module),
             Self::Companies(module) => Capability::column_types(module),
             Self::InventoryValuation(module) => Capability::column_types(module),
             Self::Pricing(module) => Capability::column_types(module),
@@ -395,6 +423,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::storage_type(module, field_type),
             Self::FinancialReports(module) => Capability::storage_type(module, field_type),
             Self::BankReconciliation(module) => Capability::storage_type(module, field_type),
+            Self::Sales(module) => Capability::storage_type(module, field_type),
             Self::Companies(module) => Capability::storage_type(module, field_type),
             Self::InventoryValuation(module) => Capability::storage_type(module, field_type),
             Self::Pricing(module) => Capability::storage_type(module, field_type),
@@ -409,6 +438,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validation_type(module, field_type),
             Self::FinancialReports(module) => Capability::validation_type(module, field_type),
             Self::BankReconciliation(module) => Capability::validation_type(module, field_type),
+            Self::Sales(module) => Capability::validation_type(module, field_type),
             Self::Companies(module) => Capability::validation_type(module, field_type),
             Self::InventoryValuation(module) => Capability::validation_type(module, field_type),
             Self::Pricing(module) => Capability::validation_type(module, field_type),
@@ -423,6 +453,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::intrinsic_options(module, field_type),
             Self::FinancialReports(module) => Capability::intrinsic_options(module, field_type),
             Self::BankReconciliation(module) => Capability::intrinsic_options(module, field_type),
+            Self::Sales(module) => Capability::intrinsic_options(module, field_type),
             Self::Companies(module) => Capability::intrinsic_options(module, field_type),
             Self::InventoryValuation(module) => Capability::intrinsic_options(module, field_type),
             Self::Pricing(module) => Capability::intrinsic_options(module, field_type),
@@ -437,6 +468,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::decimal_type(module, field_type),
             Self::FinancialReports(module) => Capability::decimal_type(module, field_type),
             Self::BankReconciliation(module) => Capability::decimal_type(module, field_type),
+            Self::Sales(module) => Capability::decimal_type(module, field_type),
             Self::Companies(module) => Capability::decimal_type(module, field_type),
             Self::InventoryValuation(module) => Capability::decimal_type(module, field_type),
             Self::Pricing(module) => Capability::decimal_type(module, field_type),
@@ -451,6 +483,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_semantics(module, field_type),
             Self::FinancialReports(module) => Capability::column_semantics(module, field_type),
             Self::BankReconciliation(module) => Capability::column_semantics(module, field_type),
+            Self::Sales(module) => Capability::column_semantics(module, field_type),
             Self::Companies(module) => Capability::column_semantics(module, field_type),
             Self::InventoryValuation(module) => Capability::column_semantics(module, field_type),
             Self::Pricing(module) => Capability::column_semantics(module, field_type),
@@ -465,6 +498,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validate_declarations(module, columns),
             Self::FinancialReports(module) => Capability::validate_declarations(module, columns),
             Self::BankReconciliation(module) => Capability::validate_declarations(module, columns),
+            Self::Sales(module) => Capability::validate_declarations(module, columns),
             Self::Companies(module) => Capability::validate_declarations(module, columns),
             Self::InventoryValuation(module) => Capability::validate_declarations(module, columns),
             Self::Pricing(module) => Capability::validate_declarations(module, columns),
@@ -483,6 +517,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::expand_column(module, column, context),
             Self::FinancialReports(module) => Capability::expand_column(module, column, context),
             Self::BankReconciliation(module) => Capability::expand_column(module, column, context),
+            Self::Sales(module) => Capability::expand_column(module, column, context),
             Self::Companies(module) => Capability::expand_column(module, column, context),
             Self::InventoryValuation(module) => Capability::expand_column(module, column, context),
             Self::Pricing(module) => Capability::expand_column(module, column, context),
@@ -499,6 +534,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::indexes(module, context),
             Self::FinancialReports(module) => Capability::indexes(module, context),
             Self::BankReconciliation(module) => Capability::indexes(module, context),
+            Self::Sales(module) => Capability::indexes(module, context),
             Self::Companies(module) => Capability::indexes(module, context),
             Self::InventoryValuation(module) => Capability::indexes(module, context),
             Self::Pricing(module) => Capability::indexes(module, context),
@@ -513,6 +549,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::reserved_tables(module),
             Self::FinancialReports(module) => Capability::reserved_tables(module),
             Self::BankReconciliation(module) => Capability::reserved_tables(module),
+            Self::Sales(module) => Capability::reserved_tables(module),
             Self::Companies(module) => Capability::reserved_tables(module),
             Self::InventoryValuation(module) => Capability::reserved_tables(module),
             Self::Pricing(module) => Capability::reserved_tables(module),
@@ -527,6 +564,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::row_write_tables(module),
             Self::FinancialReports(module) => Capability::row_write_tables(module),
             Self::BankReconciliation(module) => Capability::row_write_tables(module),
+            Self::Sales(module) => Capability::row_write_tables(module),
             Self::Companies(module) => Capability::row_write_tables(module),
             Self::InventoryValuation(module) => Capability::row_write_tables(module),
             Self::Pricing(module) => Capability::row_write_tables(module),
@@ -541,6 +579,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::system_tables(module),
             Self::FinancialReports(module) => Capability::system_tables(module),
             Self::BankReconciliation(module) => Capability::system_tables(module),
+            Self::Sales(module) => Capability::system_tables(module),
             Self::Companies(module) => Capability::system_tables(module),
             Self::InventoryValuation(module) => Capability::system_tables(module),
             Self::Pricing(module) => Capability::system_tables(module),
@@ -558,6 +597,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::column_presentation(module, context),
             Self::FinancialReports(module) => Capability::column_presentation(module, context),
             Self::BankReconciliation(module) => Capability::column_presentation(module, context),
+            Self::Sales(module) => Capability::column_presentation(module, context),
             Self::Companies(module) => Capability::column_presentation(module, context),
             Self::InventoryValuation(module) => Capability::column_presentation(module, context),
             Self::Pricing(module) => Capability::column_presentation(module, context),
@@ -586,6 +626,9 @@ impl Module {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::BankReconciliation(module) => {
+                Capability::column_metadata(module, pool, table_definition_ids).await
+            }
+            Self::Sales(module) => {
                 Capability::column_metadata(module, pool, table_definition_ids).await
             }
             Self::Companies(module) => {
@@ -622,6 +665,9 @@ impl Module {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::BankReconciliation(module) => {
+                Capability::column_restrictions(module, connection, table_definition_id).await
+            }
+            Self::Sales(module) => {
                 Capability::column_restrictions(module, connection, table_definition_id).await
             }
             Self::Companies(module) => {
@@ -661,6 +707,9 @@ impl Module {
             Self::BankReconciliation(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
+            Self::Sales(module) => {
+                Capability::remove_columns(module, tx, table_definition_id, physicals).await
+            }
             Self::Companies(module) => {
                 Capability::remove_columns(module, tx, table_definition_id, physicals).await
             }
@@ -681,6 +730,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validate_table_rename(module, new_name),
             Self::FinancialReports(module) => Capability::validate_table_rename(module, new_name),
             Self::BankReconciliation(module) => Capability::validate_table_rename(module, new_name),
+            Self::Sales(module) => Capability::validate_table_rename(module, new_name),
             Self::Companies(module) => Capability::validate_table_rename(module, new_name),
             Self::InventoryValuation(module) => Capability::validate_table_rename(module, new_name),
             Self::Pricing(module) => Capability::validate_table_rename(module, new_name),
@@ -695,6 +745,7 @@ impl Module {
             Self::DocumentsText(module) => module.uses_definition(request),
             Self::FinancialReports(module) => module.uses_definition(request),
             Self::BankReconciliation(module) => module.uses_definition(request),
+            Self::Sales(module) => module.uses_definition(request),
             Self::Companies(module) => module.uses_definition(request),
             Self::InventoryValuation(module) => module.uses_definition(request),
             Self::Pricing(module) => module.uses_definition(request),
@@ -731,6 +782,10 @@ impl Module {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::BankReconciliation(*module, state))
             }
+            Self::Sales(module) => {
+                Capability::prepare_definition(module, request, global)
+                    .map(|state| ModuleDefinition::Sales(*module, state))
+            }
             Self::Companies(module) => {
                 Capability::prepare_definition(module, request, global)
                     .map(|state| ModuleDefinition::Companies(*module, state))
@@ -757,6 +812,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::validate_public_definition(module, request),
             Self::FinancialReports(module) => Capability::validate_public_definition(module, request),
             Self::BankReconciliation(module) => Capability::validate_public_definition(module, request),
+            Self::Sales(module) => Capability::validate_public_definition(module, request),
             Self::Companies(module) => Capability::validate_public_definition(module, request),
             Self::InventoryValuation(module) => Capability::validate_public_definition(module, request),
             Self::Pricing(module) => Capability::validate_public_definition(module, request),
@@ -782,6 +838,9 @@ impl Module {
             }
             Self::BankReconciliation(module) => {
                 ModuleDefinition::BankReconciliation(*module, None)
+            }
+            Self::Sales(module) => {
+                ModuleDefinition::Sales(*module, None)
             }
             Self::Companies(module) => {
                 ModuleDefinition::Companies(*module, None)
@@ -863,6 +922,16 @@ impl Module {
                 )
                 .await
             }
+            Self::Sales(module) => {
+                Capability::authorize_structured_search(
+                    module,
+                    pool,
+                    role,
+                    profile_name,
+                    canonical_table_name,
+                )
+                .await
+            }
             Self::Companies(module) => {
                 Capability::authorize_structured_search(
                     module,
@@ -914,6 +983,9 @@ impl Module {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::BankReconciliation(module) => {
+                Capability::search_text_column(module, canonical_table_name)
+            }
+            Self::Sales(module) => {
                 Capability::search_text_column(module, canonical_table_name)
             }
             Self::Companies(module) => {
@@ -974,6 +1046,7 @@ impl Module {
                     .map(ModulePublicProjection::BankReconciliation)
                     .collect())
             }
+            Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => {
                 Ok(Capability::public_projections(module, pool, context)
                     .await?
@@ -1065,6 +1138,7 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::BankReconciliation)
             .collect()),
+            Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => Ok(Capability::index_projections(
                 module,
                 connection,
@@ -1158,6 +1232,7 @@ impl Module {
                         .collect(),
                 )
             }
+            Self::Sales(_) => Ok(Vec::new()),
             Self::Companies(module) => {
                 Ok(
                     Capability::value_bindings(module, connection, table_definition_id)
@@ -1218,6 +1293,9 @@ impl Module {
             Self::BankReconciliation(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
+            Self::Sales(module) => {
+                Capability::profile_copy(module, tx, phase, context).await
+            }
             Self::Companies(module) => {
                 Capability::profile_copy(module, tx, phase, context).await
             }
@@ -1251,6 +1329,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::bootstrap(module, tx, context).await,
             Self::FinancialReports(module) => Capability::bootstrap(module, tx, context).await,
             Self::BankReconciliation(module) => Capability::bootstrap(module, tx, context).await,
+            Self::Sales(module) => Capability::bootstrap(module, tx, context).await,
             Self::Companies(module) => Capability::bootstrap(module, tx, context).await,
             Self::InventoryValuation(module) => Capability::bootstrap(module, tx, context).await,
             Self::Pricing(module) => Capability::bootstrap(module, tx, context).await,
@@ -1270,6 +1349,7 @@ impl Module {
             Self::DocumentsText(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::FinancialReports(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::BankReconciliation(module) => Capability::delete_profile(module, tx, schema_id).await,
+            Self::Sales(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Companies(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::InventoryValuation(module) => Capability::delete_profile(module, tx, schema_id).await,
             Self::Pricing(module) => Capability::delete_profile(module, tx, schema_id).await,
@@ -1308,6 +1388,11 @@ impl Module {
                 Capability::row_input(module, pool, &mut input).await
             }
             Self::BankReconciliation(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::row_input(module, pool, &mut input).await
+            }
+            Self::Sales(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
                 Capability::row_input(module, pool, &mut input).await
@@ -1373,6 +1458,12 @@ impl Module {
                 Capability::row(module, tx, phase, &context).await
                     .map(|output| output.map(|output| ModuleWriteOutput::BankReconciliation(*module, output)))
             }
+            Self::Sales(module) => {
+                let options = None;
+                let context = context.with_options(options);
+                Capability::row(module, tx, phase, &context).await
+                    .map(|output| output.map(|output| ModuleWriteOutput::Sales(*module, output)))
+            }
             Self::Companies(module) => {
                 let options = None;
                 let context = context.with_options(options);
@@ -1436,6 +1527,12 @@ impl Module {
                 Capability::prepare_write(module, tx, &mut input).await
                     .map(|state| ModuleWriteState::BankReconciliation(*module, state))
             }
+            Self::Sales(module) => {
+                let options = None;
+                let mut input = input.with_options(options);
+                Capability::prepare_write(module, tx, &mut input).await
+                    .map(|state| ModuleWriteState::Sales(*module, state))
+            }
             Self::Companies(module) => {
                 let options = None;
                 let mut input = input.with_options(options);
@@ -1483,6 +1580,9 @@ impl Module {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::BankReconciliation(module) => {
+                Capability::execute(module, tx, context, operation, input).await
+            }
+            Self::Sales(module) => {
                 Capability::execute(module, tx, context, operation, input).await
             }
             Self::Companies(module) => {

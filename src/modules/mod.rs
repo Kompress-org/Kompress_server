@@ -8,3 +8,5 @@ pub mod financial_reports_basic;
 pub mod pricing;
 pub mod inventory_valuation;
 pub mod bank_reconciliation;
+
+pub mod sales;
