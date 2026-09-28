@@ -1079,8 +1079,6 @@ async fn put_table_data_attempt(
         }
     };
 
-    let mut quantities = crate::quantity_ledger::Reconciliation::default();
-    let mut projected_rows = Vec::new();
     for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_effects(
             &mut tx,
@@ -1090,10 +1088,9 @@ async fn put_table_data_attempt(
             script_id,
             &final_context_data,
             &effects.quantity,
-            &mut quantities,
         )
         .await?;
-        projected_rows.extend(crate::boolean_ledger::reconcile_script_effects(
+        crate::boolean_ledger::reconcile_script_effects(
             &mut tx,
             &profile_name,
             table_def.id,
@@ -1102,7 +1099,7 @@ async fn put_table_data_attempt(
             &final_context_data,
             &effects.boolean,
         )
-        .await?);
+        .await?;
     }
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
@@ -1139,7 +1136,7 @@ async fn put_table_data_attempt(
     }
 
     let revision_sql = format!("SELECT row_revision FROM {} current_source WHERE id = $1", qualified_table);
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql.clone()))
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
         .fetch_one(&mut *tx)
         .await

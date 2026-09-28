@@ -113,23 +113,6 @@ fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Dec
     }.ok_or_else(|| Status::out_of_range("Quantity balance cannot be represented exactly"))
 }
 
-pub(crate) async fn lock_current_quantity_in_transaction(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    name: &str,
-) -> Result<Option<QuantityLedgerEntry>, Status> {
-    let relation = resolve_quantity_ledger_relation_in_transaction(tx, profile_name).await?;
-    let lock_name = format!("{}\u{1f}{}", relation.profile_name(), name);
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(lock_name).execute(&mut **tx).await.map_err(crate::error::internal)?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT id, name, quantity_type::SMALLINT AS quantity_type, unit, subtracted_amount, added_amount, balance, created_at
-         FROM {} WHERE name = $1 ORDER BY id DESC LIMIT 1", relation.table()
-    )))
-    .bind(name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    row.as_ref().map(|row| entry_from_row(relation.profile_name(), row)).transpose()
-}
-
 pub(crate) async fn read_current_quantity_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,

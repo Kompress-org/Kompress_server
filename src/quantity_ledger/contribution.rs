@@ -1,5 +1,5 @@
-use crate::catalog::shared::row_data::{PhysicalRow, ProjectedRow};
-use std::collections::{BTreeSet, HashMap};
+use crate::catalog::shared::row_data::PhysicalRow;
+use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
@@ -34,27 +34,6 @@ struct ResolvedTarget {
     unit: String,
 }
 
-#[derive(Default)]
-pub(crate) struct Reconciliation {
-    projected_rows: BTreeSet<ProjectedRow>,
-}
-
-impl Reconciliation {
-    pub(crate) fn projected_rows(&self) -> impl Iterator<Item = &ProjectedRow> {
-        self.projected_rows.iter()
-    }
-
-    async fn apply(
-        &mut self, tx: &mut Transaction<'_, Postgres>, profile: &str,
-        target: &ResolvedTarget, delta: Decimal,
-    ) -> Result<(), Status> {
-        if !delta.is_zero() {
-            self.projected_rows.insert(ProjectedRow { table_definition_id: target.table_definition_id, row_id: target.row_id });
-        }
-        apply_delta(tx, profile, target, delta).await.map(|_| ())
-    }
-}
-
 pub async fn reconcile_script_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -63,7 +42,6 @@ pub async fn reconcile_script_effects(
     script_id: i64,
     row_data: &PhysicalRow<String>,
     effects: &[QuantityLedgerEffect],
-    reconciliation: &mut Reconciliation,
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -113,7 +91,7 @@ pub async fn reconcile_script_effects(
                 let delta = signed_amount
                     .exact_sub(previous.signed_amount)
                     .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))?;
-                reconciliation.apply(tx, profile_name, &target, delta).await?;
+                apply_delta(tx, profile_name, &target, delta).await?;
             } else {
                 let previous_target = resolve_stored_target(
                     tx,
@@ -124,17 +102,17 @@ pub async fn reconcile_script_effects(
                     previous.unit.clone(),
                 )
                 .await?;
-                reconciliation.apply(
+                apply_delta(
                     tx,
                     profile_name,
                     &previous_target,
                     negate(previous.signed_amount)?,
                 )
                 .await?;
-                reconciliation.apply(tx, profile_name, &target, signed_amount).await?;
+                apply_delta(tx, profile_name, &target, signed_amount).await?;
             }
         } else {
-            reconciliation.apply(tx, profile_name, &target, signed_amount).await?;
+            apply_delta(tx, profile_name, &target, signed_amount).await?;
         }
 
         sqlx::query(
@@ -181,7 +159,7 @@ pub async fn reconcile_script_effects(
             previous.unit,
         )
         .await?;
-        reconciliation.apply(
+        apply_delta(
             tx,
             profile_name,
             &previous_target,
@@ -216,7 +194,6 @@ pub async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-    reconciliation: &mut Reconciliation,
 ) -> Result<(), Status> {
     let rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -246,7 +223,7 @@ pub async fn reverse_row_effects(
             contribution.unit,
         )
         .await?;
-        reconciliation.apply(
+        apply_delta(
             tx,
             profile_name,
             &target,
@@ -490,9 +467,9 @@ async fn apply_delta(
     profile_name: &str,
     target: &ResolvedTarget,
     delta: Decimal,
-) -> Result<Option<super::QuantityLedgerEntry>, Status> {
+) -> Result<(), Status> {
     if delta.is_zero() {
-        return Ok(None);
+        return Ok(());
     }
     lock_target_row(tx, profile_name, target).await?;
     let change = if delta.is_sign_positive() {
@@ -540,7 +517,7 @@ async fn apply_delta(
             "Failed to persist quantity target indexing job: {error}"
         ))
     })?;
-    Ok(Some(entry))
+    Ok(())
 }
 
 fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {

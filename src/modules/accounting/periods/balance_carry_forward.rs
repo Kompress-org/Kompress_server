@@ -747,7 +747,6 @@ async fn insert_transfer_rows(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to materialize accounting transfer: {error}"))
             })?;
-        let mut quantities = crate::quantity_ledger::Reconciliation::default();
         for (script_id, effects) in ledger_effects {
             crate::quantity_ledger::reconcile_script_effects(
                 tx,
@@ -757,10 +756,9 @@ async fn insert_transfer_rows(
                 script_id,
                 &values,
                 &effects.quantity,
-                &mut quantities,
             )
             .await?;
-            let _projected_rows = crate::boolean_ledger::reconcile_script_effects(
+            crate::boolean_ledger::reconcile_script_effects(
                 tx,
                 &definition.profile_name,
                 definition.table_definition_id,

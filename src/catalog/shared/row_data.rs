@@ -7,12 +7,6 @@ use tonic::Status;
 
 use super::column_mapping::TableColumnMapping;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct ProjectedRow {
-    pub table_definition_id: i64,
-    pub row_id: i64,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ColumnNames {
     physical_by_alias: HashMap<String, String>,

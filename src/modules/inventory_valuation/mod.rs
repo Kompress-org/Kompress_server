@@ -24,7 +24,6 @@ mod movement_correction_tests;
 mod operation_model;
 mod operations;
 mod quantity_target;
-mod recognition;
 mod schema;
 mod snapshot;
 mod snapshot_codec;
@@ -40,8 +39,6 @@ mod accounting_tests;
 mod api_tests;
 #[cfg(test)]
 mod document_tests;
-#[cfg(test)]
-mod recognition_tests;
 #[cfg(test)]
 mod configuration_tests;
 #[cfg(test)]

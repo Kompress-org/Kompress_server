@@ -25,9 +25,6 @@ pub mod reports;
 mod provisioning;
 mod relations;
 pub(crate) mod inventory;
-mod inventory_posting;
-#[cfg(test)]
-mod inventory_tests;
 
 pub use accounts::{
     LEDGER_ACCOUNTS_TABLE_NAME, AccountPath, ensure_account, external_account_for_id,

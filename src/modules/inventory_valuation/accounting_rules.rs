@@ -3,9 +3,7 @@ use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
-use crate::modules::accounting::inventory::{
-    InventoryAccountPair, validate_inventory_account_pair,
-};
+use crate::modules::accounting::inventory::validate_account;
 
 use super::accounting_effects::EffectKind;
 use super::configuration::{self, Settings};
@@ -23,13 +21,6 @@ pub(super) struct Rule {
 }
 
 impl Rule {
-    pub fn accounts(&self) -> InventoryAccountPair {
-        InventoryAccountPair {
-            asset: self.asset,
-            offset: self.offset,
-        }
-    }
-
     pub fn fingerprint(&self) -> Result<String, Status> {
         super::snapshot::fingerprint(&serde_json::to_value(self).map_err(crate::error::internal)?)
     }
@@ -84,13 +75,12 @@ impl Rule {
         tx: &mut Transaction<'_, Postgres>,
         settings: &Settings,
     ) -> Result<(), Status> {
-        validate_inventory_account_pair(
-            tx,
-            settings.schema_id,
-            self.accounts(),
-            &settings.currency,
-        )
-        .await?;
+        if self.asset <= 0 || self.offset <= 0 || self.asset == self.offset {
+            return Err(Status::invalid_argument("Choose distinct inventory asset and offset accounts"));
+        }
+        for account in [self.asset, self.offset] {
+            validate_account(tx, settings.schema_id, account, &settings.currency).await?;
+        }
         if let Some(binding) = self.binding_id {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND id = $2 AND deleted = FALSE)")
                 .bind(settings.schema_id).bind(binding).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;

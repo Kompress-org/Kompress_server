@@ -1137,8 +1137,6 @@ async fn post_table_data_attempt(
     };
 
     let quantity_reconciliation_started = Instant::now();
-    let mut quantities = crate::quantity_ledger::Reconciliation::default();
-    let mut projected_rows = Vec::new();
     for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_effects(
             &mut *tx,
@@ -1148,10 +1146,9 @@ async fn post_table_data_attempt(
             script_id,
             &string_data_for_scripts,
             &effects.quantity,
-            &mut quantities,
         )
         .await?;
-        projected_rows.extend(crate::boolean_ledger::reconcile_script_effects(
+        crate::boolean_ledger::reconcile_script_effects(
             &mut *tx,
             &profile_name,
             table_def.id,
@@ -1160,7 +1157,7 @@ async fn post_table_data_attempt(
             &string_data_for_scripts,
             &effects.boolean,
         )
-        .await?);
+        .await?;
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 

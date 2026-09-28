@@ -6,7 +6,6 @@ use rust_decimal_macros::dec;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::accounting::{self, ObligationState};
 use super::calculation_tests::Fixture;
 use super::configuration_tests::save;
 use super::model::*;

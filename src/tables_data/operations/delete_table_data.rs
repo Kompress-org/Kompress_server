@@ -159,16 +159,14 @@ async fn delete_table_data_attempt(
         &mut tx, crate::capabilities::RowPhase::BeforeWrite, &capability_context,
     ).await?;
 
-    let mut quantities = crate::quantity_ledger::Reconciliation::default();
     crate::quantity_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
         request.record_id,
-        &mut quantities,
     )
     .await?;
-    let projected_rows = crate::boolean_ledger::reverse_row_effects(
+    crate::boolean_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,

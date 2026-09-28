@@ -1,12 +1,7 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-pub(crate) use super::inventory_posting::{
-    InventoryAccountPair, InventoryPeriodPolicy, InventoryPosting, InventoryRecognition,
-    post_inventory_changes, resolve_inventory_recognition,
-};
-
-pub(crate) async fn valuation_currency(
+pub(crate) async fn profile_currency(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<String, Status> {
@@ -15,26 +10,21 @@ pub(crate) async fn valuation_currency(
     super::relations::accounting_currency(tx, &relations).await
 }
 
-pub(crate) async fn validate_inventory_account_pair(
-    tx: &mut Transaction<'_, Postgres>, schema_id: i64, pair: InventoryAccountPair, currency: &str,
+pub(crate) async fn validate_account(
+    tx: &mut Transaction<'_, Postgres>, schema_id: i64, id: i64, currency: &str,
 ) -> Result<(), Status> {
-    if pair.asset <= 0 || pair.offset <= 0 || pair.asset == pair.offset {
-        return Err(Status::invalid_argument("Choose distinct inventory asset and offset accounts"));
-    }
     let relations = super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     if super::relations::accounting_currency(tx, &relations).await? != currency {
-        return Err(Status::failed_precondition("Inventory and accounting currencies differ"));
+        return Err(Status::failed_precondition("Account currency differs from the profile accounting currency"));
     }
     let accounts = super::accounts::tracking::resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
-    for id in [pair.asset, pair.offset] {
-        let path: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT full_path FROM {} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE AND denomination_currency = $3", accounts.storage(),
-        ))).bind(schema_id).bind(id).bind(currency).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-        let path = super::accounts::AccountPath::parse(&path.ok_or_else(|| Status::invalid_argument("Inventory account is not available in this profile and currency"))?)
-            .map_err(Status::invalid_argument)?;
-        if super::accounts::tracking::resolve_account_path_id(tx, &relations, &path, currency).await? != id {
-            return Err(Status::failed_precondition("Inventory account has an ambiguous or inactive source identity"));
-        }
+    let path: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT full_path FROM {} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE AND denomination_currency = $3", accounts.storage(),
+    ))).bind(schema_id).bind(id).bind(currency).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let path = super::accounts::AccountPath::parse(&path.ok_or_else(|| Status::invalid_argument("Account is not available in this profile and currency"))?)
+        .map_err(Status::invalid_argument)?;
+    if super::accounts::tracking::resolve_account_path_id(tx, &relations, &path, currency).await? != id {
+        return Err(Status::failed_precondition("Account has an ambiguous or inactive source identity"));
     }
     Ok(())
 }

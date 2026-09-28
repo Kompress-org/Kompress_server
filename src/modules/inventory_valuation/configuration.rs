@@ -302,7 +302,7 @@ async fn validate_connections(
         )
         .await?;
         let currency =
-            crate::modules::accounting::inventory::valuation_currency(tx, settings.schema_id)
+            crate::modules::accounting::inventory::profile_currency(tx, settings.schema_id)
                 .await?;
         if currency != settings.currency {
             return Err(Status::invalid_argument(
