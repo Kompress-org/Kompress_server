@@ -112,6 +112,7 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
                 profile_name: profile_name.clone(),
                 table_name: "chart_of_accounts".into(),
                 data: std::collections::HashMap::from([("code".into(), text_value(account))]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -133,6 +134,7 @@ async fn duplicate_account_path_returns_already_exists() {
             profile_name,
             table_name: "chart_of_accounts".into(),
             data: std::collections::HashMap::from([("code".into(), text_value("501/100"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -638,6 +640,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
                     ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("-120.00")),
                 ]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -671,6 +674,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
                 ("debit".to_string(), text_value("0")),
                 ("credit".to_string(), text_value("-120.00")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -704,6 +708,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
                 ("debit".to_string(), text_value("0")),
                 ("credit".to_string(), text_value("0")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -959,6 +964,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
                 ("code".into(), text_value(path)), ("Account currency".into(), text_value(currency)),
                 ("deleted".into(), bool_value(deleted)),
             ]),
+            inventory_review: None,
         }, &indexer_tx).await.unwrap();
     }
     let usd_id = resolve_external_account_id(&pool, &profile, "900", "USD").await.unwrap();

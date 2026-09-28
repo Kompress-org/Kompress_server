@@ -261,7 +261,9 @@ fn create_table_request(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: convert_to_proto_values(data),
-    }
+        inventory_review: None,
+    },
+    inventory_review: None,
 }
 
 async fn db_column_for(
@@ -686,6 +688,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, request, &context.indexer_tx)

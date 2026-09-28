@@ -100,6 +100,7 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -139,6 +140,7 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     // The operation should fail.
@@ -170,6 +172,7 @@ async fn test_insert_null_and_empty_string_for_decimal(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -207,6 +210,7 @@ async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestC
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &context.indexer_tx).await;

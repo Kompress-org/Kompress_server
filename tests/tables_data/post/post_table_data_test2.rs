@@ -580,6 +580,7 @@ async fn test_nonexistent_profile_error(#[future] test_context: TestContext) {
         profile_name: "nonexistent_profile".into(),
         table_name: context.table_name.clone(),
         data: convert_to_proto_values(data),
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, invalid_request, &indexer_tx).await;
@@ -605,6 +606,7 @@ async fn test_nonexistent_table_error(#[future] test_context: TestContext) {
         profile_name: context.profile_name.clone(),
         table_name: "nonexistent_table".into(),
         data: convert_to_proto_values(data),
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, invalid_request, &indexer_tx).await;

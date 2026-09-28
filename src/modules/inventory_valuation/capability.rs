@@ -87,7 +87,7 @@ impl Capability for InventoryValuationCapability {
     ) -> Result<Option<()>, Status> {
         configuration::row(tx, phase, context).await?;
         super::quantity_target::guard_row(tx, phase, context).await?;
-        super::documents::row(tx, phase, context).await?;
+
         Ok(None)
     }
 

@@ -121,6 +121,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
             profile_name: profile.clone(),
             table_name: "orders".into(),
             data: HashMap::from([("customer".into(), row_id(customer_id))]),
+            inventory_review: None,
         },
         &indexer,
     )
@@ -164,6 +165,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
             profile_name: profile.clone(),
             table_name: "orders".into(),
             data: HashMap::from([("customer".into(), row_id(i64::MAX))]),
+            inventory_review: None,
         },
         &indexer,
     )
@@ -181,6 +183,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
                 ("customer".into(), row_id(customer_id)),
                 ("customer_name".into(), Value { kind: Some(Kind::StringValue("spoofed".into())) }),
             ]),
+            inventory_review: None,
         },
         &indexer,
     )
@@ -220,6 +223,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("name".into(), text("Main")),
             ("address.v2".into(), text("Old address")),
         ]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
@@ -228,6 +232,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("primary.link".into(), row_id(source.inserted_id)),
             ("secondary.link".into(), row_id(source.inserted_id)),
         ]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
 
     let confirmed = put_table_data_confirmed_for_timezone(&pool, PutTableDataRequest {
@@ -296,11 +301,13 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let missing_required = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
+        inventory_review: None,
     }, &indexer).await.unwrap_err();
     assert_eq!(missing_required.code(), tonic::Code::InvalidArgument);
     let required_insert = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         data: HashMap::from([("secondary.link".into(), row_id(source.inserted_id))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let clear_required = put_table_data(&pool, PutTableDataRequest {
         inventory_review: None,
@@ -377,6 +384,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("name".into(), text("Other warehouse")),
             ("address.v2".into(), text("Other address")),
         ]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         inventory_review: None,
@@ -443,6 +451,7 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let remaining = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "empty_orders".into(),
         data: HashMap::from([("warehouse".into(), row_id(other.inserted_id))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let remaining = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "empty_orders".into(), id: remaining.inserted_id,
@@ -469,6 +478,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let partner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "partners".into(),
         data: HashMap::from([("name".into(), text("Original partner"))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let mut stock = column("stock", "numeric");
     stock.quantity_ledger = true;
@@ -485,6 +495,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             ("phone".into(), text("+421905123456")), ("phone_ext".into(), text("123")),
             ("iban".into(), text("DE89370400440532013000")), ("partner".into(), row_id(partner.inserted_id)),
         ]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let stock_physical = resolve_db_column_name(&pool, &profile, "sources", "stock").await;
     let flag_physical = resolve_db_column_name(&pool, &profile, "sources", "flag").await;
@@ -529,6 +540,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let copy = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "copies".into(),
         data: HashMap::from([("source".into(), row_id(source.inserted_id)), ("calculated".into(), text("13"))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let read_copy = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
@@ -566,6 +578,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let chained = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "chained".into(),
         data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let chained = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chained".into(), id: chained.inserted_id,
@@ -581,6 +594,7 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let backfilled = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "backfilled".into(),
         data: HashMap::from([("source".into(), row_id(source.inserted_id))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let current_source = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,

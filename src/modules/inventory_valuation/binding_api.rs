@@ -35,7 +35,7 @@ wire_enum!(effect, effect_value, api::DocumentEffect, BindingEffect, {
     StockCount => StockCount, AcquisitionInvoice => AcquisitionInvoice, SalesInvoice => SalesInvoice,
     SalesCredit => SalesCredit, NoInventoryEffect => NoInventoryEffect,
 });
-wire_enum!(trigger, trigger_value, api::DocumentTrigger, PostingTrigger, { PostingFlag => BooleanTransition, Explicit => Explicit });
+wire_enum!(trigger, trigger_value, api::DocumentTrigger, PostingTrigger, { PostingFlag => BooleanTransition, RowWrite => RowWrite, QuantityContribution => QuantityContribution });
 wire_enum!(basis, basis_value, api::CostBasis, AmountSemantics, { LineTotal => LineTotal, UnitCost => UnitCost });
 wire_enum!(ownership, ownership_value, api::StockOwnership, Ownership, { Profile => ProfileOwned, Flag => RequireOwnedFlag });
 
@@ -147,6 +147,7 @@ pub(super) async fn fields(
             .transpose()
             .map_err(|_| Status::data_loss("Unknown boolean ledger type"))?
             .is_some_and(|kind| kind != td::BooleanLedgerOperator::Unspecified);
+        let quantity_ledger = definitions.iter().find(|column| column.name == name).is_some_and(|column| column.quantity_ledger);
         fields.push(api::DocumentField {
             id: row
                 .try_get::<i64, _>("id")
@@ -160,6 +161,7 @@ pub(super) async fn fields(
                 .map_err(crate::error::internal)?
                 .unwrap_or_default(),
             boolean_ledger: ledger,
+            quantity_ledger,
         });
     }
     Ok(fields)

@@ -58,7 +58,7 @@ pub(super) struct Target {
 
 fn conflict() -> Status {
     Status::failed_precondition(
-        "This stock target is managed by inventory valuation; use its configured posting or correction operation and remove the independent quantity script effect",
+        "Stock balances must equal their quantity ledger; change the source record that contributes the quantity",
     )
 }
 
@@ -163,39 +163,17 @@ impl Projection {
         stored_decimal::read(&row, "quantity").map_err(crate::error::internal)
     }
 
-    pub async fn project(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        quantity: Decimal,
-    ) -> Result<(), Status> {
-        let affected = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "UPDATE {} SET {} = $1 WHERE id = $2 AND {} AND deleted = FALSE",
-            self.source.physical_relation(),
-            quote(&self.physical),
-            self.source.scope_predicate()
-        )))
-        .bind(quantity)
-        .bind(self.identity.row.row_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(crate::error::internal)?
-        .rows_affected();
-        if affected != 1 {
-            return Err(Status::aborted(
-                "Inventory quantity target changed during posting",
-            ));
-        }
-        crate::search::enqueue_search_index_job(
-            tx,
-            &self.source.schema,
-            &self.source.relation,
-            self.identity.row.row_id,
-            crate::search::SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(crate::error::internal)?;
-        Ok(())
+    pub async fn reconcile(
+        &self, tx: &mut Transaction<'_, Postgres>, unit: &str, delta: Decimal,
+        permit: &super::quantity::LedgerPermit,
+    ) -> Result<Option<QuantityLedgerEntry>, Status> {
+        crate::quantity_ledger::apply_valued_column(
+            tx, &self.source.schema, self.identity.row.table_id, self.identity.row.row_id,
+            self.physical.clone(), self.quantity_type, unit.to_owned(), delta, permit,
+        ).await
     }
+
+
 }
 
 pub(super) fn check_balance(
@@ -272,6 +250,7 @@ pub(super) async fn adopt(
             )
         }
     };
+    let unit = if projection.is_some() { "unit".to_owned() } else { unit };
     if ledger_name.is_empty()
         || ledger_name.trim() != ledger_name
         || ledger_name.chars().count() > 128

@@ -89,7 +89,7 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
     for account in ["bank-czk", "funding-czk"] {
         let data = HashMap::from([("account".into(), string_value(account)), ("Account currency".into(), string_value("CZK"))]);
-        post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(), data }, &indexer).await.unwrap();
+        post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(), data , inventory_review: None }, &indexer).await.unwrap();
     }
     server::table_definition::add_table_columns(&pool, common::proto::komp_ac::table_definition::AddTableColumnsRequest {
         profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
@@ -102,12 +102,14 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(), table_name: "chart_of_accounts".into(),
         data: HashMap::from([("account".into(), string_value("result")), ("Statement class".into(), string_value("P"))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'result'")
         .bind(&profile_name).fetch_one(&pool).await.unwrap();
     post_table_data(&pool, PostTableDataRequest {
         profile_name: profile_name.clone(), table_name: "profit_loss_transfer_rules".into(),
         data: HashMap::from([("result_account".into(), string_value(&result.to_string()))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     enter_custom_rate(&pool, &profile_name, date((2026, 12, 29)), "CZK", dec!(20), "transaction rate").await;
     enter_custom_rate(&pool, &profile_name, date((2026, 12, 31)), "CZK", dec!(25), "closing rate").await;
@@ -132,18 +134,19 @@ async fn configured_closing_revaluation_reverses_and_recalculates_after_late_pay
     ]);
     let mut incomplete = automatic.clone();
     incomplete.remove("gain_account");
-    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: incomplete }, &indexer).await.is_err());
-    let rule = post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic.clone() }, &indexer).await.unwrap();
-    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic }, &indexer).await.is_err());
+    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: incomplete , inventory_review: None }, &indexer).await.is_err());
+    let rule = post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic.clone() , inventory_review: None }, &indexer).await.unwrap();
+    assert!(post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: automatic , inventory_review: None }, &indexer).await.is_err());
     let manual = HashMap::from([
         ("account".into(), string_value(&account_id("funding-czk"))),
         ("mode".into(), string_value("manual")),
     ]);
-    post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: manual }, &indexer).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest { profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), data: manual , inventory_review: None }, &indexer).await.unwrap();
     let deletion = server::tables_data::delete_table_data(&pool, common::proto::komp_ac::tables_data::DeleteTableDataRequest {
         profile_name: profile_name.clone(), table_name: "currency_revaluation_rules".into(), record_id: rule.inserted_id,
         expected_revision: rule.row_revision,
-    }, &indexer).await.unwrap_err();
+        inventory_review: None,
+    }, &indexer, None).await.unwrap_err();
     assert!(deletion.message().contains("cannot be deleted"));
     let posting = |name: &str, debit: &str, credit: &str, amount: &str| PostJournalRequest {
         profile_name: profile_name.clone(), journal_id: None, currency: "CZK".into(), description: String::new(),
@@ -318,7 +321,8 @@ async fn disabled_module_keeps_custom_rates_readable_but_rejects_writes() {
     let error = delete_table_data(&pool, DeleteTableDataRequest {
         profile_name: profile_name.clone(), table_name: "custom_exchange_rates".into(), record_id: rate.inserted_id,
         expected_revision: rate.row_revision,
-    }, &indexer).await.unwrap_err();
+        inventory_review: None,
+    }, &indexer, None).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("exchange_rates"));
     let error = convert_to_eur_with_custom_rate(&pool, &profile_name, usd(dec!(100)), ordinary(date(MONDAY)))
@@ -364,6 +368,7 @@ async fn post_custom_rate(
             profile_name: profile_name.to_string(),
             table_name: "custom_exchange_rates".to_string(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -380,7 +385,8 @@ async fn enter_custom_rate(
 ) -> PostTableDataResponse {
     post_custom_rate(pool, profile_name, rate_date, currency, units_per_eur, note)
         .await
-        .unwrap()
+        .unwrap(),
+    inventory_preview: None,
 }
 
 async fn update_custom_rate(
@@ -429,8 +435,9 @@ async fn delete_custom_rate(
             table_name: "custom_exchange_rates".to_string(),
             record_id: rate_id,
             expected_revision,
+            inventory_review: None,
         },
-        &indexer_tx,
+        &indexer_tx, None
     )
     .await
     .unwrap();
@@ -1259,6 +1266,7 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "chart_of_accounts".into(),
             data: HashMap::from([("account".into(), string_value(name)), ("Class".into(), string_value(class)), ("Account currency".into(), string_value(currency))]),
+            inventory_review: None,
         }, &indexer).await.unwrap();
     }
     let accounts: Vec<(String, i64)> = sqlx::query_as("SELECT full_path, id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
@@ -1268,11 +1276,13 @@ async fn profit_loss_transfer_clears_and_reverses_foreign_income_at_recorded_boo
         post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "currency_revaluation_rules".into(),
             data: HashMap::from([("account".into(), string_value(&id(name).to_string())), ("mode".into(), string_value("manual"))]),
+            inventory_review: None,
         }, &indexer).await.unwrap();
     }
     post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(),
         data: HashMap::from([("result_account".into(), string_value(&id("result").to_string()))]),
+        inventory_review: None,
     }, &indexer).await.unwrap();
     enter_custom_rate(&pool, &profile, date((2026, 12, 29)), "CZK", dec!(25), "book rate").await;
     let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
@@ -1326,6 +1336,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
                 ("account".into(), string_value(&account.to_string())),
                 ("mode".into(), string_value("manual")),
             ]),
+            inventory_review: None,
         }, &indexer).await.unwrap();
         let updated = put_table_data(&pool, PutTableDataRequest {
             inventory_review: None,
@@ -1390,6 +1401,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
             ("account".into(), string_value(&accounts[0].to_string())),
             ("mode".into(), string_value("manual")),
         ]),
+        inventory_review: None,
     }, &indexer).await;
     assert!(foreign_link.is_err());
 }

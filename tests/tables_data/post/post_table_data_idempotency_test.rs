@@ -142,6 +142,7 @@ async fn setup_quantity_tables(pool: &DatabaseContext, indexer_tx: &mpsc::Sender
                     kind: Some(Kind::StringValue("Product".to_string())),
                 },
             )]),
+            inventory_review: None,
         },
         indexer_tx,
     )
@@ -159,7 +160,9 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
             ("processed".to_string(), number_value(processed as f64)),
             ("product".to_string(), number_value(product_id as f64)),
         ]),
-    }
+        inventory_review: None,
+    },
+    inventory_review: None,
 }
 
 async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_stock: i64) {

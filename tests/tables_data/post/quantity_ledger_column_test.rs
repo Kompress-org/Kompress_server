@@ -79,6 +79,7 @@ async fn post_concurrent_deliveries(
                             ("processed".to_string(), number_value(1.0)),
                             ("product".to_string(), number_value(product_id as f64)),
                         ]),
+                        inventory_review: None,
                     },
                     &indexer_tx,
                 )
@@ -176,6 +177,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     kind: Some(Kind::StringValue("Chair".to_string())),
                 },
             )]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -207,6 +209,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                 ),
                 ("stock".to_string(), number_value(5.0)),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -351,6 +354,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                         kind: Some(Kind::StringValue(format!("Product {index}"))),
                     },
                 )]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -578,6 +582,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     kind: Some(Kind::StringValue("Chair".to_string())),
                 },
             )]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -594,6 +599,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     kind: Some(Kind::StringValue("Desk".to_string())),
                 },
             )]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -612,6 +618,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     number_value(first_product.inserted_id as f64),
                 ),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -749,8 +756,9 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             record_id: delivery.inserted_id,
             expected_revision: moved.row_revision,
+            inventory_review: None,
         },
-        &indexer_tx,
+        &indexer_tx, None
     )
     .await
     .unwrap();

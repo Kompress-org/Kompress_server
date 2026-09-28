@@ -383,7 +383,7 @@ impl TablesData for TablesDataService {
             .await?;
         }
         let preferences = load_user_table_preferences(&self.db_pool, actor_id).await?;
-        let inserted_rows = crate::tables_data::import::commit(
+        let response = crate::tables_data::import::commit(
             &self.db_pool,
             import_id,
             actor_id,
@@ -391,12 +391,10 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
+            request.get_ref().inventory_review.clone().unwrap_or_default(),
         )
         .await?;
-        Ok(Response::new(CommitTableDataImportResponse {
-            success: true,
-            inserted_rows,
-        }))
+        Ok(Response::new(response))
     }
 
     async fn abort_table_data_import(
@@ -554,7 +552,7 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<DeleteTableDataRequest>,
     ) -> Result<Response<DeleteTableDataResponse>, Status> {
-        authorize_table_action(
+        let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
             &request.get_ref().profile_name,
@@ -563,7 +561,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let request = request.into_inner();
-        let response = delete_table_data(&self.db_pool, request, &self.indexer_tx).await?;
+        let response = delete_table_data(&self.db_pool, request, &self.indexer_tx, Some(actor_id)).await?;
         Ok(Response::new(response))
     }
 

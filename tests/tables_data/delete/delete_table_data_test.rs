@@ -163,6 +163,7 @@ async fn existing_record(
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);
@@ -188,6 +189,7 @@ async fn existing_deleted_record(
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);
@@ -200,6 +202,7 @@ async fn existing_deleted_record(
         table_name: table_name.clone(),
         record_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     delete_table_data(&pool, delete_req).await.unwrap();
 
@@ -300,6 +303,7 @@ async fn test_delete_table_data_success(#[future] existing_record: (DatabaseCont
         table_name: table_name.clone(),
         record_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
     assert!(response.success);
@@ -326,6 +330,7 @@ async fn test_delete_table_data_profile_not_found(#[future] pool: DatabaseContex
         table_name: "test_table".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err());
@@ -342,6 +347,7 @@ async fn test_delete_table_data_table_not_found(#[future] existing_profile: (Dat
         table_name: "non_existent_table".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err());
@@ -360,6 +366,7 @@ async fn test_delete_table_data_record_not_found(
         table_name: table_name.clone(),
         record_id: 9999,
         expected_revision: 1,
+        inventory_review: None,
     };
     let error = delete_table_data(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
@@ -377,6 +384,7 @@ async fn test_delete_table_data_already_deleted(
         table_name: table_name.clone(),
         record_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     let error = delete_table_data(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
@@ -393,6 +401,7 @@ async fn test_delete_table_data_database_error(#[future] closed_pool: DatabaseCo
         table_name: "test".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&closed_pool, request).await;
     assert!(result.is_err());

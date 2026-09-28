@@ -126,6 +126,7 @@ async fn create_initial_test_row(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -727,6 +728,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
                 ("work_phone".to_string(), string_to_proto_value("+421905123456")),
                 ("klapka".to_string(), string_to_proto_value("204")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )

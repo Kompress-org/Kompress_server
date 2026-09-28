@@ -50,7 +50,7 @@ fn binding() -> Binding {
         estimate_date: None,
         accounting_date: None,
         effect: BindingEffect::Receipt,
-        trigger: PostingTrigger::Explicit,
+        trigger: PostingTrigger::RowWrite,
         amount_semantics: AmountSemantics::LineTotal,
         ownership: Ownership::ProfileOwned,
         units: UnitConversion {

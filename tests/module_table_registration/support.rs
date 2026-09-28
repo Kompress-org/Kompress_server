@@ -83,18 +83,21 @@ impl Fixture {
     }
 
     pub async fn target(&self, profile: &str, label: &str) -> data::PostTableDataResponse {
-        self.insert(profile, "targets", HashMap::from([("Target label".into(), text(label))])).await.unwrap()
+        self.insert(profile, "targets", HashMap::from([("Target label".into(), text(label))])).await.unwrap(),
+        inventory_preview: None,
     }
 
     pub async fn entry(&self, profile: &str, target: i64, value: &str) -> data::PostTableDataResponse {
         let mut values = managed_row(value, target);
         values.insert("computed".into(), text(value));
-        self.insert(profile, "entries", values).await.unwrap()
+        self.insert(profile, "entries", values).await.unwrap(),
+        inventory_preview: None,
     }
 
     pub async fn insert(&self, profile: &str, table: &str, values: HashMap<String, prost_types::Value>) -> Result<data::PostTableDataResponse, tonic::Status> {
         server::tables_data::post_table_data(&self.db, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: table.into(), data: values,
+            inventory_review: None,
         }, &self.rows.indexer_tx).await
     }
 

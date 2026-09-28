@@ -56,6 +56,7 @@ async fn cached_reads_and_navigation_only_visit_rows_owned_by_the_requested_prof
     let second_before = fixture.snapshot("second").await;
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: ids[0][1], expected_revision: 1,
+        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.count("first", "entries").await, 2);
     let next = fixture.rows.get_adjacent_table_data(request(fixture.admin, data::GetAdjacentTableDataRequest {
@@ -159,6 +160,7 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         assert_eq!(fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
             profile_name: profile.into(), table_name: "entries".into(), record_id: foreign.inserted_id,
             expected_revision: foreign.row_revision,
+            inventory_review: None,
         })).await.unwrap_err().code(), Code::NotFound);
         assert_eq!(fixture.rows.get_table_update_impact(request(fixture.writer, data::TableUpdateImpactRequest {
             profile_name: profile.into(), table_name: "entries".into(), id: foreign.inserted_id,
@@ -229,6 +231,7 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
     assert_eq!(archived.archived_version, 2);
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: entries[0].inserted_id, expected_revision: archived.row_revision,
+        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.get("first", "entries", entries[0].inserted_id).await.unwrap_err().code(), Code::NotFound);
     for (version, value) in [(1, "first original"), (2, "first changed")] {
@@ -404,6 +407,7 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), record_id: foreign.inserted_id, expected_revision: foreign.row_revision,
+        inventory_review: None,
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), id: foreign.inserted_id, expected_revision: foreign.row_revision,
@@ -448,6 +452,7 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
     })).await.unwrap().into_inner();
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "targets".into(), record_id: first.inserted_id, expected_revision: updated.row_revision,
+        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.snapshot("second").await, before);
 }
@@ -638,6 +643,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         entries.push(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: profile.clone(), table_name: "records".into(),
             data: HashMap::from([("Label".into(), text(&format!("isolationsentinel owner{index}")))]),
+            inventory_review: None,
         }, &indexer).await.unwrap());
     }
     server::search::synchronize_search_index(&pool).await.unwrap();
@@ -713,6 +719,7 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
     rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: profiles[0].clone(), table_name: "records".into(), record_id: entries[0].inserted_id,
         expected_revision: archive.row_revision,
+        inventory_review: None,
     })).await.unwrap();
     server::search::synchronize_search_index(&pool).await.unwrap();
     let service = server::search::fulltext::grpc::AuthorizedSearchService::new(pool.clone());

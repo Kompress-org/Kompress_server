@@ -298,23 +298,6 @@ impl Binding {
                 .map_err(crate::error::internal)?,
         };
         binding.validate()?;
-        if let Some(posting) = &binding.posting {
-            let (definition, alias): (serde_json::Value, String) = sqlx::query_as(
-                "SELECT definition.columns, column_meta.display_name FROM table_definitions definition
-                 JOIN table_definition_columns column_meta ON column_meta.table_definition_id = definition.id
-                 WHERE definition.id = $1 AND column_meta.id = $2",
-            ).bind(posting.table_id).bind(posting.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-            let columns: Vec<common::proto::komp_ac::table_definition::ColumnDefinition> =
-                serde_json::from_value(definition).map_err(crate::error::internal)?;
-            if columns.iter().find(|column| column.name == alias).is_none_or(|column| !matches!(
-                common::proto::komp_ac::table_definition::BooleanLedgerOperator::try_from(column.boolean_ledger),
-                Ok(common::proto::komp_ac::table_definition::BooleanLedgerOperator::Unspecified)
-            )) {
-                return Err(Status::failed_precondition(
-                    "Inventory posting requires an ordinary boolean field; a boolean-ledger projection cannot post a stock document",
-                ));
-            }
-        }
         for column in columns
             .values()
             .filter(|column| column.kind == ColumnKind::Link)
@@ -421,7 +404,7 @@ impl Binding {
             }
         }
         match (self.trigger, &self.posting) {
-            (PostingTrigger::Explicit, None) => {}
+            (PostingTrigger::RowWrite | PostingTrigger::QuantityContribution, None) => {}
             (PostingTrigger::BooleanTransition, Some(column)) => {
                 column.require(&[ColumnKind::Boolean])?;
                 if column.table_id != self.header_table_id.unwrap_or(self.source_table_id) {
@@ -432,7 +415,7 @@ impl Binding {
             }
             _ => {
                 return Err(Status::invalid_argument(
-                    "Boolean posting transitions require a posting column; explicit operations do not",
+                    "A posting flag requires a boolean column; row and contribution triggers do not",
                 ));
             }
         }

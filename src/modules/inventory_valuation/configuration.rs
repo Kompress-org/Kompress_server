@@ -220,7 +220,7 @@ pub(super) async fn row(
             sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = $1 WHERE schema_id = $2 AND id = $3")
                 .bind(&fingerprint).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }
-        if !binding.enabled {
+        if !binding.enabled && !history {
             sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE schema_id = $1 AND id = $2 AND preflight_fingerprint IS NOT NULL")
                 .bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
         }

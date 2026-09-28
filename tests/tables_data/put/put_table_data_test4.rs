@@ -259,6 +259,7 @@ async fn create_initial_comprehensive_integer_row(
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -289,6 +290,7 @@ async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -318,6 +320,7 @@ async fn create_initial_performance_record(context: &PerformanceTestContext) -> 
         profile_name: context.profile_name.clone(),
         table_name: context.stress_table.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await

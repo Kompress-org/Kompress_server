@@ -19,11 +19,28 @@ use super::snapshot::Inputs;
 
 // Only this module can construct a permit. It binds one exact ledger delta to
 // the locked calculation and expected balance; it is never an API option.
+enum LedgerWritePhase { SourceReconciliation, Valuation }
+
 pub(crate) struct LedgerPermit {
+    phase: LedgerWritePhase,
     schema_id: i64,
     target_id: i64,
     entry: PostQuantityEntry,
     expected_balance: Decimal,
+}
+
+pub(crate) async fn source_quantity_permit(
+    tx: &mut Transaction<'_, Postgres>, entry: &PostQuantityEntry,
+) -> Result<Option<(LedgerPermit, Decimal)>, Status> {
+    let owner: Option<(i64, i16, i64)> = sqlx::query_as(
+        "SELECT owner.schema_id, owner.owner_kind, owner.owner_id FROM quantity_ledger_owners owner JOIN schemas profile ON profile.id = owner.schema_id WHERE profile.name = $1 AND owner.name = $2",
+    ).bind(&entry.profile_name).bind(&entry.name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some((schema_id, kind, target_id)) = owner else { return Ok(None); };
+    QuantityOwner::from_code(kind)?;
+    super::configuration::lock(tx, schema_id).await?;
+    let current = ledger::lock_current_quantity_in_transaction(tx, &entry.profile_name, &entry.name).await?;
+    let before = current.map_or(Decimal::ZERO, |entry| entry.balance);
+    Ok(Some((LedgerPermit { phase: LedgerWritePhase::SourceReconciliation, schema_id, target_id, entry: entry.clone(), expected_balance: before }, before)))
 }
 
 pub(crate) async fn authorize_ledger_change(
@@ -56,7 +73,7 @@ pub(crate) async fn authorize_ledger_change(
                 QuantityChange::Add(amount) => add(previous_balance, amount)?,
                 QuantityChange::Subtract(amount) => subtract(previous_balance, amount)?,
             };
-            if entry.quantity_type == QuantityType::Money || balance < Decimal::ZERO {
+            if entry.quantity_type == QuantityType::Money || (matches!(permit.phase, LedgerWritePhase::Valuation) && balance < Decimal::ZERO) {
                 return Err(Status::failed_precondition(
                     "Managed physical stock cannot become negative or use a money ledger",
                 ));
@@ -64,7 +81,7 @@ pub(crate) async fn authorize_ledger_change(
             Ok(())
         }
         _ => Err(Status::failed_precondition(
-            "This quantity stream is managed by inventory valuation; use its posting or correction operation instead of an independent script or ledger write",
+            "This stock change needs source facts for valuation; use the contributing document or an inventory operation",
         )),
     }
 }
@@ -191,15 +208,23 @@ pub(super) async fn apply(
     calculation: &Calculation,
 ) -> Result<AppliedQuantities, Status> {
     let mut savepoint = tx.begin().await.map_err(crate::error::internal)?;
-    let applied = apply_inner(&mut savepoint, operation, calculation).await?;
+    let applied = apply_inner(&mut savepoint, operation, calculation, None).await?;
     savepoint.commit().await.map_err(crate::error::internal)?;
     Ok(applied)
+}
+
+pub(super) async fn apply_reconciled(
+    tx: &mut Transaction<'_, Postgres>, operation: Operation, calculation: &Calculation,
+    reconciliation: &mut crate::quantity_ledger::Reconciliation,
+) -> Result<AppliedQuantities, Status> {
+    apply_inner(tx, operation, calculation, Some(reconciliation)).await
 }
 
 async fn apply_inner(
     tx: &mut Transaction<'_, Postgres>,
     operation: Operation,
     calculation: &Calculation,
+    mut reconciliation: Option<&mut crate::quantity_ledger::Reconciliation>,
 ) -> Result<AppliedQuantities, Status> {
     let setup = calculation.snapshot.inputs().pool();
     if setup.profile_id != operation.schema_id || calculation.operation_id != operation.id {
@@ -263,7 +288,7 @@ async fn apply_inner(
     });
     let mut projected = BTreeMap::new();
     for target in &targets {
-        if target.unit != setup.unit {
+        if target.projection.is_none() && target.unit != setup.unit {
             return Err(Status::failed_precondition(
                 "Inventory quantity target base unit differs from its pool",
             ));
@@ -275,7 +300,15 @@ async fn apply_inner(
     targets.sort_by(|left, right| left.ledger_name.cmp(&right.ledger_name));
     let mut contribution_ids = Vec::new();
     for target in targets {
-        let change = change_for(&target, calculation, &before, &after)?;
+        let mut change = change_for(&target, calculation, &before, &after)?;
+        let reconciled = match reconciliation.as_deref_mut() {
+            Some(reconciliation) => reconciliation.consume(&target.ledger_name, change.expected, change.after)?,
+            None => None,
+        };
+        if let Some(reconciled) = &reconciled {
+            change.evidence["source_contributions"] = serde_json::to_value(reconciled).map_err(crate::error::internal)?;
+        }
+        let expected_ledger = if reconciled.is_some() { change.after } else { change.expected };
         let current =
             ledger::lock_current_quantity_in_transaction(tx, &profile, &target.ledger_name).await?;
         let prior = sqlx::query(
@@ -321,7 +354,7 @@ async fn apply_inner(
             current.as_ref(),
             target.quantity_type,
             &target.unit,
-            change.expected,
+            expected_ledger,
         )?;
         if target.quantity_type == QuantityType::Integer && !change.after.fract().is_zero() {
             return Err(Status::invalid_argument(
@@ -330,13 +363,15 @@ async fn apply_inner(
         }
         if projected
             .get(&target.id)
-            .is_some_and(|quantity| *quantity != change.expected)
+            .is_some_and(|quantity| *quantity != expected_ledger)
         {
             return Err(Status::failed_precondition(
                 "Inventory quantity column differs from the expected ledger balance",
             ));
         }
-        let ledger_entry_id = if change.delta.is_zero() {
+        let ledger_entry_id = if let Some(reconciled) = reconciled {
+            reconciled.entries.last().copied()
+        } else if change.delta.is_zero() {
             None
         } else {
             let entry = PostQuantityEntry {
@@ -351,19 +386,22 @@ async fn apply_inner(
                 },
             };
             let permit = LedgerPermit {
+                phase: LedgerWritePhase::Valuation,
                 schema_id: operation.schema_id,
                 target_id: target.id,
                 entry: entry.clone(),
                 expected_balance: change.expected,
             };
-            let posted = ledger::post_inventory_quantity_in_transaction(tx, entry, &permit).await?;
+            let posted = if let Some(column) = &target.projection {
+                column.reconcile(tx, &target.unit, change.delta, &permit).await?
+                    .ok_or_else(|| Status::data_loss("A nonzero stock contribution was not posted"))?
+            } else {
+                ledger::post_inventory_quantity_in_transaction(tx, entry, &permit).await?
+            };
             if posted.balance != change.after {
                 return Err(Status::data_loss(
                     "Posted quantity does not match the calculated inventory result",
                 ));
-            }
-            if let Some(column) = &target.projection {
-                column.project(tx, posted.balance).await?;
             }
             Some(posted.id)
         };

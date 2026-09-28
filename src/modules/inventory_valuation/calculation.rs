@@ -18,6 +18,7 @@ use super::snapshot::{Inputs, Snapshot, fingerprint, impact_projection};
 pub(super) struct SourceDependency {
     pub source: RecordIdentity,
     pub revision: i64,
+    pub deleted: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -86,15 +87,15 @@ impl Dependencies {
                     "Inventory source dependencies must belong to the requested profile",
                 ));
             }
-            let revision: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT row_revision FROM {} AS source WHERE id = $1 AND deleted = FALSE",
+            let revision: Option<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "SELECT row_revision, deleted FROM {} AS source WHERE id = $1",
                 source.read_sql()
             )))
             .bind(dependency.source.row_id)
             .fetch_optional(&mut *connection)
             .await
             .map_err(crate::error::internal)?;
-            if revision != Some(dependency.revision) {
+            if revision != Some((dependency.revision, dependency.deleted)) {
                 return Err(stale("A source row changed or was deleted"));
             }
         }
@@ -105,7 +106,6 @@ impl Dependencies {
             let binding = Binding::load(&mut *connection, schema_id, dependency.binding_id).await?;
             if revision != Some(dependency.accepted_revision_id)
                 || binding.fingerprint()? != dependency.fingerprint
-                || !binding.enabled
                 || binding.preflight_fingerprint.as_deref() != Some(dependency.fingerprint.as_str())
             {
                 return Err(stale("Inventory binding configuration or adoption changed"));

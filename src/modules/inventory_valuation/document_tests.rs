@@ -310,6 +310,7 @@ async fn setup_binding_at(pool: &PgPool, actor: Uuid, name: &str, effect: &str, 
             profile_name: "inventory_first".into(),
             table_name: "inventory_bindings".into(),
             data: fields,
+            inventory_review: None,
         },
     )
     .await
@@ -332,6 +333,7 @@ async fn header(pool: &PgPool, actor: Uuid, name: &str, day: &str) -> i64 {
                 ("posted".into(), flag(false)),
                 ("note".into(), text("draft")),
             ]),
+            inventory_review: None,
         },
     )
     .await
@@ -362,6 +364,7 @@ async fn line(
             profile_name: "inventory_first".into(),
             table_name: name.into(),
             data: fields,
+            inventory_review: None,
         },
     )
     .await
@@ -999,7 +1002,7 @@ async fn location_setup_and_dispatch_arrivals_conserve_stock_and_value(pool: PgP
     let locations = table(&pool, "locations", vec![column("name", "TEXT")]).await;
     let mut sites = Vec::new();
     for name in ["Main warehouse", "Shop"] {
-        let row = save(&pool, actor.actor_id, data::PostTableDataRequest { profile_name: actor.profile_name.into(), table_name: "locations".into(), data: HashMap::from([("name".into(), text(name))]) }).await.unwrap();
+        let row = save(&pool, actor.actor_id, data::PostTableDataRequest { profile_name: actor.profile_name.into(), table_name: "locations".into(), data: HashMap::from([("name".into(), text(name))]) , inventory_review: None }).await.unwrap();
         let request = wire::AdoptLocationRequest { profile_name: actor.profile_name.into(), request_key: Uuid::new_v4().to_string(), pool_id: stock.id.clone(),
             location: Some(wire::RecordReference { table_id: locations.to_string(), row_id: row.inserted_id.to_string() }), opening_mode: wire::OpeningMode::CreateQuantity as i32,
             ledger_name: String::new(), existing_quantity: "0".into(), quantity_type: wire::StockQuantityType::Decimal as i32, reason: "Set up stock location".into() };
@@ -1013,7 +1016,7 @@ async fn location_setup_and_dispatch_arrivals_conserve_stock_and_value(pool: PgP
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM inventory_quantity_targets").fetch_one(&pool).await.unwrap(), 3);
     let (sender, _receiver) = tokio::sync::mpsc::channel(8);
     let deletion = crate::tables_data::operations::delete_table_data::delete_table_data(&pool,
-        data::DeleteTableDataRequest { profile_name: actor.profile_name.into(), table_name: "locations".into(), record_id: sites[0], expected_revision: 1 }, &sender).await.unwrap_err();
+        data::DeleteTableDataRequest { profile_name: actor.profile_name.into(), table_name: "locations".into(), record_id: sites[0], expected_revision: 1 , inventory_review: None }, &sender, None).await.unwrap_err();
     assert!(deletion.message().contains("stock location"));
     let opening_time = wire::EffectiveTime { kind: wire::TimeKind::Date as i32, value: "2026-01-01".into() };
     let opening = super::api_contract::request(wire::PreviewRequest {

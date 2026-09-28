@@ -1,3 +1,5 @@
+use prost::Message;
+use common::proto::komp_ac::tables_data::CommitTableDataImportResponse;
 use common::proto::komp_ac::tables_data::{
     PostTableDataResponse, TableDataImportRow,
 };
@@ -26,7 +28,8 @@ pub(crate) async fn commit(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<i64, Status> {
+    review: common::proto::komp_ac::inventory_valuation::DocumentChangeReview,
+) -> Result<CommitTableDataImportResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = commit_attempt(
             pool,
@@ -36,6 +39,7 @@ pub(crate) async fn commit(
             indexer_tx,
             user_timezone,
             phone_country,
+            review.clone(),
         )
         .await;
         match result {
@@ -61,7 +65,8 @@ async fn commit_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
-) -> Result<i64, Status> {
+    review: common::proto::komp_ac::inventory_valuation::DocumentChangeReview,
+) -> Result<CommitTableDataImportResponse, Status> {
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start import transaction: {error}"))
     })?;
@@ -84,9 +89,8 @@ async fn commit_attempt(
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
         })?;
-        return inserted_rows.ok_or_else(|| {
-            crate::error::internal("Committed import is missing its inserted row count")
-        });
+        return Ok(CommitTableDataImportResponse { success: true, inventory_preview: None,
+            inserted_rows: inserted_rows.ok_or_else(|| crate::error::internal("Committed import is missing its inserted row count"))? });
     }
 
     let staged_definitions = sqlx::query(
@@ -181,6 +185,8 @@ async fn commit_attempt(
         rows.push((table_name, decoded));
     }
 
+    let mut inventory = crate::modules::inventory_valuation::DocumentBatch::default();
+    let signature = serde_json::json!({ "import": import_id, "rows": rows.iter().map(|(table, row)| (table, row.encode_to_vec())).collect::<Vec<_>>() });
     let responses = with_search_index_priority(
         SearchIndexPriority::Import,
         apply_rows_in_transaction(
@@ -192,9 +198,17 @@ async fn commit_attempt(
             indexer_tx,
             user_timezone,
             phone_country,
+            &mut inventory,
         ),
     )
     .await?;
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *transaction, &profile_name).await?;
+    if let Some(preview) = crate::modules::inventory_valuation::review_changes(
+        &mut transaction, &profile_name, schema, &inventory.changes, Some(actor_id), review, &signature, &mut inventory.quantities,
+    ).await? {
+        transaction.rollback().await.map_err(crate::error::internal)?;
+        return Ok(CommitTableDataImportResponse { success: false, inserted_rows: 0, inventory_preview: Some(preview) });
+    }
     let inserted_rows = i64::try_from(responses.len())
         .map_err(|_| crate::error::internal("Committed import row count overflowed"))?;
 
@@ -223,7 +237,7 @@ async fn commit_attempt(
         crate::error::internal(format!("Failed to commit complete import: {error}"))
     })?;
     notify_committed_rows(indexer_tx, &profile_name, &responses).await;
-    Ok(inserted_rows)
+    Ok(CommitTableDataImportResponse { success: true, inserted_rows, inventory_preview: None })
 }
 
 async fn apply_rows_in_transaction(
@@ -235,6 +249,7 @@ async fn apply_rows_in_transaction(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
+    inventory: &mut crate::modules::inventory_valuation::DocumentBatch,
 ) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
     let mut responses = Vec::with_capacity(rows.len());
     let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
@@ -258,6 +273,7 @@ async fn apply_rows_in_transaction(
             phone_country,
             Some(actor_id),
             Some(&mut link_display_cache),
+            inventory,
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;

@@ -321,6 +321,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
                 ("ledger_account".to_string(), text_value("311")),
                 ("charge".to_string(), text_value("12.50")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -429,6 +430,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
             profile_name,
             table_name: "ledger_accounts".to_string(),
             data: std::collections::HashMap::from([("segment".to_string(), text_value("604"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -468,6 +470,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                 ("account".to_string(), text_value("311/30/01")),
                 ("debit".to_string(), text_value("1")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -510,6 +513,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                 ("tax_point_date".to_string(), text_value("2026-01-01")),
                 ("debit".to_string(), text_value("1")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -533,6 +537,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                 ),
                 ("debit".to_string(), text_value("1")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -551,6 +556,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
                 ("account".to_string(), text_value("311/10")),
                 ("debit".to_string(), text_value("10")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -689,6 +695,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), text_value("2500")),
             ]),
+            inventory_review: None,
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
@@ -752,6 +759,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), text_value("2500")),
             ]),
+            inventory_review: None,
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
@@ -871,6 +879,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
                 ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), text_value("2500")),
             ]),
+            inventory_review: None,
         },
         server::modules::exchange_rates::conversion_options(ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
@@ -965,6 +974,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
                 ("account".to_string(), text_value("311")),
                 ("debit".to_string(), text_value("10")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -981,6 +991,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
                 ("account".to_string(), text_value("604")),
                 ("credit".to_string(), text_value("10")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1180,6 +1191,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
                 ("account".into(), text_value("311")),
                 ("debit".into(), text_value("10")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1233,6 +1245,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 ("account".to_string(), text_value("311")),
                 ("debit".to_string(), text_value("120.00")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1251,6 +1264,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 ("account".to_string(), text_value("311")),
                 ("debit".to_string(), text_value("120.00")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1270,6 +1284,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                     ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("120.00")),
                 ]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -1321,6 +1336,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 ("account".to_string(), text_value("604")),
                 ("credit".to_string(), text_value("1.00")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -3155,6 +3171,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
                 ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
                 ("account".into(), text_value(account)), (side.into(), text_value("10")),
             ]),
+            inventory_review: None,
         }, &indexer_tx).await.expect("different dates in one period must share the journal");
     }
     let journals = search_journals(&pool, SearchJournalsRequest {
@@ -3172,6 +3189,7 @@ async fn source_dates_resolve_to_journal_period_without_requiring_identical_date
                 ("name".into(), text_value("7107")), ("tax_point_date".into(), text_value(date)),
                 ("account".into(), text_value("311")), ("debit".into(), text_value("10")),
             ]),
+            inventory_review: None,
         }, &indexer_tx).await.expect_err("another period, a gap, or an out-of-profile date must not join this journal");
         if date == "2017-02-06" {
             assert!(error.message().contains(&format!("period {}", february.id)));

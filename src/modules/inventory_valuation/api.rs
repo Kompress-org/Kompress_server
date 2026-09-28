@@ -287,12 +287,8 @@ pub(super) async fn create_pool(
     if input.ledger_name.is_empty() && mode == OpeningMode::CreateQuantity {
         input.ledger_name = format!("inventory:{}:{}", identity.table_id, identity.row_id);
     }
-    let quantity_type = match api::StockQuantityType::try_from(input.quantity_type) {
-        Ok(api::StockQuantityType::Integer) => QuantityType::Integer,
-        Ok(api::StockQuantityType::Decimal) => QuantityType::Decimal,
-        _ => return Err(Status::invalid_argument("Choose integer or decimal stock quantities independently from the base unit")),
-    };
     let expected = contract::decimal(&input.existing_quantity)?;
+    let target = super::api_contract::quantity_target(input.column_target.as_ref(), &input.ledger_name, input.quantity_type)?;
     let request_fingerprint =
         snapshot::fingerprint(&serde_json::to_value(&input).map_err(crate::error::internal)?)?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
@@ -348,6 +344,9 @@ pub(super) async fn create_pool(
         .bind(schema).bind(context.actor_id).bind(request_key).bind(request_fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     let id: i64 = sqlx::query_scalar("INSERT INTO inventory_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, $4, $5) RETURNING id")
         .bind(schema).bind(identity.table_id).bind(identity.row_id).bind(&input.unit).bind(&settings.currency).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if let quantity_target::TargetSpec::Column(column) = &target {
+        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::UPDATE).await?;
+    }
     quantity_target::adopt(
         &mut tx,
         calculation::Operation {
@@ -358,16 +357,14 @@ pub(super) async fn create_pool(
         quantity_target::Adoption {
             pool_id: id,
             location: Location::Unlocated,
-            target: quantity_target::TargetSpec::Ledger {
-                name: input.ledger_name,
-                quantity_type,
-            },
+            target,
             mode,
             expected_quantity: expected,
         },
     )
     .await?;
     let prepared = PreparedOperation {
+        document_accounting: vec![],
         format_version: 1,
         kind: OperationKind::AdoptPool,
         reason: input.reason,
@@ -482,10 +479,11 @@ pub(super) async fn preview_on(
             accounting: plan
                 .accounting
                 .iter()
-                .map(|value| api::AccountingEffect {
+                .map(|value| Ok(api::AccountingEffect {
                     event_id: value.change.event.0.to_string(),
                     obligation_id: value.id.to_string(),
                     carrying_delta: value.change.carrying_delta.amount().normalize().to_string(),
+                    posting_delta: value.posting_delta()?.amount().normalize().to_string(),
                     currency: value.change.carrying_delta.currency().iso_alpha_code.into(),
                     state: match value.state {
                         accounting::ObligationState::Pending => api::AccountingState::Pending,
@@ -500,8 +498,8 @@ pub(super) async fn preview_on(
                         .as_ref()
                         .map(|date| date.posting.0.to_string())
                         .unwrap_or_default(),
-                })
-                .collect(),
+                }))
+                .collect::<Result<Vec<_>, Status>>()?,
         });
     }
     Ok(result)

@@ -148,7 +148,9 @@ fn post_request(computed: &str) -> PostTableDataRequest {
                 },
             ),
         ]),
-    }
+        inventory_review: None,
+    },
+    inventory_review: None,
 }
 
 fn money_post_request(computed: &str) -> PostTableDataRequest {
@@ -161,7 +163,9 @@ fn money_post_request(computed: &str) -> PostTableDataRequest {
                 kind: Some(Kind::StringValue(computed.to_string())),
             },
         )]),
-    }
+        inventory_review: None,
+    },
+    inventory_review: None,
 }
 
 fn indexer_channel() -> mpsc::Sender<IndexCommand> {

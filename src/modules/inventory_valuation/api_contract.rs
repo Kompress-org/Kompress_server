@@ -556,3 +556,21 @@ pub(super) fn movement_revision(operation: i64, calculation: i64, reason: &str, 
     api::MovementRevision { event_id: correction.before.id.0.to_string(), operation_id: operation.to_string(), calculation_id: calculation.to_string(),
         reason: reason.into(), before: editable_entry(&correction.before), after: correction.after.as_ref().and_then(editable_entry) }
 }
+
+
+pub(super) fn quantity_target(
+    column: Option<&api::QuantityColumnTarget>, ledger: &str, quantity_type: i32,
+) -> Result<super::quantity_target::TargetSpec, Status> {
+    if let Some(column) = column {
+        let record = column.record.as_ref().ok_or_else(|| Status::invalid_argument("Choose the stock quantity record"))?;
+        return Ok(super::quantity_target::TargetSpec::Column(super::quantity_target::ColumnTarget {
+            row: RecordIdentity { table_id: id(&record.table_id)?, row_id: id(&record.row_id)? }, column_id: id(&column.column_id)?,
+        }));
+    }
+    let quantity_type = match api::StockQuantityType::try_from(quantity_type) {
+        Ok(api::StockQuantityType::Integer) => crate::quantity_ledger::QuantityType::Integer,
+        Ok(api::StockQuantityType::Decimal) => crate::quantity_ledger::QuantityType::Decimal,
+        _ => return Err(Status::invalid_argument("Choose integer or decimal stock quantities")),
+    };
+    Ok(super::quantity_target::TargetSpec::Ledger { name: ledger.to_owned(), quantity_type })
+}

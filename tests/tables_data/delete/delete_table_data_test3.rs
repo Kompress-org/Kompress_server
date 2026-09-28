@@ -16,6 +16,7 @@ async fn test_delete_with_negative_record_id(
         table_name,
         record_id: -1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let error = delete_table_data(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -33,6 +34,7 @@ async fn test_delete_with_zero_record_id(
         table_name,
         record_id: 0,
         expected_revision: 1,
+        inventory_review: None,
     };
     let error = delete_table_data(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
@@ -50,6 +52,7 @@ async fn test_delete_with_max_int64_record_id(
         table_name,
         record_id: i64::MAX,
         expected_revision: 1,
+        inventory_review: None,
     };
     let error = delete_table_data(&pool, request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
@@ -69,6 +72,7 @@ async fn test_delete_with_empty_profile_name(#[future] pool: DatabaseContext) {
         table_name: "test_table".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err(), "Empty profile name should be rejected");
@@ -85,6 +89,7 @@ async fn test_delete_with_whitespace_only_profile_name(#[future] pool: DatabaseC
         table_name: "test_table".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err(), "Whitespace-only profile name should be rejected");
@@ -103,6 +108,7 @@ async fn test_delete_with_empty_table_name(
         table_name: "".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err(), "Empty table name should be rejected");
@@ -121,6 +127,7 @@ async fn test_delete_with_sql_injection_attempt(
         table_name: "test'; DROP TABLE users; --".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err(), "SQL injection attempt should be rejected");
@@ -159,6 +166,7 @@ async fn test_delete_only_affects_target_record(
         table_name: table_name.clone(),
         record_id: target_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
     assert!(response.success);
@@ -195,6 +203,7 @@ async fn test_delete_preserves_all_other_fields(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -223,6 +232,7 @@ async fn test_delete_preserves_all_other_fields(
         table_name: context.category_table.clone(),
         record_id: category_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
     assert!(delete_res.success);
@@ -286,6 +296,7 @@ async fn test_delete_count_verification(
         table_name: table_name.clone(),
         record_id: record_ids[0],
         expected_revision: 1,
+        inventory_review: None,
     };
     let response = delete_table_data(&pool, request).await.unwrap();
     assert!(response.success);
@@ -318,6 +329,7 @@ async fn test_delete_then_post_same_data(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data.clone(),
+        inventory_review: None,
     };
     let first_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let first_id = first_res.inserted_id;
@@ -327,6 +339,7 @@ async fn test_delete_then_post_same_data(
         table_name: context.category_table.clone(),
         record_id: first_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     delete_table_data(&context.pool, delete_req).await.unwrap();
     
@@ -335,6 +348,7 @@ async fn test_delete_then_post_same_data(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let second_res = post_table_data(&context.pool, second_req, &context.indexer_tx).await.unwrap();
     
@@ -372,6 +386,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
             data: category_data,
+            inventory_review: None,
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         all_ids.push(create_res.inserted_id);
@@ -382,6 +397,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
             table_name: context.category_table.clone(),
             record_id: create_res.inserted_id,
             expected_revision: 1,
+            inventory_review: None,
         };
         let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
         assert!(delete_res.success);
@@ -425,6 +441,7 @@ async fn test_delete_performance_with_many_records(
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
             data: category_data,
+            inventory_review: None,
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         record_ids.push(create_res.inserted_id);
@@ -439,6 +456,7 @@ async fn test_delete_performance_with_many_records(
         table_name: context.category_table.clone(),
         record_id: target_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
     
@@ -467,6 +485,7 @@ async fn test_rapid_sequential_deletes(
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
             data: category_data,
+            inventory_review: None,
         };
         let create_res = post_table_data(&context.pool, create_req, &context.indexer_tx).await.unwrap();
         record_ids.push(create_res.inserted_id);
@@ -480,6 +499,7 @@ async fn test_rapid_sequential_deletes(
             table_name: context.category_table.clone(),
             record_id,
             expected_revision: 1,
+            inventory_review: None,
         };
         let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
         assert!(delete_res.success, "Delete of record {} should succeed", record_id);
@@ -514,6 +534,7 @@ async fn test_error_messages_are_descriptive(#[future] pool: DatabaseContext) {
         table_name: "test_table".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err());
@@ -534,6 +555,7 @@ async fn test_table_not_found_error_message(
         table_name: "definitely_does_not_exist_12345".to_string(),
         record_id: 1,
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&pool, request).await;
     assert!(result.is_err());
@@ -562,6 +584,7 @@ async fn test_delete_maintains_foreign_key_constraints(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -577,6 +600,7 @@ async fn test_delete_maintains_foreign_key_constraints(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_res = post_table_data(&context.pool, product_req, &context.indexer_tx).await.unwrap();
     
@@ -586,6 +610,7 @@ async fn test_delete_maintains_foreign_key_constraints(
         table_name: context.category_table.clone(),
         record_id: category_id,
         expected_revision: category_res.row_revision,
+        inventory_review: None,
     };
     let delete_error = delete_table_data(&context.pool, delete_req.clone()).await.unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);

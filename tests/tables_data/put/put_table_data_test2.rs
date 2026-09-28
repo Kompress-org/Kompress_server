@@ -145,6 +145,7 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -170,6 +171,7 @@ async fn create_initial_financial_row(context: &FinancialTestContext) -> Created
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -950,6 +952,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
 
     let create_response = post_table_data(&context.pool, create_request, &indexer_tx).await.unwrap();
@@ -1019,6 +1022,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
 
     let create_response = post_table_data(&context.pool, create_request, &working_indexer_tx).await.unwrap();
@@ -1352,6 +1356,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             "firma".to_string(),
             string_to_proto_value("Rapid Update Test"),
         )]),
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, create_request, &indexer_tx)
         .await

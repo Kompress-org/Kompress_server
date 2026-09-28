@@ -152,12 +152,7 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
             if request.kind != OperationKind::CorrectMovements || !cancelled.contains(&original) || !replacements.insert(original) {
                 return Err(Status::invalid_argument("A replacement item requires one cancelled original movement in the same correction"));
             }
-        } else if request.kind == OperationKind::CorrectMovements {
-            return Err(Status::invalid_argument("New movements in a correction must identify the cancelled movement they replace"));
         }
-    }
-    if request.kind == OperationKind::CorrectMovements && request.pools.iter().all(|pool| pool.corrections.is_empty()) {
-        return Err(Status::invalid_argument("Choose at least one posted movement to correct"));
     }
     Ok(())
 }
@@ -311,6 +306,14 @@ pub(super) async fn prepare_on(
     mut request: ManualRequest,
     sources: &BTreeMap<String, super::documents::SourceEvidence>,
 ) -> Result<Preview, Status> {
+    prepare_document_on(tx, context, request_key, request, sources, vec![]).await
+}
+
+pub(super) async fn prepare_document_on(
+    tx: &mut Transaction<'_, Postgres>, context: &OperationContext<'_>, request_key: Uuid,
+    mut request: ManualRequest, sources: &BTreeMap<String, super::documents::SourceEvidence>,
+    document_accounting: Vec<accounting::DocumentAccountingChange>,
+) -> Result<Preview, Status> {
     validate_request(&mut request)?;
     if request_key.is_nil() {
         return Err(Status::invalid_argument(
@@ -319,7 +322,7 @@ pub(super) async fn prepare_on(
     }
     authorize_on(&mut **tx, context, Some(request.kind)).await?;
     let request_fingerprint =
-        fingerprint(&json!({ "request": request, "sources": sources }))?;
+        fingerprint(&json!({ "request": request, "sources": sources, "document_accounting": document_accounting }))?;
     let schema_id = scope(tx, context.profile_name).await?;
     let existing = sqlx::query(
         "SELECT id, request_fingerprint, state, prepared FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3 FOR UPDATE",
@@ -360,6 +363,7 @@ pub(super) async fn prepare_on(
         id,
     };
     let mut prepared = PreparedOperation {
+        document_accounting,
         format_version: FORMAT_VERSION,
         kind: request.kind,
         reason: request.reason,
@@ -435,7 +439,7 @@ pub(super) async fn prepare_on(
             events.push(event.clone());
             accepted_events.push(PreparedEvent {
                 replaces: draft.replaces,
-                source: replacement_source.or_else(|| draft.external_identity.as_ref().and_then(|key| sources.get(key)).cloned()),
+                source: draft.external_identity.as_ref().and_then(|key| sources.get(key)).cloned().or(replacement_source),
                 event,
                 external_identity: draft.external_identity,
                 accounting_date: draft.accounting_date,
@@ -459,9 +463,7 @@ pub(super) async fn prepare_on(
             costs.push(revision.clone());
             accepted_costs.push(revision);
         }
-        let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs)).map_err(|error| {
-            if corrections.is_empty() { error } else { Status::failed_precondition(format!("Correction cannot be applied: {}. Include any dependent mistaken movements in the same correction; actual returns keep their real date.", error.message())) }
-        })?;
+        let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs))?;
         let targets = super::quantity_target::load(tx, schema_id, change.pool_id).await?;
         for prepared in &accepted_events {
             if let Movement::Dispatch { from, to, .. } = prepared.event.movement {
@@ -506,7 +508,7 @@ pub(super) async fn prepare_on(
         .await?;
         let mut accounting_events = accepted_events.clone();
         accounting_events.extend(correction_events(&corrections));
-        let obligations = accounting::prepare(tx, context, &calculation, &accounting_events, prepared.accounting.as_ref(), None).await?;
+        let obligations = accounting::prepare(tx, context, &calculation, &accounting_events, prepared.accounting.as_ref(), None, &prepared.document_accounting).await?;
         prepared.pools.push(PreparedPool {
             pool_id: change.pool_id,
             calculation_id: calculation.id,
@@ -517,6 +519,7 @@ pub(super) async fn prepare_on(
             corrections: Some(corrections),
         });
     }
+    accounting::reconcile_document_postings(&mut prepared.pools, &prepared.document_accounting)?;
     let value = serde_json::to_value(&prepared).map_err(crate::error::internal)?;
     sqlx::query("UPDATE inventory_operations SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3")
         .bind(&value).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -693,6 +696,13 @@ pub(super) async fn apply_on(
     operation_id: i64,
     accepted_fingerprint: &str,
 ) -> Result<AppliedOperation, Status> {
+    apply_with_quantities(tx, context, operation_id, accepted_fingerprint, None).await
+}
+
+pub(super) async fn apply_with_quantities(
+    tx: &mut Transaction<'_, Postgres>, context: &OperationContext<'_>, operation_id: i64,
+    accepted_fingerprint: &str, mut quantities: Option<&mut crate::quantity_ledger::Reconciliation>,
+) -> Result<AppliedOperation, Status> {
     let schema_id = scope(tx, context.profile_name).await?;
     let row = sqlx::query("SELECT state, prepared, result FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE")
         .bind(schema_id).bind(context.actor_id).bind(operation_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
@@ -749,7 +759,7 @@ pub(super) async fn apply_on(
         calculation::check_preview_current(tx, &calculation).await?;
         let mut accounting_events = plan.events.clone();
         accounting_events.extend(correction_events(plan.corrections.as_deref().unwrap_or_default()));
-        accounting::prepare(tx, context, &calculation, &accounting_events, preview.prepared.accounting.as_ref(), Some(&plan.accounting)).await?;
+        accounting::prepare(tx, context, &calculation, &accounting_events, preview.prepared.accounting.as_ref(), Some(&plan.accounting), &preview.prepared.document_accounting).await?;
         calculations.push(calculation);
     }
     for (plan, calculation) in preview.prepared.pools.iter().zip(&calculations) {
@@ -763,7 +773,11 @@ pub(super) async fn apply_on(
         .await?;
     }
     for calculation in &calculations {
-        quantity::apply(tx, operation, calculation).await?;
+        if let Some(quantities) = quantities.as_deref_mut() {
+            quantity::apply_reconciled(tx, operation, calculation, quantities).await?;
+        } else {
+            quantity::apply(tx, operation, calculation).await?;
+        }
     }
     for (plan, calculation) in preview.prepared.pools.iter().zip(&calculations) {
         accounting::apply(tx, context, calculation, &plan.accounting, preview.prepared.accounting.as_ref()).await?;

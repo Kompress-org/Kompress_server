@@ -109,6 +109,7 @@ async fn inserting_a_link_to_a_missing_row_names_the_alias() {
             profile_name: context.profile_name.clone(),
             table_name: context.child_table.clone(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -151,6 +152,7 @@ async fn updating_a_link_to_a_missing_row_names_the_alias() {
             profile_name: context.profile_name.clone(),
             table_name: context.child_table.clone(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )

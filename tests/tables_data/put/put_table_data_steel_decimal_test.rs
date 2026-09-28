@@ -227,6 +227,7 @@ async fn create_initial_record(
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(pool, data_request, indexer_tx)
@@ -564,6 +565,7 @@ async fn test_put_advanced_math_functions(pool: sqlx::PgPool) {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         data: initial_data,
+        inventory_review: None,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -733,6 +735,7 @@ async fn test_put_financial_calculations(pool: sqlx::PgPool) {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
         data: initial_data,
+        inventory_review: None,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -1073,6 +1076,7 @@ async fn test_decimal_precision_behavior(pool: sqlx::PgPool) {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
         data: initial_data,
+        inventory_review: None,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
         .await
@@ -1264,6 +1268,7 @@ async fn create_initial_record_via_handler(
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(pool, request, indexer_tx).await?;

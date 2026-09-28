@@ -735,6 +735,9 @@ async fn put_table_data_attempt(
         }
     }
 
+    let accounting_before = crate::modules::inventory_valuation::capture_document_posting(
+        &mut tx, &profile_name, schema_id, table_def.id, record_id,
+    ).await?;
     crate::capabilities::registry().row(
         &mut tx,
         crate::capabilities::RowPhase::BeforeWrite,
@@ -1090,6 +1093,7 @@ async fn put_table_data_attempt(
         }
     };
 
+    let mut quantities = crate::quantity_ledger::Reconciliation::default();
     for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_effects(
             &mut tx,
@@ -1099,6 +1103,7 @@ async fn put_table_data_attempt(
             script_id,
             &final_context_data,
             &effects.quantity,
+            &mut quantities,
         )
         .await?;
         crate::boolean_ledger::reconcile_script_effects(
@@ -1154,14 +1159,6 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
-    let inventory_preview = if let Some(actor) = selected_by_user_id {
-        crate::modules::inventory_valuation::review_update(
-            &mut tx, &profile_name, schema_id, table_def.id, updated_id, actor, &review.fingerprint, review.accounting, &request_signature,
-        ).await?
-    } else {
-        if !review.fingerprint.is_empty() { return Err(Status::unauthenticated("Document confirmation requires an authenticated actor")); }
-        None
-    };
     let capability_output = crate::capabilities::registry().row(
         &mut tx,
         crate::capabilities::RowPhase::AfterWrite,
@@ -1175,6 +1172,10 @@ async fn put_table_data_attempt(
             changes: None,
             options: capability_values,
         },
+    ).await?;
+    let inventory_preview = crate::modules::inventory_valuation::review_change(
+        &mut tx, &profile_name, schema_id, table_def.id, updated_id,
+        crate::capabilities::RowMutation::Update, selected_by_user_id, review, &request_signature, &mut quantities, accounting_before,
     ).await?;
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;

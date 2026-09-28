@@ -53,15 +53,6 @@ pub(super) async fn adopt(
         row_id: contract::id(&record.row_id)?,
     };
     let mode = contract::mode(input.opening_mode)?;
-    let quantity_type = match api::StockQuantityType::try_from(input.quantity_type) {
-        Ok(api::StockQuantityType::Integer) => QuantityType::Integer,
-        Ok(api::StockQuantityType::Decimal) => QuantityType::Decimal,
-        _ => {
-            return Err(Status::invalid_argument(
-                "Choose integer or decimal stock quantities",
-            ));
-        }
-    };
     let expected = contract::decimal(&input.existing_quantity)?;
     if input.ledger_name.is_empty() && mode == OpeningMode::CreateQuantity {
         input.ledger_name = format!(
@@ -69,6 +60,7 @@ pub(super) async fn adopt(
             identity.table_id, identity.row_id
         );
     }
+    let target = super::api_contract::quantity_target(input.column_target.as_ref(), &input.ledger_name, input.quantity_type)?;
     let fingerprint = snapshot::fingerprint(&serde_json::json!({ "location_setup": input }))?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
@@ -85,6 +77,9 @@ pub(super) async fn adopt(
     }
     let operation: i64 = sqlx::query_scalar("INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
         .bind(schema).bind(context.actor_id).bind(key).bind(fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
+    if let quantity_target::TargetSpec::Column(column) = &target {
+        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::UPDATE).await?;
+    }
     quantity_target::adopt(
         &mut tx,
         calculation::Operation {
@@ -95,16 +90,14 @@ pub(super) async fn adopt(
         quantity_target::Adoption {
             pool_id,
             location: Location::Site(identity),
-            target: quantity_target::TargetSpec::Ledger {
-                name: input.ledger_name,
-                quantity_type,
-            },
+            target,
             mode,
             expected_quantity: expected,
         },
     )
     .await?;
     let prepared = PreparedOperation {
+        document_accounting: vec![],
         format_version: 1,
         kind: OperationKind::AdoptPool,
         reason: input.reason,

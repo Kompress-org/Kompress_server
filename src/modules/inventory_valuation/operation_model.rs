@@ -144,6 +144,7 @@ pub(super) struct PreparedPool {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PreparedOperation {
+    pub document_accounting: Vec<super::accounting::DocumentAccountingChange>,
     pub format_version: u32,
     pub kind: OperationKind,
     pub reason: String,

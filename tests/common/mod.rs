@@ -614,6 +614,7 @@ pub async fn create_account_fixture(
             profile_name: request.profile_name.clone(),
             table_name: "chart_of_accounts".to_string(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -701,12 +702,14 @@ pub async fn close_balance_only_fixture(
             server::tables_data::post_table_data(pool, PostTableDataRequest {
                 profile_name: profile.clone(), table_name: table,
                 data: HashMap::from([(account_alias, text("closing-fixture-result")), (alias, text("P"))]),
+                inventory_review: None,
             }, &indexer).await?;
             let result: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'closing-fixture-result'")
                 .bind(&profile).fetch_one(pool).await.map_err(server::error::internal)?;
             server::tables_data::post_table_data(pool, PostTableDataRequest {
                 profile_name: profile, table_name: "profit_loss_transfer_rules".into(),
                 data: HashMap::from([("result_account".into(), text(&result.to_string()))]),
+                inventory_review: None,
             }, &indexer).await?;
         }
     }

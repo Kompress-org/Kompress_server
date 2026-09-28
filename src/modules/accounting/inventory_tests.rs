@@ -101,6 +101,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
                         kind: Some(prost_types::value::Kind::StringValue(code.into())),
                     },
                 )]),
+                inventory_review: None,
             },
             &indexer,
         )

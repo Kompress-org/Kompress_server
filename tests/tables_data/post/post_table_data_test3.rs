@@ -205,6 +205,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
     assert!(response.success);
@@ -257,6 +258,7 @@ async fn test_type_mismatch_string_for_boolean(#[future] data_type_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -283,6 +285,7 @@ async fn test_type_mismatch_string_for_integer(#[future] data_type_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -309,6 +312,7 @@ async fn test_type_mismatch_number_for_boolean(#[future] data_type_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -335,6 +339,7 @@ async fn test_decimal_requires_string_not_number(#[future] data_type_test_contex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -361,6 +366,7 @@ async fn test_invalid_timestamp_format(#[future] data_type_test_context: DataTyp
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -387,6 +393,7 @@ async fn test_float_for_integer_field(#[future] data_type_test_context: DataType
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -422,6 +429,7 @@ async fn test_valid_timestamp_formats(#[future] data_type_test_context: DataType
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -453,6 +461,7 @@ async fn test_boundary_integer_values(#[future] data_type_test_context: DataType
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
         assert!(result.is_ok(), "Failed for boundary value: {}", value);
@@ -477,6 +486,7 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
@@ -534,6 +544,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
 
     let category_response = post_table_data(&context.pool, category_request, &indexer_tx).await.unwrap();
@@ -549,6 +560,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, product_request, &indexer_tx).await;
@@ -572,6 +584,7 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, product_request, &indexer_tx).await;
@@ -607,6 +620,7 @@ async fn test_insert_with_omitted_foreign_key_is_allowed(#[future] foreign_key_t
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, product_request, &indexer_tx).await;
@@ -628,6 +642,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
 
     let category_response = post_table_data(&context.pool, category_request, &indexer_tx).await.unwrap();
@@ -641,6 +656,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let product_response = post_table_data(&context.pool, product_request, &indexer_tx).await.unwrap();
@@ -656,6 +672,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         data: order_data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, order_request, &indexer_tx).await;
@@ -677,6 +694,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
 
     let category_response = post_table_data(&context.pool, category_request, &indexer_tx).await.unwrap();
@@ -691,6 +709,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let product_response = post_table_data(&context.pool, product_request, &indexer_tx).await.unwrap();
@@ -706,6 +725,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         data: order_data,
+        inventory_review: None,
     };
 
     let result = post_table_data(&context.pool, order_request, &indexer_tx).await;
@@ -778,6 +798,7 @@ async fn test_extremely_large_decimal_numbers(#[future] data_type_test_context: 
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -803,6 +824,7 @@ async fn test_boolean_edge_cases(#[future] data_type_test_context: DataTypeTestC
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
 
         let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
@@ -849,6 +871,7 @@ async fn test_decimal_precision_handling(#[future] data_type_test_context: DataT
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -880,6 +903,7 @@ async fn test_invalid_decimal_string_formats(#[future] data_type_test_context: D
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             data,
+            inventory_review: None,
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -912,6 +936,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
     assert!(response.success);

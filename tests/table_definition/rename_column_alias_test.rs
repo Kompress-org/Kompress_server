@@ -767,6 +767,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data: HashMap::from([("amount".to_string(), value("before"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -809,6 +810,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
                 profile_name: profile_name.clone(),
                 table_name: "orders".to_string(),
                 data: HashMap::from([(rejected_name, value("rejected"))]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -854,6 +856,7 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
             profile_name,
             table_name: "orders".to_string(),
             data: HashMap::from([("total_amount".to_string(), value("after"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1178,6 +1181,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )

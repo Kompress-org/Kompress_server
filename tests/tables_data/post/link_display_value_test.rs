@@ -154,6 +154,7 @@ async fn insert_parent(context: &LinkedTables, values: &[(&str, &str)]) -> i64 {
             profile_name: context.profile_name.clone(),
             table_name: PARENT_TABLE.to_string(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -180,6 +181,7 @@ async fn insert_child_link(
             profile_name: context.profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),
             data,
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -389,6 +391,7 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                 ("label".to_string(), text("product name")),
                 (LINK_ALIAS.to_string(), text(&parent_id.to_string())),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     ).await.unwrap();
@@ -539,6 +542,7 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
             profile_name: context.profile_name.clone(),
             table_name: table_name.clone(),
             data: HashMap::from([("name".to_string(), text("global value"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     ).await.unwrap();

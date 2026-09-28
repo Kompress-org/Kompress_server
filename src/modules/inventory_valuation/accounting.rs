@@ -107,6 +107,8 @@ pub(super) struct PreparedObligation {
     pub business_date: BusinessDate,
     pub recognition: Option<Recognition>,
     pub state: ObligationState,
+    pub document_sources: Vec<super::model::RecordIdentity>,
+    pub document_postings: Vec<DocumentPosting>,
 }
 
 pub(super) fn period_policy(
@@ -164,6 +166,7 @@ pub(super) async fn prepare(
     events: &[PreparedEvent],
     options: Option<&AccountingOptions>,
     retained: Option<&[PreparedObligation]>,
+    document_changes: &[DocumentAccountingChange],
 ) -> Result<Vec<PreparedObligation>, Status> {
     let setup = calculation.snapshot.inputs().pool();
     let settings = Settings::load(&mut **tx, setup.profile_id).await?;
@@ -209,6 +212,19 @@ pub(super) async fn prepare(
             carrying_delta: subtract_money(zero, old.carrying).map_err(Status::out_of_range)? });
         changes.push(EffectChange { event: *event, kind: *kind, before: None, after: Some(new.clone()),
             acquisition_delta: new.acquisition, carrying_delta: new.carrying });
+    }
+    if document_changes.iter().any(DocumentAccountingChange::changed) {
+        for event in events {
+            let Some(source) = &event.source else { continue; };
+            let relevant = document_changes.iter().flat_map(|change| change.before.iter().chain(change.after.iter()))
+                .any(|posting| posting.source == source.line.source || source.header.as_ref().is_some_and(|header| header.source == posting.source));
+            if !relevant { continue; }
+            for ((id, kind), effect) in &after_effects {
+                if *id != event.event.id || changes.iter().any(|change| change.event == *id && change.kind == *kind) { continue; }
+                let zero = IsoMoney::from_decimal(rust_decimal::Decimal::ZERO, effect.carrying.currency());
+                changes.push(EffectChange { event: *id, kind: *kind, before: before_effects.get(&(*id, *kind)).cloned(), after: Some(effect.clone()), acquisition_delta: zero, carrying_delta: zero });
+            }
+        }
     }
     let policy = period_policy(&settings, options)?;
     let mut result: Vec<PreparedObligation> = Vec::new();
@@ -288,7 +304,7 @@ pub(super) async fn prepare(
         } else {
             ObligationState::Posted
         };
-        let recognition = if state == ObligationState::Posted {
+        let recognition = if state == ObligationState::Posted || (state == ObligationState::NoMonetaryEffect && document_changes.iter().any(DocumentAccountingChange::changed)) {
             Some(Recognition::from_books(
                 books::resolve_inventory_recognition(
                     tx,
@@ -320,6 +336,9 @@ pub(super) async fn prepare(
             .await
             .map_err(crate::error::internal)?,
         };
+        let document_sources = events.iter().find(|event| event.event.id == change.event)
+            .and_then(|event| event.source.as_ref()).map(|source| std::iter::once(source.line.source)
+                .chain(source.header.as_ref().map(|header| header.source)).collect()).unwrap_or_default();
         result.push(PreparedObligation {
             id,
             previous: previous.map(|previous| previous.id),
@@ -328,9 +347,15 @@ pub(super) async fn prepare(
             business_date,
             recognition,
             state,
+            document_sources,
+            document_postings: vec![],
         });
     }
     if let Some(retained) = retained {
+        for (value, saved) in result.iter_mut().zip(retained) {
+            value.document_postings = saved.document_postings.clone();
+            if !value.document_postings.is_empty() { value.state = ObligationState::Posted; }
+        }
         if fingerprint(&serde_json::to_value(&result).map_err(crate::error::internal)?)?
             != fingerprint(&serde_json::to_value(retained).map_err(crate::error::internal)?)?
         {
@@ -386,7 +411,9 @@ pub(super) async fn apply(
                 "Inventory accounting obligation changed after preview",
             ));
         }
+        let posting_delta = obligation.posting_delta()?;
         let journal = match obligation.state {
+            ObligationState::Posted if posting_delta.is_zero() => None,
             ObligationState::Posted => {
                 let recognition = obligation.recognition.as_ref().ok_or_else(|| {
                     Status::data_loss("Required inventory accounting recognition is missing")
@@ -399,7 +426,7 @@ pub(super) async fn apply(
                     &policy,
                     &[books::InventoryPosting {
                         accounts: obligation.rule.accounts(),
-                        carrying_delta: obligation.change.carrying_delta,
+                        carrying_delta: posting_delta,
                         description: format!(
                             "Inventory {} event {} calculation {}",
                             obligation.change.kind.storage(),
@@ -412,7 +439,7 @@ pub(super) async fn apply(
             }
             ObligationState::Pending | ObligationState::NoMonetaryEffect => None,
         };
-        if obligation.state == ObligationState::Posted && journal.is_none() {
+        if obligation.state == ObligationState::Posted && !posting_delta.is_zero() && journal.is_none() {
             return Err(Status::data_loss(
                 "Required inventory journal was not posted",
             ));
@@ -425,4 +452,76 @@ pub(super) async fn apply(
             .bind(serde_json::to_value(obligation).map_err(crate::error::internal)?).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     Ok(())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocumentPosting {
+    pub source: super::model::RecordIdentity,
+    pub line_id: i64,
+    pub account: i64,
+    pub date: BusinessDate,
+    #[serde(with = "super::snapshot_codec::money")]
+    pub amount: IsoMoney,
+}
+
+pub(crate) async fn capture_document_posting(
+    tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, table: i64, row: i64,
+) -> Result<Option<DocumentPosting>, Status> {
+    let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
+        .bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !enabled || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
+    Ok(books::source_posting(tx, schema, table, row).await?.map(|(line_id, account, date, amount)| DocumentPosting {
+        source: super::model::RecordIdentity { table_id: table, row_id: row }, line_id, account, date: BusinessDate(date), amount,
+    }))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DocumentAccountingChange {
+    pub before: Option<DocumentPosting>,
+    pub after: Option<DocumentPosting>,
+}
+
+impl DocumentAccountingChange {
+    pub fn changed(&self) -> bool {
+        match (&self.before, &self.after) {
+            (None, None) => false,
+            (Some(a), Some(b)) => a.account != b.account || a.date != b.date || a.amount != b.amount,
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn reconcile_document_postings(
+    plans: &mut [super::operation_model::PreparedPool], changes: &[DocumentAccountingChange],
+) -> Result<(), Status> {
+    for change in changes.iter().filter(|change| change.changed()) {
+        for (posting, reverse) in change.before.iter().map(|p| (p, true)).chain(change.after.iter().map(|p| (p, false))) {
+            let mut eligible = plans.iter_mut().flat_map(|pool| pool.accounting.iter_mut()).filter(|obligation| {
+                obligation.rule.asset == posting.account
+                    && obligation.business_date == posting.date
+                    && obligation.document_sources.contains(&posting.source)
+            });
+            if let Some(obligation) = eligible.next() {
+                if obligation.state == ObligationState::Pending {
+                    return Err(Status::failed_precondition("This document already posts its stock asset account; configure immediate inventory recognition for this document"));
+                }
+                let mut contribution = posting.clone();
+                if reverse { contribution.amount = IsoMoney::from_decimal(-*posting.amount.amount(), posting.amount.currency()); }
+                obligation.document_postings.push(contribution);
+                obligation.state = ObligationState::Posted;
+            } else if plans.iter().flat_map(|pool| &pool.accounting).any(|obligation| obligation.rule.asset == posting.account) {
+                return Err(Status::failed_precondition("The document's stock accounting date or source does not match its inventory facts"));
+            }
+        }
+    }
+    Ok(())
+}
+
+impl PreparedObligation {
+    pub(super) fn posting_delta(&self) -> Result<IsoMoney, Status> {
+        self.document_postings.iter().try_fold(self.change.carrying_delta, |amount, posting|
+            subtract_money(amount, posting.amount).map_err(Status::out_of_range))
+    }
 }

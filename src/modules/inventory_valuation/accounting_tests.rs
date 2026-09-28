@@ -118,6 +118,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
                 profile_name: "inventory_first".into(),
                 table_name: "accounts".into(),
                 data: HashMap::from([("code".into(), string(code))]),
+                inventory_review: None,
             },
         )
         .await
@@ -146,6 +147,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
                         }),
                     ),
                 ]),
+                inventory_review: None,
             },
         )
         .await

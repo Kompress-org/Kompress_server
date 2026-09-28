@@ -174,13 +174,16 @@ impl MoneyFixture {
     }
 
     async fn insert(&self, amount: &str) -> PostTableDataResponse {
-        self.insert_data(self.row(amount)).await
+        self.insert_data(self.row(amount)).await,
+        inventory_preview: None,
     }
 
     async fn insert_data(&self, data: HashMap<String, Value>) -> PostTableDataResponse {
         post_table_data(&self.db, PostTableDataRequest {
             profile_name: self.profile.clone(), table_name: TABLE.into(), data,
-        }, &self.indexer).await.expect("the public money row must be insertable")
+            inventory_review: None,
+        }, &self.indexer).await.expect("the public money row must be insertable"),
+        inventory_preview: None,
     }
 
     async fn install_scripts(&self) {
@@ -342,6 +345,7 @@ impl MoneyFixture {
         data.insert("Added dinar".into(), text("12.3455"));
         let inserted = post_table_data(&self.db, PostTableDataRequest {
             profile_name: self.profile.clone(), table_name: TABLE.into(), data,
+            inventory_review: None,
         }, &self.indexer).await.expect("copied scripts and subsequently added columns must work together");
         self.assert_row(inserted.inserted_id, "12", "12.346", "12.3455").await;
         let public = get_table_data(&self.db, GetTableDataRequest {
@@ -470,6 +474,7 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
         data.insert(rejected.clone(), text("999"));
         let error = post_table_data(&fixture.db, PostTableDataRequest {
             profile_name: fixture.profile.clone(), table_name: TABLE.into(), data: data.clone(),
+            inventory_review: None,
         }, &fixture.indexer).await.expect_err("POST must reject unresolved or duplicate aliases");
         assert_eq!(error.code(), Code::InvalidArgument, "POST accepted or misclassified {rejected}");
         assert_eq!(fixture.data_snapshot().await, before);
@@ -694,6 +699,7 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
             data.insert(fixture.aliases[column_index].clone(), invalid.clone());
             let error = post_table_data(&fixture.db, PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: TABLE.into(), data: data.clone(),
+                inventory_review: None,
             }, &fixture.indexer).await.expect_err("malformed money must be rejected whether or not a script reads it");
             assert_eq!(error.code(), Code::InvalidArgument, "POST returned the wrong error: {error}");
             assert!(error.message().contains(&format!("column '{}'", fixture.aliases[column_index])));
@@ -731,6 +737,7 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
         let inserted = post_table_data(&fixture.db, PostTableDataRequest {
             profile_name: fixture.profile.clone(), table_name: table.into(),
             data: HashMap::from([("Note".into(), text("keep this row"))]),
+            inventory_review: None,
         }, &fixture.indexer).await.unwrap();
         let saved_default: String = sqlx::query_scalar("SELECT default_currency FROM table_definitions WHERE id = $1")
             .bind(id).fetch_one(&fixture.db).await.unwrap();

@@ -1772,6 +1772,7 @@ mod tests {
                 data: std::collections::HashMap::from([("code".into(), prost_types::Value {
                     kind: Some(prost_types::value::Kind::StringValue(code.into())),
                 })]),
+                inventory_review: None,
             }, &indexer).await.unwrap();
         }
         let lines = vec![

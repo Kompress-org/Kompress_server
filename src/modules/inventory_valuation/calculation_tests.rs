@@ -96,6 +96,7 @@ pub(super) async fn fixture(pool: &PgPool) -> Fixture {
             cutover: EffectiveTime::Date(Date::new(2026, 1, 1).unwrap()),
         },
         source: SourceDependency {
+            deleted: false,
             source: item,
             revision,
         },

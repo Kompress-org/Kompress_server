@@ -65,6 +65,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -291,6 +292,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
                 profile_name: profile.clone(),
                 table_name: table_name.clone(),
                 data: HashMap::from([("name".to_string(), text("shared search value"))]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -404,6 +406,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
             profile_name: profile.clone(),
             table_name: addresses,
             data: HashMap::from([("name".to_string(), text("Diag Parent"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -423,6 +426,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
                 ("quantity".to_string(), number(7)),
                 ("ratio".to_string(), text("10.50")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -530,6 +534,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
                     ("account".to_string(), text(account_path)),
                     ("debit".to_string(), text("10.00")),
                 ]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -667,6 +672,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
                 ("name".to_string(), text("ACME")),
                 ("address".to_string(), text("Old Street")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -681,6 +687,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
                 data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+                inventory_review: None,
             },
             &indexer_tx,
         )
@@ -746,6 +753,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
             data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -898,6 +906,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
             profile_name: first_profile.clone(),
             table_name: local_table.to_string(),
             data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -986,6 +995,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
                 ("ico".to_string(), text("12345678")),
                 ("secret".to_string(), text("Hidden value")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1000,6 +1010,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
                 ("customer".to_string(), number(company.inserted_id)),
                 ("supplier".to_string(), number(company.inserted_id)),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1170,6 +1181,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
                 ("customer".to_string(), number(company.inserted_id)),
                 ("supplier".to_string(), number(company.inserted_id)),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1206,8 +1218,9 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         table_name: companies.clone(),
         record_id: company.inserted_id,
         expected_revision: updated_company.row_revision,
+        inventory_review: None,
     };
-    let delete_error = delete_table_data(&pool, delete_request, &indexer_tx)
+    let delete_error = delete_table_data(&pool, delete_request, &indexer_tx, None)
         .await
         .unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
@@ -1234,8 +1247,9 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
             table_name: companies.clone(),
             record_id: company.inserted_id,
             expected_revision: archived_current.row_revision,
+            inventory_review: None,
         },
-        &indexer_tx,
+        &indexer_tx, None
     )
     .await
     .unwrap();
@@ -1396,6 +1410,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 ("registered_at".to_string(), text("2024-01-15T10:30:00")),
                 ("registered_on".to_string(), text("2024-01-15")),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1407,6 +1422,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             profile_name: profile.clone(),
             table_name: products.clone(),
             data: HashMap::from([("sku".to_string(), text("SKU-1"))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1421,6 +1437,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
                 ("company".to_string(), number(company.inserted_id)),
                 ("product".to_string(), number(product.inserted_id)),
             ]),
+            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -1546,6 +1563,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             profile_name: profile.clone(),
             table_name: documents.clone(),
             data: HashMap::from([("company".to_string(), number(company.inserted_id))]),
+            inventory_review: None,
         },
         &indexer_tx,
     )

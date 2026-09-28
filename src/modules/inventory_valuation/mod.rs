@@ -34,10 +34,11 @@ mod snapshot_codec;
 mod tables;
 
 pub(crate) use capability::InventoryValuationCapability;
-pub(crate) use documents::review_update;
+pub(crate) use documents::{review_change, review_changes, DocumentBatch, DocumentChange};
+pub(crate) use accounting::capture_document_posting;
 pub(crate) use accounting_closure::guard_accounting_close;
 pub(crate) use accounting_guard::{guard_accounting_journal, guard_accounting_row};
-pub(crate) use quantity::{LedgerPermit, authorize_ledger_change};
+pub(crate) use quantity::{LedgerPermit, authorize_ledger_change, source_quantity_permit};
 pub(crate) use quantity_target::require_unmanaged_stream;
 
 #[cfg(test)]

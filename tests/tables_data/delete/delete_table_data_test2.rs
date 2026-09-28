@@ -18,6 +18,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -32,6 +33,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_res = post_table_data(&context.pool, product_req, &context.indexer_tx).await.unwrap();
     let product_id = product_res.inserted_id;
@@ -42,6 +44,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         table_name: context.category_table.clone(),
         record_id: category_id,
         expected_revision: category_res.row_revision,
+        inventory_review: None,
     };
     let delete_error = delete_table_data(&context.pool, delete_req.clone()).await.unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
@@ -109,6 +112,7 @@ async fn test_delete_persists_and_sends_indexer_command(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -122,6 +126,7 @@ async fn test_delete_persists_and_sends_indexer_command(
         table_name: context.category_table.clone(),
         record_id: category_id,
         expected_revision: 1,
+        inventory_review: None,
     };
     
     let delete_res = delete_table_data_handler(&context.pool, delete_req, &context.indexer_tx)
@@ -182,6 +187,7 @@ async fn test_concurrent_deletes_on_same_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -195,6 +201,7 @@ async fn test_concurrent_deletes_on_same_record(
             table_name: context.category_table.clone(),
             record_id: category_id,
             expected_revision: 1,
+            inventory_review: None,
         };
         tasks.push(tokio::spawn(async move {
             delete_table_data(&pool, req).await
@@ -230,6 +237,7 @@ async fn test_delete_fails_if_physical_table_is_missing(
         table_name: context.category_table.clone(),
         record_id: 1, // ID doesn't matter
         expected_revision: 1,
+        inventory_review: None,
     };
     let result = delete_table_data(&context.pool, delete_req).await;
 
@@ -262,6 +270,7 @@ async fn test_update_fails_on_soft_deleted_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
@@ -271,6 +280,7 @@ async fn test_update_fails_on_soft_deleted_record(
         table_name: context.category_table.clone(),
         record_id: category_id,
         expected_revision: category_res.row_revision,
+        inventory_review: None,
     };
     delete_table_data(&context.pool, delete_req).await.unwrap();
 

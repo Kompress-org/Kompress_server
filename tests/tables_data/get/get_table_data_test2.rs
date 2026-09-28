@@ -129,6 +129,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
         data: complete_data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, complete_request, &indexer_tx).await?;
@@ -145,6 +146,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
         data: sparse_data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, sparse_request, &indexer_tx).await?;
@@ -163,6 +165,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
         data: edge_data,
+        inventory_review: None,
     };
 
     let response = post_table_data(&context.pool, edge_request, &indexer_tx).await?;
@@ -268,6 +271,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
 
     let category_response = post_table_data(pool, category_request, &indexer_tx).await?;
@@ -282,6 +286,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
 
     let product_response = post_table_data(pool, product_request, &indexer_tx).await?;
@@ -297,6 +302,7 @@ async fn create_foreign_key_retrieval_setup(pool: &DatabaseContext, schema_name:
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         data: order_data,
+        inventory_review: None,
     };
 
     let order_response = post_table_data(pool, order_request, &indexer_tx).await?;
@@ -348,6 +354,7 @@ async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         data: small_data,
+        inventory_review: None,
     };
 
     let small_response = post_table_data(pool, small_request, &indexer_tx).await?;
@@ -362,6 +369,7 @@ async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         data: large_data,
+        inventory_review: None,
     };
 
     let large_response = post_table_data(pool, large_request, &indexer_tx).await?;
@@ -376,6 +384,7 @@ async fn create_large_data_context(pool: &DatabaseContext, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         data: unicode_data,
+        inventory_review: None,
     };
 
     let unicode_response = post_table_data(pool, unicode_request, &indexer_tx).await?;
@@ -948,6 +957,7 @@ async fn test_retrieve_deleted_record() {
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),
         data,
+        inventory_review: None,
     };
 
     let insert_response = post_table_data(&pool, insert_request, &indexer_tx).await.unwrap();

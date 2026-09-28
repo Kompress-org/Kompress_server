@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::auth::rbac::{self, action};
+use crate::auth::rbac;
 use crate::catalog::shared::table_source;
 
 use super::documents::SourceEvidence;
@@ -43,8 +43,6 @@ pub(super) async fn source(
     if let Some(evidence) = &evidence {
         for record in std::iter::once(&evidence.line).chain(evidence.header.iter()) {
             rbac::authorize_catalogue_read_on(&mut **tx, role, record.source.table_id).await?;
-            rbac::authorize_catalogue_on(&mut **tx, role, record.source.table_id, action::UPDATE)
-                .await?;
             let source = table_source::load(&mut **tx, record.source.table_id).await?;
             if source.schema_id != schema {
                 return Err(Status::data_loss(
@@ -52,7 +50,7 @@ pub(super) async fn source(
                 ));
             }
             let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT",
+                "SELECT id FROM {} WHERE id = $1 AND {} FOR SHARE NOWAIT",
                 source.physical_relation(),
                 source.scope_predicate()
             )))

@@ -53,3 +53,29 @@ pub(crate) async fn validate_inventory_account_pair(
     }
     Ok(())
 }
+
+pub(crate) async fn source_posting(
+    tx: &mut Transaction<'_, Postgres>, schema_id: i64, table: i64, row: i64,
+) -> Result<Option<(i64, i64, jiff::civil::Date, crate::column_types::money::IsoMoney)>, Status> {
+    use sqlx::Row;
+    let date_column: Option<String> = sqlx::query_scalar(
+        "SELECT tax_point_date_physical_column FROM table_accounting_definitions WHERE schema_id = $1 AND table_definition_id = $2",
+    ).bind(schema_id).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(date_column) = date_column else { return Ok(None); };
+    let relations = super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    let source = crate::catalog::shared::table_source::load(&mut **tx, table).await?;
+    let posting = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT line.id, line.account_ref, line.side, line.amount, source.{date} AS business_date FROM {lines} line
+         JOIN {source} source ON source.id = line.source_record_id
+         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND line.deleted = FALSE",
+        date = crate::catalog::shared::table_source::quote(&date_column), lines = relations.journal_lines(), source = source.read_sql(),
+    ))).bind(table).bind(row).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let Some(posting) = posting else { return Ok(None); };
+    let currency = super::relations::accounting_currency(tx, &relations).await?;
+    let amount = crate::column_types::stored_decimal::read(&posting, "amount").map_err(crate::error::internal)?;
+    let side: super::posting::AccountSide = posting.try_get::<String, _>("side").map_err(crate::error::internal)?.parse().map_err(Status::data_loss)?;
+    let amount = match side { super::posting::AccountSide::Debit => amount, super::posting::AccountSide::Credit => -amount };
+    Ok(Some((posting.try_get("id").map_err(crate::error::internal)?, posting.try_get("account_ref").map_err(crate::error::internal)?,
+        posting.try_get::<jiff_sqlx::Date, _>("business_date").map_err(crate::error::internal)?.to_jiff(),
+        crate::column_types::money::money_from_decimal(amount, &currency).map_err(Status::data_loss)?)))
+}

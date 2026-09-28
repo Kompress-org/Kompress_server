@@ -66,6 +66,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_response = post_table_data(
         &context.pool,
@@ -87,6 +88,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_response =
         post_table_data(&context.pool, product_request, &context.indexer_tx)

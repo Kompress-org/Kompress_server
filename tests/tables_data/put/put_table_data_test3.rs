@@ -365,6 +365,7 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -384,6 +385,7 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -420,6 +422,7 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
         data: initial_data,
+        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -453,6 +456,7 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category1_data,
+        inventory_review: None,
     };
     let category1_response = post_table_data(&context.pool, category1_request, &context.indexer_tx).await.unwrap();
 
@@ -462,6 +466,7 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category2_data,
+        inventory_review: None,
     };
     let category2_response = post_table_data(&context.pool, category2_request, &context.indexer_tx).await.unwrap();
 
@@ -475,6 +480,7 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -537,6 +543,7 @@ async fn test_update_nonexistent_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -549,6 +556,7 @@ async fn test_update_nonexistent_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -595,6 +603,7 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
+        inventory_review: None,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -607,6 +616,7 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
+        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -621,6 +631,7 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         data: order_data,
+        inventory_review: None,
     };
     let order_response = post_table_data(&context.pool, order_request, &context.indexer_tx).await.unwrap();
 
