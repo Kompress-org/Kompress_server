@@ -25,7 +25,7 @@ choice!(RecognitionTrigger { Immediate => "immediate", ExplicitRecognition => "e
 choice!(AmountSemantics { UnitCost => "unit_cost", LineTotal => "line_total" });
 choice!(Ownership { ProfileOwned => "profile_owned", RequireOwnedFlag => "require_owned_flag" });
 choice!(BindingEffect {
-    Receipt => "receipt", Delivery => "delivery", CustomerReturn => "customer_return",
+    Opening => "opening", Receipt => "receipt", Delivery => "delivery", CustomerReturn => "customer_return",
     SupplierReturn => "supplier_return", Transfer => "transfer", Dispatch => "dispatch",
     Arrival => "arrival", StockCount => "stock_count", Scrap => "scrap",
     AcquisitionInvoice => "acquisition_invoice", SalesInvoice => "sales_invoice",
@@ -43,7 +43,7 @@ impl BindingEffect {
     pub fn requires_amount(self) -> bool {
         matches!(
             self,
-            Self::Receipt | Self::StockCount | Self::AcquisitionInvoice | Self::SalesInvoice | Self::SalesCredit
+            Self::Opening | Self::Receipt | Self::StockCount | Self::AcquisitionInvoice | Self::SalesInvoice | Self::SalesCredit
         )
     }
 

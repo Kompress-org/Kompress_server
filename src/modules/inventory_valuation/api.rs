@@ -258,7 +258,7 @@ pub(super) async fn workspace(
 pub(super) async fn create_pool(
     pool: &PgPool,
     context: &OperationContext<'_>,
-    mut input: api::CreatePoolRequest,
+    input: api::CreatePoolRequest,
 ) -> Result<api::Pool, Status> {
     operations::authorize(pool, context, None).await?;
     for table in [tables::POOLS, tables::QUANTITY_TARGETS, tables::OPERATIONS] {
@@ -300,10 +300,6 @@ pub(super) async fn create_pool(
         table_id: contract::id(&item.table_id)?,
         row_id: contract::id(&item.row_id)?,
     };
-    let mode = contract::mode(input.opening_mode)?;
-    if input.ledger_name.is_empty() && mode == OpeningMode::CreateQuantity {
-        input.ledger_name = format!("inventory:{}:{}", identity.table_id, identity.row_id);
-    }
     let expected = contract::decimal(&input.existing_quantity)?;
     let target = super::api_contract::quantity_target(input.column_target.as_ref(), &input.ledger_name, input.quantity_type)?;
     let request_fingerprint =
@@ -366,7 +362,7 @@ pub(super) async fn create_pool(
             pool_id: id,
             location: Location::Unlocated,
             target,
-            mode,
+            mode: OpeningMode::AttachExistingQuantity,
             expected_quantity: expected,
         },
     )

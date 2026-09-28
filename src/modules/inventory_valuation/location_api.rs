@@ -13,7 +13,7 @@ use crate::quantity_ledger::QuantityType;
 pub(super) async fn adopt(
     pool: &PgPool,
     context: &OperationContext<'_>,
-    mut input: api::AdoptLocationRequest,
+    input: api::AdoptLocationRequest,
 ) -> Result<api::Pool, Status> {
     operations::authorize(pool, context, None).await?;
     for table in [tables::QUANTITY_TARGETS, tables::OPERATIONS] {
@@ -52,14 +52,7 @@ pub(super) async fn adopt(
         table_id: contract::id(&record.table_id)?,
         row_id: contract::id(&record.row_id)?,
     };
-    let mode = contract::mode(input.opening_mode)?;
     let expected = contract::decimal(&input.existing_quantity)?;
-    if input.ledger_name.is_empty() && mode == OpeningMode::CreateQuantity {
-        input.ledger_name = format!(
-            "inventory:{pool_id}:location:{}:{}",
-            identity.table_id, identity.row_id
-        );
-    }
     let target = super::api_contract::quantity_target(input.column_target.as_ref(), &input.ledger_name, input.quantity_type)?;
     let fingerprint = snapshot::fingerprint(&serde_json::json!({ "location_setup": input }))?;
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
@@ -91,7 +84,7 @@ pub(super) async fn adopt(
             pool_id,
             location: Location::Site(identity),
             target,
-            mode,
+            mode: OpeningMode::AttachExistingQuantity,
             expected_quantity: expected,
         },
     )

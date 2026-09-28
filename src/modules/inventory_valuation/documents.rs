@@ -241,7 +241,8 @@ pub(super) async fn preflight(
 ) -> Result<(), Status> {
     if !matches!(
             binding.effect,
-            BindingEffect::Receipt
+            BindingEffect::Opening
+                | BindingEffect::Receipt
                 | BindingEffect::Delivery
                 | BindingEffect::Scrap
                 | BindingEffect::CustomerReturn
@@ -288,14 +289,23 @@ async fn derive_line(
     let item = identity(&line, &binding.item)?;
     let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
         .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition(format!("Set up opening stock and the stock quantity target for item {} before posting", item.row_id)))?;
+        .ok_or_else(|| Status::failed_precondition(format!("Select the ERP stock source for item {} before refreshing inventory", item.row_id)))?;
     let quantity = binding.units.convert(
         parse_decimal_exact(line.value(&binding.quantity)?)
             .map_err(Status::invalid_argument)?,
     )?;
-    let effective = temporal(&line, header, &binding.date)?;
+    let source_time = temporal(&line, header, &binding.date)?;
+    let opening = binding.effect == BindingEffect::Opening;
+    let effective = if opening {
+        let cutover = configuration::Settings::load(&mut **tx, binding.schema_id).await?.cutover;
+        if !source_time.same_precision(cutover) || source_time > cutover {
+            return Err(Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date"));
+        }
+        cutover
+    } else { source_time };
     let location = location(binding.location.as_ref(), &line, header)?;
-    let sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
+    let source_sequence = u64::try_from(line.dependency.source.row_id).map_err(crate::error::internal)?;
+    let sequence = if opening { 0 } else { source_sequence };
     let original = if let Some(column) = &binding.original {
         let original = identity(&line, column)?;
         rbac::authorize_catalogue_read_on(&mut **tx, actor.role, original.table_id).await?;
@@ -325,6 +335,20 @@ async fn derive_line(
         None
     };
     let movement = match binding.effect {
+        BindingEffect::Opening => Movement::Opening {
+            location,
+            portions: vec![CostPortion {
+                quantity,
+                total: accepted_cost(binding, &line, &currency, quantity)?,
+                finality: finality(binding, &line, header)?,
+            }],
+            acquisition_order: EffectiveOrder {
+                time: source_time,
+                sequence: if source_time == effective { 0 } else { source_sequence },
+                event: EventId(0),
+            },
+            mode: OpeningMode::AttachExistingQuantity,
+        },
         BindingEffect::Receipt => {
             let total = accepted_cost(binding, &line, &currency, quantity)?;
             Movement::Receipt {
@@ -618,14 +642,15 @@ pub(super) async fn refresh_sources(
                 }
             }
             if !active && old.is_none() { continue; }
-            let effective = if active { temporal(&line, header.as_ref(), &binding.date)? } else {
+            let effective = if active && binding.effect == BindingEffect::Opening { cutover }
+            else if active { temporal(&line, header.as_ref(), &binding.date)? } else {
                 old.as_ref().ok_or_else(|| Status::data_loss("Removed document movement is missing"))?.2.order.time
             };
             if old.is_none() && effective < cutover { continue; }
             pending.push((effective, line_id, binding.clone(), line, header, old, revision, fingerprint.clone(), active));
         }
     }
-    pending.sort_by_key(|(effective, line, binding, ..)| (*effective, *line, binding.id));
+    pending.sort_by_key(|(effective, line, binding, ..)| (*effective, binding.effect != BindingEffect::Opening, *line, binding.id));
     let mut unprocessed: BTreeSet<_> = pending.iter().filter_map(|(_, _, _, _, _, old, ..)| old.as_ref().map(|(_, _, event, _)| event.id)).collect();
     for (_, _, binding, line, header, old, revision, fingerprint, active) in pending {
         if let Some((_, _, event, _)) = &old { unprocessed.remove(&event.id); }

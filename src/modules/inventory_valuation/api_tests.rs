@@ -90,7 +90,6 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
             }),
             unit: "kg".into(),
             ledger_name: "public_stock".into(),
-            opening_mode: wire::OpeningMode::CreateQuantity as i32,
             existing_quantity: "0".into(),
             quantity_type: wire::StockQuantityType::Decimal as i32,
             reason: "Accept inventory control for this stock".into(),
@@ -280,6 +279,9 @@ async fn public_stock_flow_creates_previews_posts_and_explains_corrected_and_rec
 #[sqlx::test(migrations = false)]
 async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it(pool: PgPool) {
     let (actor, mut creation) = setup(&pool).await;
+    let mut missing_source = creation.clone();
+    missing_source.ledger_name.clear();
+    assert_eq!(api::create_pool(&pool, &actor, missing_source).await.unwrap_err().code(), tonic::Code::InvalidArgument);
     let mut tx = pool.begin().await.unwrap();
     crate::quantity_ledger::ledger::post_quantity_entry_in_transaction(
         &mut tx,
@@ -294,7 +296,6 @@ async fn public_opening_adoption_attaches_existing_quantity_without_reposting_it
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    creation.opening_mode = wire::OpeningMode::AttachExisting as i32;
     creation.existing_quantity = "9".into();
     assert!(
         api::create_pool(&pool, &actor, creation.clone())

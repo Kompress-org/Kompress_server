@@ -379,12 +379,12 @@ impl Binding {
         }
         match (&self.provisional, &self.estimate_reason, &self.estimate_date) {
             (None, None, None) => {}
-            (Some(flag), Some(reason), Some(date)) if self.effect == BindingEffect::Receipt => {
+            (Some(flag), Some(reason), Some(date)) if matches!(self.effect, BindingEffect::Opening | BindingEffect::Receipt) => {
                 flag.require(&[ColumnKind::Boolean])?;
                 reason.require(&[ColumnKind::Text])?;
                 date.require(&[ColumnKind::Date])?;
             }
-            _ => return Err(Status::invalid_argument("Provisional receipts require a boolean flag, estimate reason and estimate date mapping")),
+            _ => return Err(Status::invalid_argument("Provisional opening stock and receipts require a boolean flag, estimate reason and estimate date mapping")),
         }
         if let Some(date) = &self.accounting_date { date.require(&[ColumnKind::Date])?; }
         if matches!(

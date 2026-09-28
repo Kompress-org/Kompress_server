@@ -30,7 +30,7 @@ macro_rules! wire_enum {
 }
 
 wire_enum!(effect, effect_value, api::DocumentEffect, BindingEffect, {
-    Receipt => Receipt, Delivery => Delivery, Scrap => Scrap, CustomerReturn => CustomerReturn,
+    Opening => Opening, Receipt => Receipt, Delivery => Delivery, Scrap => Scrap, CustomerReturn => CustomerReturn,
     SupplierReturn => SupplierReturn, Transfer => Transfer, Dispatch => Dispatch, Arrival => Arrival,
     StockCount => StockCount, AcquisitionInvoice => AcquisitionInvoice, SalesInvoice => SalesInvoice,
     SalesCredit => SalesCredit, NoInventoryEffect => NoInventoryEffect,

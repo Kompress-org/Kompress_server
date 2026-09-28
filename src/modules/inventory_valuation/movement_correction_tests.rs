@@ -48,7 +48,6 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
             }),
             unit: "kg".into(),
             ledger_name: "correct_item_stock".into(),
-            opening_mode: wire::OpeningMode::CreateQuantity as i32,
             existing_quantity: "0".into(),
             reason: "Correct item".into(),
             quantity_type: wire::StockQuantityType::Decimal as i32,

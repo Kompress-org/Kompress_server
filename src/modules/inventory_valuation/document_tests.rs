@@ -23,6 +23,67 @@ fn flag(value: bool) -> Value {
 }
 
 #[sqlx::test(migrations = false)]
+async fn opening_documents_value_existing_erp_stock_without_writing_quantities(pool: PgPool) {
+    use crate::quantity_ledger::{PostQuantityEntry, QuantityChange, QuantityType};
+    use rust_decimal::Decimal;
+
+    let (actor, mut setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().row_id.clone();
+    let quantity = crate::quantity_ledger::post_quantity_entry(&pool, PostQuantityEntry {
+        profile_name: actor.profile_name.into(), name: setup.ledger_name.clone(),
+        quantity_type: QuantityType::Decimal, unit: "kg".into(), change: QuantityChange::Add(Decimal::from(7)),
+    }).await.unwrap();
+    setup.existing_quantity = "7".into();
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    assert_eq!(stock.opening_mode, wire::OpeningMode::AttachExisting as i32);
+    setup_binding(&pool, actor.actor_id, "opening_stock", "opening").await;
+    setup_binding(&pool, actor.actor_id, "deliveries", "delivery").await;
+    let delivery = header(&pool, actor.actor_id, "deliveries", "2026-01-01").await;
+    line(&pool, actor.actor_id, "deliveries", delivery, &item, "3", "0").await.unwrap();
+    update(&pool, actor.actor_id, "deliveries_headers", delivery, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let opening = header(&pool, actor.actor_id, "opening_stock", "2025-12-15").await;
+    let source = line(&pool, actor.actor_id, "opening_stock", opening, &item, "10", "100").await.unwrap();
+    update(&pool, actor.actor_id, "opening_stock_headers", opening, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+
+    let refreshed = super::api::refresh(&pool, &actor).await.unwrap();
+    assert_eq!(refreshed.refresh_state, wire::RefreshState::Current as i32, "{:?}", refreshed.warnings);
+    assert!(refreshed.bindings.iter().any(|binding| binding.effect == wire::DocumentEffect::Opening as i32));
+    let request = wire::PositionRequest { profile_name: actor.profile_name.into(), pool_id: stock.id.clone(), ..Default::default() };
+    let position = super::api::position(&pool, &actor, request.clone()).await.unwrap();
+    assert_eq!(position.physical[0].quantity, "7");
+    assert_eq!(position.remaining.as_ref().unwrap().carrying.parse::<Decimal>().unwrap(), Decimal::from(70));
+    assert_eq!(count_events(&pool).await, 2);
+    let mut tx = pool.begin().await.unwrap();
+    let schema = super::operations::scope(&mut tx, actor.profile_name).await.unwrap();
+    let calculation = super::calculation::load(&mut *tx, schema, stock.id.parse().unwrap(), position.calculation_id.parse().unwrap()).await.unwrap();
+    let opening_event = calculation.snapshot.inputs().events().iter().find(|event| matches!(event.movement, super::model::Movement::Opening { .. })).unwrap();
+    let super::model::Movement::Opening { acquisition_order, mode, .. } = &opening_event.movement else { unreachable!() };
+    assert_eq!(acquisition_order.time, super::model::EffectiveTime::Date("2025-12-15".parse().unwrap()));
+    assert_eq!(opening_event.order.time, super::model::EffectiveTime::Date("2026-01-01".parse().unwrap()));
+    assert_eq!(*mode, super::model::OpeningMode::AttachExistingQuantity);
+    tx.rollback().await.unwrap();
+
+    update(&pool, actor.actor_id, "opening_stock", source, HashMap::from([("accepted_cost".into(), text("200"))])).await.unwrap();
+    let refreshed = super::api::refresh(&pool, &actor).await.unwrap();
+    assert!(refreshed.warnings.is_empty(), "{:?}", refreshed.warnings);
+    let corrected = super::api::position(&pool, &actor, request.clone()).await.unwrap();
+    assert_eq!(corrected.remaining.as_ref().unwrap().carrying.parse::<Decimal>().unwrap(), Decimal::from(140));
+    assert_eq!(count_events(&pool).await, 2);
+
+    update(&pool, actor.actor_id, "opening_stock_headers", opening, HashMap::from([("business_date".into(), text("2026-01-02"))])).await.unwrap();
+    let invalid = super::api::refresh(&pool, &actor).await.unwrap();
+    assert_eq!(invalid.refresh_state, wire::RefreshState::Stale as i32);
+    assert!(invalid.warnings.iter().any(|warning| warning.problem.contains("Opening stock acquisition")));
+    let retained = super::api::position(&pool, &actor, request).await.unwrap();
+    assert_eq!(retained.calculation_id, corrected.calculation_id);
+    update(&pool, actor.actor_id, "opening_stock_headers", opening, HashMap::from([("business_date".into(), text("2025-12-15"))])).await.unwrap();
+    assert!(super::api::refresh(&pool, &actor).await.unwrap().warnings.is_empty());
+    let unchanged = crate::quantity_ledger::get_current_quantity(&pool, actor.profile_name, &stock.ledger_name).await.unwrap();
+    assert_eq!(unchanged.id, quantity.id);
+    assert_eq!(unchanged.balance, quantity.balance);
+}
+
+#[sqlx::test(migrations = false)]
 async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: PgPool) {
     let (actor, setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.as_ref().unwrap().row_id.clone();
