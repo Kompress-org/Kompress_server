@@ -655,6 +655,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
+                inventory_review: None,
             },
         ))
         .await
@@ -708,6 +709,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
+                inventory_review: None,
             },
         ))
         .await
@@ -743,6 +745,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
+                inventory_review: None,
             },
         ))
         .await
@@ -870,7 +873,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
     let changed = service
         .commit_table_data_import(import_request(
             actor_id,
-            CommitTableDataImportRequest { import_id },
+            CommitTableDataImportRequest { import_id, inventory_review: None },
         ))
         .await
         .expect_err("commit must reject a definition changed after staging");
@@ -926,6 +929,7 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
     })).await.unwrap();
     let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
         import_id,
+        inventory_review: None,
     })).await.unwrap().into_inner();
     assert_eq!(committed.inserted_rows, 6);
 }

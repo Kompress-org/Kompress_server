@@ -171,7 +171,7 @@ async fn delete_table_data_attempt(
         &mut quantities,
     )
     .await?;
-    crate::boolean_ledger::reverse_row_effects(
+    let projected_rows = crate::boolean_ledger::reverse_row_effects(
         &mut tx,
         &request.profile_name,
         resolved.table_definition_id,
@@ -218,7 +218,7 @@ async fn delete_table_data_attempt(
     let signature = serde_json::json!({"profile": request.profile_name, "table": request.table_name, "id": request.record_id, "revision": expected_revision});
     let inventory_preview = crate::modules::inventory_valuation::review_change(
         &mut tx, &request.profile_name, resolved.schema_id, resolved.table_definition_id, request.record_id,
-        crate::capabilities::RowMutation::Delete, actor_id, request.inventory_review.unwrap_or_default(), &signature, &mut quantities, accounting_before,
+        crate::capabilities::RowMutation::Delete, actor_id, request.inventory_review.unwrap_or_default(), &signature, &mut quantities, accounting_before, &projected_rows,
     ).await?;
     if let Some(preview) = inventory_preview {
         tx.rollback().await.map_err(crate::error::internal)?;

@@ -36,7 +36,7 @@ CREATE TABLE inventory_bindings (
     estimate_date_column_id BIGINT REFERENCES table_definition_columns(id),
     accounting_date_column_id BIGINT REFERENCES table_definition_columns(id),
     effect TEXT NOT NULL,
-    posting_trigger TEXT NOT NULL DEFAULT 'explicit',
+    posting_trigger TEXT NOT NULL DEFAULT 'quantity_contribution',
     amount_semantics TEXT NOT NULL DEFAULT 'line_total',
     ownership TEXT NOT NULL DEFAULT 'profile_owned',
     base_unit TEXT NOT NULL,

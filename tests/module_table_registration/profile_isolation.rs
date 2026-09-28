@@ -289,6 +289,7 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
     }]).await.unwrap();
     let committed = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id,
+        inventory_review: None,
     })).await.unwrap().into_inner();
     assert_eq!(committed.inserted_rows, 1);
     let references: Vec<(i64, String, String)> = sqlx::query_as(
@@ -316,6 +317,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     let before = [fixture.snapshot("first").await, fixture.snapshot("second").await];
     let error = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id: first_import.clone(),
+        inventory_review: None,
     })).await.unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument, "{error}");
     assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
@@ -329,6 +331,7 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     for _ in 0..2 {
         let committed = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
             import_id: second_import.clone(),
+            inventory_review: None,
         })).await.unwrap().into_inner();
         assert_eq!(committed.inserted_rows, 1);
         assert_eq!(fixture.count("second", "entries").await, 2);
@@ -352,6 +355,7 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     assert_eq!(fixture.stage(writer, &admin_import, "second", "entries", vec![row(first.inserted_id)]).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(fixture.rows.commit_table_data_import(request(writer, data::CommitTableDataImportRequest {
         import_id: admin_import.clone(),
+        inventory_review: None,
     })).await.unwrap_err().code(), Code::NotFound);
     assert!(!fixture.rows.abort_table_data_import(request(writer, data::AbortTableDataImportRequest {
         import_id: admin_import.clone(),
@@ -367,12 +371,14 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let before = [fixture.snapshot("first").await, fixture.snapshot("second").await];
     assert_eq!(fixture.rows.commit_table_data_import(request(writer, data::CommitTableDataImportRequest {
         import_id: own_import.clone(),
+        inventory_review: None,
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.snapshot("first").await, before[0]);
     assert_eq!(fixture.snapshot("second").await, before[1]);
     fixture.abort(writer, &own_import).await;
     fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id: admin_import,
+        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.count("first", "entries").await, 0);
     assert_eq!(fixture.count("second", "entries").await, 1);

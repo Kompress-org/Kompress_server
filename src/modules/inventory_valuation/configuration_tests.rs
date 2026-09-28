@@ -235,7 +235,8 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
         table_name: super::tables::SETTINGS.into(),
         data: values,
         ..Default::default()
-    }
+    },
+    inventory_review: None,
 }
 
 pub(super) async fn save(
@@ -362,4 +363,21 @@ async fn evidence_catalog_rejects_generic_writes_and_filters_other_profiles(pool
     .unwrap();
     assert_eq!(count, 0);
     assert!(!source.read_sql().contains("snapshot"));
+}
+
+#[sqlx::test(migrations = false)]
+async fn enabling_inventory_does_not_require_settings_for_unrelated_document_writes(pool: PgPool) {
+    let (db, actor) = setup(&pool).await;
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first").execute(&pool).await.unwrap();
+    crate::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "inventory_first".into(), table_name: "notes".into(),
+        columns: vec![td::ColumnDefinition { name: "text".into(), field_type: "TEXT".into(), ..Default::default() }],
+        ..Default::default()
+    }).await.unwrap();
+    let saved = save(&pool, actor, data::PostTableDataRequest {
+        profile_name: "inventory_first".into(), table_name: "notes".into(),
+        data: HashMap::from([("text".into(), Value { kind: Some(Kind::StringValue("Unrelated document".into())) })]), inventory_review: None,
+    }).await.unwrap();
+    assert!(saved.success);
+    assert!(saved.inventory_preview.is_none());
 }

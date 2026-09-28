@@ -157,7 +157,7 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
     Ok(())
 }
 
-async fn load_pool(
+pub(super) async fn load_pool(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     pool_id: i64,
@@ -303,7 +303,7 @@ pub(super) async fn prepare_on(
     tx: &mut Transaction<'_, Postgres>,
     context: &OperationContext<'_>,
     request_key: Uuid,
-    mut request: ManualRequest,
+    request: ManualRequest,
     sources: &BTreeMap<String, super::documents::SourceEvidence>,
 ) -> Result<Preview, Status> {
     prepare_document_on(tx, context, request_key, request, sources, vec![]).await
@@ -411,12 +411,11 @@ pub(super) async fn prepare_document_on(
                     ));
                 }
             }
-            let id: i64 = sqlx::query_scalar(
-                "SELECT nextval(pg_get_serial_sequence('inventory_events', 'id'))",
-            )
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(crate::error::internal)?;
+            let id = match draft.reserved_id {
+                Some(id) => id.0,
+                None => sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('inventory_events', 'id'))")
+                    .fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
+            };
             let replacement_source = if let Some(original) = draft.replaces {
                 super::movement_corrections::source(tx, schema_id, original, context.role).await?.0
             } else { None };

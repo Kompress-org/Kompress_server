@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::MoneyRounding;
+use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -330,10 +331,17 @@ pub(super) async fn preflight(
         PostingTrigger::RowWrite => "TRUE".to_owned(),
         PostingTrigger::QuantityContribution => format!("EXISTS (SELECT 1 FROM quantity_ledger_script_contributions contribution WHERE contribution.source_table_definition_id = {} AND contribution.source_row_id = source.id AND contribution.signed_amount <> 0)", binding.source_table_id),
     };
-    let unexplained: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT EXISTS (SELECT 1 FROM {} source {} WHERE source.deleted = FALSE AND {} AND NOT EXISTS (SELECT 1 FROM inventory_events event WHERE event.schema_id = $1 AND event.source_table_id = $2 AND event.source_row_id = source.id))",
-        source.read_sql(), join, predicate
-    ))).bind(binding.schema_id).bind(binding.source_table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let settings = configuration::Settings::load(&mut **tx, binding.schema_id).await?;
+    let date_owner = if binding.date.table_id == binding.source_table_id { "source" } else { "header" };
+    let query = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {} source {} WHERE source.deleted = FALSE AND {} AND {}.{} >= $3
+         AND NOT EXISTS (SELECT 1 FROM inventory_events event WHERE event.schema_id = $1 AND event.source_table_id = $2 AND event.source_row_id = source.id))",
+        source.read_sql(), join, predicate, date_owner, quote(&binding.date.physical)
+    ))).bind(binding.schema_id).bind(binding.source_table_id);
+    let unexplained = match settings.cutover {
+        EffectiveTime::Date(date) => query.bind(date.to_sqlx()).fetch_one(&mut **tx).await,
+        EffectiveTime::Instant(instant) => query.bind(instant.to_sqlx()).fetch_one(&mut **tx).await,
+    }.map_err(crate::error::internal)?;
     if unexplained {
         return Err(Status::failed_precondition(
             "Already-posted source records have no inventory history; reconcile their opening adoption before enabling this workflow",
@@ -345,7 +353,8 @@ pub(super) async fn preflight(
 async fn derive_line(
     tx: &mut Transaction<'_, Postgres>, actor: &OperationContext<'_>, binding: &Binding,
     line: &Record, header: Option<&Record>, accepted_revision_id: i64, fingerprint: &str,
-    counted_locations: &mut BTreeSet<(i64, Location)>,
+    counted_locations: &mut BTreeSet<(i64, Location, RecordIdentity)>,
+    planned: &BTreeMap<i64, PoolChange>, sources: &BTreeMap<String, SourceEvidence>, unprocessed: &BTreeSet<EventId>,
 ) -> Result<(i64, EventDraft, SourceEvidence), Status> {
     if let Some(owned) = &binding.owned {
         if value(&line, header, owned)? != "true" {
@@ -374,7 +383,16 @@ async fn derive_line(
             Some(active) => super::calculation::load(&mut **tx, binding.schema_id, pool_id, active).await?.snapshot.inputs().events().iter().map(|event| event.id.0).collect::<BTreeSet<_>>(),
             None => BTreeSet::new(),
         };
-        let ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id)).collect();
+        let change = planned.get(&pool_id);
+        let mut ids: Vec<_> = ids.into_iter().filter(|id| active_events.contains(id) && !change.is_some_and(|change|
+            change.corrections.iter().any(|correction| correction.event.0 == *id && matches!(correction.change, super::operation_model::MovementChange::Void)))).collect();
+        if let Some(change) = change {
+            for draft in &change.events {
+                if draft.external_identity.as_ref().and_then(|key| sources.get(key)).is_some_and(|source| source.line.source == original) {
+                    ids.push(draft.reserved_id.ok_or_else(|| Status::data_loss("A prepared document movement has no reserved identity"))?.0);
+                }
+            }
+        }
         let [id] = ids.as_slice() else {
             return Err(Status::failed_precondition(
                 "Select an original line with exactly one accepted movement for this item",
@@ -397,10 +415,10 @@ async fn derive_line(
             }
         }
         BindingEffect::StockCount => {
-            if !counted_locations.insert((pool_id, location)) {
+            if !counted_locations.insert((pool_id, location, header.unwrap_or(line).dependency.source)) {
                 return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location"));
             }
-            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source).await?;
+            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source, planned.get(&pool_id), unprocessed, actor.role).await?;
             let surplus = if quantity > before {
                 let difference = super::allocation::subtract(quantity, before)?;
                 Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
@@ -469,7 +487,7 @@ async fn derive_line(
         fields: line.snapshot(),
         header_fields: header.map(Record::snapshot).unwrap_or_default(),
     };
-    let draft = EventDraft { replaces: None,
+    let draft = EventDraft { reserved_id: None, replaces: None,
         effective,
         sequence,
         movement,
@@ -503,18 +521,30 @@ fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity
 
 async fn count_balance(
     tx: &mut Transaction<'_, Postgres>, schema: i64, pool: i64, active: Option<i64>,
-    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity,
+    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity, planned: Option<&PoolChange>, unprocessed: &BTreeSet<EventId>, role: &str,
 ) -> Result<rust_decimal::Decimal, Status> {
-    let Some(active) = active else { return Ok(rust_decimal::Decimal::ZERO); };
-    let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
-    calculation.snapshot.verify()?;
-    let inputs = calculation.snapshot.inputs();
+    let inputs = match active {
+        Some(active) => {
+            let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
+            calculation.snapshot.verify()?;
+            calculation.snapshot.inputs().clone()
+        }
+        None => super::snapshot::Inputs::new(operations::load_pool(tx, schema, pool, role).await?.0, vec![], vec![]),
+    };
     let replaced: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_events WHERE schema_id = $1 AND pool_id = $2 AND source_table_id = $3 AND source_row_id = $4")
         .bind(schema).bind(pool).bind(source_line.table_id).bind(source_line.row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    let events: Vec<_> = inputs.events().iter()
-        .filter(|event| !replaced.contains(&event.id.0) && (event.order.time, event.order.sequence) <= (effective, sequence)).cloned().collect();
+    let mut events = inputs.events().to_vec();
+    let mut costs = inputs.cost_revisions().to_vec();
+    if let Some(planned) = planned {
+        super::movement_corrections::revise(active, &mut events, &mut costs, &planned.corrections)?;
+        for draft in &planned.events {
+            let id = draft.reserved_id.ok_or_else(|| Status::data_loss("A prepared document movement has no reserved identity"))?;
+            events.push(Event { id, order: EffectiveOrder { time: draft.effective, sequence: draft.sequence, event: id }, movement: draft.movement.clone() });
+        }
+    }
+    events.retain(|event| !replaced.contains(&event.id.0) && !unprocessed.contains(&event.id) && (event.order.time, event.order.sequence) <= (effective, sequence));
     let ids: BTreeSet<_> = events.iter().map(|event| event.id).collect();
-    let costs = inputs.cost_revisions().iter().filter(|cost| ids.contains(&cost.receipt)).cloned().collect();
+    costs.retain(|cost| ids.contains(&cost.receipt));
     let before = super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate()?;
     Ok(before.physical.get(&location).copied().unwrap_or_default())
 }
@@ -609,9 +639,9 @@ pub(crate) async fn review_change(
     tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, table: i64, id: i64,
     mutation: RowMutation, actor_id: Option<Uuid>, review: common::proto::komp_ac::inventory_valuation::DocumentChangeReview,
     request_signature: &serde_json::Value, quantities: &mut crate::quantity_ledger::Reconciliation,
-    accounting_before: Option<super::accounting::DocumentPosting>,
+    accounting_before: Option<super::accounting::DocumentPosting>, projected_rows: &[crate::catalog::shared::row_data::ProjectedRow],
 ) -> Result<Option<common::proto::komp_ac::inventory_valuation::OperationPreview>, Status> {
-    review_changes(tx, profile, schema, &[DocumentChange { table, id, mutation, accounting_before }], actor_id, review, request_signature, quantities).await
+    review_changes(tx, profile, schema, &[DocumentChange { table, id, mutation, accounting_before }], actor_id, review, request_signature, quantities, projected_rows).await
 }
 
 pub(crate) struct DocumentChange {
@@ -623,6 +653,7 @@ pub(crate) struct DocumentChange {
 
 #[derive(Default)]
 pub(crate) struct DocumentBatch {
+    pub projected_rows: Vec<crate::catalog::shared::row_data::ProjectedRow>,
     pub changes: Vec<DocumentChange>,
     pub quantities: crate::quantity_ledger::Reconciliation,
 }
@@ -631,6 +662,7 @@ pub(crate) async fn review_changes(
     tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, changes: &[DocumentChange],
     actor_id: Option<Uuid>, review: common::proto::komp_ac::inventory_valuation::DocumentChangeReview,
     request_signature: &serde_json::Value, quantities: &mut crate::quantity_ledger::Reconciliation,
+    projected_rows: &[crate::catalog::shared::row_data::ProjectedRow],
 ) -> Result<Option<common::proto::komp_ac::inventory_valuation::OperationPreview>, Status> {
     use super::operation_model::{MovementChange, MovementCorrection};
     let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
@@ -653,11 +685,21 @@ pub(crate) async fn review_changes(
             after: super::accounting::capture_document_posting(tx, profile, schema, change.table, change.id).await?,
         });
     }
+    for row in projected_rows.iter().chain(quantities.projected_rows()) {
+        lock_source(tx, schema, row.table_definition_id).await?;
+        let bindings: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2) ORDER BY id",
+        ).bind(schema).bind(row.table_definition_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+        for binding in bindings { work.push((row.table_definition_id, row.row_id, binding)); }
+    }
+    work.sort_unstable();
+    work.dedup();
     if work.is_empty() {
         if !review.fingerprint.is_empty() { return Err(Status::failed_precondition("The document preview is no longer applicable")); }
         quantities.finish()?;
         return Ok(None);
     }
+    let cutover = configuration::Settings::load(&mut **tx, schema).await?.cutover;
     let actor_id = actor_id.ok_or_else(|| Status::unauthenticated("Inventory document changes require an authenticated actor"))?;
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
         .bind(actor_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -666,6 +708,7 @@ pub(crate) async fn review_changes(
     let mut sources = BTreeMap::new();
     let mut counted = BTreeSet::new();
     let mut visited = BTreeSet::new();
+    let mut pending = Vec::new();
     for (table, id, binding_id) in work {
         let binding = Binding::load(&mut **tx, schema, binding_id).await?;
         let fingerprint = binding.fingerprint()?;
@@ -718,39 +761,51 @@ pub(crate) async fn review_changes(
                 }
             }
             if !active && old.is_none() { continue; }
-            let source = evidence(&binding, revision, &fingerprint, &line, header.as_ref());
-            let mut proposed = if active {
-                Some(derive_line(tx, &actor, &binding, &line, header.as_ref(), revision, &fingerprint, &mut counted).await?)
-            } else { None };
-            if let (Some((old_pool, _, old_event, saved)), Some((pool, draft, _))) = (&old, &mut proposed) {
-                if old_pool != pool && receipt_cost_unchanged(&binding, saved, &line, header.as_ref()) {
-                    if let (Movement::Receipt { portions: before, .. }, Movement::Receipt { portions: after, .. }) = (&old_event.movement, &mut draft.movement) { *after = before.clone(); }
-                }
+            let effective = if active { temporal(&line, header.as_ref(), &binding.date)? } else {
+                old.as_ref().ok_or_else(|| Status::data_loss("Removed document movement is missing"))?.2.order.time
+            };
+            if old.is_none() && effective < cutover { continue; }
+            pending.push((effective, line_id, binding.clone(), line, header, old, revision, fingerprint.clone(), active));
+        }
+    }
+    pending.sort_by_key(|(effective, line, binding, ..)| (*effective, *line, binding.id));
+    let mut unprocessed: BTreeSet<_> = pending.iter().filter_map(|(_, _, _, _, _, old, ..)| old.as_ref().map(|(_, _, event, _)| event.id)).collect();
+    for (_, _, binding, line, header, old, revision, fingerprint, active) in pending {
+        if let Some((_, _, event, _)) = &old { unprocessed.remove(&event.id); }
+        let source = evidence(&binding, revision, &fingerprint, &line, header.as_ref());
+        let mut proposed = if active {
+            Some(derive_line(tx, &actor, &binding, &line, header.as_ref(), revision, &fingerprint, &mut counted, &pools, &sources, &unprocessed).await?)
+        } else { None };
+        if let (Some((old_pool, _, old_event, saved)), Some((pool, draft, _))) = (&old, &mut proposed) {
+            if old_pool != pool && receipt_cost_unchanged(&binding, saved, &line, header.as_ref()) {
+                if let (Movement::Receipt { portions: before, .. }, Movement::Receipt { portions: after, .. }) = (&old_event.movement, &mut draft.movement) { *after = before.clone(); }
             }
-            match (old, proposed) {
-                (Some((old_pool, calculation, event, saved)), Some((pool, mut draft, source))) if old_pool == pool => {
-                    draft.external_identity = None;
-                    let change = match &draft.movement {
-                        Movement::Receipt { location, .. } if receipt_cost_unchanged(&binding, &saved, &line, header.as_ref()) =>
-                            MovementChange::AmendReceiptDetails { effective: draft.effective, location: *location, accounting_date: draft.accounting_date },
-                        _ => MovementChange::Replace { replacement: draft },
-                    };
+        }
+        match (old, proposed) {
+            (Some((old_pool, calculation, event, saved)), Some((pool, mut draft, source))) if old_pool == pool => {
+                draft.external_identity = None;
+                let change = match &draft.movement {
+                    Movement::Receipt { location, .. } if receipt_cost_unchanged(&binding, &saved, &line, header.as_ref()) =>
+                        MovementChange::AmendReceiptDetails { effective: draft.effective, location: *location, accounting_date: draft.accounting_date },
+                    _ => MovementChange::Replace { replacement: draft },
+                };
+                sources.insert(format!("correction:{}", event.id.0), source);
+                pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] })
+                    .corrections.push(MovementCorrection { event: event.id, expected_calculation: calculation, change });
+            }
+            (old, proposed) => {
+                let replaces = if let Some((pool, calculation, event, _)) = old {
                     sources.insert(format!("correction:{}", event.id.0), source);
                     pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] })
-                        .corrections.push(MovementCorrection { event: event.id, expected_calculation: calculation, change });
-                }
-                (old, proposed) => {
-                    let replaces = if let Some((pool, calculation, event, _)) = old {
-                        sources.insert(format!("correction:{}", event.id.0), source);
-                        pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] })
-                            .corrections.push(MovementCorrection { event: event.id, expected_calculation: calculation, change: MovementChange::Void });
-                        Some(event.id)
-                    } else { None };
-                    if let Some((pool, mut draft, source)) = proposed {
-                        draft.replaces = replaces;
-                        sources.insert(draft.external_identity.clone().ok_or_else(|| Status::data_loss("Document event has no identity"))?, source);
-                        pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] }).events.push(draft);
-                    }
+                        .corrections.push(MovementCorrection { event: event.id, expected_calculation: calculation, change: MovementChange::Void });
+                    Some(event.id)
+                } else { None };
+                if let Some((pool, mut draft, source)) = proposed {
+                    draft.replaces = replaces;
+                    draft.reserved_id = Some(EventId(sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('inventory_events', 'id'))")
+                        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?));
+                    sources.insert(draft.external_identity.clone().ok_or_else(|| Status::data_loss("Document event has no identity"))?, source);
+                    pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] }).events.push(draft);
                 }
             }
         }
@@ -789,9 +844,13 @@ async fn review_fingerprint(
         .enumerate().map(|(index, event)| (event.event.id, EventId(-(index as i64) - 1))).collect();
     let new_obligations: BTreeMap<_, _> = preview.prepared.pools.iter().flat_map(|pool| &pool.accounting)
         .enumerate().map(|(index, obligation)| (obligation.id, -(index as i64) - 1)).collect();
+    let targets: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_quantity_targets WHERE schema_id = $1 AND adoption_operation_id = $2 ORDER BY pool_id, id")
+        .bind(schema).bind(preview.operation_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    let new_targets: BTreeMap<_, _> = targets.into_iter().enumerate().map(|(index, id)| (id, -(index as i64) - 1)).collect();
     let mut links = BTreeMap::new();
     for pool in &preview.prepared.pools {
-        for source in pool.events.iter().filter_map(|event| event.source.as_ref()) {
+        for source in pool.events.iter().filter_map(|event| event.source.as_ref())
+            .chain(pool.corrections.iter().flatten().filter_map(|correction| correction.source.as_ref())) {
             for record in std::iter::once(&source.line).chain(source.header.iter()) {
                 let fields: Vec<(String, i64)> = sqlx::query_as(
                     "SELECT column_meta.physical_name, link.linked_table_id FROM table_definition_columns column_meta JOIN table_definition_links link ON link.column_id = column_meta.id WHERE column_meta.table_definition_id = $1",
@@ -815,23 +874,47 @@ async fn review_fingerprint(
             if let Some(id) = inserted.get(&record.source) { record.source.row_id = *id; }
         }
     };
+    let normalize_movement = |movement: &mut Movement| {
+        let original = match movement {
+            Movement::CustomerReturn { issue, .. } => Some(issue),
+            Movement::SupplierReturn { receipt, .. } => Some(receipt),
+            Movement::Arrival { dispatch, .. } => Some(dispatch),
+            _ => None,
+        };
+        if let Some(original) = original {
+            if let Some(id) = new_events.get(original) { *original = *id; }
+        }
+    };
     let mut plans = Vec::new();
     for pool in &preview.prepared.pools {
         let calculation = super::calculation::load(&mut **tx, schema, pool.pool_id, pool.calculation_id).await?;
         let mut dependencies = calculation.dependencies.clone();
+        for target in &mut dependencies.quantity_target_ids {
+            if let Some(id) = new_targets.get(target) { *target = *id; }
+        }
         for record in &mut dependencies.sources {
             if let Some(id) = inserted.get(&record.source) { record.source.row_id = *id; }
         }
+        let mut ordered: Vec<_> = calculation.snapshot.inputs().events().iter().collect();
+        ordered.sort_by_key(|event| event.order);
+        let order: BTreeMap<_, _> = ordered.iter().enumerate().map(|(index, event)| (event.id, index as u64)).collect();
         let mut events = pool.events.clone();
         for event in &mut events {
+            let position = order[&event.event.id];
             let normalized = new_events[&event.event.id];
             event.event.id = normalized;
             event.event.order.event = normalized;
             event.external_identity = None;
+            normalize_movement(&mut event.event.movement);
             if let Some(source) = &mut event.source {
-                if inserted.contains_key(&source.line.source) { event.event.order.sequence = 0; }
+                if inserted.contains_key(&source.line.source) { event.event.order.sequence = position; }
                 normalize_source(source);
             }
+        }
+        let mut corrections = pool.corrections.clone();
+        for correction in corrections.iter_mut().flatten() {
+            if let Some(source) = &mut correction.source { normalize_source(source); }
+            if let Some(after) = &mut correction.after { normalize_movement(&mut after.movement); }
         }
         let mut obligations = pool.accounting.clone();
         for obligation in &mut obligations {
@@ -849,7 +932,7 @@ async fn review_fingerprint(
         plans.push(serde_json::json!({
             "pool": pool.pool_id, "previous": calculation.previous_id, "generation": calculation.expected_generation,
             "policy": calculation.policy_revision_id, "dependencies": dependencies,
-            "events": events, "costs": pool.costs, "corrections": pool.corrections, "accounting": obligations,
+            "events": events, "costs": pool.costs, "corrections": corrections, "accounting": obligations,
         }));
     }
     super::snapshot::fingerprint(&serde_json::json!({

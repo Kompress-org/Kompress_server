@@ -448,6 +448,7 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
     }
     let committed = fixture.service().commit_table_data_import(fixture.request(CommitTableDataImportRequest {
         import_id,
+        inventory_review: None,
     })).await.expect("physical-looking aliases must not be resolved a second time at commit").into_inner();
     assert_eq!(committed.inserted_rows, 2);
     let imported_ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -674,6 +675,7 @@ async fn failed_money_import_rolls_back_earlier_rows_and_search_outbox_changes()
     fixture.stage(&import_id, vec![fixture.row("12.5"), invalid]).await.unwrap();
     let error = fixture.service().commit_table_data_import(fixture.request(CommitTableDataImportRequest {
         import_id: import_id.clone(),
+        inventory_review: None,
     })).await.expect_err("an invalid second money row must reject the import");
     assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
         .and_then(|value| value.to_str().ok()), Some("1"), "the first staged row must succeed before the failure: {error}");

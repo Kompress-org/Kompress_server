@@ -760,8 +760,7 @@ async fn insert_transfer_rows(
                 &mut quantities,
             )
             .await?;
-            quantities.finish()?;
-            crate::boolean_ledger::reconcile_script_effects(
+            let _projected_rows = crate::boolean_ledger::reconcile_script_effects(
                 tx,
                 &definition.profile_name,
                 definition.table_definition_id,
@@ -772,6 +771,7 @@ async fn insert_transfer_rows(
             )
             .await?;
         }
+        quantities.finish()?;
     }
     Ok(())
 }

@@ -48,6 +48,8 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
                 name: "Label".into(),
                 field_type: "text".into(),
                 ..Default::default()
+            }, td::ColumnDefinition {
+                name: "stock".into(), field_type: "numeric".into(), quantity_ledger: true, ..Default::default()
             }],
             row_display_columns: vec!["Label".into()],
             ..Default::default()
@@ -93,6 +95,7 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
             existing_quantity: "0".into(),
             quantity_type: wire::StockQuantityType::Decimal as i32,
             reason: "Accept inventory control for this stock".into(),
+            column_target: None,
         },
     )
 }

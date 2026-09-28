@@ -1,5 +1,5 @@
-use crate::catalog::shared::row_data::PhysicalRow;
-use std::collections::{BTreeMap, HashMap};
+use crate::catalog::shared::row_data::{PhysicalRow, ProjectedRow};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
@@ -38,6 +38,7 @@ struct ResolvedTarget {
 /// document coordinator must match every nonzero change before committing.
 #[derive(Default)]
 pub(crate) struct Reconciliation {
+    projected_rows: BTreeSet<ProjectedRow>,
     pending: BTreeMap<String, ReconciledQuantity>,
 }
 
@@ -50,12 +51,17 @@ pub(crate) struct ReconciledQuantity {
 }
 
 impl Reconciliation {
+    pub(crate) fn projected_rows(&self) -> impl Iterator<Item = &ProjectedRow> {
+        self.projected_rows.iter()
+    }
+
     pub(crate) fn finish(&self) -> Result<(), Status> {
         if self.pending.values().all(|change| change.delta.is_zero()) { return Ok(()); }
         Err(Status::failed_precondition("A quantity script changed valued stock without matching source facts; check the document's inventory mapping"))
     }
 
     pub(crate) fn merge(&mut self, other: Self) -> Result<(), Status> {
+        self.projected_rows.extend(other.projected_rows);
         for (name, next) in other.pending {
             match self.pending.get_mut(&name) {
                 Some(previous) => {
@@ -86,6 +92,9 @@ impl Reconciliation {
         &mut self, tx: &mut Transaction<'_, Postgres>, profile: &str,
         target: &ResolvedTarget, delta: Decimal,
     ) -> Result<(), Status> {
+        if !delta.is_zero() {
+            self.projected_rows.insert(ProjectedRow { table_definition_id: target.table_definition_id, row_id: target.row_id });
+        }
         let name = format!("column:{}:{}:{}", target.table_definition_id, target.row_id, target.physical_column);
         let request = PostQuantityEntry { profile_name: profile.into(), name: name.clone(), quantity_type: target.quantity_type,
             unit: target.unit.clone(), change: if delta.is_sign_negative() { QuantityChange::Subtract(negate(delta)?) } else { QuantityChange::Add(delta) } };

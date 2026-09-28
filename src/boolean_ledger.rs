@@ -1,4 +1,4 @@
-use crate::catalog::shared::row_data::PhysicalRow;
+use crate::catalog::shared::row_data::{PhysicalRow, ProjectedRow};
 use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{BooleanLedgerOperator, ColumnDefinition};
@@ -26,7 +26,7 @@ pub(crate) async fn reconcile_script_effects(
     script_id: i64,
     row_data: &PhysicalRow<String>,
     effects: &[BooleanLedgerEffect],
-) -> Result<(), Status> {
+) -> Result<Vec<ProjectedRow>, Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
                   target_physical_column
@@ -153,10 +153,15 @@ pub(crate) async fn reconcile_script_effects(
         push_target(&mut touched, target);
     }
 
+    let mut projected = Vec::new();
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
+        if project_target(tx, profile_name, &target).await? {
+            projected.push(ProjectedRow { table_definition_id: target.table_definition_id, row_id: target.row_id });
+        }
     }
-    Ok(())
+    projected.sort_unstable();
+    projected.dedup();
+    Ok(projected)
 }
 
 pub(crate) async fn reverse_row_effects(
@@ -164,7 +169,7 @@ pub(crate) async fn reverse_row_effects(
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
-) -> Result<(), Status> {
+) -> Result<Vec<ProjectedRow>, Status> {
     let rows = sqlx::query(
         r#"SELECT target_table_definition_id, target_row_id, target_physical_column
            FROM boolean_ledger_script_contributions
@@ -207,10 +212,15 @@ pub(crate) async fn reverse_row_effects(
             "Failed to remove Boolean ledger contributions: {error}"
         ))
     })?;
+    let mut projected = Vec::new();
     for target in touched {
-        project_target(tx, profile_name, &target).await?;
+        if project_target(tx, profile_name, &target).await? {
+            projected.push(ProjectedRow { table_definition_id: target.table_definition_id, row_id: target.row_id });
+        }
     }
-    Ok(())
+    projected.sort_unstable();
+    projected.dedup();
+    Ok(projected)
 }
 
 async fn resolve_target(
@@ -369,7 +379,7 @@ async fn project_target(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     target: &BooleanTarget,
-) -> Result<(), Status> {
+) -> Result<bool, Status> {
     let aggregate = match target.operator {
         BooleanLedgerOperator::Any => "BOOL_OR(value)",
         BooleanLedgerOperator::All => "BOOL_AND(value)",
@@ -396,12 +406,13 @@ async fn project_target(
             crate::error::internal(format!("Failed to aggregate Boolean ledger: {error}"))
         })?;
     let update = format!(
-        "UPDATE {}.{} SET {} = $1 WHERE id = $2",
+        "UPDATE {}.{} SET {} = $1 WHERE id = $2 AND {} IS DISTINCT FROM $1",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name),
+        quote_identifier(&target.physical_column),
         quote_identifier(&target.physical_column)
     );
-    sqlx::query(sqlx::AssertSqlSafe(update))
+    let updated = sqlx::query(sqlx::AssertSqlSafe(update))
         .bind(value)
         .bind(target.row_id)
         .execute(&mut **tx)
@@ -409,6 +420,7 @@ async fn project_target(
         .map_err(|error| {
             crate::error::internal(format!("Failed to project Boolean ledger value: {error}"))
         })?;
+    if updated.rows_affected() == 0 { return Ok(false); }
     enqueue_search_index_job(
         tx,
         profile_name,
@@ -422,7 +434,7 @@ async fn project_target(
             "Failed to persist Boolean target indexing job: {error}"
         ))
     })?;
-    Ok(())
+    Ok(true)
 }
 
 fn push_target(targets: &mut Vec<BooleanTarget>, target: BooleanTarget) {

@@ -575,3 +575,54 @@ async fn deferred_recognition_retains_explicit_pending_deltas_without_journals(p
         .is_err()
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn ordinary_asset_postings_are_subtracted_from_inventory_postings(pool: PgPool) {
+    let fixture = setup(&pool, false).await;
+    let preview = operations::prepare(&pool, &context(&fixture), Uuid::new_v4(),
+        movements(&fixture, vec![receipt(1, dec!(10), dec!(50))])).await.unwrap();
+    let source = fixture.source.source;
+    let mut plans = preview.prepared.pools;
+    let obligation = &mut plans[0].accounting[0];
+    obligation.document_sources.push(source);
+    let posting = accounting::DocumentPosting {
+        source, line_id: 1, account: obligation.rule.asset, date: obligation.business_date,
+        amount: IsoMoney::from_decimal(dec!(50), rusty_money::iso::EUR),
+    };
+    accounting::reconcile_document_postings(&mut plans, &[accounting::DocumentAccountingChange { before: None, after: Some(posting.clone()) }]).unwrap();
+    assert_eq!(*plans[0].accounting[0].posting_delta().unwrap().amount(), dec!(0));
+    assert_eq!(*plans[0].accounting[0].change.carrying_delta.amount(), dec!(50));
+
+    let obligation = &mut plans[0].accounting[0];
+    obligation.document_postings.clear();
+    obligation.change.before = obligation.change.after.clone();
+    obligation.change.after.as_mut().unwrap().carrying = IsoMoney::from_decimal(dec!(5), rusty_money::iso::EUR);
+    obligation.change.carrying_delta = IsoMoney::from_decimal(dec!(-45), rusty_money::iso::EUR);
+    let mut corrected = posting.clone();
+    corrected.line_id = 2;
+    corrected.amount = IsoMoney::from_decimal(dec!(5), rusty_money::iso::EUR);
+    accounting::reconcile_document_postings(&mut plans, &[accounting::DocumentAccountingChange { before: Some(posting), after: Some(corrected) }]).unwrap();
+    assert_eq!(*plans[0].accounting[0].posting_delta().unwrap().amount(), dec!(0));
+
+    let obligation = &mut plans[0].accounting[0];
+    obligation.change.carrying_delta = IsoMoney::from_decimal(dec!(-40), rusty_money::iso::EUR);
+    assert_eq!(*obligation.posting_delta().unwrap().amount(), dec!(5));
+}
+
+#[sqlx::test(migrations = false)]
+async fn invoice_asset_posting_is_shared_across_its_stock_lines(pool: PgPool) {
+    let fixture = setup(&pool, false).await;
+    let preview = operations::prepare(&pool, &context(&fixture), Uuid::new_v4(),
+        movements(&fixture, vec![receipt(1, dec!(10), dec!(50)), receipt(1, dec!(20), dec!(100))])).await.unwrap();
+    let mut plans = preview.prepared.pools;
+    let source = fixture.source.source;
+    for obligation in &mut plans[0].accounting { obligation.document_sources.push(source); }
+    let first = &plans[0].accounting[0];
+    let posting = accounting::DocumentPosting { source, line_id: 1, account: first.rule.asset, date: first.business_date,
+        amount: IsoMoney::from_decimal(dec!(150), rusty_money::iso::EUR) };
+    accounting::reconcile_document_postings(&mut plans, &[accounting::DocumentAccountingChange { before: None, after: Some(posting) }]).unwrap();
+    assert_eq!(plans[0].accounting.len(), 2);
+    for obligation in &plans[0].accounting { assert!(obligation.posting_delta().unwrap().is_zero()); }
+    assert_eq!(*plans[0].accounting[0].document_postings[0].amount.amount(), dec!(50));
+    assert_eq!(*plans[0].accounting[1].document_postings[0].amount.amount(), dec!(100));
+}

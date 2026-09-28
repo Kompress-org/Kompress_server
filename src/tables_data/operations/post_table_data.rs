@@ -1149,6 +1149,7 @@ async fn post_table_data_attempt(
 
     let quantity_reconciliation_started = Instant::now();
     let mut quantities = crate::quantity_ledger::Reconciliation::default();
+    let mut projected_rows = Vec::new();
     for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_effects(
             &mut *tx,
@@ -1161,7 +1162,7 @@ async fn post_table_data_attempt(
             &mut quantities,
         )
         .await?;
-        crate::boolean_ledger::reconcile_script_effects(
+        projected_rows.extend(crate::boolean_ledger::reconcile_script_effects(
             &mut *tx,
             &profile_name,
             table_def.id,
@@ -1170,7 +1171,7 @@ async fn post_table_data_attempt(
             &string_data_for_scripts,
             &effects.boolean,
         )
-        .await?;
+        .await?);
     }
     let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
@@ -1216,6 +1217,7 @@ async fn post_table_data_attempt(
     ).await?;
     let inventory_preview = if let Some(batch) = inventory_batch {
         batch.quantities.merge(quantities)?;
+        batch.projected_rows.extend(projected_rows);
         batch.changes.push(crate::modules::inventory_valuation::DocumentChange {
             table: table_def.id, id: inserted_id, mutation: crate::capabilities::RowMutation::Insert, accounting_before: None,
         });
@@ -1223,7 +1225,7 @@ async fn post_table_data_attempt(
     } else {
         crate::modules::inventory_valuation::review_change(
             &mut *tx, &profile_name, schema_id, table_def.id, inserted_id,
-            crate::capabilities::RowMutation::Insert, selected_by_user_id, review, &request_signature, &mut quantities, None,
+            crate::capabilities::RowMutation::Insert, selected_by_user_id, review, &request_signature, &mut quantities, None, &projected_rows,
         ).await?
     };
     if let Some(preview) = inventory_preview {

@@ -240,6 +240,7 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
         }
     };
     Ok(operation::EventDraft {
+        reserved_id: None,
         replaces: if value.replaces_event_id.is_empty() { None } else { Some(EventId(id(&value.replaces_event_id)?)) },
         effective,
         sequence: sequence(&value.sequence)?,

@@ -186,7 +186,12 @@ async fn commit_attempt(
     }
 
     let mut inventory = crate::modules::inventory_valuation::DocumentBatch::default();
-    let signature = serde_json::json!({ "import": import_id, "rows": rows.iter().map(|(table, row)| (table, row.encode_to_vec())).collect::<Vec<_>>() });
+    let signature = serde_json::json!({ "import": import_id, "rows": rows.iter().map(|(table, row)| {
+        let fields = row.data.iter().map(|(column, value)| (column, value.encode_to_vec())).collect::<std::collections::BTreeMap<_, _>>();
+        let mut metadata = row.clone();
+        metadata.data.clear();
+        (table, metadata.encode_to_vec(), fields)
+    }).collect::<Vec<_>>() });
     let responses = with_search_index_priority(
         SearchIndexPriority::Import,
         apply_rows_in_transaction(
@@ -204,7 +209,7 @@ async fn commit_attempt(
     .await?;
     let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *transaction, &profile_name).await?;
     if let Some(preview) = crate::modules::inventory_valuation::review_changes(
-        &mut transaction, &profile_name, schema, &inventory.changes, Some(actor_id), review, &signature, &mut inventory.quantities,
+        &mut transaction, &profile_name, schema, &inventory.changes, Some(actor_id), review, &signature, &mut inventory.quantities, &inventory.projected_rows,
     ).await? {
         transaction.rollback().await.map_err(crate::error::internal)?;
         return Ok(CommitTableDataImportResponse { success: false, inserted_rows: 0, inventory_preview: Some(preview) });

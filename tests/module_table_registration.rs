@@ -2350,6 +2350,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     })).await.unwrap();
     let invalid_import = rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
         import_id: invalid_id,
+        inventory_review: None,
     })).await.expect_err("cross-profile reference must reject the import");
     assert_ne!(invalid_import.code(), Code::PermissionDenied);
     assert_eq!(invalid_import.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
@@ -2369,7 +2370,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     assert_eq!(staged.data["computed"], text("first"));
     assert!(!staged.data.contains_key("Renamed input"));
     assert!(!staged.data.contains_key("profile_id"));
-    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id })).await.unwrap();
+    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id, inventory_review: None })).await.unwrap();
     let stored: (i64, String, String, String, String, i64) = sqlx::query_as(
         "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
          FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id",

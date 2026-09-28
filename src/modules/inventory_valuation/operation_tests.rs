@@ -78,7 +78,7 @@ fn day(day: i8) -> EffectiveTime {
 }
 
 pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> EventDraft {
-    EventDraft { replaces: None,
+    EventDraft { reserved_id: None, replaces: None,
         effective: day(day_number),
         sequence: 1,
         movement: Movement::Receipt {
@@ -95,7 +95,7 @@ pub(super) fn receipt(day_number: i8, quantity: Decimal, cost: Decimal) -> Event
 }
 
 pub(super) fn issue(day_number: i8, quantity: Decimal) -> EventDraft {
-    EventDraft { replaces: None,
+    EventDraft { reserved_id: None, replaces: None,
         effective: day(day_number),
         sequence: 2,
         movement: Movement::Issue {

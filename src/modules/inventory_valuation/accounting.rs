@@ -470,7 +470,10 @@ pub(crate) async fn capture_document_posting(
 ) -> Result<Option<DocumentPosting>, Status> {
     let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM profile_modules WHERE scope_name = $1 AND module_id = 'inventory_valuation')")
         .bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if !enabled || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
+    if !enabled { return Ok(None); }
+    let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
+        .bind(schema).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
     Ok(books::source_posting(tx, schema, table, row).await?.map(|(line_id, account, date, amount)| DocumentPosting {
         source: super::model::RecordIdentity { table_id: table, row_id: row }, line_id, account, date: BusinessDate(date), amount,
     }))
@@ -498,21 +501,36 @@ pub(super) fn reconcile_document_postings(
 ) -> Result<(), Status> {
     for change in changes.iter().filter(|change| change.changed()) {
         for (posting, reverse) in change.before.iter().map(|p| (p, true)).chain(change.after.iter().map(|p| (p, false))) {
-            let mut eligible = plans.iter_mut().flat_map(|pool| pool.accounting.iter_mut()).filter(|obligation| {
-                obligation.rule.asset == posting.account
-                    && obligation.business_date == posting.date
-                    && obligation.document_sources.contains(&posting.source)
-            });
-            if let Some(obligation) = eligible.next() {
-                if obligation.state == ObligationState::Pending {
-                    return Err(Status::failed_precondition("This document already posts its stock asset account; configure immediate inventory recognition for this document"));
+            if posting.amount.is_zero() { continue; }
+            let mut eligible = Vec::new();
+            for (pool_index, pool) in plans.iter().enumerate() {
+                for (index, obligation) in pool.accounting.iter().enumerate() {
+                    let effect = if reverse { &obligation.change.before } else { &obligation.change.after };
+                    if obligation.rule.asset == posting.account && obligation.business_date == posting.date
+                        && obligation.document_sources.contains(&posting.source) {
+                        if let Some(effect) = effect { eligible.push((pool_index, index, effect.carrying.amount().abs())); }
+                    }
                 }
+            }
+            if eligible.is_empty() {
+                if plans.iter().flat_map(|pool| &pool.accounting).any(|obligation| obligation.rule.asset == posting.account) {
+                    return Err(Status::failed_precondition("The document's stock accounting date or source does not match its inventory facts"));
+                }
+                continue;
+            }
+            if eligible.iter().any(|(pool, index, _)| plans[*pool].accounting[*index].rule.trigger == RecognitionTrigger::ExplicitRecognition) {
+                return Err(Status::failed_precondition("This document already posts its stock asset account; configure immediate inventory recognition for this document"));
+            }
+            let has_value = eligible.iter().any(|(_, _, weight)| !weight.is_zero());
+            if has_value { eligible.retain(|(_, _, weight)| !weight.is_zero()); }
+            let weights: Vec<_> = eligible.iter().map(|(_, _, weight)| if has_value { *weight } else { rust_decimal::Decimal::ONE }).collect();
+            let allocated = super::allocation::distribute(posting.amount.abs(), &weights)?;
+            for ((pool, index, _), amount) in eligible.into_iter().zip(allocated) {
+                let obligation = &mut plans[pool].accounting[index];
                 let mut contribution = posting.clone();
-                if reverse { contribution.amount = IsoMoney::from_decimal(-*posting.amount.amount(), posting.amount.currency()); }
+                contribution.amount = if posting.amount.amount().is_sign_negative() != reverse { amount.negated() } else { amount };
                 obligation.document_postings.push(contribution);
                 obligation.state = ObligationState::Posted;
-            } else if plans.iter().flat_map(|pool| &pool.accounting).any(|obligation| obligation.rule.asset == posting.account) {
-                return Err(Status::failed_precondition("The document's stock accounting date or source does not match its inventory facts"));
             }
         }
     }

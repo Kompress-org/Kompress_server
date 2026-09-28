@@ -194,7 +194,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
     let committed = service
         .commit_table_data_import(import_request(
             actor_id,
-            CommitTableDataImportRequest { import_id },
+            CommitTableDataImportRequest { import_id, inventory_review: None },
         ))
         .await
         .expect("duplicate deleted accounts must import")
@@ -806,7 +806,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     service
         .commit_table_data_import(import_request(
             actor_id,
-            CommitTableDataImportRequest { import_id },
+            CommitTableDataImportRequest { import_id, inventory_review: None },
         ))
         .await
         .expect_err("the zero-value second row must reject the complete import");
@@ -942,6 +942,7 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
             })).await?;
             service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
                 import_id: id.clone(),
+                inventory_review: None,
             })).await?;
             Ok(())
         }.await;

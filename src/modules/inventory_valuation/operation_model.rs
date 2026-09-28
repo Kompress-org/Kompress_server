@@ -52,6 +52,7 @@ impl OperationState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EventDraft {
+    pub reserved_id: Option<EventId>,
     pub replaces: Option<EventId>,
     pub effective: EffectiveTime,
     pub sequence: u64,

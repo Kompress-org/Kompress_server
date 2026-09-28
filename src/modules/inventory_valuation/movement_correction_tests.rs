@@ -52,6 +52,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
             existing_quantity: "0".into(),
             reason: "Correct item".into(),
             quantity_type: wire::StockQuantityType::Decimal as i32,
+            column_target: None,
         },
     )
     .await
