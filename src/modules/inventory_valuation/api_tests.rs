@@ -71,7 +71,6 @@ pub(super) async fn setup(pool: &PgPool) -> (OperationContext<'static>, wire::Cr
                     kind: Some(Kind::StringValue("Stock item".into())),
                 },
             )]),
-            inventory_review: None,
         },
     )
     .await

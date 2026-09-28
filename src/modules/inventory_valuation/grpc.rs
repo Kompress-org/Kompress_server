@@ -47,6 +47,23 @@ impl InventoryValuation for InventoryValuationService {
         ))
     }
 
+    async fn refresh_inventory(
+        &self,
+        request: Request<api::WorkspaceRequest>,
+    ) -> Result<Response<api::Workspace>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor_id = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let context = OperationContext {
+            actor_id,
+            role: &role,
+            profile_name: &input.profile_name,
+        };
+        Ok(Response::new(
+            service::refresh(&self.db_pool, &context).await?,
+        ))
+    }
+
     async fn create_pool(
         &self,
         request: Request<api::CreatePoolRequest>,
@@ -78,8 +95,8 @@ impl InventoryValuation for InventoryValuationService {
             role: &role,
             profile_name: &profile,
         };
-        if input.kind == api::OperationKind::CorrectMovements as i32 {
-            return Err(Status::failed_precondition("Edit the source document and review its inventory consequences before saving"));
+        if input.kind != api::OperationKind::AcceptCosts as i32 {
+            return Err(Status::failed_precondition("Correct document and quantity facts in ERP, then refresh inventory"));
         }
         let key = contract::key(&input.request_key)?;
         let result =
@@ -122,8 +139,8 @@ impl InventoryValuation for InventoryValuationService {
             profile_name: &input.profile_name,
         };
         let operation = operations::get_preview(&self.db_pool, &context, contract::id(&input.operation_id)?).await?;
-        if operation.prepared.kind == super::operation_model::OperationKind::CorrectMovements {
-            return Err(Status::failed_precondition("Save the source document through its reviewed edit workflow"));
+        if operation.prepared.kind != super::operation_model::OperationKind::AcceptCosts {
+            return Err(Status::failed_precondition("Correct document and quantity facts in ERP, then refresh inventory"));
         }
         Ok(Response::new(service::applied(
             operations::apply(

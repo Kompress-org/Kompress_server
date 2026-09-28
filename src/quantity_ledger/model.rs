@@ -8,24 +8,6 @@ const MAX_QUANTITY_NAME_LENGTH: usize = 128;
 const MAX_QUANTITY_UNIT_LENGTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QuantityOwner {
-    InventoryValuation,
-}
-
-impl QuantityOwner {
-    pub(crate) fn code(self) -> i16 {
-        match self { Self::InventoryValuation => 1 }
-    }
-
-    pub(crate) fn from_code(code: i16) -> Result<Self, Status> {
-        match code {
-            1 => Ok(Self::InventoryValuation),
-            _ => Err(Status::data_loss("Quantity ledger has an unknown managed owner")),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i16)]
 pub enum QuantityType {
     Integer = 1,

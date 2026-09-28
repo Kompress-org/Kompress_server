@@ -60,7 +60,6 @@ async fn profile_scoped_drafts_finalize_into_an_immutable_global_archive() {
         data: std::collections::HashMap::from([("number".into(), prost_types::Value {
             kind: Some(prost_types::value::Kind::StringValue("INV-001".into())),
         })]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let draft = generate_document(&pool, GeneratedDocumentInput {
         profile_name: profile_name.clone(), template_name, expected_template_version_id: template.id,
@@ -272,7 +271,6 @@ async fn both_formats_copy_template_configuration_and_shared_sources_without_his
                 data: std::collections::HashMap::from([("Final document".into(), prost_types::Value {
                     kind: Some(prost_types::value::Kind::StringValue(archive_id.to_string())),
                 })]),
-                inventory_review: None,
             }, &indexer).await.is_err());
             let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
             let error = service.set_module_configuration(test_support::superadmin_request(SetModuleConfigurationRequest {
@@ -438,7 +436,6 @@ async fn insert_source_row(
         data: values.iter().map(|(name, value)| ((*name).into(), prost_types::Value {
             kind: Some(prost_types::value::Kind::StringValue((*value).into())),
         })).collect(),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let table_def_id = sqlx::query_scalar(
         "SELECT definition.id FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id WHERE profile.name = $1 AND definition.table_name = $2",

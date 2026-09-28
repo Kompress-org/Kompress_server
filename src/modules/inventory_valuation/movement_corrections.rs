@@ -49,20 +49,7 @@ pub(super) async fn source(
                     "Correction source belongs to another profile",
                 ));
             }
-            let found: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {} WHERE id = $1 AND {} FOR SHARE NOWAIT",
-                source.physical_relation(),
-                source.scope_predicate()
-            )))
-            .bind(record.source.row_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(super::operations::lock_error)?;
-            if found.is_none() {
-                return Err(Status::failed_precondition(
-                    "Correction source is no longer available",
-                ));
-            }
+            crate::tables_data::read_source_record(&mut **tx, record.source.table_id, record.source.row_id, &[]).await?;
         }
     }
     let date = serde_json::from_value(

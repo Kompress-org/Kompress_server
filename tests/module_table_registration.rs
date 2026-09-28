@@ -429,7 +429,6 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
             profile_name: "first".into(),
             table_name: "registered_notes".into(),
             data: HashMap::new(),
-            inventory_review: None,
         },
     );
     insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
@@ -507,7 +506,6 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
                 ("reference".into(), text("Allowed A")),
                 ("Copied label".into(), text("Allowed A")),
             ]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -523,7 +521,6 @@ async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPoo
                     ("reference".into(), text("2")),
                     ("Copied label".into(), text("Private B")),
                 ]),
-                inventory_review: None,
             },
             &indexer
         )
@@ -690,7 +687,6 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
     server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "registration_columns".into(),
         data: HashMap::from([("note".into(), text("Before")), ("Old note".into(), text("Keep stored data"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
 
     let narrowed = ExposedTable::profile("registration_columns").catalog_managed()
@@ -707,7 +703,6 @@ async fn registration_column_removal_cleans_validation_and_preserves_physical_id
     let row = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "registration_columns".into(),
         data: HashMap::from([("note".into(), text("After"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let title: String = sqlx::query_scalar("SELECT title FROM first.registration_columns WHERE id = $1")
         .bind(row.inserted_id).fetch_one(&pool).await.unwrap();
@@ -763,7 +758,6 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
         let missing = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: "registration_required".into(),
             data: HashMap::from([("marker".into(), text("Missing value"))]),
-            inventory_review: None,
         }, &indexer).await;
         if required {
             let error = missing.unwrap_err();
@@ -775,13 +769,11 @@ async fn registration_column_nullability_reconciles_validation_without_losing_cu
         let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: "registration_required".into(),
             data: HashMap::from([("Initial value".into(), text("forbidden"))]),
-            inventory_review: None,
         }, &indexer).await.unwrap_err();
         assert_eq!(invalid.code(), Code::InvalidArgument);
         server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: "registration_required".into(),
             data: HashMap::from([("Initial value".into(), text("allowed"))]),
-            inventory_review: None,
         }, &indexer).await.unwrap();
         assert_eq!(attach_exposed(&db, "first", &exposure("Renamed value")).await, table_id);
         let unchanged: serde_json::Value = sqlx::query_scalar(
@@ -1051,7 +1043,6 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
     };
     let delete = |profile: &str, id, revision| data::DeleteTableDataRequest {
         profile_name: profile.into(), table_name: "reports".into(), record_id: id, expected_revision: revision,
-        inventory_review: None,
     };
     assert_eq!(rows.archive_table_data(request(writer, archive("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(rows.delete_table_data(request(writer, delete("first", 2, 1))).await.unwrap_err().code(), Code::NotFound);
@@ -1063,7 +1054,6 @@ async fn migrated_lifecycle_provisions_storage_and_uses_shared_archive_and_delet
     let linked = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "report_links".into(),
         data: HashMap::from([("Report".into(), text("Original"))]),
-        inventory_review: None,
     }, &rows.indexer_tx).await.unwrap();
     assert_eq!(rows.delete_table_data(request(writer, delete("first", 1, 1))).await.unwrap_err().code(), Code::FailedPrecondition);
     let result = rows.archive_table_data(request(writer, archive("first", 1, 1))).await.unwrap().into_inner();
@@ -1150,7 +1140,6 @@ async fn migrated_lifecycle_opt_ins_are_independent_and_require_ordinary_permiss
     let rows = TablesDataService { db_pool: db.clone(), indexer_tx: indexer };
     let delete = |name: &str| data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: name.into(), record_id: 1, expected_revision: 1,
-        inventory_review: None,
     };
     let archive = |name: &str| data::ArchiveTableDataRequest {
         profile_name: "first".into(), table_name: name.into(), id: 1, expected_revision: 1,
@@ -1277,7 +1266,6 @@ async fn catalog_feature_reporting_matches_table_rpc_guards(pool: PgPool) {
         let rows = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: name.into(),
             data: HashMap::from([(if name == "notes" { "Note" } else { "Value" }.into(), text("present"))]),
-            inventory_review: None,
         }, &indexer).await;
         assert_eq!(rows.is_ok(), has(Feature::WriteRows));
         if let Err(error) = rows {
@@ -1405,7 +1393,6 @@ async fn readonly_module_labels_survive_registration_and_can_be_reset_without_en
     assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: spec.name.clone(),
         data: HashMap::from([("Client".into(), text("Bob"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
 
     let reset = td::ResetModuleDefaultsRequest {
@@ -1496,7 +1483,6 @@ async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them
     ] {
         let error = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: initial.name().into(), data: input,
-            inventory_review: None,
         }, &indexer).await.unwrap_err();
         assert_eq!(error.code(), Code::InvalidArgument);
     }
@@ -1504,7 +1490,6 @@ async fn new_module_columns_allocate_stable_aliases_and_public_rows_resolve_them
         profile_name: "first".into(), table_name: initial.name().into(),
         data: HashMap::from([("NUMBER".into(), text("Company value")), ("Contact".into(), text("Contact value")),
             ("number (3)".into(), text("New value")), ("number (2)".into(), text("Reserved value"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let stored: (String, String, String, String) = sqlx::query_as("SELECT title, number, new_name, reserved_name FROM first.alias_allocation WHERE id = $1")
         .bind(inserted.inserted_id).fetch_one(&pool).await.unwrap();
@@ -2174,7 +2159,6 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: "targets".into(),
             data: HashMap::from([("Target label".into(), text("Same label"))]),
-            inventory_review: None,
         }, &indexer).await.unwrap().inserted_id);
     }
     let mut inserted = Vec::new();
@@ -2188,7 +2172,6 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         values.insert("Token".into(), text("0d4b862c-2fe4-4273-a252-b76198de7515"));
         inserted.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: "entries".into(), data: values,
-            inventory_review: None,
         }, &indexer).await.unwrap());
     }
     let stored: Vec<(String, String, String, i64, String, serde_json::Value, Uuid)> = sqlx::query_as(
@@ -2217,19 +2200,16 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         })).await.unwrap();
     let invalid = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), data: managed_row("second", targets[1]),
-        inventory_review: None,
     }, &indexer).await.unwrap_err();
     assert_eq!(invalid.code(), Code::InvalidArgument);
     server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[0]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     for extra in ["profile_id", "input", "unknown", "target_version", "Linked label"] {
         let mut values = managed_row("first", targets[0]);
         values.insert(extra.into(), text("123"));
         assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: "entries".into(), data: values,
-            inventory_review: None,
         }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
     }
     for (column, value) in [("Payload", "not-json"), ("Token", "not-a-uuid")] {
@@ -2237,30 +2217,24 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
         values.insert(column.into(), text(value));
         assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: "entries".into(), data: values,
-            inventory_review: None,
         }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
     }
     let mut duplicate = managed_row("first", targets[0]);
     duplicate.insert("COMPUTED".into(), text("duplicate"));
     assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), data: duplicate,
-        inventory_review: None,
     }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
     assert!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), data: managed_row("second", targets[0]),
-        inventory_review: None,
     }, &indexer).await.is_err());
     assert_eq!(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), data: managed_row("first", targets[1]),
-        inventory_review: None,
     }, &indexer).await.unwrap_err().code(), Code::InvalidArgument);
     assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
         expected_revision: inserted[1].row_revision, data: HashMap::from([("computed".into(), text("foreign"))]),
     }, &indexer).await.unwrap_err().code(), Code::NotFound);
     let updated = server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[0].inserted_id,
         expected_revision: inserted[0].row_revision,
         data: HashMap::from([
@@ -2280,7 +2254,6 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     assert_eq!(rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[1].inserted_id,
         expected_revision: inserted[1].row_revision,
-        inventory_review: None,
     })).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), id: inserted[1].inserted_id,
@@ -2297,7 +2270,6 @@ async fn shared_catalog_writes_use_only_the_owning_profiles_processing(pool: PgP
     rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: inserted[0].inserted_id,
         expected_revision: archive.row_revision,
-        inventory_review: None,
     })).await.unwrap();
     let second_state: (String, i64, bool) = sqlx::query_as("SELECT input, row_revision, deleted FROM public.catalog_entries WHERE id = $1")
         .bind(inserted[1].inserted_id).fetch_one(&pool).await.unwrap();
@@ -2324,7 +2296,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         targets.push(server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: "targets".into(),
             data: HashMap::from([("Target label".into(), text(profile))]),
-            inventory_review: None,
         }, &indexer).await.unwrap());
     }
     server::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
@@ -2350,7 +2321,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     })).await.unwrap();
     let invalid_import = rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest {
         import_id: invalid_id,
-        inventory_review: None,
     })).await.expect_err("cross-profile reference must reject the import");
     assert_ne!(invalid_import.code(), Code::PermissionDenied);
     assert_eq!(invalid_import.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
@@ -2370,7 +2340,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     assert_eq!(staged.data["computed"], text("first"));
     assert!(!staged.data.contains_key("Renamed input"));
     assert!(!staged.data.contains_key("profile_id"));
-    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id, inventory_review: None })).await.unwrap();
+    rows.commit_table_data_import(request(admin, data::CommitTableDataImportRequest { import_id })).await.unwrap();
     let stored: (i64, String, String, String, String, i64) = sqlx::query_as(
         "SELECT entry.id, profile.name, entry.input, entry.computed, entry.projected, entry.target_version
          FROM public.catalog_entries entry JOIN schemas profile ON profile.id = entry.profile_id",
@@ -2396,7 +2366,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
         profile_name: "second".into(), table_name: "targets".into(), id: targets[1].inserted_id,
     })).await.unwrap().into_inner().affected_profiles.is_empty());
     assert_eq!(server::tables_data::put_table_data(&pool, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "first".into(), table_name: "targets".into(), id: targets[0].inserted_id,
         expected_revision: targets[0].row_revision,
         data: HashMap::from([("Target label".into(), text("Changed"))]),
@@ -2412,7 +2381,6 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
     let reference = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "first".into(), table_name: "entry_references".into(),
         data: HashMap::from([("Reference".into(), text(&targets[0].inserted_id.to_string()))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     server::table_definition::add_table_columns(&db, td::AddTableColumnsRequest {
         profile_name: "first".into(), table_name: "entry_references".into(),
@@ -2441,11 +2409,9 @@ async fn shared_catalog_profile_settings_survive_registration_and_use_scoped_dat
     let target = server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "second".into(), table_name: "targets".into(),
         data: HashMap::from([("Target label".into(), text("Second"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     server::tables_data::post_table_data(&pool, data::PostTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), data: managed_row("no script", target.inserted_id),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     for (profile, populated) in [("first", false), ("second", true)] {
         let details = server::table_definition::get_profile_details(&pool, request(admin, td::GetProfileDetailsRequest {
@@ -2596,7 +2562,6 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
     let mut insert = request(reader, data::PostTableDataRequest {
         profile_name: "global".into(), table_name: "document_templates".into(),
         data: HashMap::new(),
-        inventory_review: None,
     });
     insert.metadata_mut().insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
     insert.metadata_mut().insert("operation-created-at", jiff::Timestamp::now().to_string().parse().unwrap());
@@ -2665,7 +2630,6 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             server::tables_data::post_table_data(&db, data::PostTableDataRequest {
                 profile_name: profile.into(), table_name: "chart".into(),
                 data: HashMap::from([("Code".into(), text(code))]),
-                inventory_review: None,
             }, &indexer).await.unwrap();
         }
         server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
@@ -2685,7 +2649,6 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
                     ("account".into(), text(account)),
                     (side.into(), text(amount)),
                 ]),
-                inventory_review: None,
             }, &indexer).await.unwrap();
             if profile == "first" {
                 first_entries.push((inserted.inserted_id, inserted.row_revision, side));
@@ -2743,7 +2706,6 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     assert_ne!(journals[0], journals[1]);
     for (id, revision, side) in first_entries {
         server::tables_data::put_table_data(&db, data::PutTableDataRequest {
-            inventory_review: None,
             profile_name: "first".into(), table_name: "entries".into(), id,
             expected_revision: revision, data: HashMap::from([(side.into(), text("15.00"))]),
         }, &indexer).await.unwrap();
@@ -2830,7 +2792,6 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     for table in ["ledger_accounts", "general_ledger", "journal_lines", "accounting_period_balances"] {
         assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "first".into(), table_name: table.into(), data: HashMap::new(),
-            inventory_review: None,
         }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
     }
     let internal_catalogs: i64 = sqlx::query_scalar(
@@ -2864,7 +2825,6 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
         let input = server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: "notes".into(),
             data: HashMap::from([("Note".into(), text("Invoice"))]),
-            inventory_review: None,
         }, &indexer).await.unwrap();
         let (table_id, physical): (i64, String) = sqlx::query_as(
             "SELECT definition.id, column_meta.physical_name FROM table_definitions definition
@@ -3007,7 +2967,6 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     ] {
         assert_eq!(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: profile.into(), table_name: table.into(), data: HashMap::new(),
-            inventory_review: None,
         }, &indexer).await.unwrap_err().code(), Code::FailedPrecondition);
     }
     let ids_before: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")

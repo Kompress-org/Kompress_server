@@ -31,7 +31,7 @@ pub(super) async fn adopt(
         context.role,
         context.profile_name,
         "quantity_ledger",
-        action::UPDATE,
+        action::READ,
     )
     .await?;
     if input.reason.trim().is_empty()
@@ -78,7 +78,7 @@ pub(super) async fn adopt(
     let operation: i64 = sqlx::query_scalar("INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
         .bind(schema).bind(context.actor_id).bind(key).bind(fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if let quantity_target::TargetSpec::Column(column) = &target {
-        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::UPDATE).await?;
+        rbac::authorize_catalogue_on(&mut *tx, context.role, column.row.table_id, action::READ).await?;
     }
     quantity_target::adopt(
         &mut tx,

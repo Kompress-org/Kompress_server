@@ -1,5 +1,5 @@
 use crate::catalog::shared::row_data::{PhysicalRow, ProjectedRow};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rust_decimal::Decimal;
@@ -34,58 +34,14 @@ struct ResolvedTarget {
     unit: String,
 }
 
-/// Tracks stock already written by the ordinary contribution reconciler. The
-/// document coordinator must match every nonzero change before committing.
 #[derive(Default)]
 pub(crate) struct Reconciliation {
     projected_rows: BTreeSet<ProjectedRow>,
-    pending: BTreeMap<String, ReconciledQuantity>,
-}
-
-#[derive(Clone, Debug, serde::Serialize)]
-pub(crate) struct ReconciledQuantity {
-    pub before: Decimal,
-    pub after: Decimal,
-    pub delta: Decimal,
-    pub entries: Vec<i64>,
 }
 
 impl Reconciliation {
     pub(crate) fn projected_rows(&self) -> impl Iterator<Item = &ProjectedRow> {
         self.projected_rows.iter()
-    }
-
-    pub(crate) fn finish(&self) -> Result<(), Status> {
-        if self.pending.values().all(|change| change.delta.is_zero()) { return Ok(()); }
-        Err(Status::failed_precondition("A quantity script changed valued stock without matching source facts; check the document's inventory mapping"))
-    }
-
-    pub(crate) fn merge(&mut self, other: Self) -> Result<(), Status> {
-        self.projected_rows.extend(other.projected_rows);
-        for (name, next) in other.pending {
-            match self.pending.get_mut(&name) {
-                Some(previous) => {
-                    if previous.after != next.before { return Err(Status::data_loss("Quantity contributions have a discontinuous balance")); }
-                    previous.after = next.after;
-                    previous.delta = previous.delta.exact_add(next.delta).ok_or_else(|| Status::out_of_range("Quantity contribution overflow"))?;
-                    previous.entries.extend(next.entries);
-                }
-                None => { self.pending.insert(name, next); }
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) fn consume(&mut self, name: &str, before: Decimal, after: Decimal) -> Result<Option<ReconciledQuantity>, Status> {
-        let change = self.pending.remove(name);
-        if let Some(change) = &change {
-            if change.before != before || change.after != after {
-                return Err(Status::failed_precondition(format!(
-                    "Document quantity scripts produce stock {} → {}, but inventory facts produce {before} → {after}; correct the mapping before saving", change.before, change.after
-                )));
-            }
-        }
-        Ok(change)
     }
 
     async fn apply(
@@ -95,21 +51,7 @@ impl Reconciliation {
         if !delta.is_zero() {
             self.projected_rows.insert(ProjectedRow { table_definition_id: target.table_definition_id, row_id: target.row_id });
         }
-        let name = format!("column:{}:{}:{}", target.table_definition_id, target.row_id, target.physical_column);
-        let request = PostQuantityEntry { profile_name: profile.into(), name: name.clone(), quantity_type: target.quantity_type,
-            unit: target.unit.clone(), change: if delta.is_sign_negative() { QuantityChange::Subtract(negate(delta)?) } else { QuantityChange::Add(delta) } };
-        let permit = crate::modules::inventory_valuation::source_quantity_permit(tx, &request).await?;
-        let Some((permit, before)) = permit else {
-            return apply_delta(tx, profile, target, delta, None).await.map(|_| ());
-        };
-        let posted = apply_delta(tx, profile, target, delta, Some(&permit)).await?;
-        let after = posted.as_ref().map_or(before, |entry| entry.balance);
-        let change = self.pending.entry(name).or_insert_with(|| ReconciledQuantity { before, after: before, delta: Decimal::ZERO, entries: vec![] });
-        if change.after != before { return Err(Status::data_loss("Quantity contributions have a discontinuous balance")); }
-        change.after = after;
-        change.delta = change.delta.exact_add(delta).ok_or_else(|| Status::out_of_range("Quantity contribution overflow"))?;
-        if let Some(posted) = posted { change.entries.push(posted.id); }
-        Ok(())
+        apply_delta(tx, profile, target, delta).await.map(|_| ())
     }
 }
 
@@ -548,7 +490,6 @@ async fn apply_delta(
     profile_name: &str,
     target: &ResolvedTarget,
     delta: Decimal,
-    permit: Option<&crate::modules::inventory_valuation::LedgerPermit>,
 ) -> Result<Option<super::QuantityLedgerEntry>, Status> {
     if delta.is_zero() {
         return Ok(None);
@@ -569,10 +510,7 @@ async fn apply_delta(
             unit: target.unit.clone(),
             change,
         };
-    let entry = match permit {
-        Some(permit) => super::ledger::post_inventory_quantity_in_transaction(tx, request, permit).await?,
-        None => post_quantity_entry_in_transaction(tx, request).await?,
-    };
+    let entry = post_quantity_entry_in_transaction(tx, request).await?;
     let sql = format!(
         "UPDATE {}.{} SET {} = $1 WHERE id = $2",
         quote_identifier(profile_name),
@@ -603,15 +541,6 @@ async fn apply_delta(
         ))
     })?;
     Ok(Some(entry))
-}
-
-pub(crate) async fn apply_valued_column(
-    tx: &mut Transaction<'_, Postgres>, profile: &str, table: i64, row: i64,
-    column: String, quantity_type: QuantityType, unit: String, delta: Decimal,
-    permit: &crate::modules::inventory_valuation::LedgerPermit,
-) -> Result<Option<super::QuantityLedgerEntry>, Status> {
-    let target = resolve_stored_target(tx, table, row, column, quantity_type, unit).await?;
-    apply_delta(tx, profile, &target, delta, Some(permit)).await
 }
 
 fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {

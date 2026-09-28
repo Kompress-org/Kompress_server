@@ -218,7 +218,6 @@ mod tests {
                 data: std::collections::HashMap::from([("text".into(), prost_types::Value {
                     kind: Some(prost_types::value::Kind::StringValue("No accounting required".into())),
                 })]),
-                inventory_review: None,
             }, &indexer,
         ).await.unwrap();
         let core_versions: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")

@@ -107,7 +107,6 @@ async fn deleting_a_nonempty_account_catalogue_is_rejected_without_unregistering
                     kind: Some(Kind::StringValue("100".to_string())),
                 },
             )]),
-            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -314,7 +313,6 @@ async fn profile_deletion_names_user_tables_that_contain_data_and_changes_nothin
                     kind: Some(Kind::StringValue("keep me".to_string())),
                 },
             )]),
-            inventory_review: None,
         },
         &indexer_tx,
     )

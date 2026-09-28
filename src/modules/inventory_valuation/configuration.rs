@@ -295,7 +295,6 @@ async fn validate_connections(
     profile: &str,
 ) -> Result<(), Status> {
     if settings.accounting_enabled {
-        crate::modules::accounting::inventory::lock_inventory_periods(tx, settings.schema_id).await?;
         crate::capabilities::runtime::selection::require_enabled_on(
             &mut **tx,
             profile,
@@ -308,14 +307,6 @@ async fn validate_connections(
         if currency != settings.currency {
             return Err(Status::invalid_argument(
                 "Inventory valuation currency must match this profile's accounting currency",
-            ));
-        }
-    } else {
-        let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1 AND state <> 'disabled')")
-            .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if pending {
-            return Err(Status::failed_precondition(
-                "Retained inventory accounting obligations must remain connected",
             ));
         }
     }

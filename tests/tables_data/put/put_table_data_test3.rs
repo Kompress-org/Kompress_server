@@ -365,7 +365,6 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -385,7 +384,6 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -422,7 +420,6 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
         data: initial_data,
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -456,7 +453,6 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category1_data,
-        inventory_review: None,
     };
     let category1_response = post_table_data(&context.pool, category1_request, &context.indexer_tx).await.unwrap();
 
@@ -466,7 +462,6 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category2_data,
-        inventory_review: None,
     };
     let category2_response = post_table_data(&context.pool, category2_request, &context.indexer_tx).await.unwrap();
 
@@ -480,7 +475,6 @@ async fn test_update_valid_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
-        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -490,7 +484,6 @@ async fn test_update_valid_foreign_key_reference(
     update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category2_response.inserted_id as f64)) });
 
     let update_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
@@ -543,7 +536,6 @@ async fn test_update_nonexistent_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
-        inventory_review: None,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -556,7 +548,6 @@ async fn test_update_nonexistent_foreign_key_reference(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
-        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -565,7 +556,6 @@ async fn test_update_nonexistent_foreign_key_reference(
     update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(99999.0)) });
 
     let update_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
@@ -603,7 +593,6 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         data: category_data,
-        inventory_review: None,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
 
@@ -616,7 +605,6 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
         data: product_data,
-        inventory_review: None,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
 
@@ -631,7 +619,6 @@ async fn test_update_optional_foreign_key_to_null(
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         data: order_data,
-        inventory_review: None,
     };
     let order_response = post_table_data(&context.pool, order_request, &context.indexer_tx).await.unwrap();
 
@@ -641,7 +628,6 @@ async fn test_update_optional_foreign_key_to_null(
     update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NullValue(0)) });
 
     let update_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
         id: order_response.inserted_id,
@@ -707,7 +693,6 @@ async fn test_update_decimal_precision_comprehensive(
         update_data.insert(field.to_string(), string_to_proto_value(value_str));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
@@ -771,7 +756,6 @@ async fn test_update_integer_boundary_values_comprehensive(
         update_data.insert("value2".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: created.id,
@@ -839,7 +823,6 @@ async fn test_update_bigint_boundary_values_comprehensive(
         update_data.insert("value2".to_string(), bigint_to_proto_value(value));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
             id: created.id,
@@ -902,7 +885,6 @@ async fn test_update_integer_overflow_rejection_i32(
         update_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: record_id,
@@ -945,7 +927,6 @@ async fn test_update_float_precision_edge_cases(
         update_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
             id: record_id,
@@ -991,7 +972,6 @@ async fn test_update_mixed_integer_types_same_record(
         update_data.insert("another_bigint".to_string(), bigint_to_proto_value(i64_val));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
             id: created.id,
@@ -1062,7 +1042,6 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
     update_data.insert("my_real_bigint".to_string(), bigint_to_proto_value(9223372036854774784));
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,

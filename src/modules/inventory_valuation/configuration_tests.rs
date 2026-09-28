@@ -236,7 +236,6 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
         data: values,
         ..Default::default()
     },
-    inventory_review: None,
 }
 
 pub(super) async fn save(
@@ -376,8 +375,7 @@ async fn enabling_inventory_does_not_require_settings_for_unrelated_document_wri
     }).await.unwrap();
     let saved = save(&pool, actor, data::PostTableDataRequest {
         profile_name: "inventory_first".into(), table_name: "notes".into(),
-        data: HashMap::from([("text".into(), Value { kind: Some(Kind::StringValue("Unrelated document".into())) })]), inventory_review: None,
+        data: HashMap::from([("text".into(), Value { kind: Some(Kind::StringValue("Unrelated document".into())) })]),
     }).await.unwrap();
     assert!(saved.success);
-    assert!(saved.inventory_preview.is_none());
 }

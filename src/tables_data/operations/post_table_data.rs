@@ -266,9 +266,6 @@ async fn post_table_data_with_script_engine(
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
             None,
-            request.inventory_review.clone().unwrap_or_default(),
-            serde_json::json!({"input": post_request_hash(&request, capability_options.as_ref())?}),
-            None,
         )
         .await;
         match result {
@@ -301,7 +298,6 @@ pub(crate) async fn insert_table_data_row_in_transaction(
     phone_country: Option<&str>,
     selected_by_user_id: Option<Uuid>,
     link_display_cache: Option<&mut LinkDisplayCache>,
-    inventory: &mut crate::modules::inventory_valuation::DocumentBatch,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_attempt(
         db_pool,
@@ -318,9 +314,6 @@ pub(crate) async fn insert_table_data_row_in_transaction(
         None,
         link_display_cache,
         Some(transaction),
-        Default::default(),
-        serde_json::Value::Null,
-        Some(inventory),
     )
     .await
 }
@@ -340,9 +333,6 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     mut link_display_cache: Option<&mut LinkDisplayCache>,
     mut external_transaction: Option<&mut Transaction<'_, Postgres>>,
-    review: common::proto::komp_ac::inventory_valuation::DocumentChangeReview,
-    request_signature: serde_json::Value,
-    inventory_batch: Option<&mut crate::modules::inventory_valuation::DocumentBatch>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -667,7 +657,6 @@ async fn post_table_data_attempt(
                 inserted_id,
                 row_revision,
                 journal_id: None,
-                inventory_preview: None,
             });
         }
     }
@@ -1215,26 +1204,6 @@ async fn post_table_data_attempt(
             options: capability_values,
         },
     ).await?;
-    let inventory_preview = if let Some(batch) = inventory_batch {
-        batch.quantities.merge(quantities)?;
-        batch.projected_rows.extend(projected_rows);
-        batch.changes.push(crate::modules::inventory_valuation::DocumentChange {
-            table: table_def.id, id: inserted_id, mutation: crate::capabilities::RowMutation::Insert, accounting_before: None,
-        });
-        None
-    } else {
-        crate::modules::inventory_valuation::review_change(
-            &mut *tx, &profile_name, schema_id, table_def.id, inserted_id,
-            crate::capabilities::RowMutation::Insert, selected_by_user_id, review, &request_signature, &mut quantities, None, &projected_rows,
-        ).await?
-    };
-    if let Some(preview) = inventory_preview {
-        match transaction {
-            TransactionScope::Owned(tx) => tx.rollback().await.map_err(crate::error::internal)?,
-            TransactionScope::Borrowed(_) => return Err(Status::failed_precondition("Borrowed row writes require their transaction coordinator")),
-        }
-        return Ok(PostTableDataResponse { success: false, message: "Review inventory consequences before saving".into(), inserted_id: 0, row_revision: 0, journal_id: None, inventory_preview: Some(preview) });
-    }
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     enqueue_search_index_job(
@@ -1308,7 +1277,6 @@ async fn post_table_data_attempt(
         inserted_id,
         row_revision,
         journal_id: None,
-        inventory_preview: None,
     };
     crate::capabilities::registry().decorate_response(
         &capability_output, &mut crate::capabilities::RowResponse::Insert(&mut response),
@@ -1328,7 +1296,6 @@ mod capability_tests {
             profile_name: "books".to_string(),
             table_name: "entries".to_string(),
             data: HashMap::from([("a".to_string(), value("1")), ("b".to_string(), value("2"))]),
-            inventory_review: None,
         };
         let first = RowOptionsRequest::Accounting(crate::currency_conversion::CurrencyConversionOptions {
             module_id: "exchange_rates".into(), options_json: "{}".into(),

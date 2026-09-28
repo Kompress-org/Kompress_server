@@ -24,7 +24,6 @@ async fn company_directories_enable_independently_and_keep_manual_rows_separate(
         server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: "directories".into(), table_name: directory.manual_table().into(),
             data: HashMap::from([("name".into(), text("Shared name")), ("country_code".into(), text(country))]),
-            inventory_review: None,
         }, &indexer).await.unwrap();
     }
     for (directory, country) in [(CompanyDirectory::SkCz, "CZ"), (CompanyDirectory::International, "DE")] {
@@ -64,7 +63,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
                 ("country_code".into(), text("SK")),
                 ("address".into(), text("Original address")),
             ]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -202,7 +200,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             profile_name: "first".into(),
             table_name: "orders".into(),
             data: HashMap::from([("Company".into(), text(&first.id.to_string()))]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -231,7 +228,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
             profile_name: "first".into(),
             table_name: "orders".into(),
             data: HashMap::new(),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -244,7 +240,6 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
                 profile_name: "first".into(),
                 table_name: "company_selections".into(),
                 data: HashMap::new(),
-                inventory_review: None,
             },
             &indexer
         )

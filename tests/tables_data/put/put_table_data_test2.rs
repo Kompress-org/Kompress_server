@@ -145,7 +145,6 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -171,7 +170,6 @@ async fn create_initial_financial_row(context: &FinancialTestContext) -> Created
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
@@ -220,7 +218,6 @@ async fn test_update_unicode_special_characters_comprehensive(
         update_data.insert("kz".to_string(), string_to_proto_value(&format!("TEST{}", i)));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -272,7 +269,6 @@ async fn test_update_text_named_telefon_accepts_various_lengths(#[future] test_c
         update_data.insert("telefon".to_string(), string_to_proto_value(test_string));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -310,7 +306,6 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
         update_data.insert("ulica".to_string(), string_to_proto_value(&format!("Street with {} chars", size)));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -361,7 +356,6 @@ async fn test_update_correct_data_types_success(
     data.insert("my_decimal".into(), create_string_value("899.99"));
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -420,7 +414,6 @@ async fn test_update_type_mismatch_string_for_boolean(
     data.insert("my_bool".into(), create_string_value("true")); // String instead of boolean
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -451,7 +444,6 @@ async fn test_update_invalid_timestamp_format(
     data.insert("my_timestamp".into(), create_string_value("not-a-date"));
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -482,7 +474,6 @@ async fn test_update_float_for_integer_field(
     data.insert("my_bigint".into(), create_number_value(123.45)); // Float for integer field
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -518,7 +509,6 @@ async fn test_update_valid_decimal_string(
     data.insert("rate".into(), create_string_value("-0.54321"));
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -572,7 +562,6 @@ async fn test_update_decimal_from_number_fails(
     data.insert("price".into(), create_number_value(85.50)); // Number instead of string
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -602,7 +591,6 @@ async fn test_update_invalid_decimal_string_fails(
     data.insert("price".into(), create_string_value("not-a-number"));
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -647,7 +635,6 @@ async fn test_update_integer_boundary_values(
         data.insert("my_bigint".into(), create_number_value(value));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -683,7 +670,6 @@ async fn test_update_bigint_number_value_range_rejection(
         data.insert("my_bigint".into(), create_number_value(value));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -731,7 +717,6 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
         update_data.insert("telefon".to_string(), string_to_proto_value(&format!("+421{:09}", i)));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: *record_id,
@@ -780,7 +765,6 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
     update_data.insert("firma".to_string(), string_to_proto_value("Updated Company"));
 
     let invalid_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: "nonexistent_profile".into(),
         table_name: context.table_name.clone(),
         id: created.id,
@@ -811,7 +795,6 @@ async fn test_update_nonexistent_table_error(#[future] test_context: TestContext
     update_data.insert("firma".to_string(), string_to_proto_value("Updated Company"));
 
     let invalid_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: "nonexistent_table".into(),
         id: record_id,
@@ -849,7 +832,6 @@ async fn test_update_null_values_for_all_types(
     data.insert("my_money".into(), create_null_value());
 
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -922,7 +904,6 @@ async fn test_update_valid_timestamp_formats(
         data.insert("my_timestamp".into(), create_string_value(timestamp));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -952,7 +933,6 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
 
     let create_response = post_table_data(&context.pool, create_request, &indexer_tx).await.unwrap();
@@ -970,7 +950,6 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
     update_data.insert("kz".to_string(), string_to_proto_value("UPD123"));
 
     let update_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -1022,7 +1001,6 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: initial_data,
-        inventory_review: None,
     };
 
     let create_response = post_table_data(&context.pool, create_request, &working_indexer_tx).await.unwrap();
@@ -1037,7 +1015,6 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
     update_data.insert("kz".to_string(), string_to_proto_value("FAIL123"));
 
     let update_request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: record_id,
@@ -1115,7 +1092,6 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
         update_data.insert("telefon".to_string(), string_to_proto_value(input));
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,
@@ -1172,7 +1148,6 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     update_to_empty.insert("telefon".to_string(), string_to_proto_value("")); // Empty string
 
     let request1 = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
@@ -1208,7 +1183,6 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     update_to_values.insert("telefon".to_string(), string_to_proto_value("999-8888"));
 
     let request2 = PutTableDataRequest {
-        inventory_review: None,
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         id: created.id,
@@ -1287,7 +1261,6 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
     let mut revision = created.row_revision;
     for (step_description, update_data) in update_sequences {
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: created.id,
@@ -1356,7 +1329,6 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             "firma".to_string(),
             string_to_proto_value("Rapid Update Test"),
         )]),
-        inventory_review: None,
     };
     let response = post_table_data(&context.pool, create_request, &indexer_tx)
         .await
@@ -1387,7 +1359,6 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
         );
 
         let request = PutTableDataRequest {
-            inventory_review: None,
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
             id: record_id,

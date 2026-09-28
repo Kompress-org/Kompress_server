@@ -242,7 +242,6 @@ pub(super) async fn close_period_in_transaction(
     let relations = resolve_accounting_relations_for_schema(tx, schema_id).await?;
     let accounting_currency = accounting_currency(tx, &relations).await?;
 
-    crate::modules::inventory_valuation::guard_accounting_close(tx, schema_id, period_end).await?;
     if financial_year_id.is_none() {
         let outside = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT EXISTS (SELECT 1 FROM {} WHERE period_end > $2 OR ($3 AND period_start < $1))",

@@ -175,15 +175,12 @@ impl MoneyFixture {
 
     async fn insert(&self, amount: &str) -> PostTableDataResponse {
         self.insert_data(self.row(amount)).await,
-        inventory_preview: None,
     }
 
     async fn insert_data(&self, data: HashMap<String, Value>) -> PostTableDataResponse {
         post_table_data(&self.db, PostTableDataRequest {
             profile_name: self.profile.clone(), table_name: TABLE.into(), data,
-            inventory_review: None,
         }, &self.indexer).await.expect("the public money row must be insertable"),
-        inventory_preview: None,
     }
 
     async fn install_scripts(&self) {
@@ -345,7 +342,6 @@ impl MoneyFixture {
         data.insert("Added dinar".into(), text("12.3455"));
         let inserted = post_table_data(&self.db, PostTableDataRequest {
             profile_name: self.profile.clone(), table_name: TABLE.into(), data,
-            inventory_review: None,
         }, &self.indexer).await.expect("copied scripts and subsequently added columns must work together");
         self.assert_row(inserted.inserted_id, "12", "12.346", "12.3455").await;
         let public = get_table_data(&self.db, GetTableDataRequest {
@@ -395,7 +391,6 @@ async fn cached_money_renames_preserve_identity_values_metadata_and_scripts() {
     data.remove(&fixture.aliases[0]);
     data.insert("TOTAL".into(), text("-12.3455"));
     put_table_data(&fixture.db, PutTableDataRequest {
-        inventory_review: None,
         profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
         expected_revision: inserted.row_revision, data,
     }, &fixture.indexer).await.expect("updates must still execute scripts against the same money columns");
@@ -448,7 +443,6 @@ async fn staged_money_imports_resolve_renamed_aliases_once_and_match_direct_writ
     }
     let committed = fixture.service().commit_table_data_import(fixture.request(CommitTableDataImportRequest {
         import_id,
-        inventory_review: None,
     })).await.expect("physical-looking aliases must not be resolved a second time at commit").into_inner();
     assert_eq!(committed.inserted_rows, 2);
     let imported_ids: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -475,12 +469,10 @@ async fn money_write_paths_reject_stale_duplicate_unknown_and_unmapped_names_ato
         data.insert(rejected.clone(), text("999"));
         let error = post_table_data(&fixture.db, PostTableDataRequest {
             profile_name: fixture.profile.clone(), table_name: TABLE.into(), data: data.clone(),
-            inventory_review: None,
         }, &fixture.indexer).await.expect_err("POST must reject unresolved or duplicate aliases");
         assert_eq!(error.code(), Code::InvalidArgument, "POST accepted or misclassified {rejected}");
         assert_eq!(fixture.data_snapshot().await, before);
         let error = put_table_data(&fixture.db, PutTableDataRequest {
-            inventory_review: None,
             profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
             expected_revision: inserted.row_revision, data: data.clone(),
         }, &fixture.indexer).await.expect_err("PUT must reject unresolved or duplicate aliases");
@@ -675,7 +667,6 @@ async fn failed_money_import_rolls_back_earlier_rows_and_search_outbox_changes()
     fixture.stage(&import_id, vec![fixture.row("12.5"), invalid]).await.unwrap();
     let error = fixture.service().commit_table_data_import(fixture.request(CommitTableDataImportRequest {
         import_id: import_id.clone(),
-        inventory_review: None,
     })).await.expect_err("an invalid second money row must reject the import");
     assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
         .and_then(|value| value.to_str().ok()), Some("1"), "the first staged row must succeed before the failure: {error}");
@@ -701,13 +692,11 @@ async fn malformed_money_is_rejected_before_scripts_in_post_and_put() {
             data.insert(fixture.aliases[column_index].clone(), invalid.clone());
             let error = post_table_data(&fixture.db, PostTableDataRequest {
                 profile_name: fixture.profile.clone(), table_name: TABLE.into(), data: data.clone(),
-                inventory_review: None,
             }, &fixture.indexer).await.expect_err("malformed money must be rejected whether or not a script reads it");
             assert_eq!(error.code(), Code::InvalidArgument, "POST returned the wrong error: {error}");
             assert!(error.message().contains(&format!("column '{}'", fixture.aliases[column_index])));
             assert_eq!(fixture.data_snapshot().await, before);
             let error = put_table_data(&fixture.db, PutTableDataRequest {
-                inventory_review: None,
                 profile_name: fixture.profile.clone(), table_name: TABLE.into(), id: inserted.inserted_id,
                 expected_revision: inserted.row_revision, data,
             }, &fixture.indexer).await.expect_err("invalid updates must not reach script snapshot conversion");
@@ -739,7 +728,6 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
         let inserted = post_table_data(&fixture.db, PostTableDataRequest {
             profile_name: fixture.profile.clone(), table_name: table.into(),
             data: HashMap::from([("Note".into(), text("keep this row"))]),
-            inventory_review: None,
         }, &fixture.indexer).await.unwrap();
         let saved_default: String = sqlx::query_scalar("SELECT default_currency FROM table_definitions WHERE id = $1")
             .bind(id).fetch_one(&fixture.db).await.unwrap();
@@ -762,7 +750,6 @@ async fn tables_without_money_columns_keep_defaults_for_the_first_money_addition
         ))).bind(inserted.inserted_id).fetch_one(&fixture.db).await.unwrap();
         assert_eq!(old, ("keep this row".into(), None, None));
         put_table_data(&fixture.db, PutTableDataRequest {
-            inventory_review: None,
             profile_name: fixture.profile.clone(), table_name: table.into(), id: inserted.inserted_id,
             expected_revision: inserted.row_revision,
             data: HashMap::from([("Inherited".into(), text("12.3455")), ("Explicit".into(), text("12.3455"))]),

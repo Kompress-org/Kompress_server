@@ -87,14 +87,8 @@ impl Dependencies {
                     "Inventory source dependencies must belong to the requested profile",
                 ));
             }
-            let revision: Option<(i64, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                "SELECT row_revision, deleted FROM {} AS source WHERE id = $1",
-                source.read_sql()
-            )))
-            .bind(dependency.source.row_id)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(crate::error::internal)?;
+            let revision = crate::tables_data::read_source_record(&mut *connection, dependency.source.table_id, dependency.source.row_id, &[]).await
+                .map(|row| (row.revision, row.deleted)).ok();
             if revision != Some((dependency.revision, dependency.deleted)) {
                 return Err(stale("A source row changed or was deleted"));
             }
@@ -232,8 +226,7 @@ fn dependency_fingerprint(
     )
 }
 
-// This repository persists previews only. The posting coordinator must lock and
-// revalidate source rows and complete quantity/accounting effects before activation.
+// Calculations and activation affect inventory storage only; ERP facts are read inputs.
 pub(super) async fn stage(
     tx: &mut Transaction<'_, Postgres>,
     operation: Operation,

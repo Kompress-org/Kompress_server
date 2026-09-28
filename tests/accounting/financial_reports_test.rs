@@ -128,7 +128,6 @@ async fn setup_with_period_type(period_type: AccountingPeriodType) -> (
                     ("Classification renamed".into(), text(class)),
                     ("Expected side renamed".into(), text("either")),
                 ]),
-                inventory_review: None,
             },
             &indexer,
         )
@@ -140,7 +139,6 @@ async fn setup_with_period_type(period_type: AccountingPeriodType) -> (
     server::tables_data::post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(),
         data: HashMap::from([("result_account".into(), text(&result_account.to_string()))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     // Rename the public ACCOUNT alias after insertion. Source readers must use
     // its registered physical column, not assume the alias is still "account".
@@ -619,7 +617,6 @@ async fn financial_reports_restore_complete_technical_closing() {
     server::tables_data::post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "my_accounts".into(),
         data: HashMap::from([("Account number renamed".into(), text("closing_control"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let income = post(&pool, &profile, actor, "income", "sales", "capital").await;
     let equity = post(&pool, &profile, actor, "equity", "capital", "closing_control").await;
@@ -804,7 +801,6 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
         server::tables_data::post_table_data(&pool, PostTableDataRequest {
             profile_name: profile.clone(), table_name: "my_accounts".into(),
             data: HashMap::from([("Account number renamed".into(), text(account)), ("Classification renamed".into(), text(class))]),
-            inventory_review: None,
         }, &indexer).await.unwrap();
     }
     let close = CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() };
@@ -840,7 +836,6 @@ async fn automatic_profit_loss_transfer_reverses_recalculates_and_preserves_save
     let destination: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'new-result'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id: rule_id,
         expected_revision: rule.row_version, data: HashMap::from([("result_account".into(), text(&destination.to_string()))]),
     }, &indexer).await.unwrap();
@@ -885,13 +880,13 @@ async fn profit_loss_rules_use_alias_resolution_and_validate_the_linked_account(
     assert!(account_version > 0, "Catalog writes must resolve the account link version");
     let row = server::tables_data::get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), id }).await.unwrap();
     let result_account = row.data["result_account"].clone();
-    server::tables_data::delete_table_data(&pool, DeleteTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), record_id: id, expected_revision: row.row_version , inventory_review: None }, &indexer, None).await.unwrap();
+    server::tables_data::delete_table_data(&pool, DeleteTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), record_id: id, expected_revision: row.row_version  }, &indexer, None).await.unwrap();
     let error = close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap_err();
     assert!(error.message().contains("profit_loss_transfer_rules"));
     crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
         profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), old_column_name: "result_account".into(), new_column_name: "Destination".into(),
     }).await.unwrap();
-    let request = |data| PostTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), data , inventory_review: None };
+    let request = |data| PostTableDataRequest { profile_name: profile.clone(), table_name: "profit_loss_transfer_rules".into(), data  };
     for data in [
         HashMap::from([("result_account".into(), text(&result_account))]),
         HashMap::from([("unknown".into(), text(&result_account))]),

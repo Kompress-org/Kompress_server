@@ -805,7 +805,6 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
             data: HashMap::from([("account".into(), Value {
                 kind: Some(Kind::StringValue(path.into())),
             })]),
-            inventory_review: None,
         }, &sender).await.unwrap();
         ids.push(response.inserted_id);
     }

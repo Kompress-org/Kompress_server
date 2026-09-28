@@ -56,7 +56,6 @@ async fn cached_reads_and_navigation_only_visit_rows_owned_by_the_requested_prof
     let second_before = fixture.snapshot("second").await;
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: ids[0][1], expected_revision: 1,
-        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.count("first", "entries").await, 2);
     let next = fixture.rows.get_adjacent_table_data(request(fixture.admin, data::GetAdjacentTableDataRequest {
@@ -144,7 +143,6 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         let foreign = &entries[1 - index];
         for values in [HashMap::new(), HashMap::from([("computed".into(), text("injected"))])] {
             let update = data::PutTableDataRequest {
-                inventory_review: None,
                 profile_name: profile.into(), table_name: "entries".into(), id: foreign.inserted_id,
                 expected_revision: foreign.row_revision, data: values,
             };
@@ -160,7 +158,6 @@ async fn foreign_ids_cannot_be_updated_confirmed_archived_deleted_or_inspected_f
         assert_eq!(fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
             profile_name: profile.into(), table_name: "entries".into(), record_id: foreign.inserted_id,
             expected_revision: foreign.row_revision,
-            inventory_review: None,
         })).await.unwrap_err().code(), Code::NotFound);
         assert_eq!(fixture.rows.get_table_update_impact(request(fixture.writer, data::TableUpdateImpactRequest {
             profile_name: profile.into(), table_name: "entries".into(), id: foreign.inserted_id,
@@ -186,7 +183,6 @@ async fn ownership_and_internal_link_fields_cannot_be_forged_in_any_write_path(p
         values.insert(private.into(), text(&foreign_owner.to_string()));
         assert_eq!(fixture.insert("first", "entries", values.clone()).await.unwrap_err().code(), Code::InvalidArgument);
         assert_eq!(fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
-            inventory_review: None,
             profile_name: "first".into(), table_name: "entries".into(), id: row.inserted_id,
             expected_revision: row.row_revision, data: values.clone(),
         })).await.unwrap_err().code(), Code::InvalidArgument);
@@ -221,7 +217,6 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
     fixture.get("second", "entries", entries[1].inserted_id).await.unwrap();
     fixture.rename_input("first", fixture.table_ids[0], "Memo🙂").await;
     let updated = fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "first".into(), table_name: "entries".into(), id: entries[0].inserted_id,
         expected_revision: archives[0].row_revision, data: HashMap::from([("Memo🙂".into(), text("first changed"))]),
     })).await.unwrap().into_inner();
@@ -231,7 +226,6 @@ async fn historical_versions_and_soft_deletion_preserve_the_other_profiles_rows_
     assert_eq!(archived.archived_version, 2);
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "entries".into(), record_id: entries[0].inserted_id, expected_revision: archived.row_revision,
-        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.get("first", "entries", entries[0].inserted_id).await.unwrap_err().code(), Code::NotFound);
     for (version, value) in [(1, "first original"), (2, "first changed")] {
@@ -289,7 +283,6 @@ async fn duplicate_foreign_labels_do_not_affect_own_links_scripts_projections_or
     }]).await.unwrap();
     let committed = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id,
-        inventory_review: None,
     })).await.unwrap().into_inner();
     assert_eq!(committed.inserted_rows, 1);
     let references: Vec<(i64, String, String)> = sqlx::query_as(
@@ -317,7 +310,6 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     let before = [fixture.snapshot("first").await, fixture.snapshot("second").await];
     let error = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id: first_import.clone(),
-        inventory_review: None,
     })).await.unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument, "{error}");
     assert_eq!(error.metadata().get(common::grpc_error::IMPORT_FAILED_ROW_INDEX_METADATA_KEY)
@@ -331,7 +323,6 @@ async fn failed_import_rolls_back_rows_and_outbox_without_disturbing_another_pro
     for _ in 0..2 {
         let committed = fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
             import_id: second_import.clone(),
-            inventory_review: None,
         })).await.unwrap().into_inner();
         assert_eq!(committed.inserted_rows, 1);
         assert_eq!(fixture.count("second", "entries").await, 2);
@@ -355,7 +346,6 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     assert_eq!(fixture.stage(writer, &admin_import, "second", "entries", vec![row(first.inserted_id)]).await.unwrap_err().code(), Code::NotFound);
     assert_eq!(fixture.rows.commit_table_data_import(request(writer, data::CommitTableDataImportRequest {
         import_id: admin_import.clone(),
-        inventory_review: None,
     })).await.unwrap_err().code(), Code::NotFound);
     assert!(!fixture.rows.abort_table_data_import(request(writer, data::AbortTableDataImportRequest {
         import_id: admin_import.clone(),
@@ -371,14 +361,12 @@ async fn import_sessions_are_owned_by_the_actor_and_recheck_the_destination_perm
     let before = [fixture.snapshot("first").await, fixture.snapshot("second").await];
     assert_eq!(fixture.rows.commit_table_data_import(request(writer, data::CommitTableDataImportRequest {
         import_id: own_import.clone(),
-        inventory_review: None,
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.snapshot("first").await, before[0]);
     assert_eq!(fixture.snapshot("second").await, before[1]);
     fixture.abort(writer, &own_import).await;
     fixture.rows.commit_table_data_import(request(fixture.admin, data::CommitTableDataImportRequest {
         import_id: admin_import,
-        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.count("first", "entries").await, 0);
     assert_eq!(fixture.count("second", "entries").await, 1);
@@ -407,13 +395,11 @@ async fn a_profile_grant_cannot_be_used_to_address_another_profiles_catalog_or_r
         profile_name: "second".into(), table_name: "entries".into(),
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.put_table_data(request(writer, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "second".into(), table_name: "entries".into(), id: foreign.inserted_id,
         expected_revision: foreign.row_revision, data: HashMap::from([("computed".into(), text("Injected"))]),
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), record_id: foreign.inserted_id, expected_revision: foreign.row_revision,
-        inventory_review: None,
     })).await.unwrap_err().code(), Code::PermissionDenied);
     assert_eq!(fixture.rows.archive_table_data(request(writer, data::ArchiveTableDataRequest {
         profile_name: "second".into(), table_name: "entries".into(), id: foreign.inserted_id, expected_revision: foreign.row_revision,
@@ -452,13 +438,11 @@ async fn foreign_storage_links_cannot_expand_private_rows_or_block_their_owner(p
     })).await.unwrap().into_inner();
     assert!(impact.affected_profiles.is_empty());
     let updated = fixture.rows.put_table_data(request(fixture.writer, data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: "first".into(), table_name: "targets".into(), id: first.inserted_id, expected_revision: first.row_revision,
         data: HashMap::from([("Target label".into(), text("First changed"))]),
     })).await.unwrap().into_inner();
     fixture.rows.delete_table_data(request(fixture.writer, data::DeleteTableDataRequest {
         profile_name: "first".into(), table_name: "targets".into(), record_id: first.inserted_id, expected_revision: updated.row_revision,
-        inventory_review: None,
     })).await.unwrap();
     assert_eq!(fixture.snapshot("second").await, before);
 }
@@ -505,7 +489,6 @@ async fn concurrent_profile_writes_have_independent_revisions_and_validation_rul
         }), update_mask: Some(prost_types::FieldMask { paths: ["limits", "pattern", "allowed_values", "external_validation_enabled", "mask", "required", "locked"].into_iter().map(String::from).collect() }),
     })).await.unwrap();
     let update = |index: usize, profile: &str, value: &str| data::PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.into(), table_name: "entries".into(), id: entries[index].inserted_id,
         expected_revision: entries[index].row_revision, data: HashMap::from([("computed".into(), text(value))]),
     };
@@ -649,7 +632,6 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
         entries.push(server::tables_data::post_table_data(&db, data::PostTableDataRequest {
             profile_name: profile.clone(), table_name: "records".into(),
             data: HashMap::from([("Label".into(), text(&format!("isolationsentinel owner{index}")))]),
-            inventory_review: None,
         }, &indexer).await.unwrap());
     }
     server::search::synchronize_search_index(&pool).await.unwrap();
@@ -725,7 +707,6 @@ async fn fulltext_hits_counts_and_filtered_rows_stay_scoped_after_archive_and_de
     rows.delete_table_data(request(writer, data::DeleteTableDataRequest {
         profile_name: profiles[0].clone(), table_name: "records".into(), record_id: entries[0].inserted_id,
         expected_revision: archive.row_revision,
-        inventory_review: None,
     })).await.unwrap();
     server::search::synchronize_search_index(&pool).await.unwrap();
     let service = server::search::fulltext::grpc::AuthorizedSearchService::new(pool.clone());

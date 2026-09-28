@@ -116,7 +116,6 @@ async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, acco
                     .into_iter()
                     .map(|(name, value)| (name.to_string(), Value { kind: Some(Kind::StringValue(value)) }))
                     .collect(),
-                inventory_review: None,
             },
             &indexer,
         )

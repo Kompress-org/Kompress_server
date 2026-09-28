@@ -491,12 +491,10 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
             ("code".into(), text("311")), ("note".into(), text("before")),
             ("original_amount".into(), text("ordinary text")),
         ]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let linked = crate::tables_data::post_table_data(&db, PostTableDataRequest {
         profile_name: "books".into(), table_name: "links".into(),
         data: HashMap::from([("entry".into(), text(&inserted.inserted_id.to_string()))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let actor = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool).await.unwrap();
@@ -505,7 +503,6 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
         expected_revision: inserted.row_revision,
     }, actor).await.unwrap();
     crate::tables_data::put_table_data(&db, PutTableDataRequest {
-        inventory_review: None,
         profile_name: "books".into(), table_name: "accounts".into(), id: inserted.inserted_id,
         data: HashMap::from([("note".into(), text("after"))]), expected_revision: archived.row_revision,
     }, &indexer).await.unwrap();

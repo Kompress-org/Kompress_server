@@ -806,7 +806,6 @@ pub async fn correct_journal(
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
     let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
-    crate::modules::inventory_valuation::guard_accounting_journal(&mut tx, relations.schema_id(), journal_id).await?;
     let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
     if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await? != period_id {
         return Err(Status::invalid_argument("The correction date belongs to a different accounting period than the journal"));
@@ -1058,7 +1057,6 @@ pub async fn soft_delete_source_lines(
 
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        crate::modules::inventory_valuation::guard_accounting_journal(tx, relations.schema_id(), journal_id).await?;
         let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
         ensure_journal_period_mutable(tx, &relations, journal_id).await?;
         if was_closed {
@@ -1290,7 +1288,6 @@ async fn lock_mutable_journal(
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let closed: bool = row.try_get("closed").map_err(row_error)?;
-    crate::modules::inventory_valuation::guard_accounting_journal(tx, relations.schema_id(), journal_id).await?;
     if closed {
         return Err(Status::failed_precondition(format!(
             "Journal {} is closed",
@@ -1772,7 +1769,6 @@ mod tests {
                 data: std::collections::HashMap::from([("code".into(), prost_types::Value {
                     kind: Some(prost_types::value::Kind::StringValue(code.into())),
                 })]),
-                inventory_review: None,
             }, &indexer).await.unwrap();
         }
         let lines = vec![

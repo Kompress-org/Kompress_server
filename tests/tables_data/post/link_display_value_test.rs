@@ -154,7 +154,6 @@ async fn insert_parent(context: &LinkedTables, values: &[(&str, &str)]) -> i64 {
             profile_name: context.profile_name.clone(),
             table_name: PARENT_TABLE.to_string(),
             data,
-            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -181,7 +180,6 @@ async fn insert_child_link(
             profile_name: context.profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),
             data,
-            inventory_review: None,
         },
         &indexer_tx,
     )
@@ -391,7 +389,6 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
                 ("label".to_string(), text("product name")),
                 (LINK_ALIAS.to_string(), text(&parent_id.to_string())),
             ]),
-            inventory_review: None,
         },
         &indexer_tx,
     ).await.unwrap();
@@ -488,7 +485,6 @@ async fn resolved_table_reads_preserve_links_navigation_and_authorization() {
     server::tables_data::put_table_data(
         &context.pool,
         common::proto::komp_ac::tables_data::PutTableDataRequest {
-            inventory_review: None,
             profile_name: read.profile_name.clone(),
             table_name: read.table_name.clone(),
             id: read.id,
@@ -542,7 +538,6 @@ async fn resolved_table_reads_find_global_tables_and_reject_missing_names() {
             profile_name: context.profile_name.clone(),
             table_name: table_name.clone(),
             data: HashMap::from([("name".to_string(), text("global value"))]),
-            inventory_review: None,
         },
         &indexer_tx,
     ).await.unwrap();
@@ -655,7 +650,6 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
-                inventory_review: None,
             },
         ))
         .await
@@ -709,7 +703,6 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
-                inventory_review: None,
             },
         ))
         .await
@@ -745,7 +738,6 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             actor_id,
             CommitTableDataImportRequest {
                 import_id: import_id.clone(),
-                inventory_review: None,
             },
         ))
         .await
@@ -873,7 +865,7 @@ async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
     let changed = service
         .commit_table_data_import(import_request(
             actor_id,
-            CommitTableDataImportRequest { import_id, inventory_review: None },
+            CommitTableDataImportRequest { import_id },
         ))
         .await
         .expect_err("commit must reject a definition changed after staging");
@@ -929,7 +921,6 @@ async fn staged_import_accepts_unspecified_optional_links_in_both_matching_modes
     })).await.unwrap();
     let committed = service.commit_table_data_import(import_request(actor, CommitTableDataImportRequest {
         import_id,
-        inventory_review: None,
     })).await.unwrap().into_inner();
     assert_eq!(committed.inserted_rows, 6);
 }

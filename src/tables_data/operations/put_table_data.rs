@@ -175,13 +175,6 @@ async fn put_table_data_attempt(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
-    let request_signature = serde_json::json!({
-        "profile": request.profile_name, "table": request.table_name, "id": request.id, "revision": request.expected_revision,
-        "data": request.data.iter().map(|(name, value)| (name, prost::Message::encode_to_vec(value))).collect::<std::collections::BTreeMap<_, _>>(),
-        "options": capability_options.as_ref().map(|options| options.fingerprint()),
-        "confirmed": confirmed, "affected_profiles": expected_affected_profiles,
-    });
-    let review = request.inventory_review.unwrap_or_default();
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -735,9 +728,6 @@ async fn put_table_data_attempt(
         }
     }
 
-    let accounting_before = crate::modules::inventory_valuation::capture_document_posting(
-        &mut tx, &profile_name, schema_id, table_def.id, record_id,
-    ).await?;
     crate::capabilities::registry().row(
         &mut tx,
         crate::capabilities::RowPhase::BeforeWrite,
@@ -1038,12 +1028,8 @@ async fn put_table_data_attempt(
     }
 
     if set_clauses.is_empty() {
-        if !review.fingerprint.is_empty() {
-            return Err(Status::failed_precondition("The confirmed edit changed; save again to review its consequences"));
-        }
         return Ok(PutTableDataResponse {
             success: true,
-            inventory_preview: None,
             message: "No fields to update.".into(),
             updated_id: record_id,
             row_revision: current_revision,
@@ -1174,16 +1160,6 @@ async fn put_table_data_attempt(
             options: capability_values,
         },
     ).await?;
-    let inventory_preview = crate::modules::inventory_valuation::review_change(
-        &mut tx, &profile_name, schema_id, table_def.id, updated_id,
-        crate::capabilities::RowMutation::Update, selected_by_user_id, review, &request_signature, &mut quantities, accounting_before, &projected_rows,
-    ).await?;
-    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
-        .bind(updated_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-    if let Some(preview) = inventory_preview {
-        tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(PutTableDataResponse { success: false, message: "Review inventory consequences before saving".into(), updated_id: record_id, row_revision: current_revision, journal_id: None, inventory_preview: Some(preview) });
-    }
     enqueue_search_index_job(
         &mut tx,
         &profile_name,
@@ -1207,7 +1183,6 @@ async fn put_table_data_attempt(
 
     let mut response = PutTableDataResponse {
         success: true,
-        inventory_preview: None,
         message: "Data updated successfully".into(),
         updated_id,
         row_revision,

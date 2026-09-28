@@ -4,10 +4,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
-use crate::catalog::shared::table_source::{self, TableSource, quote};
-use crate::column_types::stored_decimal;
-use crate::quantity_ledger::{QuantityLedgerEntry, QuantityOwner, QuantityType, ledger};
+use crate::catalog::shared::table_source;
+use crate::quantity_ledger::{QuantityLedgerEntry, QuantityType, ledger};
 
 use super::calculation::Operation;
 use super::model::{Location, OpeningMode, RecordIdentity};
@@ -38,7 +36,6 @@ pub(super) struct Adoption {
 #[derive(Debug)]
 pub(super) struct Projection {
     pub identity: ColumnTarget,
-    source: TableSource,
     physical: String,
     pub quantity_type: QuantityType,
 }
@@ -54,27 +51,6 @@ pub(super) struct Target {
     pub mode: OpeningMode,
     pub adoption_calculation_id: Option<i64>,
     pub projection: Option<Projection>,
-}
-
-fn conflict() -> Status {
-    Status::failed_precondition(
-        "Stock balances must equal their quantity ledger; change the source record that contributes the quantity",
-    )
-}
-
-pub(crate) async fn require_unmanaged_stream(
-    tx: &mut Transaction<'_, Postgres>,
-    profile: &str,
-    name: &str,
-) -> Result<(), Status> {
-    let managed: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM quantity_ledger_owners owner JOIN schemas profile ON profile.id = owner.schema_id
-         WHERE profile.name = $1 AND owner.name = $2)",
-    ).bind(profile).bind(name).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    if managed {
-        return Err(conflict());
-    }
-    Ok(())
 }
 
 impl Projection {
@@ -124,7 +100,6 @@ impl Projection {
         };
         Ok(Self {
             identity,
-            source,
             physical: row
                 .try_get("physical_name")
                 .map_err(crate::error::internal)?,
@@ -140,38 +115,9 @@ impl Projection {
     }
 
     pub async fn lock(&self, tx: &mut Transaction<'_, Postgres>) -> Result<Decimal, Status> {
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT deleted, version, {}::NUMERIC AS quantity FROM {} WHERE id = $1 AND {} FOR NO KEY UPDATE",
-            quote(&self.physical), self.source.physical_relation(), self.source.scope_predicate()
-        ))).bind(self.identity.row.row_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::failed_precondition("Inventory quantity target row no longer exists"))?;
-        if row
-            .try_get::<bool, _>("deleted")
-            .map_err(crate::error::internal)?
-        {
-            return Err(Status::failed_precondition(
-                "Inventory quantity target row is deleted",
-            ));
-        }
-        crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
-            tx,
-            self.identity.row.table_id,
-            self.identity.row.row_id,
-            row.try_get("version").map_err(crate::error::internal)?,
-        )
-        .await?;
-        stored_decimal::read(&row, "quantity").map_err(crate::error::internal)
+        crate::quantity_ledger::read_column_quantity(&mut **tx, self.identity.row.table_id, self.identity.row.row_id, &self.physical).await
     }
 
-    pub async fn reconcile(
-        &self, tx: &mut Transaction<'_, Postgres>, unit: &str, delta: Decimal,
-        permit: &super::quantity::LedgerPermit,
-    ) -> Result<Option<QuantityLedgerEntry>, Status> {
-        crate::quantity_ledger::apply_valued_column(
-            tx, &self.source.schema, self.identity.row.table_id, self.identity.row.row_id,
-            self.physical.clone(), self.quantity_type, unit.to_owned(), delta, permit,
-        ).await
-    }
 
 
 }
@@ -273,15 +219,7 @@ pub(super) async fn adopt(
                     "Stock location must belong to this profile",
                 ));
             }
-            let exists: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT",
-                source.physical_relation(), source.scope_predicate()
-            )))
-            .bind(identity.row_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(super::operations::lock_error)?;
-            if exists.is_none() {
+            if crate::tables_data::read_source_record(&mut **tx, identity.table_id, identity.row_id, &[]).await?.deleted {
                 return Err(Status::invalid_argument(
                     "Stock location row does not exist",
                 ));
@@ -349,14 +287,13 @@ pub(super) async fn adopt(
             ));
         }
     }
-    let current = ledger::lock_current_quantity_in_transaction(tx, &profile, &ledger_name).await?;
+    let current = ledger::read_current_quantity_in_transaction(tx, &profile, &ledger_name).await?;
     check_balance(
         current.as_ref(),
         quantity_type,
         &unit,
         adoption.expected_quantity,
     )?;
-    require_unmanaged_stream(tx, &profile, &ledger_name).await?;
     let mode = match adoption.mode {
         OpeningMode::CreateQuantity => "create_quantity",
         OpeningMode::AttachExistingQuantity => "attach_existing_quantity",
@@ -369,9 +306,6 @@ pub(super) async fn adopt(
         .bind(projection.as_ref().map(|column| column.identity.row.table_id)).bind(projection.as_ref().map(|column| column.identity.row.row_id))
         .bind(projection.as_ref().map(|column| column.identity.column_id)).bind(&ledger_name).bind(quantity_type.code()).bind(unit)
         .bind(adoption.expected_quantity).bind(mode).bind(operation.id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-    sqlx::query("INSERT INTO quantity_ledger_owners (schema_id, name, owner_kind, owner_id) VALUES ($1, $2, $3, $4)")
-        .bind(operation.schema_id).bind(ledger_name).bind(QuantityOwner::InventoryValuation.code()).bind(id)
-        .execute(&mut **tx).await.map_err(crate::error::internal)?;
     Ok(id)
 }
 
@@ -383,23 +317,13 @@ pub(super) async fn load(
     let rows = sqlx::query(
         "SELECT target.id, target.location_key, target.target_table_id, target.target_row_id, target.target_column_id,
                 target.ledger_name, target.quantity_type, target.unit, target.adopted_quantity, target.opening_mode,
-                target.adoption_calculation_id, owner.owner_kind, owner.owner_id
-         FROM inventory_quantity_targets target LEFT JOIN quantity_ledger_owners owner ON owner.schema_id = target.schema_id AND owner.name = target.ledger_name
+                target.adoption_calculation_id
+         FROM inventory_quantity_targets target
          WHERE target.schema_id = $1 AND target.pool_id = $2 ORDER BY target.id",
     ).bind(schema_id).bind(pool_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut targets = Vec::with_capacity(rows.len());
     for row in rows {
         let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
-        let owner_kind: Option<i16> = row.try_get("owner_kind").map_err(crate::error::internal)?;
-        let owner_id: Option<i64> = row.try_get("owner_id").map_err(crate::error::internal)?;
-        if owner_kind.map(QuantityOwner::from_code).transpose()?
-            != Some(QuantityOwner::InventoryValuation)
-            || owner_id != Some(id)
-        {
-            return Err(Status::data_loss(
-                "Inventory quantity target is missing its matching ledger ownership",
-            ));
-        }
         let ids: (Option<i64>, Option<i64>, Option<i64>) = (
             row.try_get("target_table_id")
                 .map_err(crate::error::internal)?,
@@ -470,74 +394,4 @@ pub(super) async fn load(
         });
     }
     Ok(targets)
-}
-
-pub(super) async fn guard_row(
-    tx: &mut Transaction<'_, Postgres>,
-    phase: RowPhase,
-    context: &RowContext<'_, ()>,
-) -> Result<(), Status> {
-    let Some(row_id) = context.record_id else {
-        return Ok(());
-    };
-    if context.mutation == RowMutation::Delete {
-        let key = serde_json::to_string(&Location::Site(RecordIdentity { table_id: context.table.table_definition_id, row_id })).map_err(crate::error::internal)?;
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_quantity_targets WHERE schema_id = $1 AND location_key = $2)")
-            .bind(context.table.schema_id).bind(key).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if used { return Err(Status::failed_precondition("This stock location is retained by inventory setup or history and cannot be deleted")); }
-    }
-    let columns: Vec<i64> = sqlx::query_scalar(
-        "SELECT target_column_id FROM inventory_quantity_targets WHERE schema_id = $1 AND target_table_id = $2 AND target_row_id = $3 ORDER BY target_column_id",
-    ).bind(context.table.schema_id).bind(context.table.table_definition_id).bind(row_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    if !columns.is_empty() && context.mutation == RowMutation::Delete {
-        return Err(Status::failed_precondition(
-            "A managed inventory quantity target cannot be deleted; resolve its retained stock history first",
-        ));
-    }
-    if phase != RowPhase::AfterWrite {
-        return Ok(());
-    }
-    for column_id in columns {
-        let projection = Projection::load(
-            tx,
-            context.table.schema_id,
-            ColumnTarget {
-                row: RecordIdentity {
-                    table_id: context.table.table_definition_id,
-                    row_id,
-                },
-                column_id,
-            },
-        )
-        .await?;
-        let projected = projection.lock(tx).await?;
-        let current = ledger::lock_current_quantity_in_transaction(
-            tx,
-            context.table.profile_name,
-            &projection.ledger_name(),
-        )
-        .await?;
-        if current
-            .as_ref()
-            .map_or(Decimal::ZERO, |entry| entry.balance)
-            != projected
-        {
-            return Err(conflict());
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn validate_definition(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-) -> Result<(), Status> {
-    let pools: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT DISTINCT schema_id, pool_id FROM inventory_quantity_targets WHERE target_table_id = $1 ORDER BY schema_id, pool_id",
-    ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
-    for (schema_id, pool_id) in pools {
-        super::configuration::lock(tx, schema_id).await?;
-        load(tx, schema_id, pool_id).await?;
-    }
-    Ok(())
 }

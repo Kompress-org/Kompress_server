@@ -139,9 +139,6 @@ async fn delete_table_data_attempt(
             "Archive this row before deleting it because current records still use its version",
         ));
     }
-    let accounting_before = crate::modules::inventory_valuation::capture_document_posting(
-        &mut tx, &request.profile_name, resolved.schema_id, resolved.table_definition_id, request.record_id,
-    ).await?;
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {
             schema_id: resolved.schema_id,
@@ -215,15 +212,6 @@ async fn delete_table_data_attempt(
             &mut tx, crate::capabilities::RowPhase::AfterWrite, &capability_context,
         ).await?;
     }
-    let signature = serde_json::json!({"profile": request.profile_name, "table": request.table_name, "id": request.record_id, "revision": expected_revision});
-    let inventory_preview = crate::modules::inventory_valuation::review_change(
-        &mut tx, &request.profile_name, resolved.schema_id, resolved.table_definition_id, request.record_id,
-        crate::capabilities::RowMutation::Delete, actor_id, request.inventory_review.unwrap_or_default(), &signature, &mut quantities, accounting_before, &projected_rows,
-    ).await?;
-    if let Some(preview) = inventory_preview {
-        tx.rollback().await.map_err(crate::error::internal)?;
-        return Ok(DeleteTableDataResponse { success: false, inventory_preview: Some(preview) });
-    }
     if success && source.storage.is_none() {
         enqueue_search_index_job(
             &mut tx,
@@ -252,5 +240,5 @@ async fn delete_table_data_attempt(
         notify_indexer(indexer_tx, command);
     }
 
-    Ok(DeleteTableDataResponse { success, inventory_preview: None })
+    Ok(DeleteTableDataResponse { success })
 }

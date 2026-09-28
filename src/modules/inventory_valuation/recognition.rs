@@ -176,7 +176,6 @@ async fn build(
             "Enable inventory accounting before recognizing pending amounts",
         ));
     }
-    books::coordinate_inventory_accounting(tx, schema_id).await?;
     let policy = accounting::period_policy(&settings, Some(&options(&request)))?;
     let rows = sqlx::query(
         "SELECT obligation.id, obligation.event_id, obligation.effect, obligation.rule_id, obligation.state,
@@ -377,92 +376,7 @@ pub(super) async fn apply(
     run_id: i64,
     accepted_fingerprint: &str,
 ) -> Result<Applied, Status> {
-    authorize(pool, context, true).await?;
-    let mut tx = pool.begin().await.map_err(crate::error::internal)?;
-    let schema_id = operations::scope(&mut tx, context.profile_name).await?;
-    let row = sqlx::query("SELECT state, prepared, result FROM inventory_recognition_runs WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE")
-        .bind(schema_id).bind(context.actor_id).bind(run_id).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Inventory recognition not found for this actor and profile"))?;
-    let saved = preview(
-        run_id,
-        &row.try_get::<String, _>("state")
-            .map_err(crate::error::internal)?,
-        row.try_get("prepared").map_err(crate::error::internal)?,
-    )?;
-    if saved.fingerprint != accepted_fingerprint {
-        return Err(Status::failed_precondition(
-            "Accept the current inventory recognition preview before applying it",
-        ));
-    }
-    authorize_items(&mut tx, schema_id, context.role, &saved.prepared).await?;
-    if saved.state == OperationState::Applied {
-        let result: Applied =
-            serde_json::from_value(row.try_get("result").map_err(crate::error::internal)?)
-                .map_err(|error| {
-                    Status::data_loss(format!("Invalid inventory recognition result: {error}"))
-                })?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        return Ok(result);
-    }
-    if saved.state != OperationState::Ready {
-        return Err(Status::failed_precondition(
-            "Only a ready inventory recognition preview can be applied",
-        ));
-    }
-    let current = build(&mut tx, context, schema_id, saved.prepared.request.clone()).await?;
-    if fingerprint(&serde_json::to_value(&current).map_err(crate::error::internal)?)?
-        != saved.fingerprint
-    {
-        return Err(Status::failed_precondition(
-            "Inventory costs, accounting policy or periods changed; refresh the recognition preview",
-        ));
-    }
-    let settings = Settings::load(&mut *tx, schema_id).await?;
-    let policy = accounting::period_policy(&settings, Some(&options(&current.request)))?;
-    let mut result = Applied {
-        run_id,
-        items: Vec::new(),
-    };
-    for item in &current.items {
-        let obligation = &item.obligation;
-        let journal_id = books::post_inventory_changes(
-            &mut tx,
-            context,
-            &accounting::journal_name(obligation.id)?,
-            &item.recognition.to_books(),
-            &policy,
-            &[books::InventoryPosting {
-                accounts: obligation.rule.accounts(),
-                carrying_delta: obligation.change.carrying_delta,
-                description: format!(
-                    "Inventory recognition {} obligation {}",
-                    run_id, obligation.id
-                ),
-            }],
-        )
-        .await?
-        .ok_or_else(|| {
-            Status::data_loss("Pending inventory obligation did not produce its required journal")
-        })?;
-        sqlx::query("INSERT INTO inventory_recognition_items (schema_id, run_id, obligation_id, journal_id, evidence) VALUES ($1, $2, $3, $4, $5)")
-            .bind(schema_id).bind(run_id).bind(obligation.id).bind(journal_id).bind(serde_json::to_value(item).map_err(crate::error::internal)?)
-            .execute(&mut *tx).await.map_err(crate::error::internal)?;
-        let changed = sqlx::query("UPDATE inventory_accounting_obligations SET state = 'posted', recognition_date = $1, journal_id = $2 WHERE schema_id = $3 AND id = $4 AND state = 'pending' AND journal_id IS NULL")
-            .bind(item.recognition.posting.0.to_sqlx()).bind(journal_id).bind(schema_id).bind(obligation.id).execute(&mut *tx).await.map_err(crate::error::internal)?.rows_affected();
-        if changed != 1 {
-            return Err(Status::aborted(
-                "Inventory obligation changed during recognition",
-            ));
-        }
-        result.items.push(PostedItem {
-            obligation_id: obligation.id,
-            journal_id,
-        });
-    }
-    sqlx::query("UPDATE inventory_recognition_runs SET state = 'applied', result = $1, applied_at = now() WHERE schema_id = $2 AND id = $3")
-        .bind(serde_json::to_value(&result).map_err(crate::error::internal)?).bind(schema_id).bind(run_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
-    tx.commit().await.map_err(crate::error::internal)?;
-    Ok(result)
+    Err(Status::failed_precondition("Inventory provides suggestions only; create accounting entries in ERP and refresh inventory"))
 }
 
 pub(super) async fn cancel(

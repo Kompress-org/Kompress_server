@@ -380,7 +380,7 @@ async fn correction_preview_becomes_stale_after_another_stock_change(pool: PgPoo
 }
 
 #[sqlx::test(migrations = false)]
-async fn changing_a_delivery_date_reverses_and_reposts_accounting_on_the_correct_dates(
+async fn changing_a_delivery_date_restates_valuation_without_posting_accounting(
     pool: PgPool,
 ) {
     let fixture = super::accounting_tests::setup(&pool, false).await;
@@ -404,19 +404,7 @@ async fn changing_a_delivery_date_reverses_and_reposts_accounting_on_the_correct
         ),
     )
     .await;
-    let obligations = &preview.prepared.pools[0].accounting;
-    assert_eq!(obligations.len(), 2);
-    assert_eq!(
-        obligations[0].business_date.0,
-        Date::new(2026, 1, 2).unwrap()
-    );
-    assert_eq!(*obligations[0].change.carrying_delta.amount(), dec!(30));
-    assert_eq!(
-        obligations[1].business_date.0,
-        Date::new(2026, 1, 4).unwrap()
-    );
-    assert_eq!(*obligations[1].change.carrying_delta.amount(), dec!(-30));
-    assert_eq!(obligations[1].previous, Some(obligations[0].id));
+    assert!(preview.prepared.pools[0].accounting.is_empty());
     assert_eq!(
         latest(&pool, &fixture, 3).await.physical[&Location::Unlocated],
         dec!(10)
@@ -454,16 +442,7 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
         ),
     )
     .await;
-    let obligations = &preview.prepared.pools[0].accounting;
-    assert_eq!(obligations.len(), 2);
-    assert_eq!(
-        obligations[0].business_date.0,
-        Date::new(2026, 1, 2).unwrap()
-    );
-    assert_eq!(
-        obligations[1].business_date.0,
-        Date::new(2026, 1, 4).unwrap()
-    );
+    assert!(preview.prepared.pools[0].accounting.is_empty());
     let (next, _) = post(
         &pool,
         &fixture,
@@ -474,18 +453,7 @@ async fn correcting_only_the_accounting_date_is_not_lost_as_a_zero_cost_change(p
         ),
     )
     .await;
-    assert_eq!(next.prepared.pools[0].accounting.len(), 1);
-    assert_eq!(
-        next.prepared.pools[0].accounting[0].business_date.0,
-        Date::new(2026, 1, 4).unwrap()
-    );
-    assert_eq!(
-        *next.prepared.pools[0].accounting[0]
-            .change
-            .carrying_delta
-            .amount(),
-        dec!(5)
-    );
+    assert!(next.prepared.pools[0].accounting.is_empty());
 }
 
 #[test]

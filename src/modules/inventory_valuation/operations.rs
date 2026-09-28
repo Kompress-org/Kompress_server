@@ -16,7 +16,7 @@ use super::configuration::{self, Settings};
 use super::model::*;
 use super::operation_model::*;
 use super::snapshot::{Inputs, Snapshot, fingerprint};
-use super::{accounting, quantity, tables};
+use super::{accounting, tables};
 
 const FORMAT_VERSION: u32 = 1;
 
@@ -86,7 +86,7 @@ fn validate_request(request: &mut ManualRequest) -> Result<(), Status> {
     for pool in &request.pools {
         if pool.pool_id <= 0
             || !pools.insert(pool.pool_id)
-            || (pool.events.is_empty() && pool.costs.is_empty() && pool.corrections.is_empty())
+            || (request.kind != OperationKind::CorrectMovements && pool.events.is_empty() && pool.costs.is_empty() && pool.corrections.is_empty())
         {
             return Err(Status::invalid_argument(
                 "Inventory operation requires unique valid pools with accepted changes",
@@ -181,16 +181,7 @@ pub(super) async fn load_pool(
             "Inventory item directory belongs to another profile",
         ));
     }
-    let exists: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT",
-        source.physical_relation(),
-        source.scope_predicate()
-    )))
-    .bind(item.row_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(lock_error)?;
-    if exists.is_none() {
+    if crate::tables_data::read_source_record(&mut **tx, item.table_id, item.row_id, &[]).await?.deleted {
         return Err(Status::failed_precondition(
             "Inventory item row is no longer available",
         ));
@@ -200,10 +191,9 @@ pub(super) async fn load_pool(
             rbac::authorize_catalogue_read_on(&mut **tx, role, location.table_id).await?;
             let source = table_source::load(&mut **tx, location.table_id).await?;
             if source.schema_id != schema_id { return Err(Status::data_loss("Stock location belongs to another profile")); }
-            let exists: Option<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                "SELECT id FROM {} WHERE id = $1 AND {} AND deleted = FALSE FOR SHARE NOWAIT", source.physical_relation(), source.scope_predicate()
-            ))).bind(location.row_id).fetch_optional(&mut **tx).await.map_err(lock_error)?;
-            if exists.is_none() { return Err(Status::failed_precondition("A configured stock location is no longer available")); }
+            if crate::tables_data::read_source_record(&mut **tx, location.table_id, location.row_id, &[]).await?.deleted {
+                return Err(Status::failed_precondition("A configured stock location is no longer available"));
+            }
         }
     }
     let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
@@ -490,11 +480,9 @@ pub(super) async fn prepare_document_on(
         if request.kind == OperationKind::CorrectMovements && sources.is_empty() {
             dependencies.bindings.clear();
             for dependency in &mut dependencies.sources {
-                let source = table_source::load(&mut **tx, dependency.source.table_id).await?;
-                dependency.revision = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-                    "SELECT row_revision FROM {} WHERE id = $1 AND {} AND deleted = FALSE",
-                    source.physical_relation(), source.scope_predicate()
-                ))).bind(dependency.source.row_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+                let record = crate::tables_data::read_source_record(&mut **tx, dependency.source.table_id, dependency.source.row_id, &[]).await?;
+                dependency.revision = record.revision;
+                dependency.deleted = record.deleted;
             }
         }
         let calculation = calculation::stage(
@@ -505,20 +493,16 @@ pub(super) async fn prepare_document_on(
             dependencies,
         )
         .await?;
-        let mut accounting_events = accepted_events.clone();
-        accounting_events.extend(correction_events(&corrections));
-        let obligations = accounting::prepare(tx, context, &calculation, &accounting_events, prepared.accounting.as_ref(), None, &prepared.document_accounting).await?;
         prepared.pools.push(PreparedPool {
             pool_id: change.pool_id,
             calculation_id: calculation.id,
             dependency_fingerprint: calculation.dependency_fingerprint,
             events: accepted_events,
             costs: accepted_costs,
-            accounting: obligations,
+            accounting: Vec::new(),
             corrections: Some(corrections),
         });
     }
-    accounting::reconcile_document_postings(&mut prepared.pools, &prepared.document_accounting)?;
     let value = serde_json::to_value(&prepared).map_err(crate::error::internal)?;
     sqlx::query("UPDATE inventory_operations SET state = 'ready', prepared = $1 WHERE schema_id = $2 AND id = $3")
         .bind(&value).bind(schema_id).bind(id).execute(&mut **tx).await.map_err(crate::error::internal)?;
@@ -616,9 +600,6 @@ pub(super) async fn cancel(pool: &PgPool, context: &OperationContext<'_>, operat
         OperationState::Ready => {}
         _ => return Err(Status::failed_precondition("Only an unapplied inventory preview can be cancelled; posted movements require an explicit correction")),
     }
-    if Settings::load(&mut tx, schema_id).await?.accounting_enabled {
-        crate::modules::accounting::inventory::coordinate_inventory_accounting(&mut tx, schema_id).await?;
-    }
     sqlx::query("UPDATE inventory_calculations SET state = 'failed', failure = $1 WHERE schema_id = $2 AND operation_id = $3 AND state = 'ready'")
         .bind(json!({ "reason": reason, "cancelled_by": context.actor_id })).bind(schema_id).bind(operation_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
     sqlx::query("UPDATE inventory_operations SET state = 'cancelled', result = $1 WHERE schema_id = $2 AND id = $3")
@@ -695,13 +676,6 @@ pub(super) async fn apply_on(
     operation_id: i64,
     accepted_fingerprint: &str,
 ) -> Result<AppliedOperation, Status> {
-    apply_with_quantities(tx, context, operation_id, accepted_fingerprint, None).await
-}
-
-pub(super) async fn apply_with_quantities(
-    tx: &mut Transaction<'_, Postgres>, context: &OperationContext<'_>, operation_id: i64,
-    accepted_fingerprint: &str, mut quantities: Option<&mut crate::quantity_ledger::Reconciliation>,
-) -> Result<AppliedOperation, Status> {
     let schema_id = scope(tx, context.profile_name).await?;
     let row = sqlx::query("SELECT state, prepared, result FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND id = $3 FOR UPDATE")
         .bind(schema_id).bind(context.actor_id).bind(operation_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
@@ -756,9 +730,6 @@ pub(super) async fn apply_with_quantities(
             ));
         }
         calculation::check_preview_current(tx, &calculation).await?;
-        let mut accounting_events = plan.events.clone();
-        accounting_events.extend(correction_events(plan.corrections.as_deref().unwrap_or_default()));
-        accounting::prepare(tx, context, &calculation, &accounting_events, preview.prepared.accounting.as_ref(), Some(&plan.accounting), &preview.prepared.document_accounting).await?;
         calculations.push(calculation);
     }
     for (plan, calculation) in preview.prepared.pools.iter().zip(&calculations) {
@@ -770,16 +741,6 @@ pub(super) async fn apply_with_quantities(
             &preview.prepared.reason,
         )
         .await?;
-    }
-    for calculation in &calculations {
-        if let Some(quantities) = quantities.as_deref_mut() {
-            quantity::apply_reconciled(tx, operation, calculation, quantities).await?;
-        } else {
-            quantity::apply(tx, operation, calculation).await?;
-        }
-    }
-    for (plan, calculation) in preview.prepared.pools.iter().zip(&calculations) {
-        accounting::apply(tx, context, calculation, &plan.accounting, preview.prepared.accounting.as_ref()).await?;
     }
     let mut result = AppliedOperation {
         operation_id,

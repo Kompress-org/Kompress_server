@@ -180,7 +180,6 @@ pub(super) async fn prepare(
     }
     rbac::authorize_journal_for_role(context.role, context.profile_name, action::READ)?;
     rbac::authorize_journal_for_role(context.role, context.profile_name, action::INSERT)?;
-    books::coordinate_inventory_accounting(tx, setup.profile_id).await?;
     let before = match calculation.previous_id {
         Some(id) => calculation::load(&mut **tx, setup.profile_id, calculation.pool_id, id)
             .await?
@@ -384,74 +383,6 @@ pub(super) fn journal_name(id: i64) -> Result<String, Status> {
         "IV{}",
         digits.into_iter().rev().collect::<String>()
     ))
-}
-
-pub(super) async fn apply(
-    tx: &mut Transaction<'_, Postgres>,
-    context: &OperationContext<'_>,
-    calculation: &Calculation,
-    obligations: &[PreparedObligation],
-    options: Option<&AccountingOptions>,
-) -> Result<(), Status> {
-    let schema_id = calculation.snapshot.inputs().pool().profile_id;
-    let settings = Settings::load(&mut **tx, schema_id).await?;
-    let policy = period_policy(&settings, options)?;
-    for obligation in obligations {
-        if prior(
-            tx,
-            schema_id,
-            obligation.change.event,
-            obligation.change.kind,
-        )
-        .await?
-        .map(|prior| prior.id)
-            != obligation.previous
-        {
-            return Err(Status::failed_precondition(
-                "Inventory accounting obligation changed after preview",
-            ));
-        }
-        let posting_delta = obligation.posting_delta()?;
-        let journal = match obligation.state {
-            ObligationState::Posted if posting_delta.is_zero() => None,
-            ObligationState::Posted => {
-                let recognition = obligation.recognition.as_ref().ok_or_else(|| {
-                    Status::data_loss("Required inventory accounting recognition is missing")
-                })?;
-                books::post_inventory_changes(
-                    tx,
-                    context,
-                    &journal_name(obligation.id)?,
-                    &recognition.to_books(),
-                    &policy,
-                    &[books::InventoryPosting {
-                        accounts: obligation.rule.accounts(),
-                        carrying_delta: posting_delta,
-                        description: format!(
-                            "Inventory {} event {} calculation {}",
-                            obligation.change.kind.storage(),
-                            obligation.change.event.0,
-                            calculation.id
-                        ),
-                    }],
-                )
-                .await?
-            }
-            ObligationState::Pending | ObligationState::NoMonetaryEffect => None,
-        };
-        if obligation.state == ObligationState::Posted && !posting_delta.is_zero() && journal.is_none() {
-            return Err(Status::data_loss(
-                "Required inventory journal was not posted",
-            ));
-        }
-        sqlx::query("INSERT INTO inventory_accounting_obligations (id, schema_id, calculation_id, event_id, effect, rule_id, state, recognition_date, amount, currency, journal_id, previous_obligation_id, evidence)
-            OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)")
-            .bind(obligation.id).bind(schema_id).bind(calculation.id).bind(obligation.change.event.0).bind(obligation.change.kind.storage()).bind(obligation.rule.id)
-            .bind(obligation.state.storage()).bind(obligation.recognition.as_ref().map_or(obligation.business_date, |date| date.posting).0.to_sqlx())
-            .bind(*obligation.change.carrying_delta.amount()).bind(&settings.currency).bind(journal).bind(obligation.previous)
-            .bind(serde_json::to_value(obligation).map_err(crate::error::internal)?).execute(&mut **tx).await.map_err(crate::error::internal)?;
-    }
-    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

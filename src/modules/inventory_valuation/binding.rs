@@ -151,9 +151,9 @@ impl Binding {
         tables.extend(header_table_id);
         tables.sort_unstable();
         tables.dedup();
-        let locked: Vec<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE ORDER BY id FOR SHARE")
+        let available: Vec<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE ORDER BY id")
             .bind(&tables).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-        if locked != tables {
+        if available != tables {
             return Err(Status::invalid_argument(
                 "Inventory source/header table is unavailable",
             ));

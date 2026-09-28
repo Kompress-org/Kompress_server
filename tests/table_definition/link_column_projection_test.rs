@@ -121,7 +121,6 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
             profile_name: profile.clone(),
             table_name: "orders".into(),
             data: HashMap::from([("customer".into(), row_id(customer_id))]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -165,7 +164,6 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
             profile_name: profile.clone(),
             table_name: "orders".into(),
             data: HashMap::from([("customer".into(), row_id(i64::MAX))]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -183,7 +181,6 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: Databa
                 ("customer".into(), row_id(customer_id)),
                 ("customer_name".into(), Value { kind: Some(Kind::StringValue("spoofed".into())) }),
             ]),
-            inventory_review: None,
         },
         &indexer,
     )
@@ -223,7 +220,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("name".into(), text("Main")),
             ("address.v2".into(), text("Old address")),
         ]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let owner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
@@ -232,11 +228,9 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("primary.link".into(), row_id(source.inserted_id)),
             ("secondary.link".into(), row_id(source.inserted_id)),
         ]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
 
     let confirmed = put_table_data_confirmed_for_timezone(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(),
         table_name: "warehouses".into(),
         id: source.inserted_id,
@@ -253,7 +247,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         expected_revision: source.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
     let updated_source = put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(),
         table_name: "warehouses".into(),
         id: source.inserted_id,
@@ -301,16 +294,13 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let missing_required = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
-        inventory_review: None,
     }, &indexer).await.unwrap_err();
     assert_eq!(missing_required.code(), tonic::Code::InvalidArgument);
     let required_insert = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "orders".into(),
         data: HashMap::from([("secondary.link".into(), row_id(source.inserted_id))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let clear_required = put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "orders".into(), id: required_insert.inserted_id,
         expected_revision: required_insert.row_revision,
         data: HashMap::from([("secondary.link".into(), Value { kind: Some(Kind::NullValue(0)) })]),
@@ -319,7 +309,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
 
     let mut revision = backfilled.data["row_revision"].parse::<i64>().unwrap();
     let unchanged = put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
         expected_revision: revision,
         data: HashMap::from([("primary.link".into(), row_id(source.inserted_id))]),
@@ -332,7 +321,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         expected_revision: updated_source.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "warehouses".into(), id: source.inserted_id,
         expected_revision: archived_again.row_revision,
         data: HashMap::from([
@@ -341,7 +329,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
         ]),
     }, &indexer).await.unwrap();
     let request = PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
         expected_revision: revision,
         data: HashMap::from([("primary.link".into(), selection(source.inserted_id, 2))]),
@@ -384,10 +371,8 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
             ("name".into(), text("Other warehouse")),
             ("address.v2".into(), text("Other address")),
         ]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "orders".into(), id: owner.inserted_id,
         expected_revision: cleared.data["row_revision"].parse().unwrap(),
         data: HashMap::from([("primary.link".into(), row_id(other.inserted_id))]),
@@ -451,7 +436,6 @@ async fn linked_values_follow_saved_versions_and_refresh_only_the_selected_fk() 
     let remaining = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "empty_orders".into(),
         data: HashMap::from([("warehouse".into(), row_id(other.inserted_id))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let remaining = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "empty_orders".into(), id: remaining.inserted_id,
@@ -478,7 +462,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let partner = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "partners".into(),
         data: HashMap::from([("name".into(), text("Original partner"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let mut stock = column("stock", "numeric");
     stock.quantity_ledger = true;
@@ -495,7 +478,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
             ("phone".into(), text("+421905123456")), ("phone_ext".into(), text("123")),
             ("iban".into(), text("DE89370400440532013000")), ("partner".into(), row_id(partner.inserted_id)),
         ]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let stock_physical = resolve_db_column_name(&pool, &profile, "sources", "stock").await;
     let flag_physical = resolve_db_column_name(&pool, &profile, "sources", "flag").await;
@@ -507,7 +489,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         expected_revision: partner.row_revision,
     }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "partners".into(), id: partner.inserted_id,
         expected_revision: archived_partner.row_revision,
         data: HashMap::from([("name".into(), text("New partner"))]),
@@ -540,7 +521,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let copy = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "copies".into(),
         data: HashMap::from([("source".into(), row_id(source.inserted_id)), ("calculated".into(), text("13"))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let read_copy = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
@@ -557,14 +537,12 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     assert_eq!(read_copy.resolved_links["partner"].newer.as_ref().unwrap().data["name"], "New partner");
     for name in ["stock", "flag", "partner", "phone", "phone_ext", "phone_country", "iban_country", "extension"] {
         let error = put_table_data(&pool, PutTableDataRequest {
-            inventory_review: None,
             profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
             expected_revision: copy.row_revision, data: HashMap::from([(name.into(), text("spoofed"))]),
         }, &indexer).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "copies".into(), id: copy.inserted_id,
         expected_revision: copy.row_revision,
         data: HashMap::from([("calculated".into(), text("13"))]),
@@ -578,7 +556,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let chained = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "chained".into(),
         data: HashMap::from([("copy".into(), row_id(copy.inserted_id))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let chained = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "chained".into(), id: chained.inserted_id,
@@ -594,7 +571,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     let backfilled = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(), table_name: "backfilled".into(),
         data: HashMap::from([("source".into(), row_id(source.inserted_id))]),
-        inventory_review: None,
     }, &indexer).await.unwrap();
     let current_source = get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,
@@ -604,7 +580,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
         expected_revision: current_source.data["row_revision"].parse().unwrap(),
     }, uuid::Uuid::nil()).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "sources".into(), id: source.inserted_id,
         expected_revision: archived_source.row_revision,
         data: HashMap::from([("phone".into(), text("+421905654321")), ("phone_ext".into(), text("999"))]),
@@ -624,7 +599,6 @@ async fn linked_sources_support_scripts_chains_companions_ledgers_and_fk_version
     assert_eq!(saved.data["partner_name"], "Original partner");
     assert_eq!(saved.resolved_links["partner"].saved.as_ref().unwrap().version, 1);
     let cleared = put_table_data(&pool, PutTableDataRequest {
-        inventory_review: None,
         profile_name: profile.clone(), table_name: "backfilled".into(), id: backfilled.inserted_id,
         expected_revision: saved.data["row_revision"].parse().unwrap(),
         data: HashMap::from([("source".into(), Value { kind: Some(Kind::NullValue(0)) })]),

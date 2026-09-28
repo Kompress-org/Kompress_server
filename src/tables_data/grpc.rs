@@ -391,7 +391,6 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
-            request.get_ref().inventory_review.clone().unwrap_or_default(),
         )
         .await?;
         Ok(Response::new(response))

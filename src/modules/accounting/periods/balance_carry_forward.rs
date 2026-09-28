@@ -771,7 +771,6 @@ async fn insert_transfer_rows(
             )
             .await?;
         }
-        quantities.finish()?;
     }
     Ok(())
 }

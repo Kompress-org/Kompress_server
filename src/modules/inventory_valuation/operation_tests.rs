@@ -187,13 +187,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
         result
     );
     assert_eq!(result.pools[0].generation, 1);
-    assert_eq!(
-        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
-            .await
-            .unwrap()
-            .balance,
-        dec!(4)
-    );
+    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
     let mut connection = pool.acquire().await.unwrap();
     let (_, current) = calculation::historical(
         &mut connection,
@@ -214,7 +208,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
             .fetch_one(&pool)
             .await
             .unwrap(),
-        1
+        0
     );
 }
 
@@ -264,13 +258,7 @@ async fn backdated_receipt_activates_corrected_history_and_preserves_original(po
         *after.outgoing.values().next().unwrap().carrying.amount(),
         dec!(25)
     );
-    assert_eq!(
-        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
-            .await
-            .unwrap()
-            .balance,
-        dec!(15)
-    );
+    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT state FROM inventory_calculations WHERE id = $1")
             .bind(original.pools[0].calculation_id)
@@ -331,7 +319,7 @@ async fn accepting_cost_revision_persists_only_the_delta_without_reposting_quant
             .fetch_one(&pool)
             .await
             .unwrap(),
-        1
+        0
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_cost_acceptances")
@@ -388,13 +376,7 @@ async fn concurrent_issues_cannot_both_activate_against_the_same_eight_units(poo
         operations::apply(&pool, &context, second.operation_id, &second.fingerprint),
     );
     assert_ne!(left.is_ok(), right.is_ok());
-    assert_eq!(
-        ledger::get_current_quantity(&pool, "inventory_first", "managed_stock")
-            .await
-            .unwrap()
-            .balance,
-        dec!(2)
-    );
+    assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM inventory_events WHERE kind = 'delivery'"
@@ -623,7 +605,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
         1
     );
     assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_quantity_contributions WHERE ledger_entry_id IS NULL AND signed_quantity = 0")
-        .fetch_one(&pool).await.unwrap(), 1);
+        .fetch_one(&pool).await.unwrap(), 0);
     let mut connection = pool.acquire().await.unwrap();
     let (_, opening) = calculation::historical(
         &mut connection,
@@ -648,7 +630,7 @@ async fn opening_adoption_activates_value_without_duplicating_existing_stock(poo
             .await
             .unwrap()
             .balance,
-        dec!(4)
+        dec!(10)
     );
 }
 
@@ -724,6 +706,6 @@ async fn finality_only_acceptance_preserves_provisional_history_without_monetary
             .fetch_one(&pool)
             .await
             .unwrap(),
-        1
+        0
     );
 }
