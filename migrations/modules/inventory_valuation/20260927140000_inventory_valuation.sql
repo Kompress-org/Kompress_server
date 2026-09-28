@@ -13,6 +13,7 @@ CREATE TABLE inventory_settings (
     accounting_enabled BOOLEAN NOT NULL DEFAULT FALSE,
     refresh_snapshot JSONB,
     refresh_warning TEXT,
+    refresh_action TEXT NOT NULL DEFAULT 'retry_refresh',
     refresh_records JSONB NOT NULL DEFAULT '[]',
     refreshed_at TIMESTAMPTZ
 );

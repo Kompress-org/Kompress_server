@@ -64,6 +64,11 @@ impl Inputs {
         Ok(())
     }
 
+    pub fn evaluate_attributed(&self) -> Result<ReplayResult, super::engine::ReplayFailure> {
+        self.require_supported().map_err(|status| super::engine::ReplayFailure { status, event: None })?;
+        super::engine::replay_attributed(&self.pool, &self.events, &self.cost_revisions)
+    }
+
     pub fn evaluate(&self) -> Result<ReplayResult, Status> {
         self.require_supported()?;
         replay(&self.pool, &self.events, &self.cost_revisions)
@@ -120,7 +125,11 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub fn calculate(inputs: Inputs) -> Result<(Self, ReplayResult), Status> {
-        let result = inputs.evaluate()?;
+        Self::calculate_attributed(inputs).map_err(|error| error.status)
+    }
+
+    pub fn calculate_attributed(inputs: Inputs) -> Result<(Self, ReplayResult), super::engine::ReplayFailure> {
+        let result = inputs.evaluate_attributed()?;
         let projection = projection(&result);
         let evidence = Evidence {
             format_version: FORMAT_VERSION,

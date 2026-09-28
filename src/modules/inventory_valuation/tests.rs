@@ -927,3 +927,11 @@ fn explicit_acquisition_charge_rejects_unbalanced_duplicate_and_excess_reduction
         .is_err()
     );
 }
+
+
+#[test]
+fn replay_failure_carries_the_failing_event_identity() {
+    let events = vec![receipt(41, 1, dec!(2), dec!(10)), issue(73, 2, dec!(3))];
+    let error = super::engine::replay_attributed(&pool(), &events, &[]).unwrap_err();
+    assert_eq!(error.event, Some(EventId(73)));
+}

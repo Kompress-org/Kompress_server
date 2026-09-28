@@ -221,3 +221,12 @@ mod tests {
         assert_eq!(read_quantity_amount(&row, "balance", QuantityType::Money, "EUR").unwrap(), Decimal::new(125, 2));
     }
 }
+
+
+pub(crate) async fn contains_record_in_transaction(
+    tx: &mut Transaction<'_, Postgres>, profile_name: &str, id: i64,
+) -> Result<bool, Status> {
+    let relation = resolve_quantity_ledger_relation_in_transaction(tx, profile_name).await?;
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1)", relation.table())))
+        .bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+}

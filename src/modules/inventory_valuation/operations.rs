@@ -296,19 +296,19 @@ pub(super) async fn prepare_on(
     request: ManualRequest,
     sources: &BTreeMap<String, super::documents::SourceEvidence>,
 ) -> Result<Preview, Status> {
-    prepare_document_on(tx, context, request_key, request, sources, vec![]).await
+    prepare_document_on(tx, context, request_key, request, sources, vec![]).await.map_err(Into::into)
 }
 
 pub(super) async fn prepare_document_on(
     tx: &mut Transaction<'_, Postgres>, context: &OperationContext<'_>, request_key: Uuid,
     mut request: ManualRequest, sources: &BTreeMap<String, super::documents::SourceEvidence>,
     document_accounting: Vec<accounting::DocumentAccountingChange>,
-) -> Result<Preview, Status> {
+) -> Result<Preview, super::documents::RefreshFailure> {
     validate_request(&mut request)?;
     if request_key.is_nil() {
         return Err(Status::invalid_argument(
             "Inventory preparation requires a request idempotency key",
-        ));
+        ).into());
     }
     authorize_on(&mut **tx, context, Some(request.kind)).await?;
     let request_fingerprint =
@@ -325,7 +325,7 @@ pub(super) async fn prepare_document_on(
         {
             return Err(Status::already_exists(
                 "This inventory request key was already used with different inputs",
-            ));
+            ).into());
         }
         let prepared: Option<Value> = existing
             .try_get("prepared")
@@ -369,7 +369,7 @@ pub(super) async fn prepare_document_on(
                 if calculation.state != CalculationState::Active {
                     return Err(Status::data_loss(
                         "Inventory pool has no coherent active calculation",
-                    ));
+                    ).into());
                 }
                 calculation.snapshot.verify()?;
                 (
@@ -398,7 +398,7 @@ pub(super) async fn prepare_document_on(
                 if duplicate {
                     return Err(Status::already_exists(
                         "This external inventory movement was already accepted",
-                    ));
+                    ).into());
                 }
             }
             let id = match draft.reserved_id {
@@ -452,14 +452,29 @@ pub(super) async fn prepare_document_on(
             costs.push(revision.clone());
             accepted_costs.push(revision);
         }
-        let (snapshot, _) = Snapshot::calculate(Inputs::new(setup, events, costs))?;
+        let (snapshot, _) = match Snapshot::calculate_attributed(Inputs::new(setup, events, costs)) {
+            Ok(result) => result,
+            Err(error) => {
+                let mut targets = Vec::new();
+                if let Some(event) = error.event {
+                    let source = accepted_events.iter().find(|prepared| prepared.event.id == event).and_then(|prepared| prepared.source.as_ref())
+                        .or_else(|| corrections.iter().find(|correction| correction.before.id == event).and_then(|correction| correction.source.as_ref()));
+                    targets = match source {
+                        Some(source) => super::documents::source_targets(source, super::documents::WarningRole::FailedDocument),
+                        None => super::documents::event_targets(tx, schema_id, event, super::documents::WarningRole::FailedDocument).await?,
+                    };
+                }
+                let action = if targets.is_empty() { super::documents::CorrectionAction::ReviewConfiguration } else { super::documents::CorrectionAction::CorrectDocuments };
+                return Err(super::documents::RefreshFailure { status: error.status, targets, action });
+            }
+        };
         let targets = super::quantity_target::load(tx, schema_id, change.pool_id).await?;
         for prepared in &accepted_events {
             if let Movement::Dispatch { from, to, .. } = prepared.event.movement {
                 let source = targets.iter().find(|target| target.location == from)
                     .ok_or_else(|| Status::failed_precondition("Set up the dispatch stock location before posting"))?;
                 if !targets.iter().any(|target| target.location == to) {
-                    return Err(Status::failed_precondition("Set up the destination stock location before posting"));
+                    return Err(Status::failed_precondition("Set up the destination stock location before posting").into());
                 }
                 super::quantity_target::adopt(tx, operation, super::quantity_target::Adoption {
                     pool_id: change.pool_id, location: Location::InTransit(prepared.event.id),

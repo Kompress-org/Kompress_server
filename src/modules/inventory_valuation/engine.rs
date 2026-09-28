@@ -29,10 +29,34 @@ struct Replay<'a> {
     write_downs: BTreeSet<EventId>,
 }
 
+#[derive(Debug)]
+pub(super) struct ReplayFailure {
+    pub status: Status,
+    pub event: Option<EventId>,
+}
+
+impl From<Status> for ReplayFailure {
+    fn from(status: Status) -> Self { Self { status, event: None } }
+}
+
+pub(super) fn replay_attributed(
+    pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision],
+) -> Result<ReplayResult, ReplayFailure> {
+    let mut event = None;
+    replay_inner(pool, events, cost_revisions, &mut event)
+        .map_err(|status| ReplayFailure { status, event })
+}
+
 pub(super) fn replay(
     pool: &Pool,
     events: &[Event],
     cost_revisions: &[ReceiptCostRevision],
+) -> Result<ReplayResult, Status> {
+    replay_attributed(pool, events, cost_revisions).map_err(|error| error.status)
+}
+
+fn replay_inner(
+    pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision], current_event: &mut Option<EventId>,
 ) -> Result<ReplayResult, Status> {
     if pool.profile_id <= 0 || pool.item.table_id <= 0 || pool.item.row_id <= 0 {
         return Err(Status::invalid_argument(
@@ -47,6 +71,7 @@ pub(super) fn replay(
     let mut ids = BTreeSet::new();
     let mut receipts = BTreeMap::new();
     for event in events {
+        *current_event = Some(event.id);
         if event.id.0 <= 0 || event.order.event != event.id || !ids.insert(event.id) {
             return Err(Status::invalid_argument(
                 "Inventory event identity is invalid or duplicated",
@@ -89,6 +114,7 @@ pub(super) fn replay(
     let mut accepted_cost_revisions = BTreeMap::new();
     let mut revision_ids = BTreeSet::new();
     for revision in cost_revisions {
+        *current_event = Some(revision.receipt);
         if revision.id <= 0
             || !revision_ids.insert(revision.id)
             || revision.reason.trim().is_empty()
@@ -142,6 +168,7 @@ pub(super) fn replay(
     let mut acquisition = zero(pool);
     let mut carrying = zero(pool);
     for event in ordered {
+        *current_event = Some(event.id);
         let physical_before = state.physical.clone();
         match &event.movement {
             Movement::ValueAdjustment { adjustment, reason } => {
@@ -326,6 +353,7 @@ pub(super) fn replay(
         acquisition = acquisition_after;
         carrying = carrying_after;
     }
+    *current_event = None;
     let mut provisional = false;
     for layer in &state.layers {
         provisional |= layer.balance.available() > Decimal::ZERO && layer.finality.is_provisional();

@@ -19,6 +19,85 @@ use super::model::*;
 use super::operation_model::{EventDraft, ManualRequest, OperationKind, PoolChange, PreparedEvent};
 use super::operations;
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum WarningRole { FailedDocument, QuantityRecord, SupportingEvidence }
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct WarningTarget {
+    pub record: Option<RecordIdentity>,
+    pub role: WarningRole,
+}
+
+#[derive(Clone, Copy, Debug, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
+pub(super) enum CorrectionAction { CorrectDocuments, ReconcileQuantity, ReviewConfiguration, RetryRefresh }
+
+impl CorrectionAction {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::CorrectDocuments => "Correct the failed ERP document, using the supporting evidence as needed, then refresh inventory.",
+            Self::ReconcileQuantity => "Compare the ERP quantity record with the supporting documents for this item and location. Correct the ERP facts, then refresh inventory.",
+            Self::ReviewConfiguration => "Review inventory settings and source mappings, then refresh inventory.",
+            Self::RetryRefresh => "Retry Refresh inventory. If the failure persists, ask an administrator to check the refresh service.",
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct RefreshFailure {
+    pub status: Status,
+    pub targets: Vec<WarningTarget>,
+    pub action: CorrectionAction,
+}
+
+fn warning_status(status: Status) -> Status {
+    match status.code() {
+        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => Status::permission_denied("Inventory cannot read a required ERP record. Ask an authorized user to review the source data."),
+        tonic::Code::Internal | tonic::Code::Unknown => Status::internal("Inventory could not read or calculate the required data. Retry refresh or contact an administrator."),
+        _ => status,
+    }
+}
+
+impl From<Status> for RefreshFailure {
+    fn from(status: Status) -> Self { Self { status: warning_status(status), targets: Vec::new(), action: CorrectionAction::RetryRefresh } }
+}
+
+impl From<RefreshFailure> for Status {
+    fn from(failure: RefreshFailure) -> Self { failure.status }
+}
+
+impl RefreshFailure {
+    pub fn document(status: Status, line: RecordIdentity, header: Option<RecordIdentity>) -> Self {
+        let mut targets = vec![WarningTarget { record: Some(line), role: WarningRole::FailedDocument }];
+        if let Some(record) = header { targets.push(WarningTarget { record: Some(record), role: WarningRole::SupportingEvidence }); }
+        Self { status: warning_status(status), targets, action: CorrectionAction::CorrectDocuments }
+    }
+
+    pub fn configuration(status: Status) -> Self {
+        Self { status: warning_status(status), targets: Vec::new(), action: CorrectionAction::ReviewConfiguration }
+    }
+}
+
+pub(super) fn source_targets(source: &SourceEvidence, role: WarningRole) -> Vec<WarningTarget> {
+    let mut targets = vec![WarningTarget { record: Some(source.line.source), role }];
+    if let Some(header) = &source.header {
+        targets.push(WarningTarget { record: Some(header.source), role: WarningRole::SupportingEvidence });
+    }
+    targets
+}
+
+pub(super) async fn event_targets(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, event: EventId, role: WarningRole,
+) -> Result<Vec<WarningTarget>, Status> {
+    let saved: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source')
+         FROM inventory_events event WHERE schema_id = $1 AND id = $2",
+    ).bind(schema).bind(event.0).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    let source: Option<SourceEvidence> = saved.map(serde_json::from_value).transpose().map_err(crate::error::internal)?.flatten();
+    Ok(source.as_ref().map(|source| source_targets(source, role)).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SourceEvidence {
@@ -278,12 +357,12 @@ async fn derive_line(
     line: &Record, header: Option<&Record>, accepted_revision_id: i64, fingerprint: &str,
     counted_locations: &mut BTreeSet<(i64, Location, RecordIdentity)>,
     planned: &BTreeMap<i64, PoolChange>, sources: &BTreeMap<String, SourceEvidence>, unprocessed: &BTreeSet<EventId>,
-) -> Result<(i64, EventDraft, SourceEvidence), Status> {
+) -> Result<(i64, EventDraft, SourceEvidence), RefreshFailure> {
     if let Some(owned) = &binding.owned {
         if value(&line, header, owned)? != "true" {
             return Err(Status::failed_precondition(
                 "This line is not confirmed as profile-owned stock",
-            ));
+            ).into());
         }
     }
     let item = identity(&line, &binding.item)?;
@@ -299,7 +378,7 @@ async fn derive_line(
     let effective = if opening {
         let cutover = configuration::Settings::load(&mut **tx, binding.schema_id).await?.cutover;
         if !source_time.same_precision(cutover) || source_time > cutover {
-            return Err(Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date"));
+            return Err(Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date").into());
         }
         cutover
     } else { source_time };
@@ -328,7 +407,7 @@ async fn derive_line(
         let [id] = ids.as_slice() else {
             return Err(Status::failed_precondition(
                 "Select an original line with exactly one accepted movement for this item",
-            ));
+            ).into());
         };
         Some(EventId(*id))
     } else {
@@ -362,16 +441,16 @@ async fn derive_line(
         }
         BindingEffect::StockCount => {
             if !counted_locations.insert((pool_id, location, header.unwrap_or(line).dependency.source)) {
-                return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location"));
+                return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location").into());
             }
-            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source, planned.get(&pool_id), unprocessed, actor.role).await?;
+            let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source, planned.get(&pool_id), sources, unprocessed, actor.role).await?;
             let surplus = if quantity > before {
                 let difference = super::allocation::subtract(quantity, before)?;
                 Some(CostPortion { quantity: difference, total: accepted_cost(binding, &line, &currency, difference)?, finality: CostFinality::Final })
             } else {
                 if let Some(amount) = &binding.amount {
                     if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
-                        return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty"));
+                        return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty").into());
                     }
                 }
                 None
@@ -415,7 +494,7 @@ async fn derive_line(
         _ => {
             return Err(Status::failed_precondition(
                 "This document role requires its explicit inventory adapter",
-            ));
+            ).into());
         }
     };
     let key = format!(
@@ -467,8 +546,8 @@ fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity
 
 async fn count_balance(
     tx: &mut Transaction<'_, Postgres>, schema: i64, pool: i64, active: Option<i64>,
-    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity, planned: Option<&PoolChange>, unprocessed: &BTreeSet<EventId>, role: &str,
-) -> Result<rust_decimal::Decimal, Status> {
+    effective: EffectiveTime, sequence: u64, location: Location, source_line: RecordIdentity, planned: Option<&PoolChange>, sources: &BTreeMap<String, SourceEvidence>, unprocessed: &BTreeSet<EventId>, role: &str,
+) -> Result<rust_decimal::Decimal, RefreshFailure> {
     let inputs = match active {
         Some(active) => {
             let calculation = super::calculation::load(&mut **tx, schema, pool, active).await?;
@@ -491,7 +570,22 @@ async fn count_balance(
     events.retain(|event| !replaced.contains(&event.id.0) && !unprocessed.contains(&event.id) && (event.order.time, event.order.sequence) <= (effective, sequence));
     let ids: BTreeSet<_> = events.iter().map(|event| event.id).collect();
     costs.retain(|cost| ids.contains(&cost.receipt));
-    let before = super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate()?;
+    let before = match super::snapshot::Inputs::new(inputs.pool().clone(), events, costs).evaluate_attributed() {
+        Ok(result) => result,
+        Err(error) => {
+            let mut targets = Vec::new();
+            if let Some(event) = error.event {
+                let pending_source = planned.and_then(|plan| plan.events.iter().find(|draft| draft.reserved_id == Some(event)))
+                    .and_then(|draft| draft.external_identity.as_ref()).and_then(|identity| sources.get(identity))
+                    .or_else(|| sources.get(&format!("correction:{}", event.0)));
+                targets = match pending_source {
+                    Some(source) => source_targets(source, WarningRole::FailedDocument),
+                    None => event_targets(tx, schema, event, WarningRole::FailedDocument).await?,
+                };
+            }
+            return Err(RefreshFailure { status: error.status, targets, action: CorrectionAction::CorrectDocuments });
+        }
+    };
     Ok(before.physical.get(&location).copied().unwrap_or_default())
 }
 
@@ -583,7 +677,10 @@ async fn active_source(
 
 pub(super) async fn refresh_sources(
     tx: &mut Transaction<'_, Postgres>, actor: &OperationContext<'_>, schema: i64,
-) -> Result<(), Status> {
+) -> Result<(), RefreshFailure> {
+    let mut current_line = None;
+    let mut current_header = None;
+    let result = async {
     use super::operation_model::{MovementChange, MovementCorrection};
     let bindings: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT id, source_table_id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
@@ -602,10 +699,12 @@ pub(super) async fn refresh_sources(
     let mut visited = BTreeSet::new();
     let mut pending = Vec::new();
     for (_table, id, binding_id) in work {
-        let binding = Binding::load(&mut **tx, schema, binding_id).await?;
+        current_line = None;
+        current_header = None;
+        let binding = Binding::load(&mut **tx, schema, binding_id).await.map_err(RefreshFailure::configuration)?;
         let fingerprint = binding.fingerprint()?;
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str()) {
-            return Err(Status::failed_precondition("Inventory mapping changed; validate its configuration before saving"));
+            return Err(RefreshFailure::configuration(Status::failed_precondition("Inventory mapping changed; validate its configuration before refreshing")));
         }
         for source in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
             rbac::authorize_catalogue_read_on(&mut **tx, actor.role, source).await?;
@@ -615,10 +714,13 @@ pub(super) async fn refresh_sources(
         let ids = vec![id];
         for line_id in ids {
             if !visited.insert((binding_id, line_id)) { continue; }
+            current_line = Some(RecordIdentity { table_id: binding.source_table_id, row_id: line_id });
+            current_header = None;
             let line = load_record(tx, &binding, binding.source_table_id, line_id).await?;
             let header = match &binding.header_link {
                 Some(link) => {
                     let identity = identity(&line, link)?;
+                    current_header = Some(identity);
                     Some(load_record(tx, &binding, identity.table_id, identity.row_id).await?)
                 }
                 None => None,
@@ -653,6 +755,8 @@ pub(super) async fn refresh_sources(
     pending.sort_by_key(|(effective, line, binding, ..)| (*effective, binding.effect != BindingEffect::Opening, *line, binding.id));
     let mut unprocessed: BTreeSet<_> = pending.iter().filter_map(|(_, _, _, _, _, old, ..)| old.as_ref().map(|(_, _, event, _)| event.id)).collect();
     for (_, _, binding, line, header, old, revision, fingerprint, active) in pending {
+        current_line = Some(line.dependency.source);
+        current_header = header.as_ref().map(|record| record.dependency.source);
         if let Some((_, _, event, _)) = &old { unprocessed.remove(&event.id); }
         let source = evidence(&binding, revision, &fingerprint, &line, header.as_ref());
         let mut proposed = if active {
@@ -692,6 +796,8 @@ pub(super) async fn refresh_sources(
             }
         }
     }
+    current_line = None;
+    current_header = None;
     let pool_ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_pools WHERE schema_id = $1 ORDER BY id")
         .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     for pool_id in pool_ids {
@@ -701,5 +807,12 @@ pub(super) async fn refresh_sources(
     let request = ManualRequest { kind: OperationKind::CorrectMovements, reason: "Refresh inventory".into(), pools: pools.into_values().collect(), accounting: None };
     let preview = operations::prepare_document_on(tx, actor, Uuid::new_v4(), request, &sources, Vec::new()).await?;
     operations::apply_on(tx, actor, preview.operation_id, &preview.fingerprint).await?;
-    Ok(())
+    Ok::<(), RefreshFailure>(())
+    }.await;
+    result.map_err(|error| {
+        if error.targets.is_empty() {
+            if let Some(line) = current_line { return RefreshFailure::document(error.status, line, current_header); }
+        }
+        error
+    })
 }

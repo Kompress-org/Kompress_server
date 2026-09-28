@@ -74,6 +74,15 @@ async fn opening_documents_value_existing_erp_stock_without_writing_quantities(p
     let invalid = super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(invalid.refresh_state, wire::RefreshState::Stale as i32);
     assert!(invalid.warnings.iter().any(|warning| warning.problem.contains("Opening stock acquisition")));
+    let targets = &invalid.warnings[0].records;
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].role, wire::WarningTargetRole::FailedDocument as i32);
+    assert_eq!(targets[0].record.as_ref().unwrap().row_id, source.to_string());
+    assert_eq!(targets[0].record.as_ref().unwrap().table.as_ref().unwrap().name, "opening_stock");
+    assert_eq!(targets[1].role, wire::WarningTargetRole::SupportingEvidence as i32);
+    assert_eq!(targets[1].record.as_ref().unwrap().row_id, opening.to_string());
+    assert_eq!(targets[1].record.as_ref().unwrap().table.as_ref().unwrap().name, "opening_stock_headers");
+    assert!(targets.iter().all(|target| !target.record.as_ref().unwrap().table.as_ref().unwrap().name.starts_with("deliveries")));
     let retained = super::api::position(&pool, &actor, request).await.unwrap();
     assert_eq!(retained.calculation_id, corrected.calculation_id);
     update(&pool, actor.actor_id, "opening_stock_headers", opening, HashMap::from([("business_date".into(), text("2025-12-15"))])).await.unwrap();
@@ -115,6 +124,13 @@ async fn erp_saves_survive_invalid_inventory_and_refresh_retains_warnings(pool: 
     let failed = super::api::refresh(&pool, &actor).await.unwrap();
     assert_eq!(failed.refresh_state, wire::RefreshState::Stale as i32);
     assert!(!failed.warnings.is_empty());
+    let targets = &failed.warnings[0].records;
+    assert_eq!(targets.len(), 3);
+    assert_eq!(targets[0].role, wire::WarningTargetRole::QuantityRecord as i32);
+    assert_eq!(targets[0].record.as_ref().unwrap().row_id, quantity.id.to_string());
+    assert!(targets[1..].iter().all(|target| target.role == wire::WarningTargetRole::SupportingEvidence as i32));
+    assert_eq!(targets[1].record.as_ref().unwrap().row_id, source.to_string());
+    assert_eq!(targets[2].record.as_ref().unwrap().row_id, document.to_string());
     let position = super::api::position(&pool, &actor, wire::PositionRequest {
         profile_name: actor.profile_name.into(), pool_id: refreshed.pools[0].id.clone(), ..Default::default()
     }).await.unwrap();
@@ -338,4 +354,66 @@ async fn count_events(pool: &PgPool) -> i64 {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+
+#[test]
+fn warning_text_hides_restricted_details_and_recordless_failures_have_actions() {
+    use super::documents::CorrectionAction;
+    for availability in [wire::WarningTargetAvailability::Inaccessible, wire::WarningTargetAvailability::Unavailable] {
+        let warning = super::api::visible_warning("secret document 937".into(), CorrectionAction::CorrectDocuments,
+            vec![wire::WarningTarget { role: wire::WarningTargetRole::FailedDocument as i32, availability: availability as i32, record: None }]);
+        assert!(!warning.problem.contains("secret"));
+        assert!(!warning.problem.contains("937"));
+        assert!(warning.records[0].record.is_none());
+        assert!(warning.correction.contains("refresh"));
+    }
+    for action in [CorrectionAction::ReviewConfiguration, CorrectionAction::RetryRefresh] {
+        let warning = super::api::visible_warning("private database detail".into(), action, vec![]);
+        assert!(!warning.problem.contains("private"));
+        assert!(warning.records.is_empty());
+        assert!(!warning.correction.is_empty());
+    }
+}
+
+
+#[sqlx::test(migrations = false)]
+async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPool) {
+    use super::documents::{CorrectionAction, WarningRole, WarningTarget};
+    use super::model::RecordIdentity;
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.unwrap();
+    let identity = RecordIdentity { table_id: item.table_id.parse().unwrap(), row_id: item.row_id.parse().unwrap() };
+    let saved = vec![WarningTarget { record: Some(identity), role: WarningRole::FailedDocument }];
+    let mut tx = pool.begin().await.unwrap();
+    let available = super::api::warning_targets(&mut tx, actor.role, &saved).await.unwrap();
+    assert_eq!(available[0].availability, wire::WarningTargetAvailability::Available as i32);
+    assert_eq!(available[0].record.as_ref().unwrap().table.as_ref().unwrap().profile_name, actor.profile_name);
+    let relation = crate::catalog::shared::table_source::load(&mut *tx, identity.table_id).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET deleted = TRUE WHERE id = $1 AND {}", relation.physical_relation(), relation.scope_predicate())))
+        .bind(identity.row_id).execute(&mut *tx).await.unwrap();
+    let deleted = super::api::warning_targets(&mut tx, actor.role, &saved).await.unwrap();
+    assert_eq!(deleted[0].availability, wire::WarningTargetAvailability::Deleted as i32);
+    tx.rollback().await.unwrap();
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = $1 AND action = 'read'")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let restricted = super::api::warning_targets(&mut tx, actor.role, &saved).await.unwrap();
+    assert_eq!(restricted[0].availability, wire::WarningTargetAvailability::Inaccessible as i32);
+    assert!(restricted[0].record.is_none());
+    let warning = super::api::visible_warning("secret item identity".into(), CorrectionAction::CorrectDocuments, restricted);
+    assert!(!warning.problem.contains("secret"));
+    tx.rollback().await.unwrap();
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, 'data:inventory_first/*', 'read')")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let missing = vec![WarningTarget { record: Some(RecordIdentity { row_id: i64::MAX, ..identity }), role: WarningRole::FailedDocument }];
+    let unavailable = super::api::warning_targets(&mut tx, actor.role, &missing).await.unwrap();
+    assert_eq!(unavailable[0].availability, wire::WarningTargetAvailability::Unavailable as i32);
+    assert!(unavailable[0].record.is_none());
+    tx.rollback().await.unwrap();
 }

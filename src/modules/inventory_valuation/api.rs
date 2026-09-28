@@ -4,6 +4,7 @@ use tonic::Status;
 
 use super::api_contract as contract;
 use super::configuration::Settings;
+use super::documents::{CorrectionAction, RefreshFailure, WarningRole, WarningTarget};
 use super::model::*;
 use super::operation_model::*;
 use super::{accounting, calculation, impact, operations, quantity_target, snapshot, tables};
@@ -153,8 +154,7 @@ pub(super) async fn workspace(
                     read.rollback().await.map_err(crate::error::internal)?;
                     if error.code() != tonic::Code::PermissionDenied {
                         output.refresh_state = api::RefreshState::Incomplete as i32;
-                        output.warnings.push(api::RefreshWarning { problem: format!("Inventory binding {id}: {}", error.message()),
-                            correction: "Correct the inventory mapping and refresh inventory.".into(), records: Vec::new() });
+                        output.warnings.push(visible_warning(String::new(), CorrectionAction::ReviewConfiguration, Vec::new()));
                     }
                 }
             }
@@ -169,11 +169,21 @@ pub(super) async fn workspace(
     .map_err(crate::error::internal)?;
     output.configured = configured;
     if configured {
-        let settings = Settings::load(&mut *tx, schema).await?;
-        output.currency = settings.currency;
-        output.cutover = Some(contract::time_value(settings.cutover));
-        output.accounting_enabled = settings.accounting_enabled;
-        output.sales_enabled = settings.sales_enabled;
+        let mut read = tx.begin().await.map_err(crate::error::internal)?;
+        match Settings::load(&mut *read, schema).await {
+            Ok(settings) => {
+                read.commit().await.map_err(crate::error::internal)?;
+                output.currency = settings.currency;
+                output.cutover = Some(contract::time_value(settings.cutover));
+                output.accounting_enabled = settings.accounting_enabled;
+                output.sales_enabled = settings.sales_enabled;
+            }
+            Err(_) => {
+                read.rollback().await.map_err(crate::error::internal)?;
+                output.refresh_state = api::RefreshState::Incomplete as i32;
+                output.warnings.push(visible_warning(String::new(), CorrectionAction::ReviewConfiguration, Vec::new()));
+            }
+        }
         let pools: Vec<(i64, i64)> = sqlx::query_as(
             "SELECT id, item_table_id FROM inventory_pools WHERE schema_id = $1 ORDER BY id",
         )
@@ -186,11 +196,10 @@ pub(super) async fn workspace(
                 let mut read = tx.begin().await.map_err(crate::error::internal)?;
                 match pool_description(&mut read, schema, context.role, id).await {
                     Ok(pool) => { read.commit().await.map_err(crate::error::internal)?; output.pools.push(pool); }
-                    Err(error) => {
+                    Err(_error) => {
                         read.rollback().await.map_err(crate::error::internal)?;
                         output.refresh_state = api::RefreshState::Incomplete as i32;
-                        output.warnings.push(api::RefreshWarning { problem: format!("Inventory item {id}: {}", error.message()),
-                            correction: "Correct the ERP item or inventory quantity mapping, then refresh inventory.".into(), records: Vec::new() });
+                        output.warnings.push(visible_warning(String::new(), CorrectionAction::ReviewConfiguration, Vec::new()));
                     }
                 }
             }
@@ -675,19 +684,15 @@ async fn erp_snapshot(
 async fn refresh_status(
     tx: &mut Transaction<'_, Postgres>, context: &OperationContext<'_>, schema: i64,
 ) -> Result<(api::RefreshState, Vec<api::RefreshWarning>), Status> {
-    let saved: Option<(Option<serde_json::Value>, Option<String>, serde_json::Value)> = sqlx::query_as(
-        "SELECT refresh_snapshot, refresh_warning, refresh_records FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE",
+    let saved: Option<(Option<serde_json::Value>, Option<String>, serde_json::Value, CorrectionAction)> = sqlx::query_as(
+        "SELECT refresh_snapshot, refresh_warning, refresh_records, refresh_action FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE",
     ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let Some((snapshot, warning, records)) = saved else { return Ok((api::RefreshState::Incomplete, Vec::new())); };
+    let Some((snapshot, warning, records, action)) = saved else { return Ok((api::RefreshState::Incomplete, Vec::new())); };
     let state = if snapshot.is_some() { api::RefreshState::Stale } else { api::RefreshState::Incomplete };
-    let records: Vec<api::RecordReference> = serde_json::from_value(records).map_err(crate::error::internal)?;
-    for record in &records {
-        if !readable(tx, context.role, contract::id(&record.table_id)?).await? {
-            return Ok((state, vec![api::RefreshWarning { problem: "Inventory refresh reported problems in restricted source records.".into(), correction: "Ask an authorized user to correct the ERP facts and refresh inventory.".into(), records: Vec::new() }]));
-        }
-    }
     if let Some(problem) = warning {
-        return Ok((state, vec![api::RefreshWarning { problem, correction: "Correct the affected ERP documents or quantities, or inventory valuation settings, then refresh inventory.".into(), records }]));
+        let targets: Vec<WarningTarget> = serde_json::from_value(records).map_err(crate::error::internal)?;
+        let records = warning_targets(tx, context.role, &targets).await?;
+        return Ok((state, vec![visible_warning(problem, action, records)]));
     }
     let mut read = tx.begin().await.map_err(crate::error::internal)?;
     let current = erp_snapshot(&mut read, context, schema).await;
@@ -704,18 +709,9 @@ pub(super) async fn refresh(pool: &PgPool, context: &OperationContext<'_>) -> Re
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ").execute(&mut *tx).await.map_err(crate::error::internal)?;
     let schema = operations::scope(&mut tx, context.profile_name).await?;
-    Settings::load(&mut *tx, schema).await?;
     let mut attempt = tx.begin().await.map_err(crate::error::internal)?;
-    let mut records = Vec::new();
     let result = async {
-        let sources: Vec<i64> = sqlx::query_scalar("SELECT DISTINCT source_table_id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY source_table_id")
-            .bind(schema).fetch_all(&mut *attempt).await.map_err(crate::error::internal)?;
-        for table in sources {
-            rbac::authorize_catalogue_read_on(&mut *attempt, context.role, table).await?;
-            for row in crate::tables_data::source_record_ids(&mut *attempt, table).await? {
-                records.push(api::RecordReference { table_id: table.to_string(), row_id: row.to_string() });
-            }
-        }
+        Settings::load(&mut *attempt, schema).await.map_err(RefreshFailure::configuration)?;
         super::documents::refresh_sources(&mut attempt, context, schema).await?;
         let pools: Vec<(i64, Option<i64>)> = sqlx::query_as("SELECT id, active_calculation_id FROM inventory_pools WHERE schema_id = $1 ORDER BY id")
             .bind(schema).fetch_all(&mut *attempt).await.map_err(crate::error::internal)?;
@@ -726,14 +722,19 @@ pub(super) async fn refresh(pool: &PgPool, context: &OperationContext<'_>) -> Re
             for target in quantity_target::load(&mut attempt, schema, pool_id).await? {
                 if matches!(target.location, Location::InTransit(_)) { continue; }
                 let entry = crate::quantity_ledger::ledger::read_current_quantity_in_transaction(&mut attempt, context.profile_name, &target.ledger_name).await?;
-                let actual = entry.map_or(rust_decimal::Decimal::ZERO, |entry| entry.balance);
+                let actual = entry.as_ref().map_or(rust_decimal::Decimal::ZERO, |entry| entry.balance);
                 let expected = result.physical.get(&target.location).copied().unwrap_or_default();
                 if actual != expected {
-                    return Err(Status::failed_precondition(format!("Inventory item {pool_id}, quantity {}: ERP quantity {actual} differs from document quantity {expected}. Correct ERP quantities or source documents.", target.ledger_name)));
+                    let mut targets = quantity_warning_targets(&mut attempt, schema, &target, entry.as_ref().map(|entry| entry.id), &result).await?;
+                    targets.dedup();
+                    return Err(RefreshFailure {
+                        status: Status::failed_precondition(format!("ERP quantity {actual} differs from document quantity {expected} for this item and location.")),
+                        targets, action: CorrectionAction::ReconcileQuantity,
+                    });
                 }
             }
         }
-        erp_snapshot(&mut attempt, context, schema).await
+        erp_snapshot(&mut attempt, context, schema).await.map_err(RefreshFailure::from)
     }.await;
     match result {
         Ok(snapshot) => {
@@ -743,10 +744,100 @@ pub(super) async fn refresh(pool: &PgPool, context: &OperationContext<'_>) -> Re
         }
         Err(error) => {
             attempt.rollback().await.map_err(crate::error::internal)?;
-            sqlx::query("UPDATE inventory_settings SET refresh_warning = $1, refresh_records = $3 WHERE schema_id = $2 AND deleted = FALSE")
-                .bind(error.message()).bind(schema).bind(serde_json::to_value(&records).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            sqlx::query("UPDATE inventory_settings SET refresh_warning = $1, refresh_records = $3, refresh_action = $4 WHERE schema_id = $2 AND deleted = FALSE")
+                .bind(error.status.message()).bind(schema).bind(serde_json::to_value(&error.targets).map_err(crate::error::internal)?).bind(error.action).execute(&mut *tx).await.map_err(crate::error::internal)?;
         }
     }
     tx.commit().await.map_err(crate::error::internal)?;
     workspace(pool, context).await
+}
+
+
+pub(super) async fn quantity_warning_targets(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, target: &quantity_target::Target,
+    ledger_entry: Option<i64>, result: &ReplayResult,
+) -> Result<Vec<WarningTarget>, Status> {
+    let quantity_record = if let Some(projection) = &target.projection {
+        Some(projection.identity.row)
+    } else if let Some(row_id) = ledger_entry {
+        let table_id: Option<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'quantity_ledger' AND deleted = FALSE")
+            .bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        table_id.map(|table_id| RecordIdentity { table_id, row_id })
+    } else { None };
+    let mut targets = vec![WarningTarget { record: quantity_record, role: WarningRole::QuantityRecord }];
+    for (event, effects) in &result.quantity_effects {
+        if effects.get(&target.location).is_some_and(|quantity| !quantity.is_zero()) {
+            for evidence in super::documents::event_targets(tx, schema, *event, WarningRole::SupportingEvidence).await? {
+                if !targets.contains(&evidence) { targets.push(evidence); }
+            }
+        }
+    }
+    Ok(targets)
+}
+
+pub(super) fn visible_warning(problem: String, action: CorrectionAction, records: Vec<api::WarningTarget>) -> api::RefreshWarning {
+    let hidden = records.iter().any(|target| matches!(api::WarningTargetAvailability::try_from(target.availability),
+        Ok(api::WarningTargetAvailability::Inaccessible | api::WarningTargetAvailability::Unavailable)));
+    let problem = if hidden {
+        "Inventory refresh reported a problem involving records that are deleted, unavailable, or inaccessible. Details are hidden to protect restricted data.".into()
+    } else if records.iter().all(|target| target.record.is_none()) {
+        match action {
+            CorrectionAction::ReviewConfiguration => "Inventory configuration could not be used for this refresh.",
+            CorrectionAction::ReconcileQuantity => "ERP quantities do not match the source documents for an inventory item and location.",
+            CorrectionAction::CorrectDocuments => "An ERP document could not be processed for inventory valuation.",
+            CorrectionAction::RetryRefresh => "Inventory refresh could not be completed.",
+        }.into()
+    } else { problem };
+    api::RefreshWarning { problem, correction: action.description().into(), records }
+}
+
+pub(super) async fn warning_targets(
+    tx: &mut Transaction<'_, Postgres>, role: &str, targets: &[WarningTarget],
+) -> Result<Vec<api::WarningTarget>, Status> {
+    let mut result = Vec::new();
+    for target in targets {
+        let target_role = match target.role {
+            WarningRole::FailedDocument => api::WarningTargetRole::FailedDocument,
+            WarningRole::QuantityRecord => api::WarningTargetRole::QuantityRecord,
+            WarningRole::SupportingEvidence => api::WarningTargetRole::SupportingEvidence,
+        } as i32;
+        let Some(identity) = target.record else {
+            result.push(api::WarningTarget { role: target_role, availability: api::WarningTargetAvailability::NoRecord as i32, record: None });
+            continue;
+        };
+        let mut read = tx.begin().await.map_err(crate::error::internal)?;
+        let resolved = async {
+            rbac::authorize_catalogue_read_on(&mut *read, role, identity.table_id).await?;
+            let (profile_name, name): (String, String) = sqlx::query_as(
+                "SELECT profile.name, definition.table_name FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
+                 WHERE definition.id = $1 AND definition.deleted = FALSE",
+            ).bind(identity.table_id).fetch_optional(&mut *read).await.map_err(crate::error::internal)?
+                .ok_or_else(|| Status::not_found("Warning source table is unavailable"))?;
+            let (deleted, revision) = if name == "quantity_ledger" {
+                if !crate::quantity_ledger::ledger::contains_record_in_transaction(&mut read, &profile_name, identity.row_id).await? {
+                    return Err(Status::not_found("Warning quantity record is unavailable"));
+                }
+                (false, 0)
+            } else {
+                let row = crate::tables_data::read_source_record(&mut *read, identity.table_id, identity.row_id, &[]).await?;
+                (row.deleted, row.revision)
+            };
+            Ok::<_, Status>(api::WarningTarget { role: target_role,
+                availability: if deleted { api::WarningTargetAvailability::Deleted } else { api::WarningTargetAvailability::Available } as i32,
+                record: Some(api::SourceRecord { table: Some(api::TableReference { id: identity.table_id.to_string(), profile_name, name }),
+                    row_id: identity.row_id.to_string(), accepted_revision: revision.to_string() }),
+            })
+        }.await;
+        match resolved {
+            Ok(target) => { read.commit().await.map_err(crate::error::internal)?; result.push(target); }
+            Err(error) => {
+                read.rollback().await.map_err(crate::error::internal)?;
+                let availability = if matches!(error.code(), tonic::Code::PermissionDenied | tonic::Code::Unauthenticated) {
+                    api::WarningTargetAvailability::Inaccessible
+                } else { api::WarningTargetAvailability::Unavailable };
+                result.push(api::WarningTarget { role: target_role, availability: availability as i32, record: None });
+            }
+        }
+    }
+    Ok(result)
 }
