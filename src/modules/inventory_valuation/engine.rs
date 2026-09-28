@@ -20,6 +20,7 @@ struct Returnable {
 
 struct Replay<'a> {
     pool: &'a Pool,
+    failure_reason: &'a mut ReplayFailureReason,
     layers: Vec<Layer>,
     outgoing: BTreeMap<EventId, MovementCost>,
     returnable: BTreeMap<EventId, Vec<Returnable>>,
@@ -29,22 +30,27 @@ struct Replay<'a> {
     write_downs: BTreeSet<EventId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReplayFailureReason { InvalidValuation, InsufficientStock, ExcessReturn }
+
 #[derive(Debug)]
 pub(super) struct ReplayFailure {
     pub status: Status,
     pub event: Option<EventId>,
+    pub reason: ReplayFailureReason,
 }
 
 impl From<Status> for ReplayFailure {
-    fn from(status: Status) -> Self { Self { status, event: None } }
+    fn from(status: Status) -> Self { Self { status, event: None, reason: ReplayFailureReason::InvalidValuation } }
 }
 
 pub(super) fn replay_attributed(
     pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision],
 ) -> Result<ReplayResult, ReplayFailure> {
     let mut event = None;
-    replay_inner(pool, events, cost_revisions, &mut event)
-        .map_err(|status| ReplayFailure { status, event })
+    let mut reason = ReplayFailureReason::InvalidValuation;
+    replay_inner(pool, events, cost_revisions, &mut event, &mut reason)
+        .map_err(|status| ReplayFailure { status, event, reason })
 }
 
 pub(super) fn replay(
@@ -56,7 +62,7 @@ pub(super) fn replay(
 }
 
 fn replay_inner(
-    pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision], current_event: &mut Option<EventId>,
+    pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision], current_event: &mut Option<EventId>, failure_reason: &mut ReplayFailureReason,
 ) -> Result<ReplayResult, Status> {
     if pool.profile_id <= 0 || pool.item.table_id <= 0 || pool.item.row_id <= 0 {
         return Err(Status::invalid_argument(
@@ -154,6 +160,7 @@ fn replay_inner(
     ordered.sort_by_key(|event| event.order);
     let mut state = Replay {
         pool,
+        failure_reason,
         layers: Vec::new(),
         outgoing: BTreeMap::new(),
         returnable: BTreeMap::new(),
@@ -441,6 +448,7 @@ impl Replay<'_> {
             });
         }
         if !remaining.is_zero() {
+            *self.failure_reason = ReplayFailureReason::InsufficientStock;
             return Err(Status::failed_precondition(format!(
                 "Item {}/{} has insufficient eligible cost layers at {}: missing {} {}",
                 self.pool.item.table_id,
@@ -520,6 +528,7 @@ impl Replay<'_> {
             remaining = subtract(remaining, taken)?;
         }
         if !remaining.is_zero() {
+            *self.failure_reason = ReplayFailureReason::ExcessReturn;
             return Err(Status::failed_precondition(format!(
                 "Return exceeds net returnable quantity of delivery {} by {} {}",
                 issue.0, remaining, self.pool.unit
@@ -661,6 +670,7 @@ impl Replay<'_> {
     ) -> Result<(), Status> {
         let current = self.physical.entry(location).or_default();
         if *current < quantity {
+            *self.failure_reason = ReplayFailureReason::InsufficientStock;
             return Err(Status::failed_precondition(format!(
                 "Item {}/{} has a physical shortage at {} in {:?}: missing {} {} (event {})",
                 self.pool.item.table_id,

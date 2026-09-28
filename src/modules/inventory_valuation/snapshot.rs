@@ -65,7 +65,7 @@ impl Inputs {
     }
 
     pub fn evaluate_attributed(&self) -> Result<ReplayResult, super::engine::ReplayFailure> {
-        self.require_supported().map_err(|status| super::engine::ReplayFailure { status, event: None })?;
+        self.require_supported().map_err(super::engine::ReplayFailure::from)?;
         super::engine::replay_attributed(&self.pool, &self.events, &self.cost_revisions)
     }
 

@@ -464,8 +464,7 @@ pub(super) async fn prepare_document_on(
                         None => super::documents::event_targets(tx, schema_id, event, super::documents::WarningRole::FailedDocument).await?,
                     };
                 }
-                let action = if targets.is_empty() { super::documents::CorrectionAction::ReviewConfiguration } else { super::documents::CorrectionAction::CorrectDocuments };
-                return Err(super::documents::RefreshFailure { status: error.status, targets, action });
+                return Err(super::documents::RefreshFailure { status: error.status, targets, reason: error.reason.into() });
             }
         };
         let targets = super::quantity_target::load(tx, schema_id, change.pool_id).await?;

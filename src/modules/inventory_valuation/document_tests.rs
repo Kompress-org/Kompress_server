@@ -359,17 +359,17 @@ async fn count_events(pool: &PgPool) -> i64 {
 
 #[test]
 fn warning_text_hides_restricted_details_and_recordless_failures_have_actions() {
-    use super::documents::CorrectionAction;
+    use super::documents::WarningReason;
     for availability in [wire::WarningTargetAvailability::Inaccessible, wire::WarningTargetAvailability::Unavailable] {
-        let warning = super::api::visible_warning("secret document 937".into(), CorrectionAction::CorrectDocuments,
+        let warning = super::api::visible_warning(WarningReason::InvalidDocument,
             vec![wire::WarningTarget { role: wire::WarningTargetRole::FailedDocument as i32, availability: availability as i32, record: None }]);
         assert!(!warning.problem.contains("secret"));
         assert!(!warning.problem.contains("937"));
         assert!(warning.records[0].record.is_none());
         assert!(warning.correction.contains("refresh"));
     }
-    for action in [CorrectionAction::ReviewConfiguration, CorrectionAction::RetryRefresh] {
-        let warning = super::api::visible_warning("private database detail".into(), action, vec![]);
+    for reason in [WarningReason::InvalidSettings, WarningReason::RefreshUnavailable] {
+        let warning = super::api::visible_warning(reason, vec![]);
         assert!(!warning.problem.contains("private"));
         assert!(warning.records.is_empty());
         assert!(!warning.correction.is_empty());
@@ -379,7 +379,7 @@ fn warning_text_hides_restricted_details_and_recordless_failures_have_actions() 
 
 #[sqlx::test(migrations = false)]
 async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPool) {
-    use super::documents::{CorrectionAction, WarningRole, WarningTarget};
+    use super::documents::{WarningReason, WarningRole, WarningTarget};
     use super::model::RecordIdentity;
     let (actor, setup) = super::api_tests::setup(&pool).await;
     let item = setup.item.unwrap();
@@ -403,7 +403,7 @@ async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPo
     let restricted = super::api::warning_targets(&mut tx, actor.role, &saved).await.unwrap();
     assert_eq!(restricted[0].availability, wire::WarningTargetAvailability::Inaccessible as i32);
     assert!(restricted[0].record.is_none());
-    let warning = super::api::visible_warning("secret item identity".into(), CorrectionAction::CorrectDocuments, restricted);
+    let warning = super::api::visible_warning(WarningReason::InvalidDocument, restricted);
     assert!(!warning.problem.contains("secret"));
     tx.rollback().await.unwrap();
 
@@ -416,4 +416,136 @@ async fn saved_warning_targets_recheck_access_and_record_availability(pool: PgPo
     assert_eq!(unavailable[0].availability, wire::WarningTargetAvailability::Unavailable as i32);
     assert!(unavailable[0].record.is_none());
     tx.rollback().await.unwrap();
+}
+
+
+#[sqlx::test(migrations = false)]
+async fn pool_warning_targets_resolve_existing_records_and_recheck_access(pool: PgPool) {
+    use super::documents::{WarningRole, WarningTarget};
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let stock = super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(actor.profile_name).fetch_one(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let targets = super::documents::configuration_targets(&mut tx, schema, super::tables::POOLS, &[stock.id.parse().unwrap()]).await.unwrap();
+    let available = super::api::warning_targets(&mut tx, actor.role, &targets).await.unwrap();
+    assert_eq!(available[0].role, wire::WarningTargetRole::Configuration as i32);
+    assert_eq!(available[0].availability, wire::WarningTargetAvailability::Available as i32);
+    let record = available[0].record.as_ref().unwrap();
+    assert_eq!(record.row_id, stock.id);
+    assert_eq!(record.table.as_ref().unwrap().name, super::tables::POOLS);
+    assert_eq!(record.table.as_ref().unwrap().profile_name, actor.profile_name);
+    let missing = vec![WarningTarget {
+        record: Some(super::model::RecordIdentity { row_id: i64::MAX, ..targets[0].record.unwrap() }),
+        role: WarningRole::Configuration,
+    }];
+    let unavailable = super::api::warning_targets(&mut tx, actor.role, &missing).await.unwrap();
+    assert_eq!(unavailable[0].availability, wire::WarningTargetAvailability::Unavailable as i32);
+    assert!(unavailable[0].record.is_none());
+    tx.rollback().await.unwrap();
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = $1 AND action = 'read'")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let restricted = super::api::warning_targets(&mut tx, actor.role, &targets).await.unwrap();
+    assert_eq!(restricted[0].availability, wire::WarningTargetAvailability::Inaccessible as i32);
+    assert!(restricted[0].record.is_none());
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrations = false)]
+async fn changed_mapping_warning_keeps_reason_and_checks_configuration_access(pool: PgPool) {
+    use super::documents::WarningReason;
+    let (actor, _) = super::api_tests::setup(&pool).await;
+    let binding = setup_binding(&pool, actor.actor_id, "receipts", "receipt").await;
+    let fingerprint: String = sqlx::query_scalar("SELECT preflight_fingerprint FROM inventory_bindings WHERE id = $1")
+        .bind(binding).fetch_one(&pool).await.unwrap();
+    sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = NULL WHERE id = $1")
+        .bind(binding).execute(&pool).await.unwrap();
+
+    let failed = super::api::refresh(&pool, &actor).await.unwrap();
+    let warning = &failed.warnings[0];
+    assert_eq!(warning.problem, WarningReason::MappingChanged.description());
+    assert!(warning.correction.contains("validate"));
+    assert_eq!(warning.records.len(), 1);
+    assert_eq!(warning.records[0].role, wire::WarningTargetRole::Configuration as i32);
+    let record = warning.records[0].record.as_ref().unwrap();
+    assert_eq!(record.table.as_ref().unwrap().name, "inventory_bindings");
+    assert_eq!(record.row_id, binding.to_string());
+    let saved: WarningReason = sqlx::query_scalar("SELECT refresh_reason FROM inventory_settings WHERE deleted = FALSE")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(saved, WarningReason::MappingChanged);
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = $1 AND action = 'read'")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    for table in ["inventory_calculations", "inventory_settings", "receipts", "receipts_headers"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+            .bind(actor.role).bind(format!("data:inventory_first/{table}")).execute(&pool).await.unwrap();
+    }
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let restricted = super::api::workspace(&pool, &actor).await.unwrap();
+    let warning = &restricted.warnings[0];
+    assert_eq!(warning.problem, WarningReason::MappingChanged.description());
+    assert!(warning.correction.contains("validate"));
+    assert_eq!(warning.records[0].availability, wire::WarningTargetAvailability::Inaccessible as i32);
+    assert!(warning.records[0].record.is_none());
+
+    sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, 'data:inventory_first/*', 'read')")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    sqlx::query("UPDATE inventory_bindings SET preflight_fingerprint = $1 WHERE id = $2")
+        .bind(fingerprint).bind(binding).execute(&pool).await.unwrap();
+    assert!(!super::api::workspace(&pool, &actor).await.unwrap().warnings.is_empty());
+    assert!(super::api::refresh(&pool, &actor).await.unwrap().warnings.is_empty());
+}
+
+#[sqlx::test(migrations = false)]
+async fn invalid_start_date_warning_identifies_settings_without_raw_diagnostics(pool: PgPool) {
+    use super::documents::WarningReason;
+    let (actor, _) = super::api_tests::setup(&pool).await;
+    let settings: i64 = sqlx::query_scalar("UPDATE inventory_settings SET cutover_date = NULL WHERE deleted = FALSE RETURNING id")
+        .fetch_one(&pool).await.unwrap();
+    let failed = super::api::refresh(&pool, &actor).await.unwrap();
+    assert_eq!(failed.refresh_state, wire::RefreshState::Incomplete as i32);
+    let warning = &failed.warnings[0];
+    assert_eq!(warning.problem, WarningReason::InvalidStartDate.description());
+    assert_eq!(warning.records.len(), 1);
+    assert_eq!(warning.records[0].role, wire::WarningTargetRole::Configuration as i32);
+    let record = warning.records[0].record.as_ref().unwrap();
+    assert_eq!(record.table.as_ref().unwrap().name, "inventory_settings");
+    assert_eq!(record.row_id, settings.to_string());
+}
+
+
+#[sqlx::test(migrations = false)]
+async fn readable_document_warning_never_exposes_revoked_item_details(pool: PgPool) {
+    use super::documents::WarningReason;
+    let (actor, setup) = super::api_tests::setup(&pool).await;
+    let item = setup.item.as_ref().unwrap().clone();
+    super::api::create_pool(&pool, &actor, setup).await.unwrap();
+    setup_binding(&pool, actor.actor_id, "deliveries", "delivery").await;
+    let document = header(&pool, actor.actor_id, "deliveries", "2026-01-02").await;
+    let source = line(&pool, actor.actor_id, "deliveries", document, &item.row_id, "7", "0").await.unwrap();
+    update(&pool, actor.actor_id, "deliveries_headers", document, HashMap::from([("posted".into(), flag(true))])).await.unwrap();
+    let failed = super::api::refresh(&pool, &actor).await.unwrap();
+    assert_eq!(failed.warnings[0].problem, WarningReason::InsufficientStock.description());
+
+    sqlx::query("DELETE FROM role_permissions WHERE role = $1 AND action = 'read'")
+        .bind(actor.role).execute(&pool).await.unwrap();
+    for table in ["inventory_calculations", "inventory_settings", "deliveries", "deliveries_headers"] {
+        sqlx::query("INSERT INTO role_permissions (role, object, action) VALUES ($1, $2, 'read')")
+            .bind(actor.role).bind(format!("data:inventory_first/{table}")).execute(&pool).await.unwrap();
+    }
+    crate::auth::rbac::reload(&pool).await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    assert!(crate::auth::rbac::authorize_catalogue_read_on(&mut connection, actor.role, item.table_id.parse().unwrap()).await.is_err());
+    drop(connection);
+    let restricted = super::api::workspace(&pool, &actor).await.unwrap();
+    let warning = &restricted.warnings[0];
+    assert_eq!(warning.problem, "This movement exceeds the available stock with eligible costs.");
+    assert_eq!(warning.records.len(), 2);
+    assert!(warning.records.iter().all(|target| target.availability == wire::WarningTargetAvailability::Available as i32));
+    assert_eq!(warning.records[0].record.as_ref().unwrap().row_id, source.to_string());
+    assert_eq!(warning.records[1].record.as_ref().unwrap().row_id, document.to_string());
 }

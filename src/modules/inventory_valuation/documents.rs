@@ -21,7 +21,7 @@ use super::operations;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum WarningRole { FailedDocument, QuantityRecord, SupportingEvidence }
+pub(super) enum WarningRole { FailedDocument, QuantityRecord, SupportingEvidence, Configuration }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(super) struct WarningTarget {
@@ -29,17 +29,61 @@ pub(super) struct WarningTarget {
     pub role: WarningRole,
 }
 
-#[derive(Clone, Copy, Debug, sqlx::Type)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
-pub(super) enum CorrectionAction { CorrectDocuments, ReconcileQuantity, ReviewConfiguration, RetryRefresh }
+pub(super) enum WarningReason {
+    InvalidDocument, InvalidValuation, InsufficientStock, ExcessReturn, OpeningAfterStart,
+    MappingChanged, InvalidMapping, InvalidSettings, SettingsCardinality, InvalidCurrency, InvalidStartDate,
+    InvalidTemporalPrecision, InvalidCostingPolicy, InvalidClosurePolicy, InvalidQuantityMapping,
+    QuantityMismatch, RefreshUnavailable, AccessDenied,
+}
 
-impl CorrectionAction {
+impl WarningReason {
     pub fn description(self) -> &'static str {
         match self {
-            Self::CorrectDocuments => "Correct the failed ERP document, using the supporting evidence as needed, then refresh inventory.",
-            Self::ReconcileQuantity => "Compare the ERP quantity record with the supporting documents for this item and location. Correct the ERP facts, then refresh inventory.",
-            Self::ReviewConfiguration => "Review inventory settings and source mappings, then refresh inventory.",
-            Self::RetryRefresh => "Retry Refresh inventory. If the failure persists, ask an administrator to check the refresh service.",
+            Self::InvalidDocument => "An ERP document contains invalid or incomplete inventory inputs.",
+            Self::InvalidValuation => "The source movements cannot produce a valid inventory valuation.",
+            Self::InsufficientStock => "This movement exceeds the available stock with eligible costs.",
+            Self::ExcessReturn => "This return exceeds the quantity still eligible for return.",
+            Self::OpeningAfterStart => "Opening stock acquisition must be on or before the inventory start date.",
+            Self::MappingChanged => "This source mapping changed and needs validation before inventory can be refreshed.",
+            Self::InvalidMapping => "This source mapping contains invalid or unavailable field references or valuation options.",
+            Self::SettingsCardinality => "Inventory requires exactly one settings record for this profile.",
+            Self::InvalidCurrency => "The inventory valuation currency is not a supported ISO currency.",
+            Self::InvalidStartDate => "Choose exactly one inventory start date or timestamp matching the configured temporal precision.",
+            Self::InvalidTemporalPrecision => "Inventory temporal precision must be date-only or timestamp-based.",
+            Self::InvalidCostingPolicy => "The inventory costing policy is invalid or unsupported.",
+            Self::InvalidClosurePolicy => "An inventory closure policy is invalid or unsupported.",
+            Self::InvalidSettings => "Inventory settings are missing or invalid. Check the currency, start date, temporal precision, and valuation policies.",
+            Self::InvalidQuantityMapping => "The inventory item or its ERP quantity mapping is unavailable or invalid.",
+            Self::QuantityMismatch => "ERP quantities do not match the source documents for this inventory item and location.",
+            Self::RefreshUnavailable => "Inventory could not read or calculate the required data.",
+            Self::AccessDenied => "Inventory cannot read required data with your current permissions.",
+        }
+    }
+
+    pub fn correction(self) -> &'static str {
+        match self {
+            Self::InvalidValuation => "Review source movements and inventory valuation inputs, then refresh inventory.",
+            Self::MappingChanged => "Open the inventory source mapping, validate it, then refresh inventory.",
+            Self::InvalidMapping => "Review the linked inventory source mapping and its field references, validate it, then refresh inventory.",
+            Self::InvalidSettings | Self::SettingsCardinality | Self::InvalidCurrency | Self::InvalidStartDate
+            | Self::InvalidTemporalPrecision | Self::InvalidCostingPolicy | Self::InvalidClosurePolicy => "Review inventory settings, correct the invalid or missing values, then refresh inventory.",
+            Self::InvalidQuantityMapping => "Review the inventory item's ERP quantity mapping, correct it, then refresh inventory.",
+            Self::QuantityMismatch => "Compare the ERP quantity record with the supporting documents for this item and location. Correct the ERP facts, then refresh inventory.",
+            Self::RefreshUnavailable => "Retry Refresh inventory. If the failure persists, ask an administrator to check the refresh service.",
+            Self::AccessDenied => "Ask an authorized user to review the required data or restore read access, then refresh inventory.",
+            _ => "Correct the failed ERP document, using the supporting evidence as needed, then refresh inventory.",
+        }
+    }
+}
+
+impl From<super::engine::ReplayFailureReason> for WarningReason {
+    fn from(reason: super::engine::ReplayFailureReason) -> Self {
+        match reason {
+            super::engine::ReplayFailureReason::InvalidValuation => Self::InvalidValuation,
+            super::engine::ReplayFailureReason::InsufficientStock => Self::InsufficientStock,
+            super::engine::ReplayFailureReason::ExcessReturn => Self::ExcessReturn,
         }
     }
 }
@@ -48,19 +92,17 @@ impl CorrectionAction {
 pub(super) struct RefreshFailure {
     pub status: Status,
     pub targets: Vec<WarningTarget>,
-    pub action: CorrectionAction,
-}
-
-fn warning_status(status: Status) -> Status {
-    match status.code() {
-        tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => Status::permission_denied("Inventory cannot read a required ERP record. Ask an authorized user to review the source data."),
-        tonic::Code::Internal | tonic::Code::Unknown => Status::internal("Inventory could not read or calculate the required data. Retry refresh or contact an administrator."),
-        _ => status,
-    }
+    pub reason: WarningReason,
 }
 
 impl From<Status> for RefreshFailure {
-    fn from(status: Status) -> Self { Self { status: warning_status(status), targets: Vec::new(), action: CorrectionAction::RetryRefresh } }
+    fn from(status: Status) -> Self {
+        let reason = match status.code() {
+            tonic::Code::PermissionDenied | tonic::Code::Unauthenticated => WarningReason::AccessDenied,
+            _ => WarningReason::RefreshUnavailable,
+        };
+        Self { status, targets: Vec::new(), reason }
+    }
 }
 
 impl From<RefreshFailure> for Status {
@@ -68,15 +110,39 @@ impl From<RefreshFailure> for Status {
 }
 
 impl RefreshFailure {
-    pub fn document(status: Status, line: RecordIdentity, header: Option<RecordIdentity>) -> Self {
-        let mut targets = vec![WarningTarget { record: Some(line), role: WarningRole::FailedDocument }];
-        if let Some(record) = header { targets.push(WarningTarget { record: Some(record), role: WarningRole::SupportingEvidence }); }
-        Self { status: warning_status(status), targets, action: CorrectionAction::CorrectDocuments }
+    pub fn document(mut self, line: RecordIdentity, header: Option<RecordIdentity>) -> Self {
+        self.targets.push(WarningTarget { record: Some(line), role: WarningRole::FailedDocument });
+        if let Some(record) = header { self.targets.push(WarningTarget { record: Some(record), role: WarningRole::SupportingEvidence }); }
+        if self.reason == WarningReason::RefreshUnavailable && matches!(self.status.code(), tonic::Code::InvalidArgument | tonic::Code::FailedPrecondition | tonic::Code::OutOfRange) {
+            self.reason = WarningReason::InvalidDocument;
+        }
+        self
     }
 
-    pub fn configuration(status: Status) -> Self {
-        Self { status: warning_status(status), targets: Vec::new(), action: CorrectionAction::ReviewConfiguration }
+    pub fn configuration(status: Status, reason: WarningReason, targets: Vec<WarningTarget>) -> Self {
+        let mut failure = Self::from(status);
+        if failure.reason != WarningReason::AccessDenied { failure.reason = reason; }
+        failure.targets = targets;
+        failure
     }
+}
+
+pub(super) async fn configuration_targets(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, table: &str, record_ids: &[i64],
+) -> Result<Vec<WarningTarget>, Status> {
+    let table_id: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE",
+    ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(record_ids.iter().map(|row_id| WarningTarget {
+        record: table_id.map(|table_id| RecordIdentity { table_id, row_id: *row_id }),
+        role: WarningRole::Configuration,
+    }).collect())
+}
+
+pub(super) async fn settings_targets(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<Vec<WarningTarget>, Status> {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id")
+        .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
+    configuration_targets(tx, schema, super::tables::SETTINGS, &ids).await
 }
 
 pub(super) fn source_targets(source: &SourceEvidence, role: WarningRole) -> Vec<WarningTarget> {
@@ -378,7 +444,7 @@ async fn derive_line(
     let effective = if opening {
         let cutover = configuration::Settings::load(&mut **tx, binding.schema_id).await?.cutover;
         if !source_time.same_precision(cutover) || source_time > cutover {
-            return Err(Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date").into());
+            return Err(RefreshFailure { status: Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date"), targets: Vec::new(), reason: WarningReason::OpeningAfterStart });
         }
         cutover
     } else { source_time };
@@ -583,7 +649,7 @@ async fn count_balance(
                     None => event_targets(tx, schema, event, WarningRole::FailedDocument).await?,
                 };
             }
-            return Err(RefreshFailure { status: error.status, targets, action: CorrectionAction::CorrectDocuments });
+            return Err(RefreshFailure { status: error.status, targets, reason: error.reason.into() });
         }
     };
     Ok(before.physical.get(&location).copied().unwrap_or_default())
@@ -686,10 +752,18 @@ pub(super) async fn refresh_sources(
         "SELECT id, source_table_id FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     ).bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let mut work = Vec::new();
-    for (binding, table) in bindings {
+    for (binding_id, table) in bindings {
+        let targets = configuration_targets(tx, schema, super::tables::BINDINGS, &[binding_id]).await?;
+        let binding = Binding::load(&mut **tx, schema, binding_id).await
+            .map_err(|status| RefreshFailure::configuration(status, WarningReason::InvalidMapping, targets.clone()))?;
+        let fingerprint = binding.fingerprint()
+            .map_err(|status| RefreshFailure::configuration(status, WarningReason::InvalidMapping, targets.clone()))?;
+        if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str()) {
+            return Err(RefreshFailure::configuration(Status::failed_precondition("Inventory mapping changed; validate its configuration before refreshing"), WarningReason::MappingChanged, targets));
+        }
         rbac::authorize_catalogue_read_on(&mut **tx, actor.role, table).await?;
         for id in crate::tables_data::source_record_ids(&mut **tx, table).await? {
-            work.push((table, id, binding));
+            work.push((id, binding.clone(), fingerprint.clone()));
         }
     }
     let cutover = configuration::Settings::load(&mut **tx, schema).await?.cutover;
@@ -698,14 +772,10 @@ pub(super) async fn refresh_sources(
     let mut counted = BTreeSet::new();
     let mut visited = BTreeSet::new();
     let mut pending = Vec::new();
-    for (_table, id, binding_id) in work {
+    for (id, binding, fingerprint) in work {
+        let binding_id = binding.id;
         current_line = None;
         current_header = None;
-        let binding = Binding::load(&mut **tx, schema, binding_id).await.map_err(RefreshFailure::configuration)?;
-        let fingerprint = binding.fingerprint()?;
-        if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str()) {
-            return Err(RefreshFailure::configuration(Status::failed_precondition("Inventory mapping changed; validate its configuration before refreshing")));
-        }
         for source in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
             rbac::authorize_catalogue_read_on(&mut **tx, actor.role, source).await?;
         }
@@ -810,8 +880,8 @@ pub(super) async fn refresh_sources(
     Ok::<(), RefreshFailure>(())
     }.await;
     result.map_err(|error| {
-        if error.targets.is_empty() {
-            if let Some(line) = current_line { return RefreshFailure::document(error.status, line, current_header); }
+        if error.targets.is_empty() && !matches!(error.reason, WarningReason::InvalidValuation | WarningReason::InsufficientStock | WarningReason::ExcessReturn) {
+            if let Some(line) = current_line { return error.document(line, current_header); }
         }
         error
     })

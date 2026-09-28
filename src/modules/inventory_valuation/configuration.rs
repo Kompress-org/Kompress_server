@@ -8,6 +8,7 @@ use crate::column_types::money::require_iso_currency_code;
 
 use super::binding::{Binding, ColumnKind};
 use super::configuration_model::*;
+use super::documents::{RefreshFailure, WarningReason};
 use super::model::EffectiveTime;
 use super::tables;
 
@@ -27,15 +28,20 @@ pub(super) struct Settings {
 
 impl Settings {
     pub async fn load(connection: &mut PgConnection, schema_id: i64) -> Result<Self, Status> {
+        Self::load_attributed(connection, schema_id).await.map_err(Into::into)
+    }
+
+    pub async fn load_attributed(connection: &mut PgConnection, schema_id: i64) -> Result<Self, RefreshFailure> {
+        let invalid = |status, reason| RefreshFailure::configuration(status, reason, Vec::new());
         let rows = sqlx::query(
             "SELECT id, currency, costing_policy, temporal_precision, cutover_date,
                     cutover_instant, provisional_closure, closed_period_treatment, sales_enabled, accounting_enabled
              FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
         if rows.len() != 1 {
-            return Err(Status::failed_precondition(
+            return Err(invalid(Status::failed_precondition(
                 "Configure exactly one inventory valuation settings row for this profile",
-            ));
+            ), WarningReason::SettingsCardinality));
         }
         let row = &rows[0];
         let text = |column: &str| {
@@ -43,8 +49,8 @@ impl Settings {
                 .map_err(crate::error::internal)
         };
         let currency = text("currency")?;
-        require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
-        let precision = TemporalPrecision::parse(&text("temporal_precision")?)?;
+        require_iso_currency_code(&currency).map_err(|message| invalid(Status::invalid_argument(message), WarningReason::InvalidCurrency))?;
+        let precision = TemporalPrecision::parse(&text("temporal_precision")?).map_err(|status| invalid(status, WarningReason::InvalidTemporalPrecision))?;
         let date: Option<jiff_sqlx::Date> = row
             .try_get("cutover_date")
             .map_err(crate::error::internal)?;
@@ -57,20 +63,20 @@ impl Settings {
                 EffectiveTime::Instant(instant.to_jiff())
             }
             _ => {
-                return Err(Status::invalid_argument(
+                return Err(invalid(Status::invalid_argument(
                     "Choose exactly one cutover value matching the configured temporal precision",
-                ));
+                ), WarningReason::InvalidStartDate));
             }
         };
         Ok(Self {
             id: row.try_get("id").map_err(crate::error::internal)?,
             schema_id,
             currency,
-            costing: CostingPolicy::parse(&text("costing_policy")?)?,
+            costing: CostingPolicy::parse(&text("costing_policy")?).map_err(|status| invalid(status, WarningReason::InvalidCostingPolicy))?,
             precision,
             cutover,
-            provisional_closure: ProvisionalClosure::parse(&text("provisional_closure")?)?,
-            closed_period: ClosedPeriodTreatment::parse(&text("closed_period_treatment")?)?,
+            provisional_closure: ProvisionalClosure::parse(&text("provisional_closure")?).map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
+            closed_period: ClosedPeriodTreatment::parse(&text("closed_period_treatment")?).map_err(|status| invalid(status, WarningReason::InvalidClosurePolicy))?,
             sales_enabled: row
                 .try_get("sales_enabled")
                 .map_err(crate::error::internal)?,
