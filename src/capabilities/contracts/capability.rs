@@ -26,8 +26,6 @@ pub(crate) trait Capability {
     type WriteOutput;
     type RowOptions;
 
-    fn retain_rows_on_deactivation(&self) -> bool { false }
-
     fn id(&self) -> &'static str;
     fn exposed_data(&self) -> &'static [super::DataExport] { &[] }
     fn requested_data(&self) -> &'static [super::DataExportId] { &[] }

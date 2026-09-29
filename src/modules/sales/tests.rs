@@ -1,142 +1,116 @@
-use super::{model, storage};
-use common::proto::komp_ac::sales as api;
-use common::proto::komp_ac::table_definition::{
-    ModuleScope, SetModuleConfigurationRequest, module_scope,
-};
-use sqlx::PgPool;
+use super::{model, rules, SalesCapability};
+use crate::capabilities::contracts::Capability;
+use common::proto::komp_ac::sales::{DocumentKind as Kind, SaleState as State};
+use prost_types::{Value, value};
 
-async fn enable(pool: &PgPool, profile: &str, enabled: bool) {
-    crate::capabilities::runtime::configuration::set_configuration(
-        &crate::db::DatabaseContext::uncached(pool.clone()),
-        SetModuleConfigurationRequest {
-            scope: Some(ModuleScope {
-                target: Some(module_scope::Target::ProfileName(profile.into())),
-            }),
-            enabled_modules: if enabled {
-                vec![super::ID.into()]
-            } else {
-                Vec::new()
-            },
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-}
-
-#[sqlx::test(migrations = false)]
-async fn history_survives_disable_and_profile_boundaries_are_preserved(pool: PgPool) {
-    crate::db::migrate(&pool).await.unwrap();
-    sqlx::query("INSERT INTO schemas (name) VALUES ('sales_first'), ('sales_second')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let absent: bool = sqlx::query_scalar("SELECT to_regclass('sales_first.sales_quotes') IS NULL")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(absent);
-    enable(&pool, "sales_first", true).await;
-    enable(&pool, "sales_second", true).await;
-    let mut tx = pool.begin().await.unwrap();
-    let schema = storage::scope(&mut tx, "sales_first").await.unwrap();
-    storage::lock(&mut tx, schema).await.unwrap();
-    let mut quote = api::Sale {
-        kind: api::SaleKind::Quote as i32,
-        state: api::SaleState::Draft as i32,
-        customer: Some(api::Party {
-            name: "Customer".into(),
-            ..Default::default()
-        }),
-        date: "2026-09-28".into(),
-        currency: "EUR".into(),
-        lines: vec![api::Line {
-            description: "Service".into(),
-            quantity: "1".into(),
-            unit_price: "100".into(),
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    model::validate(&mut quote).unwrap();
-    storage::persist(&mut tx, "sales_first", &mut quote)
-        .await
-        .unwrap();
-    let actor = uuid::Uuid::new_v4();
-    let operation = uuid::Uuid::new_v4().to_string();
-    storage::remember(
-        &mut tx,
-        "sales_first",
-        &operation,
-        actor,
-        b"request",
-        &quote,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        storage::replay(&mut tx, "sales_first", &operation, actor, b"request")
-            .await
-            .unwrap()
-            .unwrap()
-            .id,
-        quote.id
-    );
-    assert!(
-        storage::replay(&mut tx, "sales_first", &operation, actor, b"different")
-            .await
-            .is_err()
-    );
-    assert!(
-        storage::replay(
-            &mut tx,
-            "sales_first",
-            &operation,
-            uuid::Uuid::new_v4(),
-            b"request"
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        storage::get(&mut tx, "sales_second", &quote.id)
-            .await
-            .is_err()
-    );
-    quote.terms = "New draft terms".into();
-    storage::persist(&mut tx, "sales_first", &mut quote)
-        .await
-        .unwrap();
-    assert_eq!(
-        storage::version(&mut tx, "sales_first", &quote.id, "1")
-            .await
-            .unwrap()
-            .terms,
-        ""
-    );
-    tx.commit().await.unwrap();
-    enable(&pool, "sales_first", false).await;
-    let mut tx = pool.begin().await.unwrap();
-    assert!(storage::scope(&mut tx, "sales_first").await.is_err());
-    tx.rollback().await.unwrap();
-    enable(&pool, "sales_first", true).await;
-    let mut tx = pool.begin().await.unwrap();
-    assert_eq!(
-        storage::get(&mut tx, "sales_first", &quote.id)
-            .await
-            .unwrap()
-            .terms,
-        "New draft terms"
-    );
+#[test]
+fn agreement_states_are_terminal_and_workflows_do_not_mix() {
+    assert!(model::transition(Kind::Quote, State::Draft, State::Sent).is_ok());
+    assert!(model::transition(Kind::Quote, State::Sent, State::Draft).is_ok());
+    assert!(model::transition(Kind::Quote, State::Sent, State::Accepted).is_ok());
+    assert!(model::transition(Kind::Order, State::Draft, State::Confirmed).is_ok());
+    assert!(model::transition(Kind::Order, State::Confirmed, State::Cancelled).is_ok());
+    for to in [State::Draft, State::Sent, State::Confirmed, State::Cancelled] {
+        assert!(model::transition(Kind::Quote, State::Accepted, to).is_err());
+    }
+    for kind in [Kind::Quote, Kind::Order] {
+        assert!(model::transition(kind, State::Cancelled, State::Draft).is_err());
+        assert!(model::transition(kind, State::Unspecified, State::Draft).is_err());
+    }
+    assert!(model::transition(Kind::Quote, State::Draft, State::Accepted).is_err());
+    assert!(model::transition(Kind::Order, State::Draft, State::Sent).is_err());
 }
 
 #[test]
-fn sales_installs_no_business_record_observers() {
-    use crate::capabilities::contracts::Capability;
-    let module = super::SalesCapability;
-    assert!(module.migrations().is_none());
-    assert!(module.profile_migrations().is_some());
-    assert!(module.row_write_tables().is_empty());
-    assert!(module.column_types().is_empty());
-    assert!(module.retain_rows_on_deactivation());
+fn display_labels_and_invalid_numeric_values_are_not_domain_states() {
+    for input in ["Sent", "Prijaté", "accepted ", "1", ""] { assert!(model::state(input).is_err()); }
+    assert_eq!(model::state("accepted").unwrap(), State::Accepted);
+    for kind in [0, -1, 3, i32::MAX] { assert!(model::kind(kind).is_err()); }
+    for id in ["0", "-1", "1.5", "hello", "9223372036854775808"] { assert!(model::id(id).is_err()); }
+}
+
+#[test]
+fn line_ids_preserve_integer_precision_and_reject_empty_links() {
+    let value = |kind| Value { kind: Some(kind) };
+    assert_eq!(rules::parent_id(&value(value::Kind::StringValue("9007199254740993".into()))).unwrap(), 9_007_199_254_740_993);
+    for number in [0.0, -1.0, 1.5, f64::NAN, f64::INFINITY, 9_007_199_254_740_992.0] {
+        assert!(rules::parent_id(&value(value::Kind::NumberValue(number))).is_err());
+    }
+    assert!(rules::parent_id(&value(value::Kind::NullValue(0))).is_err());
+}
+
+#[test]
+fn sales_has_no_business_tables_or_new_column_types() {
+    assert!(SalesCapability.tables().is_empty());
+    assert!(SalesCapability.column_types().is_empty());
+    assert!(SalesCapability.migrations().is_none());
+    assert!(SalesCapability.profile_blueprint().is_some());
+}
+
+#[sqlx::test(migrations = false)]
+async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::{sales::Binding, table_definition::{ColumnDefinition, PostTableDefinitionRequest, ModuleScope, SetModuleConfigurationRequest, module_scope}, tables_data::{PostTableDataRequest, PutTableDataRequest}};
+    use std::collections::HashMap;
+    use super::storage;
+    crate::db::migrate(&pool).await.unwrap();
+    sqlx::query("INSERT INTO schemas (name) VALUES ('sales_rules')").execute(&pool).await.unwrap();
+    let db = crate::db::DatabaseContext::uncached(pool.clone());
+    let selection = |enabled| SetModuleConfigurationRequest {
+        scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName("sales_rules".into())) }),
+        enabled_modules: if enabled { vec!["sales".into()] } else { vec![] }, ..Default::default()
+    };
+    crate::capabilities::runtime::configuration::set_configuration(&db, selection(true)).await.unwrap();
+    for (name, columns) in [
+        ("quotes", vec![("Approval", "text"), ("Price agreed", "text")]),
+        ("items", vec![("Document", "link(quotes)"), ("Description", "text")]),
+    ] {
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "sales_rules".into(), table_name: name.into(),
+            columns: columns.into_iter().map(|(name, field_type)| ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }).collect(),
+            ..Default::default()
+        }).await.unwrap();
+    }
+    let columns: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT c.table_definition_id, c.id, c.display_name FROM table_definition_columns c JOIN table_definitions t ON t.id = c.table_definition_id JOIN schemas s ON s.id = t.schema_id WHERE s.name = 'sales_rules'")
+        .fetch_all(&pool).await.unwrap();
+    let (document, state, _) = columns.iter().find(|(_, _, name)| name == "Approval").unwrap();
+    let (_, parent, _) = columns.iter().find(|(_, _, name)| name == "Document").unwrap();
+    let binding = Binding { table_id: document.to_string(), state_column_id: state.to_string(), kind: Kind::Quote as i32, line_link_column_ids: vec![parent.to_string()], revision: "0".into() };
+    let mut tx = pool.begin().await.unwrap();
+    let schema = storage::scope(&mut tx, "sales_rules").await.unwrap();
+    storage::validate_binding(&mut tx, "sales_rules", schema, &binding).await.unwrap();
+    storage::save(&mut tx, "sales_rules", &binding).await.unwrap();
+    tx.commit().await.unwrap();
+    let text = |value: &str| Value { kind: Some(value::Kind::StringValue(value.into())) };
+    let (sender, _receiver) = tokio::sync::mpsc::channel(64);
+    let inserted = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "quotes".into(), data: HashMap::from([("Price agreed".into(), text("100"))]),
+    }, &sender).await.unwrap();
+    let line = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "items".into(), data: HashMap::from([("Document".into(), text(&inserted.inserted_id.to_string())), ("Description".into(), text("Agreed item"))]),
+    }, &sender).await.unwrap();
+    let change = |state: &str, revision| PutTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "quotes".into(), id: inserted.inserted_id,
+        expected_revision: revision, data: HashMap::from([("Approval".into(), text(state))]),
+    };
+    assert!(crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("accepted", inserted.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.is_err());
+    let sent = crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("sent", inserted.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.unwrap();
+    let edit_line = PutTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "items".into(), id: line.inserted_id, expected_revision: line.row_revision,
+        data: HashMap::from([("Description".into(), text("Changed"))]),
+    };
+    assert!(crate::tables_data::put_table_data(&pool, edit_line.clone(), &sender).await.is_err());
+    let accepted = crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("accepted", sent.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.unwrap();
+    assert!(crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("draft", accepted.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.is_err());
+    let edit_header = PutTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "quotes".into(), id: inserted.inserted_id, expected_revision: accepted.row_revision,
+        data: HashMap::from([("Price agreed".into(), text("200"))]),
+    };
+    assert!(crate::tables_data::put_table_data_confirmed_for_timezone(&pool, edit_header.clone(), &sender, "UTC", None, vec!["sales_rules".into()]).await.is_err());
+    crate::capabilities::runtime::configuration::set_configuration(&db, selection(false)).await.unwrap();
+    crate::tables_data::put_table_data_confirmed_for_timezone(&pool, edit_header, &sender, "UTC", None, vec!["sales_rules".into()]).await.unwrap();
+    crate::tables_data::put_table_data(&pool, edit_line, &sender).await.unwrap();
+    crate::capabilities::runtime::configuration::set_configuration(&db, selection(true)).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(storage::bindings(&mut tx, "sales_rules").await.unwrap().len(), 1);
 }

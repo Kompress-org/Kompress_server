@@ -33,9 +33,6 @@ pub(crate) enum Module {
 }
 
 impl Module {
-    pub(crate) fn retain_rows_on_deactivation(&self) -> bool {
-        match self { Self::Sales(module) => module.retain_rows_on_deactivation(), _ => false }
-    }
 
     pub(crate) fn exposed_data(&self) -> &'static [DataExport] {
         match self {
@@ -288,7 +285,7 @@ impl Module {
             }
             Self::FinancialReports(_) => None,
             Self::BankReconciliation(_) => None,
-            Self::Sales(_) => None,
+            Self::Sales(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Sales),
             Self::Companies(_) => None,
             Self::InventoryValuation(_) => None,
             Self::Pricing(module) => Capability::profile_blueprint(module).map(ModuleBlueprint::Pricing),

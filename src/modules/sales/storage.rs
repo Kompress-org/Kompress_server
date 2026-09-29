@@ -1,207 +1,116 @@
-use super::model;
 use common::proto::komp_ac::sales as api;
-use prost::Message;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
-use uuid::Uuid;
 
+pub(super) fn quote(value: &str) -> String { format!("\"{}\"", value.replace('"', "\"\"")) }
 pub(super) fn sql(profile: &str, query: &str) -> sqlx::AssertSqlSafe<String> {
-    let schema = profile.replace('"', "\"\"");
-    sqlx::AssertSqlSafe(query.replace("{sales}", &format!("\"{schema}\".")))
+    sqlx::AssertSqlSafe(query.replace("{sales}", &format!("{}.", quote(profile))))
 }
 pub(super) async fn scope(connection: &mut PgConnection, profile: &str) -> Result<i64, Status> {
-    let id =
-        crate::catalog::shared::table_resolution::require_data_scope(&mut *connection, profile)
-            .await?;
-    crate::capabilities::runtime::selection::require_enabled_on(connection, profile, super::ID)
-        .await?;
-    // Coordinate activation/deactivation and deletion without installing record hooks.
-    sqlx::query("SELECT id FROM schemas WHERE id = $1 FOR SHARE")
-        .bind(id)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::error::internal)?;
-    Ok(id)
+    let schema = crate::catalog::shared::table_resolution::require_data_scope(&mut *connection, profile).await?;
+    crate::capabilities::runtime::selection::require_enabled_on(connection, profile, super::ID).await?;
+    Ok(schema)
 }
-pub(super) async fn lock(connection: &mut PgConnection, schema: i64) -> Result<(), Status> {
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales', $1))")
-        .bind(schema)
-        .execute(connection)
-        .await
-        .map_err(crate::error::internal)?;
-    Ok(())
+pub(super) async fn bindings(connection: &mut PgConnection, profile: &str) -> Result<Vec<api::Binding>, Status> {
+    let rows = sqlx::query(sql(profile,
+        "SELECT b.table_id, b.state_column_id, b.kind, b.revision,
+                ARRAY(SELECT l.link_column_id FROM {sales}sales_line_bindings l WHERE l.document_table_id = b.table_id ORDER BY l.link_column_id) AS links
+         FROM {sales}sales_bindings b ORDER BY b.table_id"))
+        .fetch_all(connection).await.map_err(crate::error::internal)?;
+    rows.into_iter().map(|row| Ok(api::Binding {
+        table_id: row.try_get::<i64, _>("table_id").map_err(crate::error::internal)?.to_string(),
+        state_column_id: row.try_get::<i64, _>("state_column_id").map_err(crate::error::internal)?.to_string(),
+        kind: row.try_get("kind").map_err(crate::error::internal)?,
+        revision: row.try_get::<i64, _>("revision").map_err(crate::error::internal)?.to_string(),
+        line_link_column_ids: row.try_get::<Vec<i64>, _>("links").map_err(crate::error::internal)?.into_iter().map(|id| id.to_string()).collect(),
+    })).collect()
 }
-pub(super) fn decode<T: Message + Default>(bytes: &[u8]) -> Result<T, Status> {
-    T::decode(bytes).map_err(crate::error::internal)
-}
-pub(super) async fn settings(
-    connection: &mut PgConnection,
-    profile: &str,
-) -> Result<api::Settings, Status> {
-    let bytes: Option<Vec<u8>> = sqlx::query_scalar(sql(
-        profile,
-        "SELECT settings FROM {sales}sales_settings WHERE id = 1",
-    ))
-    .fetch_optional(connection)
-    .await
-    .map_err(crate::error::internal)?;
-    bytes.map(|v| decode(&v)).unwrap_or_else(|| {
-        Ok(api::Settings {
-            revision: "0".into(),
-            currency: "EUR".into(),
-            ..Default::default()
-        })
-    })
-}
-pub(super) async fn get(
-    connection: &mut PgConnection,
-    profile: &str,
-    sale_id: &str,
-) -> Result<api::Sale, Status> {
-    let (kind, id) = model::identity(sale_id)?;
-    let bytes: Vec<u8> = sqlx::query_scalar(sql(
-        profile,
-        &format!(
-            "SELECT document FROM {{sales}}{} WHERE id = $1",
-            model::table(kind)?
-        ),
-    ))
-    .bind(id)
-    .fetch_optional(connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Sale not found"))?;
-    decode(&bytes)
-}
-pub(super) async fn persist(
-    connection: &mut PgConnection,
-    profile: &str,
-    sale: &mut api::Sale,
-) -> Result<(), Status> {
-    let kind = api::SaleKind::try_from(sale.kind)
-        .map_err(|_| Status::invalid_argument("Unknown sale kind"))?;
-    let table = model::table(kind)?;
-    if sale.id.is_empty() {
-        let id: i64 = sqlx::query_scalar(sql(profile, &format!("INSERT INTO {{sales}}{table} (number, customer, document) VALUES ('', '', $1) RETURNING id")))
-            .bind(Vec::<u8>::new()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        let prefix = if kind == api::SaleKind::Quote {
-            "q"
-        } else {
-            "o"
-        };
-        sale.id = format!("{prefix}:{id}");
-        sale.number = format!(
-            "{}-{id:06}",
-            if kind == api::SaleKind::Quote {
-                "Q"
-            } else {
-                "SO"
-            }
-        );
-        sale.revision = "1".into();
-    } else {
-        sale.revision = model::id(&sale.revision)?
-            .checked_add(1)
-            .ok_or_else(|| Status::out_of_range("Revision exhausted"))?
-            .to_string();
+
+pub(super) async fn ordinary(connection: &mut PgConnection, schema: i64, table: i64) -> Result<crate::catalog::shared::table_source::TableSource, Status> {
+    let source = crate::catalog::shared::table_source::load(&mut *connection, table).await?;
+    let dynamic: bool = sqlx::query_scalar("SELECT table_kind = 'dynamic' FROM table_definitions WHERE id = $1")
+        .bind(table).fetch_one(connection).await.map_err(crate::error::internal)?;
+    if source.schema_id != schema || source.storage.is_some() || !dynamic {
+        return Err(Status::invalid_argument("Sales requires an ordinary table in this profile"));
     }
-    sale.progress.clear();
-    sale.related.clear();
-    sale.expired = false;
-    sqlx::query(sql(profile, &format!("UPDATE {{sales}}{table} SET revision = $1, number = $2, customer = $3, document = $4 WHERE id = $5")))
-        .bind(model::id(&sale.revision)?).bind(&sale.number).bind(sale.customer.as_ref().map(|v| v.name.as_str()).unwrap_or_default())
-        .bind(sale.encode_to_vec()).bind(model::identity(&sale.id)?.1).execute(&mut *connection).await.map_err(crate::error::internal)?;
-    sqlx::query(sql(
-        profile,
-        "INSERT INTO {sales}sales_revisions (sale_id, revision, document) VALUES ($1, $2, $3)",
-    ))
-    .bind(&sale.id)
-    .bind(model::id(&sale.revision)?)
-    .bind(sale.encode_to_vec())
-    .execute(connection)
-    .await
-    .map_err(crate::error::internal)?;
-    Ok(())
+    Ok(source)
 }
-pub(super) fn audit(sale: &mut api::Sale, actor: Uuid, text: String) {
-    sale.activity.push(api::Activity {
-        at: jiff::Timestamp::now().to_string(),
-        actor: actor.to_string(),
-        description: text,
-    });
+
+pub(super) async fn column(connection: &mut PgConnection, id: i64) -> Result<(i64, String, String), Status> {
+    sqlx::query_as("SELECT table_definition_id, physical_name, field_type FROM table_definition_columns WHERE id = $1")
+        .bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::invalid_argument("Sales column no longer exists"))
 }
-pub(super) async fn replay(
-    connection: &mut PgConnection,
-    profile: &str,
-    operation: &str,
-    actor: Uuid,
-    request: &[u8],
-) -> Result<Option<api::Sale>, Status> {
-    let key = Uuid::parse_str(operation)
-        .map_err(|_| Status::invalid_argument("A UUID operation identity is required"))?;
-    let row = sqlx::query(sql(
-        profile,
-        "SELECT actor, request, result FROM {sales}sales_actions WHERE operation_id = $1",
-    ))
-    .bind(key)
-    .fetch_optional(connection)
-    .await
-    .map_err(crate::error::internal)?;
-    if let Some(row) = row {
-        if row
-            .try_get::<Uuid, _>("actor")
-            .map_err(crate::error::internal)?
-            != actor
-            || row
-                .try_get::<Vec<u8>, _>("request")
-                .map_err(crate::error::internal)?
-                != request
-        {
-            return Err(Status::already_exists(
-                "Operation identity was already used for another request",
-            ));
+
+// Configuration changes take table locks before inspecting data. Record writes
+// and configuration therefore cannot race, including through another server.
+pub(super) async fn validate_binding(connection: &mut PgConnection, profile: &str, schema: i64, binding: &api::Binding) -> Result<(), Status> {
+    let table = super::model::id(&binding.table_id)?;
+    let state_id = super::model::id(&binding.state_column_id)?;
+    super::model::kind(binding.kind)?;
+    let source = ordinary(connection, schema, table).await?;
+    let (owner, state, field_type) = column(connection, state_id).await?;
+    if owner != table || !field_type.eq_ignore_ascii_case("text") {
+        return Err(Status::invalid_argument("Choose a text state column on the document table"));
+    }
+    let mut tables = std::collections::BTreeSet::from([table]);
+    let mut links = std::collections::BTreeSet::new();
+    for link in &binding.line_link_column_ids {
+        let link = super::model::id(link)?;
+        if !links.insert(link) { return Err(Status::invalid_argument("Duplicate Sales line link")); }
+        let (line_table, _, _) = column(connection, link).await?;
+        ordinary(connection, schema, line_table).await?;
+        if line_table == table || !tables.insert(line_table) {
+            return Err(Status::invalid_argument("Use one parent link per separate line table"));
         }
-        return decode(
-            &row.try_get::<Vec<u8>, _>("result")
-                .map_err(crate::error::internal)?,
-        )
-        .map(Some);
+        let target: Option<i64> = sqlx::query_scalar("SELECT linked_table_id FROM table_definition_links WHERE column_id = $1")
+            .bind(link).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+        if target != Some(table) { return Err(Status::invalid_argument("Line column must link to the document table")); }
+        let occupied: bool = sqlx::query_scalar(sql(profile,
+            "SELECT EXISTS (SELECT 1 FROM {sales}sales_bindings WHERE table_id = $1)
+                 OR EXISTS (SELECT 1 FROM {sales}sales_line_bindings b JOIN table_definition_columns c ON c.id = b.link_column_id WHERE c.table_definition_id = $1 AND b.document_table_id <> $2)"))
+            .bind(line_table).bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if occupied { return Err(Status::invalid_argument("Line table already belongs to a Sales workflow")); }
     }
-    Ok(None)
-}
-pub(super) async fn remember(
-    connection: &mut PgConnection,
-    profile: &str,
-    operation: &str,
-    actor: Uuid,
-    request: &[u8],
-    sale: &api::Sale,
-) -> Result<(), Status> {
-    sqlx::query(sql(profile, "INSERT INTO {sales}sales_actions (operation_id, actor, request, result) VALUES ($1, $2, $3, $4)"))
-        .bind(Uuid::parse_str(operation).map_err(|_| Status::invalid_argument("Invalid operation identity"))?).bind(actor).bind(request).bind(sale.encode_to_vec())
-        .execute(connection).await.map_err(crate::error::internal)?;
+    let is_line: bool = sqlx::query_scalar(sql(profile,
+        "SELECT EXISTS (SELECT 1 FROM {sales}sales_line_bindings b JOIN table_definition_columns c ON c.id = b.link_column_id WHERE c.table_definition_id = $1)"))
+        .bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if is_line { return Err(Status::invalid_argument("A Sales line table cannot also own a document workflow")); }
+    for id in tables {
+        let source = ordinary(connection, schema, id).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE", source.physical_relation())))
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+    }
+    // Binding existing data is explicit, but cannot retroactively claim already
+    // agreed documents. The user must first resolve those records themselves.
+    let states: Vec<Option<String>> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT DISTINCT {} FROM {}", quote(&state), source.physical_relation())))
+        .fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    if states.iter().any(|value| value.as_deref() != Some("draft")) {
+        return Err(Status::failed_precondition("Before attaching Sales, existing document states must all be draft"));
+    }
+    for link in &binding.line_link_column_ids {
+        let (line_table, physical, _) = column(connection, super::model::id(link)?).await?;
+        let lines = ordinary(connection, schema, line_table).await?;
+        let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM {} line LEFT JOIN {} document ON document.id = line.{} WHERE line.deleted = FALSE AND (document.id IS NULL OR document.deleted = TRUE))",
+            lines.physical_relation(), source.physical_relation(), quote(&physical))))
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if invalid { return Err(Status::failed_precondition("Existing Sales lines must link to an active document")); }
+    }
     Ok(())
 }
 
-pub(super) async fn version(
-    connection: &mut PgConnection,
-    profile: &str,
-    sale_id: &str,
-    revision: &str,
-) -> Result<api::Sale, Status> {
-    if revision.is_empty() {
-        return get(connection, profile, sale_id).await;
+pub(super) async fn save(connection: &mut PgConnection, profile: &str, binding: &api::Binding) -> Result<api::Binding, Status> {
+    let table = super::model::id(&binding.table_id)?;
+    if binding.revision != "0" { return Err(Status::aborted("New Sales bindings must start at revision zero")); }
+    let revision: i64 = sqlx::query_scalar(sql(profile,
+        "INSERT INTO {sales}sales_bindings (table_id, state_column_id, kind) VALUES ($1, $2, $3) RETURNING revision"))
+        .bind(table).bind(super::model::id(&binding.state_column_id)?).bind(binding.kind)
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    for link in &binding.line_link_column_ids {
+        sqlx::query(sql(profile, "INSERT INTO {sales}sales_line_bindings (link_column_id, document_table_id) VALUES ($1, $2)"))
+            .bind(super::model::id(link)?).bind(table).execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
-    model::identity(sale_id)?;
-    let bytes: Vec<u8> = sqlx::query_scalar(sql(
-        profile,
-        "SELECT document FROM {sales}sales_revisions WHERE sale_id = $1 AND revision = $2",
-    ))
-    .bind(sale_id)
-    .bind(model::id(revision)?)
-    .fetch_optional(connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Sale revision not found"))?;
-    decode(&bytes)
+    Ok(api::Binding { revision: revision.to_string(), ..binding.clone() })
 }
