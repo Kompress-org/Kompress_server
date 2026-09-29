@@ -11,6 +11,10 @@ pub(crate) struct SalesBlueprint;
 pub(super) struct PortableBinding {
     table: String,
     state_column: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    customer_column: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_column: Option<String>,
     kind: api::DocumentKind,
     lines: Vec<PortableLine>,
 }
@@ -19,6 +23,16 @@ pub(super) struct PortableBinding {
 struct PortableLine {
     table: String,
     parent_column: String,
+}
+
+impl PortableBinding {
+    fn business_columns(&self) -> Result<(&str, &str), Status> {
+        match (self.customer_column.as_deref(), self.total_column.as_deref()) {
+            (Some(customer), Some(total)) if !customer.trim().is_empty() && !total.trim().is_empty() => Ok((customer, total)),
+            _ => Err(Status::invalid_argument(format!(
+                "Sales binding '{}' needs customer_column and total_column in profile.sales_bindings; choose its required customer link and money total before importing this blueprint", self.table))),
+        }
+    }
 }
 
 fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> {
@@ -81,6 +95,13 @@ async fn capture(
         let (table, state_column): (String, String) = sqlx::query_as(
             "SELECT t.table_name, c.display_name FROM table_definitions t JOIN table_definition_columns c ON c.table_definition_id = t.id WHERE t.id = $1 AND c.id = $2")
             .bind(table_id).bind(model::id(&binding.state_column_id)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let mut business_columns = Vec::new();
+        for id in [&binding.customer_column_id, &binding.total_column_id] {
+            business_columns.push(if id.is_empty() { None } else {
+                Some(sqlx::query_scalar::<_, String>("SELECT display_name FROM table_definition_columns WHERE id = $1")
+                    .bind(model::id(id)?).fetch_one(&mut **tx).await.map_err(crate::error::internal)?)
+            });
+        }
         let mut lines = Vec::new();
         for link in &binding.line_link_column_ids {
             let (id, table, parent_column): (i64, String, String) = sqlx::query_as(
@@ -97,6 +118,8 @@ async fn capture(
             result.push(PortableBinding {
                 table,
                 state_column,
+                customer_column: business_columns[0].clone(),
+                total_column: business_columns[1].clone(),
                 kind: model::kind(binding.kind)?,
                 lines,
             });
@@ -145,9 +168,14 @@ async fn apply(
 ) -> Result<(), Status> {
     for value in values {
         let (table, state) = resolve(tx, profile, &value.table, &value.state_column).await?;
+        let (customer, total) = value.business_columns()?;
+        let customer = resolve(tx, profile, &value.table, customer).await?.1;
+        let total = resolve(tx, profile, &value.table, total).await?.1;
         let mut binding = api::Binding {
             table_id: table.to_string(),
             state_column_id: state.to_string(),
+            customer_column_id: customer.to_string(),
+            total_column_id: total.to_string(),
             kind: value.kind as i32,
             revision: "0".into(),
             line_link_column_ids: Vec::new(),
@@ -170,6 +198,8 @@ async fn apply(
             let mut new_links = binding.line_link_column_ids.clone();
             new_links.sort();
             if existing.state_column_id == binding.state_column_id
+                && existing.customer_column_id == binding.customer_column_id
+                && existing.total_column_id == binding.total_column_id
                 && existing.kind == binding.kind
                 && old_links == new_links
             {
@@ -199,6 +229,24 @@ impl ProfileBlueprint for SalesBlueprint {
         tables: &[TableContract],
     ) -> Result<(), Status> {
         for binding in decode(settings)? {
+            let (customer, total) = binding.business_columns()?;
+            let table = tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
+                .ok_or_else(|| Status::invalid_argument("Sales blueprint is missing its document table"))?;
+            let find_column = |alias: &str| table.columns.iter().find(|column| common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(alias))
+                .ok_or_else(|| Status::invalid_argument(format!("Sales blueprint is missing column '{}.{}'", binding.table, alias)));
+            let customer = find_column(customer)?;
+            let total = find_column(total)?;
+            if !table.links.iter().any(|link| link.physical_column == customer.physical_name) {
+                return Err(Status::invalid_argument("Sales customer must be a link column"));
+            }
+            let required = table.validations.iter().find(|validation| validation.data_key == customer.physical_name)
+                .map(|validation| crate::table_validation::config::deserialize_field_validation(customer.display_name.clone(), validation.config.clone()))
+                .transpose().map_err(|error| Status::invalid_argument(format!("Invalid Sales customer validation: {error}")))?.is_some_and(|validation| validation.required);
+            if !required { return Err(Status::invalid_argument("Sales customer must have required-field validation in the blueprint")); }
+            if !total.field_type.eq_ignore_ascii_case("money") {
+                return Err(Status::invalid_argument("Sales total must be a money column in the blueprint"));
+            }
+            crate::column_types::money::require_iso_currency_code(total.currency.as_deref().unwrap_or_default()).map_err(Status::invalid_argument)?;
             for (name, column, header) in
                 std::iter::once((&binding.table, &binding.state_column, true)).chain(
                     binding
@@ -352,7 +400,7 @@ impl ProfileBlueprint for SalesBlueprint {
 pub(crate) struct SalesOperation(PortableBinding);
 impl BlueprintOperation for SalesOperation {
     fn phase(&self) -> BlueprintImportPhase {
-        BlueprintImportPhase::AfterTables
+        BlueprintImportPhase::AfterScripts
     }
     fn action(&self) -> BlueprintAction {
         BlueprintAction {
@@ -382,7 +430,7 @@ pub(super) async fn copy(
     phase: ProfileCopyPhase,
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
-    if phase == ProfileCopyPhase::AfterTables {
+    if phase == ProfileCopyPhase::AfterScripts {
         let values = capture(tx, context.source_schema_id, context.source_table_ids).await?;
         apply(
             tx,
@@ -406,9 +454,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_bindings_preserve_contents_and_explain_the_required_mapping() {
+        let value = json!([{"table":"quotes","state_column":"state","kind":"Quote","lines":[]}]);
+        let bindings = decode(&BlueprintSettings::from([("sales_bindings".into(), value.clone())])).unwrap();
+        assert_eq!(serde_json::to_value(&bindings).unwrap(), value);
+        let error = bindings[0].business_columns().unwrap_err();
+        assert!(error.message().contains("customer_column and total_column"));
+        assert!(error.message().contains("quotes"));
+    }
+
+    #[test]
     fn portable_bindings_keep_aliases_and_reject_shared_line_ownership() {
         let value = json!([{
             "table": "Customer offers", "state_column": "Approval status", "kind": "Quote",
+            "customer_column": "Client", "total_column": "Agreed amount",
             "lines": [{"table": "Offer positions", "parent_column": "Belongs to"}]
         }]);
         let settings = BlueprintSettings::from([("sales_bindings".into(), value.clone())]);

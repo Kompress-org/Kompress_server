@@ -56,12 +56,14 @@ impl Capability for SalesCapability {
     async fn column_restrictions(&self, connection: &mut sqlx::PgConnection, table: i64) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let profile: String = sqlx::query_scalar("SELECT s.name FROM table_definitions t JOIN schemas s ON s.id = t.schema_id WHERE t.id = $1")
             .bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        let ids: Vec<i64> = sqlx::query_scalar(storage::sql(&profile,
-            "SELECT state_column_id FROM {sales}sales_bindings WHERE table_id = $1
-             UNION SELECT l.link_column_id FROM {sales}sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1"))
+        let ids: Vec<(i64, bool)> = sqlx::query_as(storage::sql(&profile,
+            "SELECT c.id, c.id IS NOT DISTINCT FROM b.customer_column_id
+             FROM {sales}sales_bindings b JOIN table_definition_columns c ON c.id = ANY(ARRAY[b.state_column_id, b.customer_column_id, b.total_column_id]) WHERE b.table_id = $1
+             UNION SELECT l.link_column_id, FALSE FROM {sales}sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1"))
             .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?;
-        Ok(ids.into_iter().map(|id| (id, ColumnRestrictions {
+        Ok(ids.into_iter().map(|(id, required)| (id, ColumnRestrictions {
             remove_error: Some("Detach the Sales binding before removing a workflow column"),
+            required,
             ..Default::default()
         })).collect())
     }

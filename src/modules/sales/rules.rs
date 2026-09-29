@@ -46,16 +46,20 @@ pub(super) async fn guard(
     }
     let profile = context.table.profile_name;
     let table = context.table.table_definition_id;
-    let binding: Option<(String, i32)> = sqlx::query_as(storage::sql(
+    let binding: Option<(String, i32, Option<i64>, Option<i64>)> = sqlx::query_as(storage::sql(
         profile,
-        "SELECT c.physical_name, b.kind FROM {sales}sales_bindings b
+        "SELECT c.physical_name, b.kind, b.customer_column_id, b.total_column_id FROM {sales}sales_bindings b
          JOIN table_definition_columns c ON c.id = b.state_column_id WHERE b.table_id = $1",
     ))
     .bind(table)
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if let Some((state_column, kind)) = binding {
+    if let Some((state_column, kind, customer, total)) = binding {
+        let configured = if let (Some(customer), Some(total)) = (customer, total) {
+            storage::business_columns(&mut **tx, table, customer, total).await?;
+            true
+        } else { false };
         let kind = model::kind(kind)?;
         let changes = context.changes;
         let supplied = changes.and_then(|row| row.get(&state_column));
@@ -104,6 +108,9 @@ pub(super) async fn guard(
             .transpose()?
             .unwrap_or(from);
         model::transition(kind, from, to)?;
+        if !configured && to != from {
+            return Err(Status::failed_precondition("Complete the Sales customer and total setup before changing document state"));
+        }
         let other_fields = changes.is_some_and(|row| row.keys().any(|key| key != &state_column));
         if (from != SaleState::Draft || to != from) && other_fields {
             return Err(Status::failed_precondition(

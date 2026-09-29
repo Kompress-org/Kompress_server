@@ -9,6 +9,7 @@ pub(super) async fn copy(
     context: &ProfileCopyContext<'_>,
 ) -> Result<(), Status> {
     match phase {
+        ProfileCopyPhase::AfterScripts => {},
         ProfileCopyPhase::ProfileCreated => {
             sqlx::query(
                 r#"

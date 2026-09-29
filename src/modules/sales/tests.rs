@@ -49,6 +49,15 @@ fn sales_has_no_business_tables_or_new_column_types() {
 
 #[sqlx::test(migrations = false)]
 async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(pool: sqlx::PgPool) {
+    exercise_sales_customer_and_total(pool, true).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn manual_money_totals_support_setup_workflow_copy_and_import(pool: sqlx::PgPool) {
+    exercise_sales_customer_and_total(pool, false).await;
+}
+
+async fn exercise_sales_customer_and_total(pool: sqlx::PgPool, calculated: bool) {
     use common::proto::komp_ac::{sales::Binding, table_definition::{ColumnDefinition, PostTableDefinitionRequest, ModuleScope, SetModuleConfigurationRequest, module_scope}, tables_data::{PostTableDataRequest, PutTableDataRequest}};
     use std::collections::HashMap;
     use super::storage;
@@ -61,12 +70,16 @@ async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(p
     };
     crate::capabilities::runtime::configuration::set_configuration(&db, selection(true)).await.unwrap();
     for (name, columns) in [
-        ("quotes", vec![("Approval", "text"), ("Price agreed", "text")]),
+        ("customers", vec![("Name", "text")]),
+        ("quotes", vec![("Approval", "text"), ("Price agreed", "text"), ("Customer", "link(customers)"), ("Total", "money")]),
         ("items", vec![("Document", "link(quotes)"), ("Description", "text")]),
     ] {
         crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
             profile_name: "sales_rules".into(), table_name: name.into(),
-            columns: columns.into_iter().map(|(name, field_type)| ColumnDefinition { name: name.into(), field_type: field_type.into(), ..Default::default() }).collect(),
+            columns: columns.into_iter().map(|(name, field_type)| ColumnDefinition {
+                name: name.into(), field_type: field_type.into(), required: name == "Customer",
+                currency: if field_type == "money" { "EUR".into() } else { String::new() }, ..Default::default()
+            }).collect(),
             ..Default::default()
         }).await.unwrap();
     }
@@ -75,17 +88,74 @@ async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(p
         .fetch_all(&pool).await.unwrap();
     let (document, state, _) = columns.iter().find(|(_, _, name)| name == "Approval").unwrap();
     let (_, parent, _) = columns.iter().find(|(_, _, name)| name == "Document").unwrap();
-    let binding = Binding { table_id: document.to_string(), state_column_id: state.to_string(), kind: Kind::Quote as i32, line_link_column_ids: vec![parent.to_string()], revision: "0".into() };
+    let (_, customer_column, _) = columns.iter().find(|(_, _, name)| name == "Customer").unwrap();
+    let (_, total_column, _) = columns.iter().find(|(_, _, name)| name == "Total").unwrap();
+    let binding = Binding { table_id: document.to_string(), state_column_id: state.to_string(), customer_column_id: customer_column.to_string(), total_column_id: total_column.to_string(), kind: Kind::Quote as i32, line_link_column_ids: vec![parent.to_string()], revision: "0".into() };
     let mut tx = pool.begin().await.unwrap();
     let schema = storage::scope(&mut tx, "sales_rules").await.unwrap();
+    let (_, text_total, _) = columns.iter().find(|(_, _, name)| name == "Price agreed").unwrap();
+    let invalid = Binding { total_column_id: text_total.to_string(), ..binding.clone() };
+    assert!(storage::validate_binding(&mut tx, "sales_rules", schema, &invalid).await.unwrap_err().message().contains("money total column"));
     storage::validate_binding(&mut tx, "sales_rules", schema, &binding).await.unwrap();
     storage::save(&mut tx, "sales_rules", &binding).await.unwrap();
     tx.commit().await.unwrap();
+    if calculated {
+        for amount in ["200", "100"] {
+            crate::table_script::post_table_script(&pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
+                table_definition_id: *document, target_column: "Total".into(),
+                script: format!("(money-new \"EUR\" \"{amount}\")"), description: String::new(),
+            }).await.unwrap();
+        }
+    }
+    let mut tx = pool.begin().await.unwrap();
+    let (_, customer_physical, _) = storage::column(&mut tx, *customer_column).await.unwrap();
+    let mut optional = crate::table_validation::config::default_field_validation(customer_physical.clone(), "link(customers)", true);
+    optional.required = false;
+    assert!(crate::table_validation::repo::store_field_validation(&mut tx, *document, &customer_physical, optional,
+        crate::table_validation::repo::RequiredSettingSource::User, None).await.is_err());
+    let restrictions = SalesCapability.column_restrictions(&mut tx, *document).await.unwrap();
+    for id in [customer_column, total_column] {
+        assert!(restrictions.iter().find(|(column, _)| column == id).unwrap().1.remove_error.is_some());
+    }
+    tx.rollback().await.unwrap();
+    let version = sqlx::query_scalar("SELECT row_revision FROM table_definitions WHERE id = $1")
+        .bind(document).fetch_one(&pool).await.unwrap();
+    crate::table_definition::set_column_presentation(&db, common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+        profile_name: "sales_rules".into(), table_name: "quotes".into(), expected_row_version: version,
+        columns: columns.iter().filter(|(table, _, _)| table == document).map(|(_, id, name)| {
+            common::proto::komp_ac::table_definition::ColumnPresentation {
+                column_id: *id,
+                alias: if id == customer_column { "Buyer".into() } else if id == total_column { "Amount".into() } else { name.clone() },
+            }
+        }).collect(),
+    }).await.unwrap();
     let text = |value: &str| Value { kind: Some(value::Kind::StringValue(value.into())) };
     let (sender, _receiver) = tokio::sync::mpsc::channel(64);
-    let inserted = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
-        profile_name: "sales_rules".into(), table_name: "quotes".into(), data: HashMap::from([("Price agreed".into(), text("100"))]),
+    let customer = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "customers".into(), data: HashMap::from([("Name".into(), text("Customer A"))]),
     }, &sender).await.unwrap();
+    let mut invalid_inserts = vec![HashMap::from([("Amount".into(), text("100"))])];
+    if calculated {
+        invalid_inserts.push(HashMap::from([("Buyer".into(), text(&customer.inserted_id.to_string())), ("Amount".into(), text("101"))]));
+    }
+    for data in invalid_inserts {
+        assert!(crate::tables_data::post_table_data(&pool, PostTableDataRequest {
+            profile_name: "sales_rules".into(), table_name: "quotes".into(), data,
+        }, &sender).await.is_err());
+    }
+    let inserted = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: "sales_rules".into(), table_name: "quotes".into(), data: HashMap::from([("Price agreed".into(), text("100")), ("Buyer".into(), text(&customer.inserted_id.to_string())), ("Amount".into(), text(if calculated { "100" } else { "101" }))]),
+    }, &sender).await.unwrap();
+    let mut invalid_updates = vec![HashMap::from([("Buyer".into(), Value { kind: Some(value::Kind::NullValue(0)) })])];
+    if calculated {
+        invalid_updates.push(HashMap::from([("Amount".into(), text("101"))]));
+    }
+    for data in invalid_updates {
+        assert!(crate::tables_data::put_table_data(&pool, PutTableDataRequest {
+            profile_name: "sales_rules".into(), table_name: "quotes".into(), id: inserted.inserted_id,
+            expected_revision: inserted.row_revision, data,
+        }, &sender).await.is_err());
+    }
     let line = crate::tables_data::post_table_data(&pool, PostTableDataRequest {
         profile_name: "sales_rules".into(), table_name: "items".into(), data: HashMap::from([("Document".into(), text(&inserted.inserted_id.to_string())), ("Description".into(), text("Agreed item"))]),
     }, &sender).await.unwrap();
@@ -101,6 +171,47 @@ async fn ordinary_record_writes_enforce_agreement_and_disabling_preserves_data(p
     };
     assert!(crate::tables_data::put_table_data(&pool, edit_line.clone(), &sender).await.is_err());
     let accepted = crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("accepted", sent.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE sales_rules.sales_bindings SET customer_column_id = NULL, total_column_id = NULL")
+        .execute(&mut *tx).await.unwrap();
+    let old = storage::bindings(&mut tx, "sales_rules").await.unwrap().remove(0);
+    let completion = Binding { revision: old.revision, ..binding.clone() };
+    let schema = storage::scope(&mut tx, "sales_rules").await.unwrap();
+    storage::validate_binding(&mut tx, "sales_rules", schema, &completion).await.unwrap();
+    let completed = storage::save(&mut tx, "sales_rules", &completion).await.unwrap();
+    assert_ne!(completed.revision, completion.revision);
+    assert_eq!(storage::validate_binding(&mut tx, "sales_rules", schema, &completion).await.unwrap_err().code(), tonic::Code::Aborted);
+    let source = storage::ordinary(&mut tx, schema, *document).await.unwrap();
+    let (_, physical_state, _) = storage::column(&mut tx, *state).await.unwrap();
+    let preserved: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT {} FROM {} WHERE id = $1", storage::quote(&physical_state), source.physical_relation())))
+        .bind(inserted.inserted_id).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(preserved, "accepted");
+    tx.commit().await.unwrap();
+    let exported = crate::table_definition::export_profile_blueprint(&db, common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+        profile_name: "sales_rules".into(), table_names: vec![],
+    }).await.unwrap();
+    let blueprint: serde_json::Value = serde_json::from_str(&exported.blueprint_json).unwrap();
+    assert_eq!(blueprint["profile"]["sales_bindings"][0]["customer_column"], "Buyer");
+    assert_eq!(blueprint["profile"]["sales_bindings"][0]["total_column"], "Amount");
+    let plan = crate::table_definition::plan_profile_blueprint_import(&db, common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+        target_profile_name: "sales_import".into(), blueprint_json: exported.blueprint_json.clone(),
+    }).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
+    crate::table_definition::import_profile_blueprint(&db, common::proto::komp_ac::table_definition::ImportProfileBlueprintRequest {
+        target_profile_name: "sales_import".into(), blueprint_json: exported.blueprint_json, expected_plan_sha256: plan.plan_sha256,
+    }, uuid::Uuid::nil()).await.unwrap();
+    crate::table_definition::copy_profile(&db, common::proto::komp_ac::table_definition::CopyProfileRequest {
+        source_profile_name: "sales_rules".into(), target_profile_name: "sales_copy".into(), table_names: vec![],
+    }).await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    for profile in ["sales_copy", "sales_import"] {
+        let copied = storage::bindings(&mut tx, profile).await.unwrap().remove(0);
+        assert_ne!(copied.customer_column_id, completed.customer_column_id);
+        assert_ne!(copied.total_column_id, completed.total_column_id);
+        storage::business_columns(&mut tx, model::id(&copied.table_id).unwrap(), model::id(&copied.customer_column_id).unwrap(), model::id(&copied.total_column_id).unwrap()).await.unwrap();
+    }
+    tx.rollback().await.unwrap();
     assert!(crate::tables_data::put_table_data_confirmed_for_timezone(&pool, change("draft", accepted.row_revision), &sender, "UTC", None, vec!["sales_rules".into()]).await.is_err());
     let edit_header = PutTableDataRequest {
         profile_name: "sales_rules".into(), table_name: "quotes".into(), id: inserted.inserted_id, expected_revision: accepted.row_revision,

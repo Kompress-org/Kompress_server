@@ -28,6 +28,7 @@ pub(crate) enum BlueprintImportPhase {
     BeforeTables,
     TablesCreated,
     AfterTables,
+    AfterScripts,
 }
 
 pub(crate) struct BlueprintImportContext<'a> {

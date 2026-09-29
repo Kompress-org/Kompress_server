@@ -26,8 +26,10 @@ impl SalesService {
                 Err(error) => return Err(error),
             }
             let columns = sqlx::query(
-                "SELECT c.id, c.display_name, c.field_type, l.linked_table_id
+                "SELECT c.id, c.display_name, c.field_type, c.currency, l.linked_table_id, v.config,
+                        EXISTS (SELECT 1 FROM table_scripts script WHERE script.table_definitions_id = c.table_definition_id AND script.target_column = c.physical_name) AS calculated
                  FROM table_definition_columns c LEFT JOIN table_definition_links l ON l.column_id = c.id
+                 LEFT JOIN table_validation_rules v ON v.table_def_id = c.table_definition_id AND v.data_key = c.physical_name
                  WHERE c.table_definition_id = $1 ORDER BY c.ordinal")
                 .bind(id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?
                 .into_iter().map(|row| Ok(api::Column {
@@ -35,6 +37,11 @@ impl SalesService {
                     name: row.try_get("display_name").map_err(crate::error::internal)?,
                     field_type: row.try_get("field_type").map_err(crate::error::internal)?,
                     linked_table_id: row.try_get::<Option<i64>, _>("linked_table_id").map_err(crate::error::internal)?.map(|id| id.to_string()).unwrap_or_default(),
+                    required: row.try_get::<Option<serde_json::Value>, _>("config").map_err(crate::error::internal)?
+                        .map(|config| crate::table_validation::config::deserialize_field_validation(String::new(), config))
+                        .transpose().map_err(crate::error::internal)?.is_some_and(|validation| validation.required),
+                    calculated: row.try_get("calculated").map_err(crate::error::internal)?,
+                    currency: row.try_get::<Option<String>, _>("currency").map_err(crate::error::internal)?.unwrap_or_default(),
                 })).collect::<Result<Vec<_>, Status>>()?;
             setup.tables.push(api::Table { id: id.to_string(), name, columns });
         }
@@ -67,11 +74,6 @@ impl Sales for SalesService {
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('sales_bindings', $1))")
             .bind(schema).execute(&mut *tx).await.map_err(crate::error::internal)?;
         rbac::authorize_catalogue_on(&mut tx, &role, table, action::READ).await?;
-        let current = storage::bindings(&mut tx, &input.profile_name).await?;
-        if current.iter().any(|value| value.table_id == binding.table_id) {
-            return Err(Status::failed_precondition("Detach the existing binding explicitly before replacing its workflow"));
-        }
-        if binding.revision != "0" { return Err(Status::aborted("New Sales bindings must start at revision zero")); }
         for link in &binding.line_link_column_ids {
             let (line_table, _, _) = storage::column(&mut tx, model::id(link)?).await?;
             rbac::authorize_catalogue_on(&mut tx, &role, line_table, action::READ).await?;

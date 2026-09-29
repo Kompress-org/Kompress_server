@@ -6,6 +6,7 @@ pub(crate) enum ProfileCopyPhase {
     BeforeTables,
     TablesCreated,
     AfterTables,
+    AfterScripts,
 }
 
 pub(crate) struct ProfileCopyContext<'a> {

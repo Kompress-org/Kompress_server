@@ -299,6 +299,13 @@ async fn execute_copy_profile(
     ).await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
+    crate::capabilities::registry().profile_copy(
+        tx, crate::capabilities::ProfileCopyPhase::AfterScripts,
+        &crate::capabilities::ProfileCopyContext {
+            source_schema_id, target_schema_id, target_profile_name,
+            source_table_ids: &source_table_ids, table_id_map: &table_id_map,
+        },
+    ).await?;
 
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,

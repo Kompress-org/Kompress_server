@@ -1293,13 +1293,20 @@ async fn apply_blueprint(
     }
 
 
+    let after_scripts = crate::capabilities::registry().execute_profile_blueprint(
+        tx, crate::capabilities::BlueprintImportPhase::AfterScripts,
+        &crate::capabilities::BlueprintImportContext {
+            target_schema_id, target_profile_name: target,
+            tables: &blueprint.tables, table_ids: &ids,
+        }, &plan.modules,
+    ).await?;
     crate::reporting::blueprint::import(tx, target_schema_id, target, &blueprint.reports, actor).await?;
     Ok(ApplyStats {
         tables_created,
         globals_created,
         globals_reused,
-        templates_created: completed.templates_created,
-        templates_reused: completed.templates_reused,
+        templates_created: completed.templates_created + after_scripts.templates_created,
+        templates_reused: completed.templates_reused + after_scripts.templates_reused,
     })
 }
 
