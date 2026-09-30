@@ -560,12 +560,30 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
 #[tokio::test]
 #[serial_test::serial]
 async fn internal_closing_periods_carry_balances_by_account_path() {
-    use common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest;
+    use common::proto::komp_ac::accounting::{ConfigureClosingPeriodRequest, GetTrialBalanceRequest};
+    use common::proto::komp_ac::table_definition::{self as td, table_definition_server::TableDefinition};
     use server::modules::accounting::configure_closing_period;
+    use server::modules::financial_reports_basic::get_trial_balance;
 
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
     provision_profile(&pool, &profile, false).await;
+    let service = server::table_definition::grpc::TableDefinitionService::new(pool.clone());
+    let scope = Some(td::ModuleScope { target: Some(td::module_scope::Target::ProfileName(profile.clone())) });
+    let current = service.get_module_configuration(crate::common::superadmin_request(td::GetModuleConfigurationRequest {
+        scope: scope.clone(),
+    })).await.unwrap().into_inner();
+    let mut selected = current.selected_modules;
+    selected.push("financial_reports_basic".into());
+    service.set_module_configuration(crate::common::superadmin_request(td::SetModuleConfigurationRequest {
+        scope, enabled_modules: selected, accounting_currency: String::new(),
+        data_access_updates: vec![td::ModuleDataAccessUpdate {
+            requesting_module: "financial_reports_basic".into(), export_id: Some(td::ModuleDataExportId {
+                providing_module: "accounting".into(), name: "period_balances".into(), version: 1,
+            }),
+            decision: td::ModuleDataAccessDecision::Allow.into(),
+        }],
+    })).await.unwrap();
     let actor = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
         .fetch_one(&pool).await.unwrap();
     let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
@@ -598,14 +616,37 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
                 period_id: january.id, revaluation_preview: String::new(),
             }, actor).await.unwrap();
         }
-        let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
+        let snapshots = list_period_balances(&pool, ListPeriodBalancesRequest {
             period_id: february.id, preview_revaluation: false,
         }).await.unwrap();
-        for (account, expected) in [("311", "10000"), ("602", "-10000")] {
-            let balance = balances.balances.iter().find(|balance| balance.account == account).unwrap();
-            assert_eq!(balance.opening_balance, expected);
-            assert_eq!(balance.closing_balance, expected);
+        assert!(snapshots.balances.is_empty(), "open February must have no frozen balances");
+        let report = get_trial_balance(&pool, GetTrialBalanceRequest {
+            period_id: february.id,
+        }).await.unwrap();
+        for (account, debit, credit) in [("311", "10000", "0"), ("602", "0", "10000")] {
+            let balance = report.rows.iter().find(|balance| balance.account == account)
+                .expect("live February report must include the carried account");
+            assert_eq!(balance.opening_debit, debit);
+            assert_eq!(balance.opening_credit, credit);
+            assert_eq!(balance.period_debit, "0");
+            assert_eq!(balance.period_credit, "0");
+            assert_eq!(balance.closing_debit, debit);
+            assert_eq!(balance.closing_credit, credit);
         }
+    }
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: february.id, revaluation_preview: String::new(),
+    }, actor).await.unwrap();
+    let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
+        period_id: february.id, preview_revaluation: false,
+    }).await.unwrap();
+    for (account, expected) in [("311", "10000"), ("602", "-10000")] {
+        let balance = balances.balances.iter().find(|balance| balance.account == account)
+            .expect("closed February snapshot must include the carried account");
+        assert_eq!(balance.opening_balance, expected);
+        assert_eq!(balance.period_debit, "0");
+        assert_eq!(balance.period_credit, "0");
+        assert_eq!(balance.closing_balance, expected);
     }
 }
 
