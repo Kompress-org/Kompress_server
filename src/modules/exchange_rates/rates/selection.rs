@@ -60,9 +60,7 @@ pub fn resolve_exchange_rate_selection(
     }
     let reason = selection.reason.trim().to_string();
     if reason.chars().count() > MAX_SELECTION_REASON_LENGTH {
-        return Err(invalid(&format!(
-            "reason cannot exceed {MAX_SELECTION_REASON_LENGTH} characters"
-        )));
+        return Err(invalid(&crate::i18n::text_args("server-detail-64bf2b3d6464", &[("v0", format!("{}", MAX_SELECTION_REASON_LENGTH))])));
     }
     let specific = selection
         .specific_rate_date
@@ -177,7 +175,7 @@ fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
 }
 fn require_reason(reason: &str, description: &str) -> Result<(), ExchangeRateError> {
     if reason.is_empty() {
-        Err(invalid(&format!("a reason is required for {description}")))
+        Err(invalid(&crate::i18n::text_args("server-detail-0b38461f63cb", &[("label0", format!("{}", description))])))
     } else {
         Ok(())
     }

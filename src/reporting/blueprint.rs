@@ -195,9 +195,7 @@ pub(crate) async fn plan(
             {
                 (
                     BlueprintActionKind::Reuse,
-                    format!(
-                        "identical report; draft revision {revision}, published version {published}"
-                    ),
+                    crate::i18n::text_args("server-detail-aa2c32a5d4a5", &[("v0", format!("{}", revision)), ("v1", format!("{}", published))]),
                 )
             }
             Some(_) => (

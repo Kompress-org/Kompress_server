@@ -133,9 +133,9 @@ pub(crate) async fn execute_set_column_form_visibility(
     Ok(SetColumnFormVisibilityResponse {
         success: true,
         message: if request.hidden_from_forms {
-            format!("Hidden column '{display_name}' from data-entry forms")
+            crate::i18n::text_args("server-detail-974de79116ae", &[("v0", format!("{}", display_name))])
         } else {
-            format!("Shown column '{display_name}' in data-entry forms")
+            crate::i18n::text_args("server-detail-4314ff773e78", &[("v0", format!("{}", display_name))])
         },
         column_id: request.column_id,
         hidden_from_forms: request.hidden_from_forms,

@@ -345,9 +345,9 @@ impl TableValidationService for TableValidationSvc {
         Ok(Response::new(DeleteValidationRuleResponse {
             success: deleted > 0,
             message: if deleted > 0 {
-                format!("Validation rule '{}' deleted", name)
+                crate::i18n::text_args("server-detail-4926593a7acd", &[("v0", format!("{}", name))])
             } else {
-                format!("Validation rule '{}' was not found", name)
+                crate::i18n::text_args("server-detail-970cf374e513", &[("v0", format!("{}", name))])
             },
         }))
     }
@@ -413,9 +413,9 @@ impl TableValidationService for TableValidationSvc {
         Ok(Response::new(DeleteValidationSetResponse {
             success: deleted > 0,
             message: if deleted > 0 {
-                format!("Validation set '{}' deleted", name)
+                crate::i18n::text_args("server-detail-baf86fc33a43", &[("v0", format!("{}", name))])
             } else {
-                format!("Validation set '{}' was not found", name)
+                crate::i18n::text_args("server-detail-8081b8dbf614", &[("v0", format!("{}", name))])
             },
         }))
     }

@@ -101,9 +101,7 @@ where
             let mut settings = super::BlueprintSettings::new();
             while let Some((key, value)) = map.next_entry::<String, Value>()? {
                 if settings.insert(key.clone(), value).is_some() {
-                    return Err(serde::de::Error::custom(format!(
-                        "Duplicate blueprint setting '{key}'"
-                    )));
+                    return Err(serde::de::Error::custom(crate::i18n::text_args("server-detail-6a3a984cb4f7", &[("v0", format!("{}", key))])));
                 }
             }
             Ok(settings)

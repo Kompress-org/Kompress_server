@@ -49,7 +49,7 @@ pub(crate) fn register(engine: &mut Engine) {
 }
 
 fn parse_scalar(value: String) -> Result<Decimal, String> {
-    parse_decimal_exact(&value).map_err(|_| format!("Invalid decimal scalar: {}", value))
+    parse_decimal_exact(&value).map_err(|_| crate::i18n::text_args("server-detail-80946b5241a7", &[("v0", format!("{}", value))]))
 }
 
 pub fn money_new(currency: String, amount: String) -> Result<ScriptMoney, String> {

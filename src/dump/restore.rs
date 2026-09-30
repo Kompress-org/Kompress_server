@@ -26,12 +26,12 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
     while let Some(entry) = entries
         .next_entry()
         .await
-        .map_err(|error| format!("failed to read dump directory entry: {error}"))?
+        .map_err(|error| crate::i18n::text_args("server-detail-ce9a809f3bc6", &[("detail0", format!("{}", error))]))?
     {
         let file_type = entry
             .file_type()
             .await
-            .map_err(|error| format!("failed to inspect dump directory entry: {error}"))?;
+            .map_err(|error| crate::i18n::text_args("server-detail-e47c5a342c9c", &[("detail0", format!("{}", error))]))?;
         if !file_type.is_file() {
             continue;
         }
@@ -44,7 +44,7 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
         let metadata = entry
             .metadata()
             .await
-            .map_err(|error| format!("failed to inspect dump '{file_name}': {error}"))?;
+            .map_err(|error| crate::i18n::text_args("server-detail-20d9036103cc", &[("v0", format!("{}", file_name)), ("detail1", format!("{}", error))]))?;
         let modified_at_unix_seconds = metadata
             .modified()
             .ok()
@@ -77,21 +77,18 @@ pub async fn resolve_archive(config: &DumpConfig, file_name: &str) -> Result<Pat
         return Err("dump_file_name must name a .dump file in PG_DUMP_DIR".to_string());
     }
     let dump_dir = tokio::fs::canonicalize(&config.dump_dir).await.map_err(|error| {
-        format!(
-            "failed to resolve dump directory {}: {error}",
-            config.dump_dir.display()
-        )
+        crate::i18n::text_args("server-detail-3915383f99ac", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))])
     })?;
     let candidate = config.dump_dir.join(file_name);
     let file_type = tokio::fs::symlink_metadata(&candidate)
         .await
-        .map_err(|error| format!("failed to find dump '{file_name}': {error}"))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-269310857ec6", &[("v0", format!("{}", file_name)), ("detail1", format!("{}", error))]))?;
     if !file_type.file_type().is_file() {
         return Err(crate::i18n::text_args("server-template-2403e163013b", &[("v0", format!("{}", file_name))]));
     }
     let archive = tokio::fs::canonicalize(&candidate)
         .await
-        .map_err(|error| format!("failed to resolve dump '{file_name}': {error}"))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-72127d879c11", &[("v0", format!("{}", file_name)), ("detail1", format!("{}", error))]))?;
     if archive.parent() != Some(dump_dir.as_path()) {
         return Err(crate::i18n::text_args("server-template-1a52efe87e77", &[("v0", format!("{}", file_name))]));
     }
@@ -111,13 +108,13 @@ pub async fn restore(
 ) -> Result<(), String> {
     let metadata = tokio::fs::metadata(archive)
         .await
-        .map_err(|error| format!("failed to read dump {}: {error}", archive.display()))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-d01a2db89b1a", &[("v0", format!("{}", archive.display())), ("detail1", format!("{}", error))]))?;
     if !metadata.is_file() {
         return Err(crate::i18n::text_args("server-template-a635c60fa8e5", &[("v0", format!("{}", archive.display()))]));
     }
     let archive = archive
         .to_str()
-        .ok_or_else(|| format!("dump path is not valid UTF-8: {}", archive.display()))?;
+        .ok_or_else(|| crate::i18n::text_args("server-detail-abaaa6598ed2", &[("v0", format!("{}", archive.display()))]))?;
 
     let verify = process::run(
         &config.restore_binary,
@@ -148,7 +145,7 @@ pub async fn restore(
     )
     .fetch_one(pool)
     .await
-    .map_err(|error| format!("failed to inspect target database: {error}"))?;
+    .map_err(|error| crate::i18n::text_args("server-detail-1965df83817b", &[("detail0", format!("{}", error))]))?;
     if has_objects {
         return Err(crate::i18n::text_args("server-template-cd11b6e910fc", &[("v0", format!("{}", database.database_name))]));
     }
@@ -188,7 +185,7 @@ fn restore_args(database: &DatabaseConfig, archive: &str) -> Vec<String> {
 
 fn describe_failure(binary: &str, context: &str, output: &str) -> String {
     if output.trim().is_empty() {
-        format!("{context}: {binary} failed without output")
+        crate::i18n::text_args("server-detail-2f1cacea47c0", &[("v0", format!("{}", context)), ("v1", format!("{}", binary))])
     } else {
         format!("{context}: {binary} failed:\n{output}")
     }

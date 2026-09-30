@@ -118,7 +118,7 @@ async fn run_psql(
         .env("PGDATABASE", &database.config.database_name)
         .status()
         .await
-        .map_err(|error| format!("failed to execute {}: {error}", binary.display()))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-31faa8eb2965", &[("v0", format!("{}", binary.display())), ("detail1", format!("{}", error))]))?;
     if !status.success() {
         return Err(crate::i18n::text_args("server-template-c2d3a6823828", &[("v0", format!("{}", binary.display())), ("v1", format!("{}", status))]).into());
     }

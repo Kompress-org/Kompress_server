@@ -737,7 +737,7 @@ pub(crate) async fn calculate(
                 }).await.map(|receipt| receipt.conversion)
             } else {
                 crate::currency_conversion::preview(tx, &request).await
-            }.map_err(|error| Status::new(error.code(), format!("Revaluation of {}: {}", valuation.rule.account, error.message())))?;
+            }.map_err(|error| Status::new(error.code(), crate::i18n::text_args("server-detail-6ac2619b5c41", &[("v0", format!("{}", valuation.rule.account)), ("v1", format!("{}", error.message()))])))?;
             valuation.rate_date = conversion.details.rate_date.map(|date| date.to_string()).unwrap_or_default();
             valuation.rate_source = conversion.details.source_id.clone();
             valuation.accounting_units = conversion.details.target_units.map(|value| value.to_string()).unwrap_or_default();
@@ -762,7 +762,7 @@ fn closing_conversion_purpose(rule: &Rule) -> ConversionPurpose {
             RevaluationPolicy::SavedCustom => ClosingRatePolicy::Saved,
         },
         source_id: (!rule.rate_source.is_empty()).then(|| rule.rate_source.clone()),
-        reason: format!("Configured closing revaluation for {}", rule.account),
+        reason: crate::i18n::text_args("server-detail-0c4a619aebe6", &[("v0", format!("{}", rule.account))]),
     }
 }
 

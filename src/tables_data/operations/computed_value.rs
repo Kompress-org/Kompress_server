@@ -89,10 +89,7 @@ fn invalid_value(
     value_type: &str,
     value: &str,
 ) -> Status {
-    let message = format!(
-        "Invalid {value_type} format for column '{}': {value}",
-        mapping.display_name
-    );
+    let message = crate::i18n::text_args("server-detail-b437750f0f4e", &[("v0", format!("{}", value_type)), ("v1", format!("{}", mapping.display_name)), ("v2", format!("{}", value))]);
     match source {
         ComparedValueSource::Request => Status::invalid_argument(message),
         ComparedValueSource::StoredRow => crate::error::internal(message),

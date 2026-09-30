@@ -1089,9 +1089,7 @@ fn collect_contract_differences(
                     text
                 }
             };
-            differences.push(format!(
-                "{path}: blueprint expected {}, stored actual {}", render(expected), render(actual),
-            ));
+            differences.push(crate::i18n::text_args("server-detail-f660ca008261", &[("v0", format!("{}", path)), ("v1", format!("{}", render(expected))), ("v2", format!("{}", render(actual)))]));
         }
     }
 }

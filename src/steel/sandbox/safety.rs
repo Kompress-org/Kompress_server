@@ -197,10 +197,10 @@ const FORBIDDEN_FORMS: &[&str] = &[
 ];
 
 pub(crate) fn validate_script_is_read_only(script: &str) -> Result<(), String> {
-    let mut parser = Parser::new(script).map_err(|e| format!("Script parsing failed: {}", e))?;
+    let mut parser = Parser::new(script).map_err(|e| crate::i18n::text_args("server-detail-4522195289f1", &[("detail0", format!("{}", e))]))?;
     let expressions = parser
         .parse()
-        .map_err(|e| format!("Script parsing failed: {}", e))?;
+        .map_err(|e| crate::i18n::text_args("server-detail-4522195289f1", &[("detail0", format!("{}", e))]))?;
 
     for expr in &expressions {
         validate_expr_is_read_only(expr)?;

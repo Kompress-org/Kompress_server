@@ -743,10 +743,7 @@ async fn post_table_data_attempt(
             target_mapping,
             ComparedValueSource::Request,
         )? {
-            return Err(computed_value_mismatch_status(format!(
-                "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
-                target_label, expected_value, user_value
-            )));
+            return Err(computed_value_mismatch_status(crate::i18n::text_args("server-detail-03b9bf6b9b80", &[("v0", format!("{}", target_label)), ("v1", format!("{}", expected_value)), ("v2", format!("{}", user_value))])));
         }
     }
 
@@ -1032,10 +1029,7 @@ async fn post_table_data_attempt(
                             .constraint()
                             .is_some_and(|constraint| constraint.ends_with("_pkey")) =>
                     {
-                        return Err(row_id_conflict_status(format!(
-                            "The generated row ID is already occupied in table '{}'. No data was inserted.",
-                            table_name
-                        )));
+                        return Err(row_id_conflict_status(crate::i18n::text_args("server-detail-d7b22c6a8dad", &[("v0", format!("{}", table_name))])));
                     }
                     _ => {}
                 }

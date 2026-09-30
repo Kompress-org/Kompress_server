@@ -137,7 +137,7 @@ fn plan_settings(source: &RateSettings, target: &RateSettings, accounting: &str)
             if existing != binding {
                 operations.push(BlueprintStep::Conflict {
                     resource: format!("profile-currency-default/{}", binding.currency),
-                    detail: format!("source uses '{}', destination uses '{}'", binding.source, existing.source),
+                    detail: crate::i18n::text_args("server-detail-3074fd6e2e3c", &[("v0", format!("{}", binding.source)), ("v1", format!("{}", existing.source))]),
                 });
             }
         } else {

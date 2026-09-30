@@ -464,10 +464,7 @@ async fn put_table_data_attempt(
         expected.sort();
         expected.dedup();
         if !affected.is_empty() && (!confirmed || affected != expected) {
-            return Err(super::versioned_update_confirmation_status(format!(
-                "This row version is currently used by profiles: {}",
-                affected.join(", ")
-            ), &affected));
+            return Err(super::versioned_update_confirmation_status(crate::i18n::text_args("server-detail-81237c035382", &[("v0", format!("{}", affected.join(", ")))]), &affected));
         }
     }
 
@@ -552,16 +549,10 @@ async fn put_table_data_attempt(
         .get("deleted")
         .is_some_and(|deleted| deleted == "true")
     {
-        return Err(row_stale_status(format!(
-            "Row {} was deleted after it was loaded. Your changes were not applied.",
-            record_id
-        )));
+        return Err(row_stale_status(crate::i18n::text_args("server-detail-fcc3736dc10b", &[("v0", format!("{}", record_id))])));
     }
     if current_revision != expected_revision {
-        return Err(row_stale_status(format!(
-            "Row {} changed after it was loaded (loaded revision {}, current revision {}). Your changes were not applied.",
-            record_id, expected_revision, current_revision
-        )));
+        return Err(row_stale_status(crate::i18n::text_args("server-detail-f1dcff514235", &[("v0", format!("{}", record_id)), ("v1", format!("{}", expected_revision)), ("v2", format!("{}", current_revision))])));
     }
 
     // Extract update data from request without modifying user input
@@ -683,10 +674,7 @@ async fn put_table_data_attempt(
                 target_mapping,
                 ComparedValueSource::Request,
             )? {
-                return Err(computed_value_mismatch_status(format!(
-                    "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
-                    target_label, script_output, user_value
-                )));
+                return Err(computed_value_mismatch_status(crate::i18n::text_args("server-detail-03b9bf6b9b80", &[("v0", format!("{}", target_label)), ("v1", format!("{}", script_output)), ("v2", format!("{}", user_value))])));
             }
         } else {
             let current_value = current_row_data
@@ -706,10 +694,7 @@ async fn put_table_data_attempt(
                 target_mapping,
                 ComparedValueSource::StoredRow,
             )? {
-                return Err(computed_value_mismatch_status(format!(
-                    "Script for column '{}' was triggered and would change its value from '{}' to '{}'. To apply this change, please include '{}' in your update request.",
-                    target_label, current_value, script_output, target_label
-                )));
+                return Err(computed_value_mismatch_status(crate::i18n::text_args("server-detail-75555d3e4e5c", &[("v0", format!("{}", target_label)), ("v1", format!("{}", current_value)), ("v2", format!("{}", script_output)), ("v3", format!("{}", target_label))])));
             }
         }
     }

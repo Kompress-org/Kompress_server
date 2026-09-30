@@ -29,7 +29,7 @@ pub async fn run(
     let output = command
         .output()
         .await
-        .map_err(|error| format!("failed to execute {binary}: {error}"))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-31faa8eb2965", &[("v0", format!("{}", binary)), ("detail1", format!("{}", error))]))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);

@@ -35,10 +35,7 @@ pub async fn run(
     database: &DatabaseConfig,
 ) -> Result<DumpReport, String> {
     fs::create_dir_all(&config.dump_dir).await.map_err(|error| {
-        format!(
-            "failed to create dump directory {}: {error}",
-            config.dump_dir.display()
-        )
+        crate::i18n::text_args("server-detail-dfb138407770", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))])
     })?;
     set_mode(&config.dump_dir, 0o700).await?;
 
@@ -46,10 +43,7 @@ pub async fn run(
     // path in a report tells whoever reads it nothing about where the dump is:
     // it is resolved against the server's working directory, not theirs.
     let dump_dir = fs::canonicalize(&config.dump_dir).await.map_err(|error| {
-        format!(
-            "failed to resolve dump directory {}: {error}",
-            config.dump_dir.display()
-        )
+        crate::i18n::text_args("server-detail-3915383f99ac", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))])
     })?;
     let config = DumpConfig {
         dump_dir,
@@ -149,23 +143,17 @@ async fn dump_and_verify(
     )
     .await
     .map_err(|error| {
-        format!(
-            "failed to write checksum {}: {error}",
-            partial_checksum_path.display()
-        )
+        crate::i18n::text_args("server-detail-c5d8a6e4d62d", &[("v0", format!("{}", partial_checksum_path.display())), ("detail1", format!("{}", error))])
     })?;
     fs::rename(partial_checksum_path, checksum_path)
         .await
         .map_err(|error| {
-            format!(
-                "failed to publish checksum {}: {error}",
-                checksum_path.display()
-            )
+            crate::i18n::text_args("server-detail-21bd58a718fa", &[("v0", format!("{}", checksum_path.display())), ("detail1", format!("{}", error))])
         })?;
 
     fs::rename(partial_path, final_path)
         .await
-        .map_err(|error| format!("failed to publish dump {}: {error}", final_path.display()))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-bebef5b71661", &[("v0", format!("{}", final_path.display())), ("detail1", format!("{}", error))]))?;
 
     Ok(DumpReport {
         path: final_path.to_path_buf(),
@@ -177,7 +165,7 @@ async fn dump_and_verify(
 /// operator can act on, so the failure always names the tool that failed.
 fn describe_failure(binary: &str, output: &str) -> String {
     if output.trim().is_empty() {
-        format!("{binary} failed without output")
+        crate::i18n::text_args("server-detail-d5d5fb09f5df", &[("v0", format!("{}", binary))])
     } else {
         format!("{binary} failed:\n{output}")
     }
@@ -191,7 +179,7 @@ async fn create_private_file(path: &Path) -> Result<(), String> {
         .mode(0o600)
         .open(path)
         .await
-        .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-67de14f24744", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
     Ok(())
 }
 
@@ -199,24 +187,21 @@ async fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .await
         .map_err(|error| {
-            format!(
-                "failed to restrict permissions on {}: {error}",
-                path.display()
-            )
+            crate::i18n::text_args("server-detail-7a472ca9f06c", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))])
         })
 }
 
 async fn sha256_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .await
-        .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-f330554a2b46", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         let read = file
             .read(&mut buffer)
             .await
-            .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
+            .map_err(|error| crate::i18n::text_args("server-detail-f330554a2b46", &[("v0", format!("{}", path.display())), ("detail1", format!("{}", error))]))?;
         if read == 0 {
             break;
         }

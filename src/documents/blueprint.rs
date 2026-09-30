@@ -148,7 +148,7 @@ impl BlueprintOperation for DocumentOperation {
         match self {
             Self::Initialize { format } => action(BlueprintActionKind::Add, format!("profile/{}/configuration-tables", format.module_id()), "ensure document configuration tables"),
             Self::Template { template, resolution, .. } => action(match resolution { TemplateResolution::Create => BlueprintActionKind::Create, TemplateResolution::Reuse { .. } => BlueprintActionKind::Reuse }, format!("template/{}/{}", template.name, template.source_sha256), "immutable document template version"),
-            Self::Enable { enabled, .. } => action(BlueprintActionKind::Add, format!("profile/enabled-template/{}", enabled.template_name), format!("enable for table '{}'", enabled.root_table)),
+            Self::Enable { enabled, .. } => action(BlueprintActionKind::Add, format!("profile/enabled-template/{}", enabled.template_name), crate::i18n::text_args("server-detail-53a72b2012c4", &[("v0", format!("{}", enabled.root_table))])),
             Self::Bind { binding, .. } => action(BlueprintActionKind::Add, format!("profile/binding/{}/{}", binding.template_name, binding.field_path), format!("bind '{}.{}'", binding.table, binding.column)),
             Self::Verify { format, .. } => action(BlueprintActionKind::Reuse, format!("profile/{}/verification", format.module_id()), "verify imported document configuration"),
         }

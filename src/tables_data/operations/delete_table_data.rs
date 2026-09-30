@@ -110,17 +110,11 @@ async fn delete_table_data_attempt(
         .map_err(|error| crate::error::internal(format!("Failed to decode row version: {}", error)))?;
 
     if deleted {
-        return Err(row_stale_status(format!(
-            "Row {} was deleted after it was loaded. No data was changed.",
-            request.record_id
-        )));
+        return Err(row_stale_status(crate::i18n::text_args("server-detail-eebc3813efa8", &[("v0", format!("{}", request.record_id))])));
     }
 
     if current_revision != expected_revision {
-        return Err(row_stale_status(format!(
-            "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",
-            request.record_id, expected_revision, current_revision
-        )));
+        return Err(row_stale_status(crate::i18n::text_args("server-detail-d4e05dc6f19d", &[("v0", format!("{}", request.record_id)), ("v1", format!("{}", expected_revision)), ("v2", format!("{}", current_revision))])));
     }
     if super::row_versioning::row_version_has_references(
         &mut tx,

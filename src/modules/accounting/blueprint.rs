@@ -280,10 +280,7 @@ async fn plan(
         _ => false,
     };
     if !dependents.is_empty() && !imports_catalog && !existing_catalog {
-        operations.push(BlueprintStep::Conflict { resource: format!("profile/{}/account-catalogue", context.target_profile_name), detail: format!(
-            "A dynamic table with an ACCOUNT column is required by: {}. Include the ACCOUNT catalogue in the blueprint or create one in the destination first",
-            dependents.join(", "),
-        ) });
+        operations.push(BlueprintStep::Conflict { resource: format!("profile/{}/account-catalogue", context.target_profile_name), detail: crate::i18n::text_args("server-detail-1adda1af1f24", &[("v0", format!("{}", dependents.join(", ")))]) });
     }
     if let Some(schema_id) = context.target_schema_id {
         let target: Option<String> = sqlx::query_scalar(
@@ -300,7 +297,7 @@ async fn plan(
         } else if blueprint_requires_accounting(context.tables)? && target != source.accounting_currency {
             operations.push(BlueprintStep::Conflict {
                 resource: format!("profile/{}/accounting_currency", context.target_profile_name),
-                detail: format!("source requires {:?}, destination has {:?}", source.accounting_currency, target),
+                detail: crate::i18n::text_args("server-detail-0d19d470ccac", &[("v0", format!("{:?}", source.accounting_currency)), ("v1", format!("{:?}", target))]),
             });
         }
     }
@@ -347,7 +344,7 @@ impl BlueprintOperation for AccountingOperation {
 
     fn action(&self) -> BlueprintAction {
         match self {
-            Self::SetCurrency { currency } => action(BlueprintActionKind::Add, "profile/accounting_currency", format!("set imported accounting currency to {currency:?}")),
+            Self::SetCurrency { currency } => action(BlueprintActionKind::Add, "profile/accounting_currency", crate::i18n::text_args("server-detail-ccd08f066b95", &[("v0", format!("{:?}", currency))])),
             Self::Provision { .. } => action(BlueprintActionKind::Add, "profile/accounting-system-tables", "ensure accounting journal and ledger accounts"),
             Self::RegisterCatalog { table, .. } => action(BlueprintActionKind::Add, format!("table/{}/account-catalogue", table.name), "register the imported ACCOUNT catalogue"),
             Self::RequireCatalog => action(BlueprintActionKind::Reuse, "profile/account-catalogue", "require the account catalogue used by imported tables"),

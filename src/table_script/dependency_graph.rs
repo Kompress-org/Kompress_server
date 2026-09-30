@@ -131,9 +131,9 @@ fn detect_cycle_dfs(
                 let node_name = table_names
                     .get(&node)
                     .cloned()
-                    .ok_or_else(|| format!("Missing table name for dependency node {}", node))?;
+                    .ok_or_else(|| crate::i18n::text_args("server-detail-44e8f5a9d41d", &[("v0", format!("{}", node))]))?;
                 let neighbor_name = table_names.get(&neighbor).cloned().ok_or_else(|| {
-                    format!("Missing table name for dependency node {}", neighbor)
+                    crate::i18n::text_args("server-detail-44e8f5a9d41d", &[("v0", format!("{}", neighbor))])
                 })?;
                 return Ok(Some(format!("{} -> {}", node_name, neighbor_name)));
             }

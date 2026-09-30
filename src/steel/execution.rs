@@ -271,17 +271,10 @@ fn process_string_results(
     for result in results {
         let result_str = if let Some(expected_currency) = target_money_currency {
             let money = ScriptMoney::from_steelval(&result).map_err(|_| {
-                ExecutionError::TypeConversionError(format!(
-                    "Money target requires a money result, got {:?}",
-                    result
-                ))
+                ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-b571edf6858b", &[("v0", format!("{:?}", result))]))
             })?;
             if money.inner().currency().iso_alpha_code != expected_currency {
-                return Err(ExecutionError::TypeConversionError(format!(
-                    "Money target uses {}, but script returned {}",
-                    expected_currency,
-                    money.inner().currency().iso_alpha_code
-                )));
+                return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-46c89c90e1c9", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", money.inner().currency().iso_alpha_code))])));
             }
             money.inner().finish(target_money_rounding)
                 .map_err(ExecutionError::TypeConversionError)?.amount().to_string()
@@ -289,18 +282,13 @@ fn process_string_results(
             match result {
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::NumV(value) => {
-                    return Err(ExecutionError::TypeConversionError(format!(
-                        "Floating-point script result {value:?} is forbidden; use an integer or exact decimal"
-                    )));
+                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-ee0ca680c01b", &[("v0", format!("{:?}", value))])));
                 }
                 SteelVal::IntV(value) => value.to_string(),
                 SteelVal::BoolV(value) => value.to_string(),
                 _ => {
                     error!("Unexpected result type: {:?}", result);
-                    return Err(ExecutionError::TypeConversionError(format!(
-                        "Non-money target cannot receive money or unsupported value {:?}",
-                        result
-                    )));
+                    return Err(ExecutionError::TypeConversionError(crate::i18n::text_args("server-detail-7bce95ef3a7c", &[("v0", format!("{:?}", result))])));
                 }
             }
         };

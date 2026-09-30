@@ -299,7 +299,7 @@ fn bound_names<'a>(exprs: impl Iterator<Item = &'a ExprKind>) -> Vec<String> {
 fn validate_script_against_whitelist(engine: &mut Engine, script: &str) -> Result<(), String> {
     let expanded = engine
         .emit_expanded_ast(script, None)
-        .map_err(|error| format!("Script could not be expanded: {error}"))?;
+        .map_err(|error| crate::i18n::text_args("server-detail-9b701d2e825e", &[("detail0", format!("{}", error))]))?;
 
     let mut scope = Scope::default();
     for expr in &expanded {

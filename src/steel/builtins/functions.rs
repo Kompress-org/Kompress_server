@@ -264,7 +264,7 @@ impl SteelContext {
             };
             (
                 parse_decimal_exact(&value)
-                    .map_err(|_| format!("Invalid quantity ledger amount: {value}"))?,
+                    .map_err(|_| crate::i18n::text_args("server-detail-9ffc7dcf28d3", &[("v0", format!("{}", value))]))?,
                 None,
             )
         };

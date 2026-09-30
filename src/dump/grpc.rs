@@ -311,13 +311,9 @@ impl BackupService for BackupServiceImpl {
         let (ecb_healthy, ecb_status) = match ecb {
             Ok(status) => (
                 status.healthy,
-                format!(
-                    "verified through {}; {} publication day(s) behind",
-                    status
+                crate::i18n::text_args("server-detail-cd72f7c26a35", &[("label0", format!("{}", status
                         .verified_through_date
-                        .map_or_else(|| "never".to_string(), |date| date.to_string()),
-                    status.days_behind,
-                ),
+                        .map_or_else(|| "never".to_string(), |date| date.to_string()))), ("v1", format!("{}", status.days_behind))]),
             ),
             Err(error) => (false, error.to_string()),
         };

@@ -250,10 +250,7 @@ pub(crate) async fn validate_math_operations_column_types(
     for table_def in table_definitions {
         let columns: Vec<ColumnDefinition> =
             serde_json::from_value(physical_validation_columns(&mut *connection, table_def.0, table_def.2).await?).map_err(|e| {
-                crate::error::internal(format!(
-                    "Invalid column data for table '{}': {}",
-                    table_def.1, e
-                ))
+                crate::error::internal(crate::i18n::text_args("server-detail-e8f7264dcd03", &[("v0", format!("{}", table_def.1)), ("detail1", format!("{}", e))]))
             })?;
 
         let mut column_types = HashMap::new();
@@ -299,13 +296,10 @@ pub(crate) fn validate_target_column(
 
     // Parse the columns JSON into a vector of strings
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
-        .map_err(|e| format!("Invalid column data: {}", e))?;
+        .map_err(|e| crate::i18n::text_args("server-detail-0c687d9eec01", &[("detail0", format!("{}", e))]))?;
 
     let column = columns.iter().find(|c| c.name == target).ok_or_else(|| {
-        format!(
-            "Target column '{}' not defined in table '{}'",
-            target, table_name
-        )
+        crate::i18n::text_args("server-detail-d20a639e534a", &[("v0", format!("{}", target)), ("v1", format!("{}", table_name))])
     })?;
     let column_type = column.field_type.clone();
     if is_ledger_backed(column) {
@@ -498,7 +492,7 @@ fn validate_referenced_column_type(
 ) -> Result<(), String> {
     // Parse the columns JSON into a vector of strings
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
-        .map_err(|e| format!("Invalid column data for table '{}': {}", table_name, e))?;
+        .map_err(|e| crate::i18n::text_args("server-detail-e8f7264dcd03", &[("v0", format!("{}", table_name)), ("detail1", format!("{}", e))]))?;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_reference_type(&col_def.field_type) {
@@ -651,7 +645,7 @@ fn infer_call_type(
         list.args
             .get(index)
             .and_then(ExprKind::to_string_literal)
-            .ok_or_else(|| format!("{} argument {} must be a string literal", function, index))
+            .ok_or_else(|| crate::i18n::text_args("server-detail-3edb93968428", &[("v0", format!("{}", function)), ("v1", format!("{}", index))]))
     };
 
     if let Some(call) = roles_of(&function) {

@@ -60,10 +60,7 @@ pub async fn archive_table_data(
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
     let revision: i64 = row.try_get("row_revision").map_err(row_error)?;
     if revision != request.expected_revision {
-        return Err(super::row_stale_status(format!(
-            "Row {} changed after it was loaded (loaded revision {}, current revision {}).",
-            request.id, request.expected_revision, revision
-        )));
+        return Err(super::row_stale_status(crate::i18n::text_args("server-detail-1cd51e15d842", &[("v0", format!("{}", request.id)), ("v1", format!("{}", request.expected_revision)), ("v2", format!("{}", revision))])));
     }
     let version: i64 = row.try_get("version").map_err(row_error)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;

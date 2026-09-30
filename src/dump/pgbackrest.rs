@@ -313,10 +313,7 @@ impl PgBackRestConfig {
         self.save(settings)
             .await
             .map_err(|error| error.message().to_string())?;
-        Ok(format!(
-            "pgBackRest is enabled.\n{}\n{}",
-            stanza.combined_output, check.combined_output
-        ))
+        Ok(crate::i18n::text_args("server-detail-23345a96ecbe", &[("v0", format!("{}", stanza.combined_output)), ("v1", format!("{}", check.combined_output))]))
     }
 }
 

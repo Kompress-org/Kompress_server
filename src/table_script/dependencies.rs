@@ -361,7 +361,7 @@ impl From<DependencyError> for Status {
                 script_context,
             } => crate::i18n::status_args(tonic::Code::NotFound, "server-script-table-missing", &[("table", table_name), ("script", script_context)]),
             DependencyError::ScriptParseError { error } => {
-                Status::invalid_argument(format!("Script parsing failed: {}", error))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-detail-4522195289f1", &[("detail0", format!("{}", error))])
             }
             DependencyError::DatabaseError { error } => {
                 crate::error::internal(format!("Database error: {}", error))
@@ -684,10 +684,7 @@ impl DependencyAnalyzer {
                 })?
                 .ok_or_else(|| DependencyError::InvalidTableReference {
                     table_name: dependency.name_in_script.clone(),
-                    script_context: format!(
-                        "Aggregate references table '{}', which does not exist",
-                        dependency.name_in_script
-                    ),
+                    script_context: crate::i18n::text_args("server-detail-72e9901361b4", &[("v0", format!("{}", dependency.name_in_script))]),
                 })?;
                 dependency.resolved = Some(ResolvedLink {
                     target_table_id: target.0,
@@ -739,10 +736,7 @@ impl DependencyAnalyzer {
         for dep in dependencies {
             let resolved = dep.resolved.as_ref().ok_or_else(|| {
                 DependencyError::DatabaseError {
-                    error: format!(
-                        "Dependency on '{}' was never resolved to a link",
-                        dep.name_in_script
-                    ),
+                    error: crate::i18n::text_args("server-detail-e58d554d677e", &[("v0", format!("{}", dep.name_in_script))]),
                 }
             })?;
 

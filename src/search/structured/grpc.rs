@@ -107,7 +107,7 @@ async fn build_search_query(
 
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
-        .map_err(|e| format!("Invalid table name: {}", e))?;
+        .map_err(|e| crate::i18n::text_args("server-detail-f176a2f7f30c", &[("detail0", format!("{}", e))]))?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
         db_pool,
         profile_name,
@@ -126,7 +126,7 @@ async fn build_search_query(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?
-    .ok_or_else(|| format!("Table '{}' not found", request.table_name))?;
+    .ok_or_else(|| crate::i18n::text_args("server-detail-5820f1762ac5", &[("v0", format!("{}", request.table_name))]))?;
     let table_definition_id: i64 = table_def
         .try_get("id")
         .map_err(|e| format!("Table id read error: {}", e))?;
@@ -294,7 +294,7 @@ fn build_filter_condition(
             "created_at" => Some("TIMESTAMPTZ"),
             _ => None,
         })
-        .ok_or_else(|| format!("Column '{}' has no searchable SQL type", filter.column_name))?;
+        .ok_or_else(|| crate::i18n::text_args("server-detail-6f24c5ecdfd8", &[("v0", format!("{}", filter.column_name))]))?;
     let parameter = |index: usize| format!("(${}::TEXT)::{}", index, sql_type);
 
     // TODO this needs further check
