@@ -1,4 +1,4 @@
-//! Saved-client session lifecycle. Network connectivity remains owned by NetBird.
+//! Saved-client session lifecycle.
 pub mod grpc;
 pub mod policy;
 pub mod sessions;

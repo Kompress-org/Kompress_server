@@ -1,6 +1,0 @@
-{
-  "daemonStatus": "NeedsLogin",
-  "management": { "url": "", "connected": false, "error": "" },
-  "signal": { "url": "", "connected": false, "error": "" },
-  "netbirdIp": ""
-}

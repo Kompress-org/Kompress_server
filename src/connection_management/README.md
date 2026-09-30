@@ -1,9 +1,8 @@
 # Connection management
 
 This is an application feature, organized by directory. It is always enabled;
-there is no additional Cargo feature flag. The existing `remote-access-netbird`
-feature still controls integration with the separately installed NetBird agent.
-Connection management does not install, embed, join, or replace that agent.
+there is no additional Cargo feature flag. Network connectivity is managed
+outside the application.
 
 ## Code map
 
@@ -73,7 +72,7 @@ the server UUID. Address edits preserve that UUID. A mismatch blocks credential
 submission; deliberately trusting another server requires a new connection.
 UUID identity detects deployment mistakes; it is not a cryptographic server
 certificate. HTTPS uses certificate validation. HTTP remote addresses rely on
-the deployment's trusted network, such as the configured NetBird network.
+the deployment's trusted network, such as a private VPN.
 
 Passwords are never saved. Remembered sessions use the OS credential store
 (Keychain, Windows credential storage, or Secret Service). If unavailable,
@@ -206,7 +205,7 @@ policy without adapting it first.
 Apply the migration and release the server, common protocol, and clients
 together. Old sessions must sign in again. Later functionality checks should
 cover real vault availability/locking on each supported OS, refresh-response
-loss, concurrent clients, suspended laptops, NetBird loss/recovery, HTTPS trust,
+loss, concurrent clients, suspended laptops, network loss/recovery, HTTPS trust,
 revoked devices, and switching with drafts/imports. Source completion is not a
 claim that those production acceptance checks have passed.
 

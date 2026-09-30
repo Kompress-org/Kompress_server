@@ -6,7 +6,6 @@ license = "AGPL-3.0-or-later"
 
 [features]
 default = []
-remote-access-netbird = []
 full = ["datafusion", "tantivy"]
 full-embed = ["full", "embedded-postgres"]
 datafusion = ["dep:datafusion", "dep:datafusion-table-providers"]

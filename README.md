@@ -53,10 +53,10 @@ RUST_DB_NAME=restored ./server server
 
 Run `server --help` to list all commands.
 
-Optional private remote access through an installed NetBird agent is available
-with `--features remote-access-netbird`. See the
-[NetBird integration guide](src/remote_access_netbird/README.md) for self-hosted
-setup, enrollment, listener configuration, and diagnostics.
+For private remote access, manage the VPN outside the application and set
+`GRPC_LISTEN_ADDRESS` to the host's private VPN address and port. Configure
+desktop/TUI clients with the matching `http://<private-ip>:<port>` endpoint.
+Set `ANALYTICS_GRPC_ENDPOINT` to that endpoint for the server's web UI.
 
 To use a separately managed PostgreSQL server, set `RUST_DB_MODE=external` and
 provide the `RUST_DB_*` connection settings. A smaller external-only binary can

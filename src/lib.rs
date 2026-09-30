@@ -23,8 +23,6 @@ pub mod currency_conversion;
 pub mod error;
 pub mod quantity_ledger;
 pub mod reporting;
-#[cfg(feature = "remote-access-netbird")]
-pub mod remote_access_netbird;
 pub mod script_support;
 pub mod search;
 pub mod steel;

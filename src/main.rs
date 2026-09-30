@@ -36,21 +36,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let command = cli::parse();
-    #[cfg(feature = "remote-access-netbird")]
-    if let cli::Command::Netbird(action) = &command {
-        server::remote_access_netbird::run_cli(action).await?;
-        return Ok(());
-    }
-    #[cfg(feature = "remote-access-netbird")]
-    if matches!(&command, cli::Command::Server) && server::remote_access_netbird::config::enabled()? {
-        let listen = server::remote_access_netbird::config::listener_from_env()?;
-        server::remote_access_netbird::inspect_startup(listen).await?;
-    }
     let mode = DatabaseMode::from_env()?;
 
     match command {
-        #[cfg(feature = "remote-access-netbird")]
-        cli::Command::Netbird(action) => server::remote_access_netbird::run_cli(&action).await?,
         cli::Command::Server => {
             let database = DatabaseRuntime::start(mode).await?;
             db::migrate(&database.pool).await?;
