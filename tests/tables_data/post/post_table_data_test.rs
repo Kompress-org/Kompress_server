@@ -261,7 +261,7 @@ fn create_table_request(
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
         data: convert_to_proto_values(data),
-    },
+    }
 }
 
 async fn db_column_for(

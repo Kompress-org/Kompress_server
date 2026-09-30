@@ -148,7 +148,7 @@ fn post_request(computed: &str) -> PostTableDataRequest {
                 },
             ),
         ]),
-    },
+    }
 }
 
 fn money_post_request(computed: &str) -> PostTableDataRequest {
@@ -161,7 +161,7 @@ fn money_post_request(computed: &str) -> PostTableDataRequest {
                 kind: Some(Kind::StringValue(computed.to_string())),
             },
         )]),
-    },
+    }
 }
 
 fn indexer_channel() -> mpsc::Sender<IndexCommand> {

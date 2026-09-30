@@ -159,7 +159,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
             ("processed".to_string(), number_value(processed as f64)),
             ("product".to_string(), number_value(product_id as f64)),
         ]),
-    },
+    }
 }
 
 async fn assert_single_effect(pool: &DatabaseContext, product_id: i64, expected_stock: i64) {

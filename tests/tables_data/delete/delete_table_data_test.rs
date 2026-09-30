@@ -62,7 +62,7 @@ async fn delete_table_data(
     request: DeleteTableDataRequest,
 ) -> Result<DeleteTableDataResponse, tonic::Status> {
     let indexer_tx = create_test_indexer_channel().await;
-    delete_table_data_handler(db_pool, request, &indexer_tx).await
+    delete_table_data_handler(db_pool, request, &indexer_tx, None).await
 }
 
 async fn db_column_for(

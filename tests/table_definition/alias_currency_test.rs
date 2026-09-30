@@ -174,13 +174,13 @@ impl MoneyFixture {
     }
 
     async fn insert(&self, amount: &str) -> PostTableDataResponse {
-        self.insert_data(self.row(amount)).await,
+        self.insert_data(self.row(amount)).await
     }
 
     async fn insert_data(&self, data: HashMap<String, Value>) -> PostTableDataResponse {
         post_table_data(&self.db, PostTableDataRequest {
             profile_name: self.profile.clone(), table_name: TABLE.into(), data,
-        }, &self.indexer).await.expect("the public money row must be insertable"),
+        }, &self.indexer).await.expect("the public money row must be insertable")
     }
 
     async fn install_scripts(&self) {

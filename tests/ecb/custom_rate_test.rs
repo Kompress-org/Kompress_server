@@ -379,7 +379,7 @@ async fn enter_custom_rate(
 ) -> PostTableDataResponse {
     post_custom_rate(pool, profile_name, rate_date, currency, units_per_eur, note)
         .await
-        .unwrap(),
+        .unwrap()
 }
 
 async fn update_custom_rate(

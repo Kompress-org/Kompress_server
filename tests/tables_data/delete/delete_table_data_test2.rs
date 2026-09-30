@@ -124,7 +124,7 @@ async fn test_delete_persists_and_sends_indexer_command(
         expected_revision: 1,
     };
     
-    let delete_res = delete_table_data_handler(&context.pool, delete_req, &context.indexer_tx)
+    let delete_res = delete_table_data_handler(&context.pool, delete_req, &context.indexer_tx, None)
         .await
         .unwrap();
     assert!(delete_res.success);

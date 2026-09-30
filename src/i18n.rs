@@ -21,7 +21,7 @@ pub(crate) fn text(key: &str) -> String {
     LOCALES.lookup(&langid!("en"), key)
 }
 
-pub(crate) fn text_args(key: &str, args: &[(&str, String)]) -> String {
+pub fn text_args(key: &str, args: &[(&str, String)]) -> String {
     let values = args.iter().map(|(name, value)| {
         (std::borrow::Cow::Owned((*name).to_owned()), fluent_templates::fluent_bundle::FluentValue::from(value.as_str()))
     }).collect();
