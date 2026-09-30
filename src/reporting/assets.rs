@@ -126,7 +126,7 @@ impl ReportingServiceImpl {
                 draft_revision: row.draft_revision,
                 published_version: row.published_version,
                 archived: row.archived,
-                updated_at: row.updated_at.to_jiff().to_string(),
+                updated_at: row.updated_at,
             };
             assets.push(store::summary(&asset, &asset.draft, actor)?);
         }

@@ -5,6 +5,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::catalog::shared::table_source;
+use crate::column_types::stored_decimal;
 use crate::quantity_ledger::{QuantityLedgerEntry, QuantityType, ledger};
 
 use super::calculation::Operation;

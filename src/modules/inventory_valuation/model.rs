@@ -31,8 +31,10 @@ pub(super) enum Location {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum EffectiveTime {
-    Date(#[serde(with = "date")] Date),
-    Instant(#[serde(with = "instant")] Timestamp),
+    #[serde(with = "date")]
+    Date(Date),
+    #[serde(with = "instant")]
+    Instant(Timestamp),
 }
 
 impl EffectiveTime {
