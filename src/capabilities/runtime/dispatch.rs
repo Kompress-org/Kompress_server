@@ -34,6 +34,21 @@ pub(crate) enum Module {
 
 impl Module {
 
+    pub(crate) fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
+        match self {
+            Self::Accounting(module) => module.exclusive_roles(),
+            Self::ExchangeRates(module) => module.exclusive_roles(),
+            Self::DocumentsTypst(module) => module.exclusive_roles(),
+            Self::DocumentsText(module) => module.exclusive_roles(),
+            Self::FinancialReports(module) => module.exclusive_roles(),
+            Self::BankReconciliation(module) => module.exclusive_roles(),
+            Self::Sales(module) => module.exclusive_roles(),
+            Self::Companies(module) => module.exclusive_roles(),
+            Self::InventoryValuation(module) => module.exclusive_roles(),
+            Self::Pricing(module) => module.exclusive_roles(),
+        }
+    }
+
     pub(crate) fn exposed_data(&self) -> &'static [DataExport] {
         match self {
             Self::Accounting(module) => module.exposed_data(),

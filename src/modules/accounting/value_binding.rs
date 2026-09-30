@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use common::proto::komp_ac::tables_data::ImportAccountMatch;
+use common::proto::komp_ac::tables_data::ImportReferenceMatch;
 use prost_types::{Value, value::Kind};
 use sqlx::{PgExecutor, PgPool};
 use tonic::Status;
@@ -105,15 +105,15 @@ enum AccountInput {
 }
 
 impl AccountInput {
-    fn parse(value: Value, mode: ImportAccountMatch, field: &str) -> Result<Self, Status> {
+    fn parse(value: Value, mode: ImportReferenceMatch, field: &str) -> Result<Self, Status> {
         let text = match value.kind {
             None | Some(Kind::NullValue(_)) => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c4ecd03c684b", &[("v0", format!("{}", field))])),
             Some(Kind::StringValue(text)) => text,
             _ => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bb317a6d0aad", &[("v0", format!("{}", field))])),
         };
         match mode {
-            ImportAccountMatch::Path => Ok(Self::Path(text)),
-            ImportAccountMatch::Id => text.parse::<i64>().ok().filter(|id| *id > 0)
+            ImportReferenceMatch::Key => Ok(Self::Path(text)),
+            ImportReferenceMatch::Id => text.parse::<i64>().ok().filter(|id| *id > 0)
                 .map(Self::Id)
                 .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6f671426ba9c", &[("v0", format!("{}", field))])),
         }
@@ -126,10 +126,10 @@ pub(crate) async fn resolve_account_input(
     table_definition_id: i64,
     binding: Option<&AccountBinding>,
     account_required: bool,
-    account_match: ImportAccountMatch,
+    reference_match: ImportReferenceMatch,
     data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
-    if account_match == ImportAccountMatch::Id && !binding.is_some_and(AccountBinding::is_reference) {
+    if reference_match == ImportReferenceMatch::Id && !binding.is_some_and(AccountBinding::is_reference) {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
     }
     let Some(binding) = binding else {
@@ -144,7 +144,7 @@ pub(crate) async fn resolve_account_input(
         }
         return Ok(());
     };
-    let account = AccountInput::parse(value, account_match, &binding.public_name)?;
+    let account = AccountInput::parse(value, reference_match, &binding.public_name)?;
     let currency = crate::modules::accounting::accounting_reference_currency(
         db_pool,
         table_definition_id,
@@ -204,6 +204,10 @@ pub(crate) async fn expose_account_output(
 }
 
 impl crate::capabilities::contracts::ValueBinding for AccountBinding {
+    fn import_binding(&self) -> Option<crate::capabilities::contracts::ImportBinding<'_>> {
+        Some(crate::capabilities::contracts::ImportBinding { physical_name: &self.physical_name, reference: self.is_reference() })
+    }
+
     fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         self.add_input_name(names)
     }
@@ -239,9 +243,10 @@ impl crate::capabilities::contracts::ValueBinding for AccountBinding {
         record_id: i64,
         response: &mut common::proto::komp_ac::tables_data::GetTableDataResponse,
     ) -> Result<(), Status> {
-        response.journal_id = super::journal_id_for_source(
+        let posting = super::journal_id_for_source(
             pool, profile_name, table_definition_id, record_id,
         ).await?;
+        response.module_records.extend(posting.map(super::capability::posting_reference));
         Ok(())
     }
 }
@@ -255,23 +260,23 @@ mod tests {
     #[test]
     fn account_input_mode_distinguishes_numeric_paths_from_ids() {
         let value = || Value { kind: Some(Kind::StringValue("1015".into())) };
-        assert_eq!(AccountInput::parse(value(), ImportAccountMatch::Path, "Account").unwrap(), AccountInput::Path("1015".into()));
-        assert_eq!(AccountInput::parse(value(), ImportAccountMatch::Id, "Account").unwrap(), AccountInput::Id(1015));
+        assert_eq!(AccountInput::parse(value(), ImportReferenceMatch::Key, "Account").unwrap(), AccountInput::Path("1015".into()));
+        assert_eq!(AccountInput::parse(value(), ImportReferenceMatch::Id, "Account").unwrap(), AccountInput::Id(1015));
         let path = Value { kind: Some(Kind::StringValue("221/20/1".into())) };
-        assert_eq!(AccountInput::parse(path, ImportAccountMatch::Path, "Renamed account").unwrap(), AccountInput::Path("221/20/1".into()));
+        assert_eq!(AccountInput::parse(path, ImportReferenceMatch::Key, "Renamed account").unwrap(), AccountInput::Path("221/20/1".into()));
     }
 
     #[test]
     fn account_id_input_requires_a_positive_exact_i64() {
         for invalid in ["", "0", "-1", "1.5", "221/20/1", "9223372036854775808"] {
             let value = Value { kind: Some(Kind::StringValue(invalid.into())) };
-            assert_eq!(AccountInput::parse(value, ImportAccountMatch::Id, "Account").unwrap_err().code(), tonic::Code::InvalidArgument);
+            assert_eq!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap_err().code(), tonic::Code::InvalidArgument);
         }
         for kind in [Kind::NumberValue(1015.0), Kind::NullValue(0), Kind::BoolValue(true)] {
-            assert!(AccountInput::parse(Value { kind: Some(kind) }, ImportAccountMatch::Id, "Account").is_err());
+            assert!(AccountInput::parse(Value { kind: Some(kind) }, ImportReferenceMatch::Id, "Account").is_err());
         }
         let value = Value { kind: Some(Kind::StringValue(i64::MAX.to_string())) };
-        assert_eq!(AccountInput::parse(value, ImportAccountMatch::Id, "Account").unwrap(), AccountInput::Id(i64::MAX));
+        assert_eq!(AccountInput::parse(value, ImportReferenceMatch::Id, "Account").unwrap(), AccountInput::Id(i64::MAX));
     }
 
     fn bindings(public_name: &str, physical_name: &str) -> ValueBindings {

@@ -27,6 +27,7 @@ pub(crate) trait Capability {
     type RowOptions;
 
     fn id(&self) -> &'static str;
+    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] { &[] }
     fn exposed_data(&self) -> &'static [super::DataExport] { &[] }
     fn requested_data(&self) -> &'static [super::DataExportId] { &[] }
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }

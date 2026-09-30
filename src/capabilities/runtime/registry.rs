@@ -109,9 +109,22 @@ impl CapabilityRegistry {
         }
         let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
         selected.validate()?;
+        selected.validate_exclusive_roles()?;
         selected.validate_conversion_selection()?;
         selected.document_format()?;
         Ok(selected)
+    }
+
+    fn validate_exclusive_roles(&self) -> Result<(), Status> {
+        let mut roles = HashSet::new();
+        for module in &self.entries {
+            for role in module.exclusive_roles() {
+                if *role == common::proto::komp_ac::table_definition::ModuleRole::Unspecified || !roles.insert(*role) {
+                    return Err(Status::failed_precondition("Only one module may provide each exclusive role"));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_data_dependencies(&self) -> Result<(), Status> {

@@ -36,6 +36,10 @@ impl ValueBindings {
         Ok(())
     }
 
+    pub(crate) fn import_bindings(&self) -> Vec<ImportBinding<'_>> {
+        self.values.iter().filter_map(ModuleValueBinding::import_binding).collect()
+    }
+
     pub(crate) fn expose_name<'a>(&'a self, name: &'a str) -> &'a str {
         self.values
             .iter()
@@ -121,6 +125,20 @@ impl ModuleValueBinding {
             Self::Companies(module) => ValueBinding::add_input_names(module, names),
             Self::InventoryValuation(module) => ValueBinding::add_input_names(module, names),
             Self::Pricing(module) => ValueBinding::add_input_names(module, names),
+        }
+    }
+
+    pub(crate) fn import_binding(&self) -> Option<ImportBinding<'_>> {
+        match self {
+            Self::Accounting(module) => ValueBinding::import_binding(module),
+            Self::ExchangeRates(module) => ValueBinding::import_binding(module),
+            Self::DocumentsTypst(module) => ValueBinding::import_binding(module),
+            Self::DocumentsText(module) => ValueBinding::import_binding(module),
+            Self::FinancialReports(module) => ValueBinding::import_binding(module),
+            Self::BankReconciliation(module) => ValueBinding::import_binding(module),
+            Self::Companies(module) => ValueBinding::import_binding(module),
+            Self::InventoryValuation(module) => ValueBinding::import_binding(module),
+            Self::Pricing(module) => ValueBinding::import_binding(module),
         }
     }
 

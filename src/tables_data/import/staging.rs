@@ -160,16 +160,14 @@ pub(crate) async fn stage(
         &mut *transaction, resolved.table_definition_id, &[],
     ).await.map_err(|error| crate::error::internal(format!("Failed to load import column names: {error}")))?;
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&mappings)?;
-    crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?
-        .add_input_names(&mut column_names)?;
-    let account_binding = crate::modules::accounting::value_binding::load_account_binding(
-        &mut *transaction, resolved.table_definition_id,
-    ).await?;
+    let bindings = crate::capabilities::registry().value_bindings(&mut *transaction, resolved.table_definition_id).await?;
+    bindings.add_input_names(&mut column_names)?;
+    let import_bindings = bindings.import_bindings();
     let rows = rows.into_iter().map(|mut row| {
-        let account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::try_from(row.account_match)
+        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(row.reference_match)
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"))?;
-        if account_match == common::proto::komp_ac::tables_data::ImportAccountMatch::Id
-            && !account_binding.as_ref().is_some_and(|binding| binding.is_reference())
+        if reference_match == common::proto::komp_ac::tables_data::ImportReferenceMatch::Id
+            && !import_bindings.iter().any(|binding| binding.reference)
         {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
         }
@@ -178,7 +176,7 @@ pub(crate) async fn stage(
         row.link_display_columns = crate::catalog::shared::row_data::PhysicalRow::from_public(
             display_columns, &column_names, &[],
         )?.into_inner().into_keys().collect();
-        if account_binding.as_ref().is_some_and(|binding| row.link_display_columns.iter().any(|name| name == binding.physical_name())) {
+        if import_bindings.iter().any(|binding| row.link_display_columns.iter().any(|name| name == binding.physical_name)) {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5803dcd12c40"));
         }
         Ok(row)

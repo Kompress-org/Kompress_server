@@ -165,7 +165,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
         ]),
-        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
     };
     let expected_table_revision =
         import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
@@ -765,7 +765,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             ("debit".to_string(), text_value(debit)),
             ("credit".to_string(), text_value(credit)),
         ]),
-        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
     };
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
@@ -921,7 +921,7 @@ async fn a_closed_period_freezes_negative_activity_totals() {
 #[tokio::test]
 #[serial]
 async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
-    use common::proto::komp_ac::tables_data::{AbortTableDataImportRequest, ImportAccountMatch};
+    use common::proto::komp_ac::tables_data::{AbortTableDataImportRequest, ImportReferenceMatch};
     use server::modules::accounting::resolve_external_account_id;
 
     async fn import_one(
@@ -990,23 +990,23 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         },
     ).await.unwrap();
     let account_field = descriptor.fields.iter().find(|field| field.name == "account").unwrap();
-    assert!(account_field.account_reference);
+    assert!(account_field.module_reference);
     assert!(account_field.link.is_none());
     assert_eq!(account_field.storage_type, "TEXT");
     let _ = server::auth::rbac::init_rbac(&pool).await;
     let actor: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
     let service = TablesDataService { db_pool: pool.clone(), indexer_tx };
-    let row = |name: &str, value: &str, mode: ImportAccountMatch| TableDataImportRow {
+    let row = |name: &str, value: &str, mode: ImportReferenceMatch| TableDataImportRow {
         data: std::collections::HashMap::from([
             ("name".into(), text_value(name)), ("tax_point_date".into(), text_value("2026-01-15")),
             ("account".into(), text_value(value)), ("debit".into(), text_value("10")), ("credit".into(), text_value("0")),
         ]),
-        link_display_columns: Vec::new(), account_match: mode as i32,
+        link_display_columns: Vec::new(), reference_match: mode as i32,
     };
     for (index, (value, mode, expected)) in [
-        ("221/20/1", ImportAccountMatch::Path, "221/20/1"),
-        (numeric_path.as_str(), ImportAccountMatch::Id, "221/20/1"),
-        (numeric_path.as_str(), ImportAccountMatch::Path, numeric_path.as_str()),
+        ("221/20/1", ImportReferenceMatch::Key, "221/20/1"),
+        (numeric_path.as_str(), ImportReferenceMatch::Id, "221/20/1"),
+        (numeric_path.as_str(), ImportReferenceMatch::Key, numeric_path.as_str()),
     ].into_iter().enumerate() {
         import_one(&service, actor, &profile, descriptor.table_revision, row(&format!("MODE{index}"), value, mode)).await.unwrap();
         let imported = get_table_data_by_position(&pool, GetTableDataByPositionRequest {
@@ -1020,12 +1020,12 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
         (usd_id, Code::FailedPrecondition), (i64::MAX, Code::NotFound),
     ] {
         let error = import_one(&service, actor, &profile, descriptor.table_revision,
-            row("REJECTED", &id.to_string(), ImportAccountMatch::Id),
+            row("REJECTED", &id.to_string(), ImportReferenceMatch::Id),
         ).await.unwrap_err();
         assert_eq!(error.code(), expected);
     }
-    let mut invalid = row("INVALID", &numeric_path, ImportAccountMatch::Id);
-    invalid.account_match = 99;
+    let mut invalid = row("INVALID", &numeric_path, ImportReferenceMatch::Id);
+    invalid.reference_match = 99;
     assert_eq!(import_one(&service, actor, &profile, descriptor.table_revision, invalid).await.unwrap_err().code(), Code::InvalidArgument);
     let count = get_table_data_count(&pool, GetTableDataCountRequest {
         profile_name: profile, table_name: "account_imports".into(),

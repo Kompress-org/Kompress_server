@@ -75,11 +75,10 @@ pub async fn get_table_import_descriptor(
     .into_iter()
     .collect::<HashSet<_>>();
     let mut links = load_links(db_pool, resolved.table_definition_id).await?;
-    let account_binding = crate::modules::accounting::value_binding::load_account_binding(
-        db_pool, resolved.table_definition_id,
-    ).await?;
+    let bindings = crate::capabilities::registry().load_value_bindings(db_pool, resolved.table_definition_id).await?;
+    let imports = bindings.import_bindings();
     for mapping in &mappings {
-        if account_binding.as_ref().is_some_and(|binding| binding.physical_name() == mapping.physical_name) {
+        if imports.iter().any(|binding| binding.physical_name == mapping.physical_name) {
             links.remove(&mapping.id);
         }
     }
@@ -90,10 +89,9 @@ pub async fn get_table_import_descriptor(
         .map(|column| {
             let system = is_system_column(&column.name);
             let mapping = mappings_by_name.get(column.name.as_str()).copied();
-            let account_path = mapping.is_some_and(|mapping| account_binding.as_ref()
-                .is_some_and(|binding| binding.physical_name() == mapping.physical_name));
-            let account_reference = account_path && account_binding.as_ref().is_some_and(|binding| binding.is_reference());
-            let storage_type = if account_path { "TEXT".to_string() } else { column.data_type };
+            let binding = mapping.and_then(|mapping| imports.iter().find(|binding| binding.physical_name == mapping.physical_name));
+            let module_reference = binding.is_some_and(|binding| binding.reference);
+            let storage_type = if binding.is_some() { "TEXT".to_string() } else { column.data_type };
             let logical_type = mapping
                 .map(|mapping| mapping.field_type.clone())
                 .unwrap_or_else(|| system_logical_type(&column.name).to_string());
@@ -113,7 +111,7 @@ pub async fn get_table_import_descriptor(
                 &storage_type,
                 links.contains_key(&column.column_id),
             );
-            if writable && account_reference {
+            if writable && module_reference {
                 accepted_value_kinds.push(ImportValueKind::IntegerString as i32);
             }
             ImportFieldDescriptor {
@@ -130,7 +128,7 @@ pub async fn get_table_import_descriptor(
                 generated_from: column.generated_from,
                 link: links.get(&column.column_id).cloned(),
                 accepted_value_kinds,
-                account_reference,
+                module_reference,
             }
         })
         .collect();
@@ -227,7 +225,7 @@ fn accepted_value_kinds(
             ImportValueKind::IntegerString as i32,
             ImportValueKind::LinkDisplay as i32,
         ]);
-    } else if logical_type.eq_ignore_ascii_case("account") {
+    } else if storage_type.eq_ignore_ascii_case("TEXT") {
         kinds.push(ImportValueKind::String as i32);
     } else if logical_type.eq_ignore_ascii_case("boolean") {
         kinds.push(ImportValueKind::Boolean as i32);

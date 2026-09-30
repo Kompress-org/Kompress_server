@@ -9,7 +9,15 @@ use crate::catalog::shared::row_data::ColumnNames;
 /// A module-owned value adapter loaded with a table's metadata. Input aliases
 /// are registered before constructing PhysicalRow; output hooks receive public
 /// names only, after the platform has decoded storage values.
+#[derive(Clone, Copy)]
+pub(crate) struct ImportBinding<'a> {
+    pub physical_name: &'a str,
+    pub reference: bool,
+}
+
 pub(crate) trait ValueBinding {
+    fn import_binding(&self) -> Option<ImportBinding<'_>> { None }
+
     fn add_input_names(&self, _names: &mut ColumnNames) -> Result<(), Status> {
         Ok(())
     }

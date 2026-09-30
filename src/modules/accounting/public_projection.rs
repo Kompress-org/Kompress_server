@@ -19,7 +19,12 @@ impl AccountPathProjection {
         table_name: &str,
         physical_to_display: &HashMap<String, String>,
     ) -> Result<Self, Status> {
-        let account_column = physical_to_display.get(super::relations::JOURNAL_ACCOUNT_COLUMN).cloned();
+        let table = crate::catalog::shared::table_resolution::resolve_visible_table(pool, profile_name, table_name).await?;
+        let binding = super::value_binding::load_account_binding(pool, table.table_definition_id).await?;
+        let account_column = binding.map(|binding| {
+            physical_to_display.get(binding.physical_name()).cloned()
+                .ok_or_else(|| crate::error::internal("Account column has no public alias"))
+        }).transpose()?;
         let accounts_table = table_name == LEDGER_ACCOUNTS_TABLE_NAME;
         if account_column.is_none() && !accounts_table {
             return Ok(Self {

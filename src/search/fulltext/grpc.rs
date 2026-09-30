@@ -67,6 +67,7 @@ async fn expose_option_aliases(
     let mut visibility_by_table = HashMap::new();
     let mut aliases_by_table = HashMap::new();
     let mut bindings_by_table = HashMap::new();
+    let mut projections_by_table = HashMap::new();
     for hit in &mut response.hits {
         if !aliases_by_table.contains_key(&hit.table_name) {
             let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -88,6 +89,14 @@ async fn expose_option_aliases(
             let bindings = crate::capabilities::registry().load_value_bindings(
                 db_pool, resolved.table_definition_id,
             ).await?;
+            let mappings = crate::catalog::shared::column_mapping::load_table_column_mappings(
+                db_pool, resolved.table_definition_id, &[],
+            ).await.map_err(crate::error::internal)?;
+            let names = mappings.iter().map(|mapping| (mapping.physical_name.clone(), mapping.display_name.clone())).collect();
+            let projections = selected_modules.public_projections(db_pool, &crate::capabilities::PublicProjectionContext {
+                profile_name, table_name: &resolved.table_name, physical_to_display: &names,
+            }).await?;
+            projections_by_table.insert(hit.table_name.clone(), projections);
             bindings_by_table.insert(hit.table_name.clone(), bindings);
         }
         let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
@@ -95,6 +104,11 @@ async fn expose_option_aliases(
         };
         let mut content = serde_json::from_str::<serde_json::Value>(&hit.content_json)
             .map_err(|error| crate::error::internal(format!("Invalid indexed row data: {error}")))?;
+        if let Some(projections) = projections_by_table.get(&hit.table_name) {
+            projections.apply(hit.id, &mut content)?;
+            hit.row_display_columns = projections.row_display_columns(&hit.row_display_columns);
+            hit.row_display_values.resize(hit.row_display_columns.len(), String::new());
+        }
         let Some(object) = content.as_object_mut() else {
             return Err(crate::error::internal("Indexed row data is not an object"));
         };

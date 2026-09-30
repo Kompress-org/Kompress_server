@@ -2310,7 +2310,7 @@ async fn shared_catalog_imports_resolve_aliases_once_and_keep_links_in_the_desti
             ("Renamed input".into(), text("Imported")),
             ("Result".into(), text("first")),
             ("Reference".into(), text(&reference.to_string())),
-        ]), account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path as i32, link_display_columns: Vec::new(),
+        ]), reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key as i32, link_display_columns: Vec::new(),
     };
     let invalid_id = rows.begin_table_data_import(request(admin, data::BeginTableDataImportRequest {
         profile_name: "first".into(),

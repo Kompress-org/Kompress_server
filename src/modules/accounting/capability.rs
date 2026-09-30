@@ -13,6 +13,12 @@ pub(crate) struct PostingOptions(pub crate::currency_conversion::CurrencyConvers
 pub(crate) struct PostingOutput(Option<i64>);
 pub(crate) struct AccountDefinitionPath(String);
 
+pub(super) fn posting_reference(record_id: i64) -> common::proto::komp_ac::common::ModuleRecordReference {
+    common::proto::komp_ac::common::ModuleRecordReference {
+        module_id: "accounting".into(), table_name: super::GENERAL_LEDGER_TABLE_NAME.into(), record_id,
+    }
+}
+
 impl AccountingCapability {
     pub(crate) fn row_options(&self, selection: &crate::currency_conversion::CurrencyConversionOptions) -> (PostingOptions, Vec<u8>) {
         (PostingOptions(selection.clone()), prost::Message::encode_to_vec(selection))
@@ -31,6 +37,10 @@ impl Capability for AccountingCapability {
 
     fn id(&self) -> &'static str {
         "accounting"
+    }
+
+    fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
+        &[common::proto::komp_ac::table_definition::ModuleRole::AccountingEngine]
     }
 
     fn exposed_data(&self) -> &'static [crate::capabilities::contracts::DataExport] {
@@ -338,7 +348,7 @@ impl Capability for AccountingCapability {
             input.table.table_definition_id,
             binding.as_ref(),
             input.mutation == RowMutation::Insert,
-            input.account_match,
+            input.reference_match,
             input.data,
         )
         .await
@@ -472,8 +482,8 @@ impl Capability for AccountingCapability {
 
     fn decorate_response(&self, output: &Self::WriteOutput, response: &mut RowResponse<'_>) {
         match response {
-            RowResponse::Insert(response) => response.journal_id = output.0,
-            RowResponse::Update(response) => response.journal_id = output.0,
+            RowResponse::Insert(response) => response.module_records.extend(output.0.map(posting_reference)),
+            RowResponse::Update(response) => response.module_records.extend(output.0.map(posting_reference)),
         }
     }
 }
@@ -492,19 +502,19 @@ mod tests {
         let mut updated = PutTableDataResponse::default();
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
-        assert_eq!(inserted.journal_id, Some(42));
-        assert_eq!(updated.journal_id, Some(42));
+        assert_eq!(inserted.module_records, vec![posting_reference(42)]);
+        assert_eq!(updated.module_records, vec![posting_reference(42)]);
 
         output.clear();
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
-        assert_eq!(inserted.journal_id, Some(42));
-        assert_eq!(updated.journal_id, Some(42));
+        assert_eq!(inserted.module_records, vec![posting_reference(42)]);
+        assert_eq!(updated.module_records, vec![posting_reference(42)]);
 
         output.push(crate::capabilities::ModuleWriteOutput::Accounting(AccountingCapability, PostingOutput(None)));
         registry.decorate_response(&output, &mut RowResponse::Insert(&mut inserted));
         registry.decorate_response(&output, &mut RowResponse::Update(&mut updated));
-        assert_eq!(inserted.journal_id, None);
-        assert_eq!(updated.journal_id, None);
+        assert_eq!(inserted.module_records, vec![posting_reference(42)]);
+        assert_eq!(updated.module_records, vec![posting_reference(42)]);
     }
 }

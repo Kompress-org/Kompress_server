@@ -231,7 +231,7 @@ async fn apply_rows_in_transaction(
     let mut link_display_cache = LinkDisplayCache::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::try_from(row.account_match)
+        let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(row.reference_match)
             .map_err(|_| import_row_failure(crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"), row_index))?;
         let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
         let response = insert_table_data_row_in_transaction(
@@ -241,7 +241,7 @@ async fn apply_rows_in_transaction(
             table_name,
             data,
             row.link_display_columns.clone(),
-            account_match,
+            reference_match,
             indexer_tx,
             Some(&mut script_engine_caches),
             user_timezone,

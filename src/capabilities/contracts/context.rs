@@ -52,7 +52,7 @@ pub(crate) struct RowContext<'a, O> {
 /// but must preserve physical keys and leave authorization to the platform
 /// plus any additional domain checks.
 pub(crate) struct RowInput<'a, O> {
-    pub account_match: common::proto::komp_ac::tables_data::ImportAccountMatch,
+    pub reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     pub table: TableContext<'a>,
     pub mutation: RowMutation,
     pub columns: &'a [ColumnDefinition],
@@ -79,7 +79,7 @@ impl<T> RowContext<'_, T> {
 impl<T> RowInput<'_, T> {
     pub(in crate::capabilities) fn with_options<'a, O>(&'a mut self, options: Option<&'a O>) -> RowInput<'a, O> {
         RowInput {
-            account_match: self.account_match,
+            reference_match: self.reference_match,
             table: self.table,
             mutation: self.mutation,
             columns: self.columns,

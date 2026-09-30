@@ -520,7 +520,7 @@ async fn load_link_rows_batch(
             row_display_columns: row_display_columns.clone(),
             resolved_links: HashMap::new(),
             row_version: saved_version,
-            journal_id: None,
+            module_records: Vec::new(),
             navigation: None,
         };
         let current = if !include_full_data || current_deleted || current_version == saved_version {
@@ -545,7 +545,7 @@ async fn load_link_rows_batch(
                 row_display_columns,
                 resolved_links: HashMap::new(),
                 row_version: current_version,
-                journal_id: None,
+                module_records: Vec::new(),
                 navigation: None,
             })
         };
@@ -841,7 +841,7 @@ async fn load_table_data_payload_with_plan(
             row_display_columns,
             resolved_links: HashMap::new(),
             row_version: selected_version,
-            journal_id: None,
+            module_records: Vec::new(),
             navigation: None,
         },
         links,
@@ -917,7 +917,7 @@ mod tests {
             row_display_columns: vec!["name".to_string(), "ico".to_string()],
             resolved_links: HashMap::new(),
             row_version: 3,
-            journal_id: None,
+            module_records: Vec::new(),
             navigation: None,
         };
 

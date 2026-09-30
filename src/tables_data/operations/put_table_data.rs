@@ -291,7 +291,7 @@ async fn put_table_data_attempt(
     crate::capabilities::registry().row_input(
         db_pool,
         &mut crate::capabilities::RowInput {
-            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
+            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
             columns: &stored_columns,
@@ -516,7 +516,7 @@ async fn put_table_data_attempt(
     let capability_state = crate::capabilities::registry().prepare_write(
         &mut tx,
         &mut crate::capabilities::RowInput {
-            account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
+            reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Update,
             columns: &stored_columns,
@@ -937,7 +937,7 @@ async fn put_table_data_attempt(
             message: crate::i18n::text("server-final-e5b951565823").into(),
             updated_id: record_id,
             row_revision: current_revision,
-            journal_id: None,
+            module_records: Vec::new(),
         });
     }
 
@@ -1084,7 +1084,7 @@ async fn put_table_data_attempt(
         message: crate::i18n::text("server-final-70fe20558a8f").into(),
         updated_id,
         row_revision,
-        journal_id: None,
+        module_records: Vec::new(),
     };
     crate::capabilities::registry().decorate_response(
         &capability_output, &mut crate::capabilities::RowResponse::Update(&mut response),

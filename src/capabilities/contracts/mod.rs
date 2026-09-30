@@ -9,7 +9,7 @@ mod index_projection;
 mod profile;
 mod public_projection;
 
-pub(crate) use bindings::ValueBinding;
+pub(crate) use bindings::{ValueBinding, ImportBinding};
 pub(crate) use blueprint::*;
 pub(crate) use blueprint_contract::*;
 pub(crate) use capability::Capability;

@@ -295,7 +295,7 @@ fn narrowing_row_options_preserves_physical_data_and_mutations() {
         &[],
     ).unwrap();
     let mut input: super::RowInput<'_> = super::RowInput {
-        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch::Path,
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch::Key,
         table: super::TableContext {
             schema_id: 1, profile_name: "books", table_definition_id: 2,
             table_name: "entries", qualified_table: "books.entries",

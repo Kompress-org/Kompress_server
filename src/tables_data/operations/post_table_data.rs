@@ -230,7 +230,7 @@ enum IncomingRow {
     Import {
         data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
         display_columns: Vec<String>,
-        account_match: common::proto::komp_ac::tables_data::ImportAccountMatch,
+        reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     },
 }
 
@@ -288,7 +288,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
     table_name: &str,
     data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
     display_columns: Vec<String>,
-    account_match: common::proto::komp_ac::tables_data::ImportAccountMatch,
+    reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     user_timezone: &str,
@@ -300,7 +300,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
         db_pool,
         profile_name.to_string(),
         table_name.to_string(),
-        IncomingRow::Import { data, display_columns, account_match },
+        IncomingRow::Import { data, display_columns, reference_match },
         indexer_tx,
         script_engine_caches,
         false,
@@ -366,10 +366,10 @@ async fn post_table_data_attempt(
     let mut column_names = crate::catalog::shared::row_data::ColumnNames::from_mappings(&column_mappings)?;
     value_bindings.add_input_names(&mut column_names)?;
     let mut import_display_columns = None;
-    let mut account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::Path;
+    let mut reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::Key;
     let mut data = match input {
-        IncomingRow::Import { data, display_columns, account_match: mode } => {
-            account_match = mode;
+        IncomingRow::Import { data, display_columns, reference_match: mode } => {
+            reference_match = mode;
             import_display_columns = Some(display_columns);
             data
         },
@@ -468,7 +468,7 @@ async fn post_table_data_attempt(
     crate::capabilities::registry().row_input(
         db_pool,
         &mut crate::capabilities::RowInput {
-            account_match,
+            reference_match,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
             columns: &stored_columns,
@@ -479,12 +479,9 @@ async fn post_table_data_attempt(
     ).await?;
 
     if let Some(mut display_columns) = import_display_columns {
-        let account_binding = crate::modules::accounting::value_binding::load_account_binding(
-            db_pool, table_def.id,
-        ).await?;
-        if let Some(binding) = account_binding {
-            display_columns.retain(|name| name != binding.physical_name());
-        }
+        let bindings = crate::capabilities::registry().load_value_bindings(db_pool, table_def.id).await?;
+        let imports = bindings.import_bindings();
+        display_columns.retain(|name| !imports.iter().any(|binding| name == binding.physical_name));
         super::link_display::resolve_import_link_display_values(
             db_pool,
             table_def.id,
@@ -568,7 +565,7 @@ async fn post_table_data_attempt(
     let capability_state = crate::capabilities::registry().prepare_write(
         &mut *tx,
         &mut crate::capabilities::RowInput {
-            account_match,
+            reference_match,
             table: capability_table,
             mutation: crate::capabilities::RowMutation::Insert,
             columns: &stored_columns,
@@ -645,7 +642,7 @@ async fn post_table_data_attempt(
                 message: crate::i18n::text("server-final-8cc6a63a691d").into(),
                 inserted_id,
                 row_revision,
-                journal_id: None,
+                module_records: Vec::new(),
             });
         }
     }
@@ -1180,7 +1177,7 @@ async fn post_table_data_attempt(
         message: crate::i18n::text("server-final-8cc6a63a691d").into(),
         inserted_id,
         row_revision,
-        journal_id: None,
+        module_records: Vec::new(),
     };
     crate::capabilities::registry().decorate_response(
         &capability_output, &mut crate::capabilities::RowResponse::Insert(&mut response),

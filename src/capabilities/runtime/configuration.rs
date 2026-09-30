@@ -71,6 +71,11 @@ async fn configuration(
         accounting_currency,
         scope: Some(scope.to_proto()),
         available_modules: registry().ids().into_iter().map(str::to_string).collect(),
+        modules: registry().entries.iter().map(|module| common::proto::komp_ac::table_definition::ModuleDescriptor {
+            id: module.id().into(),
+            exclusive_roles: module.exclusive_roles().iter().map(|role| *role as i32).collect(),
+            field_types: module.column_types().iter().map(|column| column.name.into()).collect(),
+        }).collect(),
         effective_modules: selected_modules.clone(),
         selected_modules,
     })
