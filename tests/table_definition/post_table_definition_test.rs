@@ -784,7 +784,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     assert!(!profile_exists, "rejected custom-rate creation must not create a profile");
 
     crate::common::enable_profile_modules(&pool, &profile_name, &["accounting", "exchange_rates"]).await;
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
     assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
     post_table_definition(
@@ -805,7 +805,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     .await
     .unwrap();
 
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
     assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
     let accounting_error = post_table_definition(
@@ -825,7 +825,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     .await
     .unwrap_err();
     assert_eq!(accounting_error.code(), Code::FailedPrecondition);
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
 
     post_table_definition(
         &pool,
@@ -843,7 +843,7 @@ async fn accounting_system_tables_are_registered_on_activation(
     .await
     .unwrap();
 
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
 
     let custom_rate_kind = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_kind

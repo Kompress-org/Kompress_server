@@ -227,7 +227,7 @@ async fn concurrent_first_entries_do_not_lose_a_change() {
 
     let history = sqlx::query_as::<_, (Option<Decimal>, Option<Decimal>, Decimal)>(
         sqlx::AssertSqlSafe(format!(
-            "SELECT \"add\", \"sub\", balance FROM {ledger_table} WHERE name = $1 ORDER BY id",
+            "SELECT added_amount, subtracted_amount, balance FROM {ledger_table} WHERE name = $1 ORDER BY id",
         )),
     )
     .bind("concurrent")

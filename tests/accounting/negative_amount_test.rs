@@ -104,6 +104,9 @@ async fn setup_accounting_db(accounts: &[&str]) -> (DatabaseContext, String) {
     .await
     .expect("the account catalogue must provision the profile's books");
 
+    crate::common::configure_rate_sources_fixture(&pool, &profile_name).await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2027-12-31").await;
+
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     for account in accounts {
         post_table_data(
@@ -404,7 +407,7 @@ async fn negative_lines_keep_their_side_and_close_when_the_signed_totals_match()
                 line(JournalSide::Debit, "221", "-1000"),
                 line(JournalSide::Credit, "311", "-1000"),
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-01-15".into(),
         },
     )
     .await
@@ -476,7 +479,7 @@ async fn a_contra_line_reduces_the_total_of_its_own_side() {
                 line(JournalSide::Debit, "311", "-20"),
                 line(JournalSide::Credit, "604", "100"),
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-01-15".into(),
         },
     )
     .await
@@ -525,7 +528,7 @@ async fn a_zero_line_posts_beside_a_line_that_moves_value() {
                 line(JournalSide::Credit, "604", "0"),
                 line(JournalSide::Credit, "604", "120"),
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-01-15".into(),
         },
     )
     .await
@@ -580,7 +583,7 @@ async fn a_posting_that_moves_nothing_is_rejected() {
                 line(JournalSide::Debit, "311", "0"),
                 line(JournalSide::Credit, "604", "0"),
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-01-15".into(),
         },
     )
     .await
@@ -841,6 +844,19 @@ async fn a_closed_period_freezes_negative_activity_totals() {
     let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
     let accountant_id = create_accountant(&pool, "negative-period-closer").await;
 
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+
     let journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -869,18 +885,6 @@ async fn a_closed_period_freezes_negative_activity_totals() {
     .await
     .expect("balanced negative journal must close");
 
-    let period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-            previous_period_id: None,
-        },
-    )
-    .await
-    .expect("period must configure");
     let closed = close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {

@@ -59,6 +59,7 @@ async fn setup_single_connection_accounting_db() -> DatabaseContext {
 
 async fn provision_test_accounting(pool: &DatabaseContext, profile_name: &str) {
     provision_accounting(pool, profile_name).await;
+    crate::common::configure_accounting_dates_fixture(pool, profile_name, "2026-01-01", "2027-12-31").await;
 }
 
 async fn define_accounts(pool: &DatabaseContext, profile_name: &str, currency: &str, accounts: &[&str]) {
@@ -1165,6 +1166,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     )
     .await
     .expect("account must be created");
+    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2026-12-31").await;
     let source_row = post_table_data(
         &pool,
         PostTableDataRequest {
@@ -1450,6 +1452,7 @@ async fn journals_are_registered_read_only_system_tables() {
         PostJournalRequest {
             profile_name: test_profile_name(&pool).await,
             journal_name: "SYSTEM0001".to_string(),
+            accounting_date: "2026-08-13".into(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -1538,6 +1541,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
         PostJournalRequest {
             profile_name: first_profile.clone(),
             journal_name: "FIRST00001".to_string(),
+            accounting_date: "2026-08-13".into(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -1556,6 +1560,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
         PostJournalRequest {
             profile_name: second_profile.clone(),
             journal_name: "SECOND0001".to_string(),
+            accounting_date: "2026-08-13".into(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -1662,7 +1667,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                     conversion_options: None,
                 },
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1788,7 +1793,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 description: "Receivable".to_string(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1847,7 +1852,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 description: String::new(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -1983,7 +1988,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 description: "Receivable".to_string(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2193,7 +2198,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
                     conversion_options: None,
                 },
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2310,7 +2315,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
                     conversion_options: None,
                 },
             ],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await
@@ -2407,7 +2412,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
                 description: String::new(),
                 conversion_options: None,
             }],
-            accounting_date: String::new(),
+            accounting_date: "2026-08-13".into(),
         },
     )
     .await

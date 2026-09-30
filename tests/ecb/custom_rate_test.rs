@@ -251,6 +251,7 @@ async fn migration_backed_custom_rate_columns_drive_profile_scoped_lookup() {
     assert!(!local_storage);
     let second_profile = format!("{profile_name}_other");
     provision_accounting(&pool, &second_profile).await;
+    crate::common::configure_rate_sources_fixture(&pool, &second_profile).await;
     let other_rate = enter_custom_rate(&pool, &second_profile, date(FRIDAY), "USD", dec!(2), "Other profile").await;
     let other_conversion = convert_to_eur_with_custom_rate(&pool, &second_profile, usd(dec!(100)), ordinary(date(MONDAY))).await.unwrap();
     assert_eq!(*other_conversion.accounting_money().unwrap().amount(), dec!(50));
@@ -728,6 +729,12 @@ async fn an_unknown_profile_is_a_configuration_error_not_a_fallback() {
 async fn a_profile_without_the_rate_table_is_reported_rather_than_converted() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
+    let removed = sqlx::query(
+        "UPDATE table_definitions SET deleted = TRUE
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+           AND table_name = 'custom_exchange_rates' AND deleted = FALSE",
+    ).bind(&profile_name).execute(&pool).await.unwrap();
+    assert_eq!(removed.rows_affected(), 1);
     // The profile exists but was never given the accounting bundle.
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '7').await;
 
@@ -1144,6 +1151,7 @@ async fn posted_line(pool: &DatabaseContext, profile_name: &str, journal_id: i64
 #[tokio::test]
 async fn two_postings_on_one_day_can_use_different_rates() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2026-12-31").await;
     create_account_fixture(
         &pool,
         crate::common::AccountFixture {
@@ -1202,6 +1210,7 @@ async fn two_postings_on_one_day_can_use_different_rates() {
 #[tokio::test]
 async fn posting_that_asks_for_a_missing_rate_is_refused_rather_than_repriced() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile_name, "2026-01-01", "2026-12-31").await;
     create_account_fixture(
         &pool,
         crate::common::AccountFixture {
@@ -1306,6 +1315,7 @@ async fn revaluation_rules_use_shared_storage_with_profile_scoped_links_and_sear
     let second = format!("revaluation_{}", Uuid::new_v4().simple());
     server::table_definition::create_profile(&pool, &second, Some("EUR")).await.unwrap();
     provision_accounting(&pool, &second).await;
+    crate::common::configure_rate_sources_fixture(&pool, &second).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
     let mut accounts = Vec::new();
     for profile in [&first, &second] {

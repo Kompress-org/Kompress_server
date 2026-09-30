@@ -34,7 +34,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
                        WHERE definition.schema_id = profile.id),
                    'account_catalog', (SELECT to_jsonb(catalogue) FROM profile_account_definitions catalogue
                        WHERE catalogue.schema_id = profile.id),
-                   'physical_tables', (SELECT jsonb_agg(tablename ORDER BY tablename)
+                   'physical_tables', (SELECT COALESCE(jsonb_agg(tablename ORDER BY tablename), '[]'::jsonb)
                        FROM pg_catalog.pg_tables WHERE schemaname = profile.name)
                ) FROM schemas profile WHERE profile.name = $1"#,
         )
@@ -93,7 +93,7 @@ async fn portable_ledger_dependency_requires_account_catalog_in_export_and_impor
     let after = destination_snapshot(&target_pool, &target_profile).await;
     assert_eq!(after, before, "rejected import must preserve the existing destination");
     let physical_tables = after["physical_tables"].as_array()
-        .expect("destination must retain its provisioned system tables");
+        .expect("destination physical tables must be listed");
     for table in [ACCOUNT_TABLE, LOCAL_TABLE] {
         assert!(
             !physical_tables.iter().any(|existing| existing.as_str() == Some(table)),

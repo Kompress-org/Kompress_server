@@ -475,6 +475,31 @@ pub async fn enable_profile_modules(pool: &DatabaseContext, profile_name: &str, 
         .expect("test profile modules must be activated through the production API");
 }
 
+pub async fn configure_accounting_dates_fixture(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    period_start: &str,
+    period_end: &str,
+) {
+    use common::proto::komp_ac::accounting::{AccountingPeriodType, ConfigureAccountingPeriodRequest};
+
+    server::modules::accounting::configure_accounting_period(pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile_name.to_string(),
+        period_start: period_start.to_string(),
+        period_end: period_end.to_string(),
+        period_type: AccountingPeriodType::Partial.into(),
+        previous_period_id: None,
+    }).await.expect("test profile accounting dates must configure");
+}
+
+pub async fn configure_rate_sources_fixture(pool: &DatabaseContext, profile_name: &str) {
+    for currency in ["CZK", "USD"] {
+        server::modules::exchange_rates::application::settings::add_currency_source(
+            pool, profile_name, currency, "ecb", true,
+        ).await.expect("test profile default currency source must configure");
+    }
+}
+
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &DatabaseContext, profile_name: &str) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};

@@ -113,6 +113,37 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     .await
     .expect("accountant must be created");
 
+    let annual = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Year as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+    let period = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    ).await.expect("January closing period must configure");
+    configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-02-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    ).await.expect("February closing period must configure");
+
     let journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -129,18 +160,6 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     .expect("journal in open period must post");
     assert!(journal.accounting_period_id > 0);
 
-    let period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-            previous_period_id: None,
-        },
-    )
-    .await
-    .expect("period must configure");
     assert_eq!(period.status, AccountingPeriodStatus::Open as i32);
 
     let draft_trial_balance = get_trial_balance(
@@ -447,6 +466,19 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+
     let journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -486,18 +518,6 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     )
     .await
     .expect("journal must close");
-    let period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-            previous_period_id: None,
-        },
-    )
-    .await
-    .expect("period must configure");
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -545,6 +565,19 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+
     let journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -569,18 +602,6 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     )
     .await
     .expect("journal must close");
-    let period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-            previous_period_id: None,
-        },
-    )
-    .await
-    .expect("period must configure");
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -710,6 +731,29 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     .await
     .expect("accountant must be created");
 
+    let january = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January period must configure");
+    let february = configure_closing_period(
+        &pool,
+        ConfigureClosingPeriodRequest {
+            financial_year_id: annual.id,
+            period_start: "2027-02-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February period must configure");
+
     let january_journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -734,29 +778,6 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     )
     .await
     .expect("January journal must close");
-
-    let january = configure_closing_period(
-        &pool,
-        ConfigureClosingPeriodRequest {
-            financial_year_id: annual.id,
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-        },
-    )
-    .await
-    .expect("January period must configure");
-    let february = configure_closing_period(
-        &pool,
-        ConfigureClosingPeriodRequest {
-            financial_year_id: annual.id,
-            period_start: "2027-02-01".to_string(),
-            period_type: AccountingPeriodType::Month as i32,
-            period_end: String::new(),
-        },
-    )
-    .await
-    .expect("February period must configure");
 
     let premature = close_accounting_period(
         &pool,
@@ -1074,6 +1095,19 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+
     let journal = post_journal(
         &pool,
         PostJournalRequest {
@@ -1098,18 +1132,6 @@ async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marke
     )
     .await
     .expect("journal must close");
-    let period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name,
-            period_start: "2027-01-01".to_string(),
-            period_type: AccountingPeriodType::Month.into(),
-            period_end: String::new(),
-            previous_period_id: None,
-        },
-    )
-    .await
-    .expect("period must configure");
 
     sqlx::query("CREATE SEQUENCE period_snapshot_failure_counter")
         .execute(&pool)
@@ -1216,14 +1238,14 @@ async fn internal_closes_preserve_the_annual_workspace_and_close_atomically() {
 
     let january_journal = post_journal(&pool, PostJournalRequest {
         profile_name: profile.clone(), journal_id: None, currency: "EUR".into(), description: "January".into(),
-        lines: balanced_lines(), journal_name: "INTERNAL-JAN".into(), accounting_date: "2027-01-15".into(),
+        lines: balanced_lines(), journal_name: "INT-JAN".into(), accounting_date: "2027-01-15".into(),
     }).await.unwrap();
     close_journal(&pool, CloseJournalRequest { profile_name: profile.clone(), journal_id: january_journal.id }, actor).await.unwrap();
     close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: january.id, revaluation_preview: String::new() }, actor).await.unwrap();
     assert_eq!(reopen_journal(&pool, ReopenJournalRequest { profile_name: profile.clone(), journal_id: january_journal.id }).await.unwrap_err().code(), Code::FailedPrecondition);
     let february_journal = post_journal(&pool, PostJournalRequest {
         profile_name: profile.clone(), journal_id: None, currency: "EUR".into(), description: "February".into(),
-        lines: balanced_lines(), journal_name: "INTERNAL-FEB".into(), accounting_date: "2027-02-15".into(),
+        lines: balanced_lines(), journal_name: "INT-FEB".into(), accounting_date: "2027-02-15".into(),
     }).await.unwrap();
     assert_eq!(close_accounting_period(&pool, CloseAccountingPeriodRequest { period_id: annual.id, revaluation_preview: String::new() }, actor).await.unwrap_err().code(), Code::FailedPrecondition);
     let after_failure = list_closing_periods(&pool, annual.id).await.unwrap();

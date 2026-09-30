@@ -350,6 +350,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
     provision_accounting(&pool, &profile).await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31").await;
 
     post_table_definition(
         &pool,
@@ -487,6 +488,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
     provision_accounting(&pool, &profile).await;
+    crate::common::configure_accounting_dates_fixture(&pool, &profile, "2026-01-01", "2026-12-31").await;
 
     post_table_definition(
         &pool,
