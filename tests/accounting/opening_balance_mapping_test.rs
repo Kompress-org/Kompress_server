@@ -559,10 +559,64 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
+async fn internal_closing_periods_carry_balances_by_account_path() {
+    use common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest;
+    use server::modules::accounting::configure_closing_period;
+
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile, false).await;
+    let actor = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool).await.unwrap();
+    let annual = configure_accounting_period(&pool, ConfigureAccountingPeriodRequest {
+        profile_name: profile.clone(), period_start: "2027-01-01".into(),
+        period_type: AccountingPeriodType::Year.into(), period_end: String::new(), previous_period_id: None,
+    }).await.unwrap();
+    let january = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2027-01-01".into(),
+        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
+    let february = configure_closing_period(&pool, ConfigureClosingPeriodRequest {
+        financial_year_id: annual.id, period_start: "2027-02-01".into(),
+        period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
+    }).await.unwrap();
+    create_accounts(&pool, &profile, "EUR", &["311", "602"]).await;
+    post_closed(&pool, &profile, "AUTOCARRY", "2027-01-15", lines("311", "602", "10000"), actor).await;
+    let openings = list_opening_balance_accounts(&pool, ListOpeningBalanceAccountsRequest {
+        target_period_id: february.id,
+    }).await.unwrap();
+    assert!(openings.mappings.is_empty());
+    assert!(openings.unmapped_source_balances.is_empty());
+    assert!(openings.unmapped_source_denomination_balances.is_empty());
+    let error = map_opening_balance_account(&pool, MapOpeningBalanceAccountRequest {
+        target_period_id: february.id, source_account: "311".into(), target_account: "311".into(),
+    }, actor).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    for source_closed in [false, true] {
+        if source_closed {
+            close_accounting_period(&pool, CloseAccountingPeriodRequest {
+                period_id: january.id, revaluation_preview: String::new(),
+            }, actor).await.unwrap();
+        }
+        let balances = list_period_balances(&pool, ListPeriodBalancesRequest {
+            period_id: february.id, preview_revaluation: false,
+        }).await.unwrap();
+        for (account, expected) in [("311", "10000"), ("602", "-10000")] {
+            let balance = balances.balances.iter().find(|balance| balance.account == account).unwrap();
+            assert_eq!(balance.opening_balance, expected);
+            assert_eq!(balance.closing_balance, expected);
+        }
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mapped_opening_balance_transfers_between_months_in_different_profiles() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('monthly-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -595,7 +649,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     let february = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             period_start: "2027-02-01".to_string(),
             previous_period_id: Some(january.id),
             period_type: AccountingPeriodType::Month.into(),
@@ -605,6 +659,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     .await
     .expect("February must follow January");
     create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
+    create_accounts(&pool, &target_profile, "EUR", &["602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -617,7 +672,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     create_account_fixture(
         &pool,
         crate::common::AccountFixture {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
@@ -635,7 +690,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         admin_id,
     )
     .await
-    .expect("same-profile months may map opening balances");
+    .expect("successor profile may map opening balances");
     assert_eq!(mapping.opening_balance, "10000");
     assert_eq!(mapping.status, i32::from(OpeningBalanceStatus::Provisional));
 
@@ -649,10 +704,10 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     )
     .await
     .expect("January must close");
-    create_accounts(&pool, &profile_name, "EUR", &["221"]).await;
+    create_accounts(&pool, &target_profile, "EUR", &["221"]).await;
     post_closed(
         &pool,
-        &profile_name,
+        &target_profile,
         "FEBPAY",
         "2027-02-15",
         lines("221", "315", "2000"),
@@ -719,6 +774,8 @@ async fn unmapped_source_balances_report_value_left_behind() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('unmapped-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -751,7 +808,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     let february = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             period_start: "2027-02-01".to_string(),
             previous_period_id: Some(january.id),
             period_type: AccountingPeriodType::Month.into(),
@@ -761,6 +818,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("February must follow January");
     create_accounts(&pool, &profile_name, "EUR", &["311/10", "602"]).await;
+    create_accounts(&pool, &target_profile, "EUR", &["602"]).await;
     post_closed(
         &pool,
         &profile_name,
@@ -788,7 +846,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
     create_account_fixture(
         &pool,
         crate::common::AccountFixture {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
@@ -796,17 +854,19 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("target account must exist");
 
-    let inheriting = list_opening_balance_accounts(
+    let unmapped = list_opening_balance_accounts(
         &pool,
         ListOpeningBalanceAccountsRequest {
             target_period_id: february.id,
         },
     )
     .await
-    .expect("February must list while it still inherits by account path");
-    assert!(
-        inheriting.unmapped_source_balances.is_empty(),
-        "inheriting every balance by path can leave nothing behind"
+    .expect("February must list before any balance is mapped");
+    assert_eq!(
+        unmapped.unmapped_source_balances.iter()
+            .map(|account| account.source_account.as_str()).collect::<Vec<_>>(),
+        ["311/10", "602"],
+        "different profiles require explicit mappings for every source balance"
     );
 
     map_opening_balance_account(
@@ -1231,6 +1291,8 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('parent-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -1263,7 +1325,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let february = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             period_start: "2027-02-01".to_string(),
             previous_period_id: Some(january.id),
             period_type: AccountingPeriodType::Month.into(),
@@ -1310,7 +1372,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     create_account_fixture(
         &pool,
         crate::common::AccountFixture {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
@@ -1378,6 +1440,8 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
@@ -1410,7 +1474,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     let february = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             period_start: "2027-02-01".to_string(),
             previous_period_id: Some(january.id),
             period_type: AccountingPeriodType::Month.into(),
@@ -1420,6 +1484,7 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .await
     .expect("February must configure");
     create_accounts(&pool, &profile_name, "EUR", &["311", "602"]).await;
+    create_accounts(&pool, &target_profile, "EUR", &["311", "602"]).await;
     let journal = post_closed_journal(
         &pool,
         &profile_name,
@@ -1543,6 +1608,8 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
@@ -1572,6 +1639,8 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         .expect("remapping account must exist");
     }
 
+    create_accounts(&pool, &target_profile, "EUR", &["311", "315", "316", "602"]).await;
+
     let january = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
@@ -1587,7 +1656,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     let february = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: profile_name.clone(),
+            profile_name: target_profile.clone(),
             period_start: "2027-02-01".to_string(),
             previous_period_id: Some(january.id),
             period_type: AccountingPeriodType::Month.into(),

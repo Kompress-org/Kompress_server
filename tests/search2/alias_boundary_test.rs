@@ -811,22 +811,33 @@ async fn account_full_path_search_uses_catalog_column_and_current_alias() {
     synchronize_search_index(&pool).await.unwrap();
 
     let service = AuthorizedSearchService::new(pool.pool().clone());
-    for alias in ["account", "renamed_account"] {
-        if alias == "renamed_account" {
-            sqlx::query(
-                r#"UPDATE table_definition_columns column_meta
-                   SET display_name = $2
-                   FROM table_definitions definition
-                   JOIN schemas profile ON profile.id = definition.schema_id
-                   WHERE column_meta.table_definition_id = definition.id
-                     AND profile.name = $1
-                     AND definition.table_name = 'accounts'
-                     AND column_meta.display_name = 'account'"#,
-            )
-            .bind(&profile_name)
-            .bind(alias)
-            .execute(&pool)
-            .await.unwrap();
+    let physical_alias: String = sqlx::query_scalar(
+        "SELECT column_meta.physical_name FROM table_definition_columns column_meta
+         JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'accounts' AND LOWER(column_meta.field_type) = 'account'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    let mut previous_alias = "account";
+    for alias in ["account", "renamed_account", physical_alias.as_str()] {
+        if alias != previous_alias {
+            crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+                profile_name: profile_name.clone(), table_name: "accounts".into(),
+                old_column_name: previous_alias.into(), new_column_name: alias.into(),
+            }).await.unwrap();
+            previous_alias = alias;
+        }
+        let listed = service.search(superadmin_request(SearchRequest {
+            profile_name: profile_name.clone(), table_name: Some("accounts".into()),
+            limit: Some(10), ..Default::default()
+        })).await.unwrap().into_inner();
+        assert_eq!(listed.hits.len(), 2);
+        for hit in listed.hits {
+            assert!(ids.contains(&hit.id));
+            let expected = if hit.id == ids[0] { "Assets/Bank/Main" } else { "Expenses/Bank/Main" };
+            let content: serde_json::Value = serde_json::from_str(&hit.content_json).unwrap();
+            assert_eq!(content[alias], expected);
+            assert_eq!(hit.row_display_columns, [alias]);
+            assert_eq!(hit.row_display_values, [expected]);
         }
         for (query, mode, expected) in [
             ("Assets/Bank/Main", MatchMode::Exact, 1),

@@ -45,7 +45,9 @@ pub(crate) async fn set_column_presentation_for_actor(
     if is_reserved_schema(&profile_name) {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
-    let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
+    let table_name = validate_table_identifier(
+        &request.table_name, TableIdentifierKind::Reference { label: "Table name" },
+    )?;
     if request.expected_row_version < 1 {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
