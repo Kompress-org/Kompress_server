@@ -131,7 +131,7 @@ struct PoolVersion {
 }
 
 fn stale(detail: &str) -> Status {
-    Status::failed_precondition(format!("{detail}; refresh the inventory preview"))
+    Status::failed_precondition(crate::i18n::text_args("server-template-dd816e6cb377", &[("v0", format!("{}", detail))]))
 }
 
 fn state(value: &str) -> Result<CalculationState, Status> {

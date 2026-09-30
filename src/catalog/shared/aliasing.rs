@@ -5,32 +5,23 @@ use tonic::Status;
 /// Domain-specific alias types may layer additional reserved-name rules on top.
 pub(crate) fn validate_visible_alias(alias: &str, subject: &str) -> Result<String, Status> {
     if alias.is_empty() {
-        return Err(Status::invalid_argument(format!("{subject} cannot be empty")));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-771394918cac", &[("v0", format!("{}", subject))])));
     }
     if alias != alias.trim() {
-        return Err(Status::invalid_argument(format!(
-            "{subject} cannot have leading or trailing whitespace"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c5651b5ba5c6", &[("v0", format!("{}", subject))])));
     }
     if alias.len() > MAX_ALIAS_BYTES {
-        return Err(Status::invalid_argument(format!(
-            "{subject} '{}' exceeds the {} UTF-8 byte limit.",
-            alias, MAX_ALIAS_BYTES
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bdebc3889399", &[("v0", format!("{}", subject)), ("v1", format!("{}", alias)), ("v2", format!("{}", MAX_ALIAS_BYTES))])));
     }
     if has_disallowed_alias_characters(alias)
         || alias
             .chars()
             .any(|character| matches!(character, '\u{2028}' | '\u{2029}'))
     {
-        return Err(Status::invalid_argument(format!(
-            "{subject} cannot contain control characters"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-edb2bcfb575c", &[("v0", format!("{}", subject))])));
     }
     if canonical_alias(alias).is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{subject} must contain a letter, number, punctuation mark, or non-emoji symbol"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7ecae90318a8", &[("v0", format!("{}", subject))])));
     }
 
     Ok(alias.to_string())

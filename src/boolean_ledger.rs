@@ -225,18 +225,12 @@ async fn resolve_target(
         .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(Status::from)?;
     let link = resolved.link.ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Boolean ledger operation on '{}' must travel a link",
-            effect.target_table
-        ))
+        Status::failed_precondition(crate::i18n::text_args("server-template-5557ca4ced9e", &[("v0", format!("{}", effect.target_table))]))
     })?;
     let row_id = row_data
         .get(&link.physical_name)
         .ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Boolean ledger operation requires foreign key '{}'",
-                link.display_name
-            ))
+            Status::failed_precondition(crate::i18n::text_args("server-template-09f3081c2096", &[("v0", format!("{}", link.display_name))]))
         })?
         .parse::<i64>()
         .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-28e8d267c235"))?;
@@ -309,10 +303,7 @@ async fn resolve_target_metadata(
         || !column.field_type.eq_ignore_ascii_case("boolean")
         || !crate::table_definition::models::has_boolean_ledger(column)
     {
-        return Err(Status::failed_precondition(format!(
-            "Column '{}.{}' is not Boolean-ledger backed",
-            table_name, display_name
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-d0640349e6c4", &[("v0", format!("{}", table_name)), ("v1", format!("{}", display_name))])));
     }
     let operator = BooleanLedgerOperator::try_from(column.boolean_ledger)
         .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fbb968e0c986"))?;

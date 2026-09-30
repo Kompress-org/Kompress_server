@@ -62,11 +62,7 @@ fn require_type(column: &Column, allowed: &[&str]) -> Result<(), Status> {
         .iter()
         .any(|kind| column.kind.eq_ignore_ascii_case(kind))
     {
-        return Err(Status::invalid_argument(format!(
-            "Column '{}' must have type {}",
-            column.name,
-            allowed.join(" or ")
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3ee7a344956d", &[("v0", format!("{}", column.name)), ("v1", format!("{}", allowed.join(" or ")))])));
     }
     Ok(())
 }
@@ -387,7 +383,7 @@ fn text<'a>(row: &'a PhysicalRow<String>, column: &Column) -> Result<&'a str, St
         .map(String::as_str)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            Status::failed_precondition(format!("Source record has no '{}'", column.name))
+            Status::failed_precondition(crate::i18n::text_args("server-template-37f0d7d5600b", &[("v0", format!("{}", column.name))]))
         })
 }
 

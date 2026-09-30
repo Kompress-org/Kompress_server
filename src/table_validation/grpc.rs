@@ -37,10 +37,7 @@ async fn resolve_data_key(
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup failed: {e:#}")))?
         .ok_or_else(|| {
-            Status::invalid_argument(format!(
-                "Validation can only target user-defined column aliases. Column '{}' was not found",
-                alias
-            ))
+            Status::invalid_argument(crate::i18n::text_args("server-template-afd1de5bf1f0", &[("v0", format!("{}", alias))]))
         })
 }
 
@@ -142,10 +139,7 @@ impl TableValidationService for TableValidationSvc {
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
             {
-                return Err(Status::failed_precondition(format!(
-                    "Validation for column '{}' is locked and cannot be changed",
-                    req.data_key
-                )));
+                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))])));
             }
 
             let required_selected = update_mask.paths.iter().any(|path| path == "required");
@@ -232,10 +226,7 @@ impl TableValidationService for TableValidationSvc {
             }
 
             if !seen.insert(common::alias::canonical_alias(&field.data_key)) {
-                return Err(Status::invalid_argument(format!(
-                    "Duplicate validation definition for column '{}'",
-                    field.data_key
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-804d67241f72", &[("v0", format!("{}", field.data_key))])));
             }
 
             keys.push(field.data_key.clone());
@@ -455,10 +446,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
-            return Err(Status::failed_precondition(format!(
-                "Validation for column '{}' is locked and cannot be changed",
-                req.data_key
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))])));
         }
 
         let set = repo::get_validation_set(&mut *tx, &set_name)
@@ -556,10 +544,7 @@ impl TableValidationService for TableValidationSvc {
 fn normalize_name(value: &str, label: &str) -> Result<String, Status> {
     let name = value.trim().to_string();
     if name.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot be empty",
-            label
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-771394918cac", &[("v0", format!("{}", label))])));
     }
 
     Ok(name)
@@ -585,10 +570,7 @@ fn normalize_set_items(
             ValidationSetRuleItemSource::GlobalRuleName(rule_name) => {
                 let rule_name = normalize_name(&rule_name, "Validation rule name")?;
                 if !seen_global_names.insert(rule_name.clone()) {
-                    return Err(Status::invalid_argument(format!(
-                        "Validation set contains duplicate rule '{}'",
-                        rule_name
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0a2b63a4f258", &[("v0", format!("{}", rule_name))])));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleName(rule_name));
             }
@@ -597,10 +579,7 @@ fn normalize_set_items(
                     return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-49f9a2937b7d"));
                 }
                 if !seen_global_ids.insert(rule_id) {
-                    return Err(Status::invalid_argument(format!(
-                        "Validation set contains duplicate rule id '{}'",
-                        rule_id
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2ff69ae2740a", &[("v0", format!("{}", rule_id))])));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleId(rule_id));
             }
@@ -692,17 +671,11 @@ fn resolve_set_item_validations(
                 .get(rule_name)
                 .cloned()
                 .ok_or_else(|| {
-                    Status::invalid_argument(format!(
-                        "Validation rule '{}' does not exist",
-                        rule_name
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-7c1c45fca341", &[("v0", format!("{}", rule_name))]))
                 }),
             ValidationSetItemDraft::GlobalRuleId(rule_id) => {
                 available_rules.by_id.get(rule_id).cloned().ok_or_else(|| {
-                    Status::invalid_argument(format!(
-                        "Validation rule id '{}' does not exist",
-                        rule_id
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-66daa595d5f5", &[("v0", format!("{}", rule_id))]))
                 })
             }
             ValidationSetItemDraft::InlineRule { validation, .. } => Ok(validation.clone()),

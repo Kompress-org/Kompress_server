@@ -32,7 +32,7 @@ pub(crate) fn account_not_found(
     existing_prefix: &str,
     currency: &str,
 ) -> tonic::Status {
-    let mut status = tonic::Status::not_found(format!("Account '{account}' was not found"));
+    let mut status = tonic::Status::not_found(crate::i18n::text_args("server-template-fe4c0aa86d36", &[("v0", format!("{}", account))]));
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(common::grpc_error::ACCOUNT_NOT_FOUND_REASON),

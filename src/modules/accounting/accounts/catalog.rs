@@ -142,49 +142,28 @@ pub(crate) async fn resolve_account_definition_input(
     let currency = crate::modules::accounting::periods::revaluation::input_currency(tx, table_definition_id, data, &currency).await?;
     let value = data
         .get(&physical_name)
-        .ok_or_else(|| Status::invalid_argument(format!(
-            "Account column '{}' is missing, but it is required",
-            physical_name
-        )))?;
+        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-17595f67ece2", &[("v0", format!("{}", physical_name))])))?;
     let path = match &value.kind {
         Some(Kind::StringValue(value)) => AccountPath::parse(value).map_err(|error| {
-            Status::invalid_argument(format!("Invalid account path for '{}': {error}", physical_name))
+            Status::invalid_argument(crate::i18n::text_args("server-template-8a49c5713ef9", &[("v0", format!("{}", physical_name)), ("v1", format!("{}", error))]))
         })?,
         None => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' has no value, but it is required",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e9aac734f96f", &[("v0", format!("{}", physical_name))])));
         }
         Some(Kind::NullValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' is empty, but it is required",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5368eaae9f47", &[("v0", format!("{}", physical_name))])));
         }
         Some(Kind::NumberValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' contains a number, but an account path must be text",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2b5837fe08a5", &[("v0", format!("{}", physical_name))])));
         }
         Some(Kind::BoolValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' contains a boolean, but an account path must be text",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2fc1ad2cc16c", &[("v0", format!("{}", physical_name))])));
         }
         Some(Kind::StructValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' contains an object, but an account path must be text",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-32ebb6ae5058", &[("v0", format!("{}", physical_name))])));
         }
         Some(Kind::ListValue(_)) => {
-            return Err(Status::invalid_argument(format!(
-                "Account column '{}' contains a list, but an account path must be text",
-                physical_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b19be6e3079b", &[("v0", format!("{}", physical_name))])));
         }
     };
     let accounting = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(

@@ -215,10 +215,7 @@ fn validate_expr_is_read_only(expr: &SExpr) -> Result<(), String> {
         SExpr::List(elements) => {
             if let Some(SExpr::Atom(form)) = elements.first() {
                 if FORBIDDEN_FORMS.contains(&form.as_str()) {
-                    return Err(format!(
-                        "Steel script form '{}' is not allowed in table scripts",
-                        form
-                    ));
+                    return Err(crate::i18n::text_args("server-template-4c0820d2d23e", &[("v0", format!("{}", form))]));
                 }
             }
 

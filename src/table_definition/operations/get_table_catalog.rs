@@ -62,7 +62,7 @@ pub async fn get_table_catalog(
             .fetch_optional(db_pool)
             .await
             .map_err(|error| crate::error::internal(format!("Failed to fetch profile: {error}")))?
-            .ok_or_else(|| Status::not_found(format!("Profile '{profile}' not found")))?,
+            .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile))])))?,
         )
     } else {
         None

@@ -74,9 +74,7 @@ pub(crate) async fn stage(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2344271c165d"));
     }
     if rows.len() > MAX_STAGE_ROWS {
-        return Err(Status::invalid_argument(format!(
-            "Import chunk supports at most {MAX_STAGE_ROWS} rows"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-aea18327d507", &[("v0", format!("{}", MAX_STAGE_ROWS))])));
     }
     if expected_table_revision <= 0 {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea12b4dd2f14"));
@@ -258,9 +256,7 @@ pub(crate) fn revision_changed(
     expected_revision: i64,
     current_revision: i64,
 ) -> Status {
-    Status::failed_precondition(format!(
-        "Table '{table_name}' import contract changed after preparation (expected revision {expected_revision}, current revision {current_revision}); prepare the import again"
-    ))
+    Status::failed_precondition(crate::i18n::text_args("server-template-58649b943265", &[("v0", format!("{}", table_name)), ("v1", format!("{}", expected_revision)), ("v2", format!("{}", current_revision))]))
 }
 
 pub(crate) async fn abort(pool: &PgPool, import_id: Uuid, actor_id: Uuid) -> Result<bool, Status> {

@@ -50,7 +50,7 @@ pub async fn get_profile_details(
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
 
     let schema_id = schema
-        .ok_or_else(|| Status::not_found(format!("Profile '{}' not found", profile_name)))?;
+        .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile_name))])))?;
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
@@ -90,10 +90,7 @@ pub async fn get_profile_details(
     // profile would leave the caller guessing whether the tables are missing or
     // merely out of reach.
     if !sees_every_table && visible_records.is_empty() {
-        return Err(Status::permission_denied(format!(
-            "Role '{}' may not see any table in profile '{}'",
-            role, profile_name
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-e4c997cc7556", &[("v0", format!("{}", role)), ("v1", format!("{}", profile_name))])));
     }
 
     let table_records = visible_records;

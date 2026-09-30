@@ -29,7 +29,7 @@ impl ProfileRateConfiguration {
         let mut enabled = BTreeSet::new();
         for source in &self.enabled_rate_sources {
             if super::source(source).is_none() || !enabled.insert(source) {
-                return Err(Status::invalid_argument(format!("Unknown or repeated rate source '{source}'")));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-50bf621115d8", &[("v0", format!("{}", source))])));
             }
         }
         let mut bindings = BTreeSet::new();
@@ -122,22 +122,17 @@ pub fn prepare_profile_rate_settings(
     let accounting = CurrencyCode::from_user_input(accounting_currency)
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let provider = super::source(source_id).ok_or_else(|| {
-        Status::invalid_argument(format!("Unknown exchange-rate source '{source_id}'"))
+        Status::invalid_argument(crate::i18n::text_args("server-template-156b14010470", &[("v0", format!("{}", source_id))]))
     })?;
     let mut currencies = BTreeSet::new();
     for value in foreign_currencies {
         let foreign = CurrencyCode::from_user_input(value)
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
         if foreign == accounting {
-            return Err(Status::invalid_argument(format!(
-                "{foreign} is the accounting currency and cannot be configured as foreign"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f1616b86225c", &[("v0", format!("{}", foreign))])));
         }
         if !provider.supports_pair(accounting, foreign) {
-            return Err(Status::invalid_argument(format!(
-                "Source '{}' does not publish a direct {accounting}/{foreign} quote",
-                provider.id()
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))])));
         }
         currencies.insert(foreign.code().to_string());
     }
@@ -174,7 +169,7 @@ pub(super) async fn enable_source(
     source_id: &str,
 ) -> Result<(), Status> {
     super::source(source_id)
-        .ok_or_else(|| Status::invalid_argument(format!("Unknown exchange-rate source '{source_id}'")))?;
+        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-156b14010470", &[("v0", format!("{}", source_id))])))?;
     sqlx::query(
         "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
     )
@@ -205,14 +200,12 @@ pub(super) fn prepare_currency_source(
     source_id: &str,
 ) -> Result<PreparedCurrencySource, Status> {
     let provider = super::source(source_id)
-        .ok_or_else(|| Status::invalid_argument(format!("Unknown exchange-rate source '{source_id}'")))?;
+        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-156b14010470", &[("v0", format!("{}", source_id))])))?;
     if accounting == foreign {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
     }
     if !provider.supports_pair(accounting, foreign) {
-        return Err(Status::invalid_argument(format!(
-            "Source '{}' does not publish a direct {accounting}/{foreign} quote", provider.id(),
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))])));
     }
     Ok(PreparedCurrencySource { accounting, foreign, source_id: provider.id() })
 }
@@ -245,7 +238,7 @@ pub(super) async fn select_currency_default(
         (DefaultSourcePolicy::SelectIfMissing, Some(_)) => return Ok(()),
         (DefaultSourcePolicy::RequireSameOrMissing, Some(current)) if current == source_id => return Ok(()),
         (DefaultSourcePolicy::RequireSameOrMissing, Some(_)) => {
-            return Err(Status::failed_precondition(format!("Default source for {foreign} differs from the imported configuration")));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7f8eb343cac6", &[("v0", format!("{}", foreign))])));
         }
         _ => {}
     }
@@ -306,7 +299,7 @@ pub async fn add_currency_source(
     let foreign = CurrencyCode::from_user_input(currency_text)
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
     let provider = super::source(source_id).ok_or_else(|| {
-        Status::invalid_argument(format!("Unknown exchange-rate source '{source_id}'"))
+        Status::invalid_argument(crate::i18n::text_args("server-template-156b14010470", &[("v0", format!("{}", source_id))]))
     })?;
     let mut tx = pool
         .begin()
@@ -320,17 +313,14 @@ pub async fn add_currency_source(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
-    .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
     let accounting = CurrencyCode::from_stored_code(&profile.1)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == foreign {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
     }
     if !provider.supports_pair(accounting, foreign) {
-        return Err(Status::invalid_argument(format!(
-            "Source '{}' does not publish a direct {accounting}/{foreign} quote",
-            provider.id()
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2db103b9ba27", &[("v0", format!("{}", provider.id())), ("v1", format!("{}", accounting)), ("v2", format!("{}", foreign))])));
     }
     insert_currency_source(
         &mut tx,

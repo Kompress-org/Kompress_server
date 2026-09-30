@@ -80,7 +80,7 @@ pub async fn configure_accounting_period(
         )
         .bind(previous_period_id).bind(existing_id)
         .fetch_optional(&mut *tx).await.map_err(period_row_error)?
-        .ok_or_else(|| Status::not_found(format!("Previous period {previous_period_id} was not found")))?;
+        .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-a1e565d20050", &[("v0", format!("{}", previous_period_id))])))?;
         if previous.0 == relations.schema_id() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3e577a934dd3"));
         }
@@ -181,7 +181,7 @@ pub(super) async fn close_period_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", request.period_id))])))?;
 
     let financial_year_id: Option<i64> = period.try_get("financial_year_id").map_err(period_row_error)?;
     if let Some(year_id) = financial_year_id {
@@ -220,19 +220,13 @@ pub(super) async fn close_period_in_transaction(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load previous period: {error}")))?
         .ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Previous period {previous_period_id} was not found"
-            ))
+            Status::failed_precondition(crate::i18n::text_args("server-template-a1e565d20050", &[("v0", format!("{}", previous_period_id))]))
         })?;
         if previous.1 == PeriodStatus::Open {
-            return Err(Status::failed_precondition(format!(
-                "Previous period {previous_period_id} must be closed first"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0c110e1d83cf", &[("v0", format!("{}", previous_period_id))])));
         }
         if previous.0.to_jiff().tomorrow().ok() != Some(period_start) {
-            return Err(Status::failed_precondition(format!(
-                "Period does not immediately follow previous period {previous_period_id}"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-482efad74231", &[("v0", format!("{}", previous_period_id))])));
         }
     }
     let relations = resolve_accounting_relations_for_schema(tx, schema_id).await?;
@@ -262,10 +256,7 @@ pub(super) async fn close_period_in_transaction(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect open journals: {error}")))?;
     if open_journals > 0 {
-        return Err(Status::failed_precondition(format!(
-            "Period {} still has {open_journals} open journal(s) through its end date",
-            request.period_id
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-b257abadaac4", &[("v0", format!("{}", request.period_id)), ("v1", format!("{}", open_journals))])));
     }
 
     sqlx::query(
@@ -368,7 +359,7 @@ pub async fn reopen_accounting_period(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", request.period_id))])))?;
 
     if period.0 == PeriodStatus::Open {
         tx.commit().await.map_err(|error| {
@@ -399,9 +390,7 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect later periods: {error}")))?;
     if let Some((later_period_id, later_status)) = later_non_open {
-        return Err(Status::failed_precondition(format!(
-            "Later period {later_period_id} is {later_status} and must be reopened first"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-9d87801251dd", &[("v0", format!("{}", later_period_id)), ("v1", format!("{}", later_status))])));
     }
 
     sqlx::query(
@@ -485,15 +474,10 @@ pub async fn approve_profile(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect profile periods: {error}")))?;
     if periods.is_empty() {
-        return Err(Status::failed_precondition(format!(
-            "Profile '{}' has no accounting periods to approve",
-            request.profile_name
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-5d2707bebcf9", &[("v0", format!("{}", request.profile_name))])));
     }
     if let Some((open_period_id, _)) = periods.iter().find(|(_, status)| *status != PeriodStatus::Closed) {
-        return Err(Status::failed_precondition(format!(
-            "Period {open_period_id} is still open and must be closed before the profile is approved"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c28c39450d1b", &[("v0", format!("{}", open_period_id))])));
     }
 
     sqlx::query(
@@ -633,16 +617,10 @@ pub async fn list_period_balances(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect accounting period: {error}")))?;
     let Some((status, denomination_balances_frozen)) = period_snapshot_state else {
-        return Err(Status::not_found(format!(
-            "Period {} was not found",
-            request.period_id
-        )));
+        return Err(Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", request.period_id))])));
     };
     if status == PeriodStatus::Closed && !denomination_balances_frozen {
-        return Err(Status::failed_precondition(format!(
-            "Accounting period {} was closed before denomination snapshots were enabled; reopen and close it again before listing its complete balances",
-            request.period_id
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-072f0c21c706", &[("v0", format!("{}", request.period_id))])));
     }
 
     let rows = sqlx::query(
@@ -729,9 +707,7 @@ fn validate_profile_date(date: Date, start: Date, end: Date, status: PeriodStatu
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9161f3b6c27b"));
     }
     if date < start || date > end {
-        return Err(Status::invalid_argument(format!(
-            "Accounting date {date} is outside this profile's accounting dates {start} through {end}. Choose a date within this profile or open the appropriate profile",
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fae2b55d1631", &[("v0", format!("{}", date)), ("v1", format!("{}", start)), ("v2", format!("{}", end))])));
     }
     Ok(())
 }
@@ -760,7 +736,7 @@ async fn ensure_profile_date_mutable(
     )
     .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?;
     if let Some(id) = closed {
-        return Err(Status::failed_precondition(format!("Accounting date {date} is protected by closed internal period {id}; reopen that period before changing its records")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-043da8d44a28", &[("v0", format!("{}", date)), ("v1", format!("{}", id))])));
     }
     Ok(())
 }
@@ -782,7 +758,7 @@ pub(super) async fn lookup_accounting_period(
          ORDER BY (financial_year_id IS NOT NULL) DESC LIMIT 1",
     )
     .bind(schema_id).bind(date.to_sqlx()).fetch_optional(&mut **tx).await.map_err(period_row_error)?
-    .ok_or_else(|| Status::failed_precondition(format!("No configured posting period contains {date}; configure the missing accounting period before posting")))
+    .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-52d788d0be94", &[("v0", format!("{}", date))])))
 }
 
 pub(crate) async fn ensure_journal_period_mutable(
@@ -800,7 +776,7 @@ pub(crate) async fn ensure_journal_period_mutable(
          WHERE journal.id = $1", relations.general_ledger()
     )))
     .bind(journal_id).fetch_optional(&mut **tx).await.map_err(period_row_error)?
-    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])))?;
     if status != PeriodStatus::Open {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bba6fefbd246"));
     }
@@ -864,14 +840,10 @@ pub(super) fn period_span_end(
 pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Date, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{field_name} is required"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7c872a4713ab", &[("v0", format!("{}", field_name))])));
     }
     crate::column_types::temporal::parse_civil_date(trimmed, "Date").map_err(|_| {
-        Status::invalid_argument(format!(
-            "{field_name} must be a valid calendar date in YYYY-MM-DD format"
-        ))
+        Status::invalid_argument(crate::i18n::text_args("server-template-0d1d6bd1cb99", &[("v0", format!("{}", field_name))]))
     })
 }
 
@@ -896,7 +868,7 @@ async fn period_schema_id(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to locate accounting period: {error}")))?
-        .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))
+        .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", period_id))])))
 }
 
 pub(crate) async fn lock_schema_periods_shared(
@@ -949,7 +921,7 @@ pub(crate) async fn load_period<'e>(
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", period_id))])))?;
     period_from_row(row)
 }
 
@@ -1007,7 +979,7 @@ async fn resolve_accounting_relations_for_schema(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve period profile: {error}")))?
-        .ok_or_else(|| Status::not_found(format!("Schema {schema_id} was not found")))?;
+        .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-fdffe6820d23", &[("v0", format!("{}", schema_id))])))?;
     resolve_accounting_relations_in_transaction(tx, &profile_name).await
 }
 

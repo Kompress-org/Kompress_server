@@ -81,20 +81,20 @@ pub(crate) async fn store_field_validation(
     if !validation.required && source.storage.as_ref().is_some_and(|storage| {
         storage.columns.iter().any(|column| column.physical_name == physical && column.not_null)
     }) {
-        return Err(Status::failed_precondition(format!("Storage column '{alias}' cannot be optional")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3f37f2420216", &[("v0", format!("{}", alias))])));
     }
     if validation.required && hidden {
-        return Err(Status::failed_precondition(format!("Hidden column '{alias}' cannot be required")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-af945969b0cc", &[("v0", format!("{}", alias))])));
     }
     if requirement_changed {
         let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table_id).await?;
         if !validation.required && restrictions.get(&column_id).is_some_and(|policy| policy.required) {
-            return Err(Status::failed_precondition(format!("Column '{alias}' is required by its backend-managed behavior")));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-bb9239aef9bc", &[("v0", format!("{}", alias))])));
         }
         if origin != RequiredSettingSource::Module && (generated.is_some()
             || !crate::table_definition::models::column_semantics(&field_type, None).renameable)
         {
-            return Err(Status::failed_precondition(format!("Generated column '{alias}' cannot have its required setting changed directly")));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2db2e2e1a2d1", &[("v0", format!("{}", alias))])));
         }
         if validation.required {
             sqlx::query(sqlx::AssertSqlSafe(format!("LOCK TABLE {} IN SHARE MODE", source.physical_relation())))
@@ -110,7 +110,7 @@ pub(crate) async fn store_field_validation(
                 source.read_sql(),
             ))).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if empty {
-                return Err(Status::failed_precondition(format!("Column '{alias}' cannot be required while an active row has no value")));
+                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0a99174da663", &[("v0", format!("{}", alias))])));
             }
         }
     }
@@ -119,7 +119,7 @@ pub(crate) async fn store_field_validation(
     if changed && (old.as_ref().is_some_and(|(_, locked)| *locked)
         || current.as_ref().is_some_and(|current| current.locked))
     {
-        return Err(Status::failed_precondition(format!("Validation for column '{alias}' is locked")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-ffe21af3e171", &[("v0", format!("{}", alias))])));
     }
     let required_override = match origin {
         RequiredSettingSource::User => Some(validation.required),

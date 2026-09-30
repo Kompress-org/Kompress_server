@@ -46,7 +46,7 @@ impl Node {
     fn required(&self, path: &str) -> Result<&str, Status> {
         let value = self.text(path);
         if value.is_empty() {
-            Err(invalid(format!("Missing or repeated {path}")))
+            Err(invalid(crate::i18n::text_args("server-template-e999da3092e1", &[("v0", format!("{}", path))])))
         } else {
             Ok(value)
         }
@@ -54,7 +54,7 @@ impl Node {
 }
 
 fn invalid(message: impl Into<String>) -> Status {
-    Status::invalid_argument(format!("Statement XML: {}", message.into()))
+    Status::invalid_argument(crate::i18n::text_args("server-template-970c310ce9f3", &[("v0", format!("{}", message.into()))]))
 }
 
 fn xml(contents: &[u8]) -> Result<Node, Status> {
@@ -243,7 +243,7 @@ fn balance(statement: &Node, code: &str, currency: &str) -> Result<(Decimal, Str
         .filter(|node| node.text("Tp/CdOrPrtry/Cd") == code);
     let balance = balances
         .next()
-        .ok_or_else(|| invalid(format!("Missing {code} booked balance")))?;
+        .ok_or_else(|| invalid(crate::i18n::text_args("server-template-dd912317e8d6", &[("v0", format!("{}", code))])))?;
     if balances.next().is_some() {
         return Err(invalid(format!("Multiple {code} balances")));
     }

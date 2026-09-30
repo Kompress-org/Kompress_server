@@ -44,9 +44,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
 }
 
 fn denied(role: &str, object: &str, action: &str) -> Status {
-    Status::permission_denied(format!(
-        "Role '{role}' may not perform '{action}' on '{object}'"
-    ))
+    Status::permission_denied(crate::i18n::text_args("server-template-f6aa7194180d", &[("v0", format!("{}", role)), ("v1", format!("{}", action)), ("v2", format!("{}", object))]))
 }
 
 /// Checks an already-canonical object against the caller's role.
@@ -97,9 +95,7 @@ pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), St
         return Ok(());
     }
     if is_structural(role) && WRITE_ACTIONS.contains(&action) {
-        return Err(Status::permission_denied(format!(
-            "Role '{role}' designs the system and may never write row data"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-6eeb79c61dbb", &[("v0", format!("{}", role))])));
     }
     Ok(())
 }
@@ -110,9 +106,7 @@ pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), St
 /// avoids -- a masked denial reads as a missing table and sends whoever
 /// investigates after the wrong problem.
 fn unknown_table(profile: &str, table: &str) -> Status {
-    Status::not_found(format!(
-        "Table '{table}' not found in profile '{profile}'"
-    ))
+    Status::not_found(crate::i18n::text_args("server-template-0445977a74d3", &[("v0", format!("{}", table)), ("v1", format!("{}", profile))]))
 }
 
 async fn table_definition_object<'e>(

@@ -94,7 +94,7 @@ impl ScriptNaming {
             .and_then(|columns| columns.physical(alias).ok())
             .map(str::to_string)
             .ok_or_else(|| {
-                Status::invalid_argument(format!("'{}' has no column '{}'", table, alias))
+                Status::invalid_argument(crate::i18n::text_args("server-template-82dba91f7063", &[("v0", format!("{}", table)), ("v1", format!("{}", alias))]))
             })
     }
 
@@ -169,7 +169,7 @@ impl ScriptNaming {
 
     fn rewrite(&self, script: &str, direction: Direction) -> Result<String, Status> {
         let expressions = Parser::parse(script).map_err(|error| {
-            Status::invalid_argument(format!("Script does not parse: {}", error))
+            Status::invalid_argument(crate::i18n::text_args("server-template-feee6d9dd0c0", &[("v0", format!("{}", error))]))
         })?;
 
         let mut collector = EditCollector {

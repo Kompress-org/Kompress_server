@@ -126,18 +126,12 @@ pub async fn prepare_script_context(
                     .as_deref()
                     .is_some_and(is_prohibited_reference_type)
                 {
-                    return Err(Status::failed_precondition(format!(
-                        "Script input '{}.{}' has a prohibited type",
-                        table, column
-                    )));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-5ef2ce6b4757", &[("v0", format!("{}", table)), ("v1", format!("{}", column))])));
                 }
 
                 let value = if table == current_table {
                     let value = row_data.get(&column).ok_or_else(|| {
-                        Status::failed_precondition(format!(
-                            "Declared script input '{}.{}' is missing from the row snapshot",
-                            table, column
-                        ))
+                        Status::failed_precondition(crate::i18n::text_args("server-template-4eb7e03d54d1", &[("v0", format!("{}", table)), ("v1", format!("{}", column))]))
                     })?;
                     if let Some(currency) = row_money_currencies.get(&column) {
                         script_value(value, Some("money"), Some(currency))?
@@ -152,25 +146,16 @@ pub async fn prepare_script_context(
                         .try_get::<Option<String>, _>("link_column")
                         .map_err(internal_row_error)?
                         .ok_or_else(|| {
-                            Status::failed_precondition(format!(
-                                "Declared script input '{}.{}' has no resolved link",
-                                table, column
-                            ))
+                            Status::failed_precondition(crate::i18n::text_args("server-template-1ea2c6455e29", &[("v0", format!("{}", table)), ("v1", format!("{}", column))]))
                         })?;
                     let row_id = row_data
                         .get(&foreign_key)
                         .ok_or_else(|| {
-                            Status::failed_precondition(format!(
-                                "Declared script input '{}.{}' requires missing foreign key '{}'",
-                                table, column, foreign_key
-                            ))
+                            Status::failed_precondition(crate::i18n::text_args("server-template-d593ab9f207b", &[("v0", format!("{}", table)), ("v1", format!("{}", column)), ("v2", format!("{}", foreign_key))]))
                         })?
                         .parse::<i64>()
                         .map_err(|_| {
-                            Status::failed_precondition(format!(
-                                "Foreign key '{}' is not a valid row id",
-                                foreign_key
-                            ))
+                            Status::failed_precondition(crate::i18n::text_args("server-template-7c907eacb149", &[("v0", format!("{}", foreign_key))]))
                         })?;
 
                     if let Some(value) =
@@ -182,10 +167,7 @@ pub async fn prepare_script_context(
                             .try_get("physical_name")
                             .map_err(internal_row_error)?;
                         let physical_column = physical_column.ok_or_else(|| {
-                            Status::failed_precondition(format!(
-                                "Declared script input '{}.{}' no longer exists",
-                                table, column
-                            ))
+                            Status::failed_precondition(crate::i18n::text_args("server-template-d5e270f228e9", &[("v0", format!("{}", table)), ("v1", format!("{}", column))]))
                         })?;
                         ensure_identifier(&dependency_schema, "schema")?;
                         ensure_table_identifier(&table)?;
@@ -215,10 +197,7 @@ pub async fn prepare_script_context(
                                         ))
                                     })?
                                     .ok_or_else(|| {
-                                        Status::failed_precondition(format!(
-                                            "Required row '{}.{}' is deleted or does not exist",
-                                            table, row_id
-                                        ))
+                                        Status::failed_precondition(crate::i18n::text_args("server-template-8222f13d0e36", &[("v0", format!("{}", table)), ("v1", format!("{}", row_id))]))
                                     })?;
                             match read_optional_money(&money_row, &physical_column, currency)? {
                                 Some(money) => ScriptValue::Money(money),
@@ -242,10 +221,7 @@ pub async fn prepare_script_context(
                                     ))
                                 })?
                                 .ok_or_else(|| {
-                                    Status::failed_precondition(format!(
-                                        "Required row '{}.{}' is deleted or does not exist",
-                                        table, row_id
-                                    ))
+                                    Status::failed_precondition(crate::i18n::text_args("server-template-8222f13d0e36", &[("v0", format!("{}", table)), ("v1", format!("{}", row_id))]))
                                 })?;
                             ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type)?)
                         } else {
@@ -264,10 +240,7 @@ pub async fn prepare_script_context(
                                     ))
                                 })?
                                 .ok_or_else(|| {
-                                    Status::failed_precondition(format!(
-                                        "Required row '{}.{}' is deleted or does not exist",
-                                        table, row_id
-                                    ))
+                                    Status::failed_precondition(crate::i18n::text_args("server-template-8222f13d0e36", &[("v0", format!("{}", table)), ("v1", format!("{}", row_id))]))
                                 })?;
                             script_value(&value, field_type.as_deref(), currency.as_deref())?
                         }
@@ -382,16 +355,10 @@ pub(crate) async fn aggregate_dependency_value(
         (AggregateOperation::Any, Some(_)) => "BOOL_OR(value)::TEXT",
         (AggregateOperation::All, Some(_)) => "BOOL_AND(value)::TEXT",
         (AggregateOperation::CountRows | AggregateOperation::Exists, _) => {
-            return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' does not accept a column",
-                operation
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ccab61f615df", &[("v0", format!("{}", operation))])));
         }
         _ => {
-            return Err(Status::invalid_argument(format!(
-                "Unsupported related aggregate operation '{}'",
-                operation
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-81cc0cd970c1", &[("v0", format!("{}", operation))])));
         }
     };
 
@@ -408,11 +375,7 @@ pub(crate) async fn aggregate_dependency_value(
 
     let money_currency = if is_money_aggregate {
         let currency_code = currency.ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Money aggregate input '{}.{}' has no currency",
-                target_table,
-                column.unwrap_or_default()
-            ))
+            Status::failed_precondition(crate::i18n::text_args("server-template-8975a0c291f7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column.unwrap_or_default()))]))
         })?;
         money_from_decimal(Decimal::ZERO, currency_code).map_err(Status::failed_precondition)?;
         Some(currency_code)
@@ -436,7 +399,7 @@ pub(crate) async fn aggregate_dependency_value(
             return empty_aggregate_value(operation, money_currency);
         }
         let row_id = value.parse::<i64>().map_err(|_| {
-            Status::failed_precondition(format!("Foreign key '{}' is not a valid row id", column))
+            Status::failed_precondition(crate::i18n::text_args("server-template-7c907eacb149", &[("v0", format!("{}", column))]))
         })?;
         (row_id, path[0].to_table.as_str(), &path[1..])
     } else if let Some(row_id) = current_row_id {
@@ -541,10 +504,7 @@ fn pending_current_row_aggregate_value(
         (AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Any | AggregateOperation::All, _) => {
             Ok(ScriptValue::Plain(value.unwrap_or_default().to_string()))
         }
-        (operation, _) => Err(Status::invalid_argument(format!(
-            "Unsupported related aggregate operation '{}'",
-            operation
-        ))),
+        (operation, _) => Err(Status::invalid_argument(crate::i18n::text_args("server-template-81cc0cd970c1", &[("v0", format!("{}", operation))]))),
     }
 }
 
@@ -562,7 +522,7 @@ fn empty_aggregate_value(
 
 fn money_aggregate_value(value: &str, currency_code: &str) -> Result<ScriptValue, Status> {
     let amount = parse_decimal_exact(value).map_err(|_| {
-        Status::failed_precondition(format!("Invalid stored money amount: {}", value))
+        Status::failed_precondition(crate::i18n::text_args("server-template-5566ec861a4a", &[("v0", format!("{}", value))]))
     })?;
     money_from_decimal(amount, currency_code)
         .map(ScriptValue::Money)
@@ -637,7 +597,7 @@ fn script_value(
         let currency = currency
             .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8717a5eb368"))?;
         let amount = parse_decimal_exact(value).map_err(|_| {
-            Status::failed_precondition(format!("Invalid stored money amount: {}", value))
+            Status::failed_precondition(crate::i18n::text_args("server-template-5566ec861a4a", &[("v0", format!("{}", value))]))
         })?;
         return money_from_decimal(amount, currency)
             .map(ScriptValue::Money)
@@ -680,10 +640,7 @@ fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
     if valid {
         Ok(())
     } else {
-        Err(Status::failed_precondition(format!(
-            "Stored {} '{}' is not a safe SQL identifier",
-            kind, identifier
-        )))
+        Err(Status::failed_precondition(crate::i18n::text_args("server-template-910e1ce262c8", &[("v0", format!("{}", kind)), ("v1", format!("{}", identifier))])))
     }
 }
 
@@ -694,10 +651,7 @@ fn ensure_table_identifier(identifier: &str) -> Result<(), Status> {
     )
     .map(|_| ())
     .map_err(|_| {
-        Status::failed_precondition(format!(
-            "Stored table '{}' is not a valid table identifier",
-            identifier
-        ))
+        Status::failed_precondition(crate::i18n::text_args("server-template-6a6afc04b21d", &[("v0", format!("{}", identifier))]))
     })
 }
 

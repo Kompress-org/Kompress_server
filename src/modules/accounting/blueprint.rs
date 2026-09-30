@@ -51,7 +51,7 @@ fn decode<T: serde::de::DeserializeOwned>(settings: &BlueprintSettings) -> Resul
     serde_json::from_value(serde_json::to_value(settings).map_err(|error| {
         crate::error::internal(format!("Failed to encode accounting blueprint: {error}"))
     })?)
-    .map_err(|error| Status::invalid_argument(format!("Invalid accounting blueprint: {error}")))
+    .map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-d619b923a684", &[("v0", format!("{}", error))])))
 }
 
 fn encode<T: Serialize>(settings: T) -> Result<BlueprintSettings, Status> {
@@ -116,10 +116,7 @@ impl ProfileBlueprint for AccountingBlueprint {
                 &accounting.credit,
             ] {
                 if !columns.contains(physical.as_str()) {
-                    return Err(Status::invalid_argument(format!(
-                        "Blueprint accounting definition on '{}' references missing column '{}'",
-                        table.name, physical
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-1d920bd01f8e", &[("v0", format!("{}", table.name)), ("v1", format!("{}", physical))])));
                 }
             }
         }
@@ -130,10 +127,7 @@ impl ProfileBlueprint for AccountingBlueprint {
                     .iter()
                     .any(|physical| !columns.contains(physical.as_str()))
             {
-                return Err(Status::invalid_argument(format!(
-                    "Blueprint accounting-transfer definition on '{}' is incomplete",
-                    table.name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8ad3076d40d1", &[("v0", format!("{}", table.name))])));
             }
         }
         Ok(())
@@ -198,9 +192,7 @@ impl ProfileBlueprint for AccountingBlueprint {
                 WHERE schema_id = $1",
         ).bind(schema_id).fetch_optional(&mut **tx).await
             .map_err(internal("Failed to inspect blueprint account catalogue dependency"))?
-            .ok_or_else(|| Status::failed_precondition(format!(
-                "Cannot export table '{}': it requires a dynamic ACCOUNT catalogue, but the profile has none", table.name
-            )))?;
+            .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-82fd426d89b2", &[("v0", format!("{}", table.name))])))?;
         Ok(vec![(catalog_id, "ACCOUNT catalogue".to_string())])
     }
 
@@ -487,10 +479,7 @@ async fn insert_accounting_contracts(
     }
     if let Some(transfer) = &settings.accounting_transfer {
         if transfer.columns.len() != 12 {
-            return Err(Status::invalid_argument(format!(
-                "Accounting transfer definition for '{}' is incomplete",
-                table_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-eef7ec7adc31", &[("v0", format!("{}", table_name))])));
         }
         sqlx::query(
             r#"INSERT INTO table_accounting_transfer_definitions

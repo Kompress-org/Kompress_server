@@ -59,9 +59,7 @@ impl ExportRegistry {
             let mut unique = HashSet::new();
             for id in requested {
                 if id.provider() == *module || !exports.contains_key(id) || !unique.insert(*id) {
-                    return Err(Status::failed_precondition(format!(
-                        "Module '{module}' must request a registered export from another module exactly once"
-                    )));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2c320046f2b5", &[("v0", format!("{}", module))])));
                 }
             }
         }

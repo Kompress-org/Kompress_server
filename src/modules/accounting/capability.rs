@@ -297,10 +297,7 @@ impl Capability for AccountingCapability {
                 &column.field_type,
             ) && input.data.contains_key(&column.name)
         }) {
-            return Err(Status::invalid_argument(format!(
-                "Accounting transfer source column '{}' is read-only",
-                input.names.alias(&column.name)?,
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4969001c45e3", &[("v0", format!("{}", input.names.alias(&column.name)?))])));
         }
         if let Some(column) = input.columns.iter().find(|column| column.field_type == super::schema::TRANSFER_TARGET_PERIOD_TYPE) {
             let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
@@ -377,7 +374,7 @@ impl Capability for AccountingCapability {
             && error.constraint() == Some("account_catalog_account_unique")
         {
             return state.map(|path| {
-                Status::already_exists(format!("Account path '{}' already exists", path.0))
+                Status::already_exists(crate::i18n::text_args("server-template-fd6936dcb9fa", &[("v0", format!("{}", path.0))]))
             });
         }
         None

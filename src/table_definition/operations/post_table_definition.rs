@@ -44,24 +44,15 @@ type SqlColumnDefinition = ManagedColumnDefinition;
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot be empty",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-771394918cac", &[("v0", format!("{}", identifier_type))])));
     }
 
     if s.starts_with('_') {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot start with underscore",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fc35d4162989", &[("v0", format!("{}", identifier_type))])));
     }
 
     if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot start with a number",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-31f41663aac2", &[("v0", format!("{}", identifier_type))])));
     }
 
     let invalid_chars: Vec<char> = s
@@ -70,17 +61,11 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         .collect();
 
     if !invalid_chars.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{} contains invalid characters: {:?}. Only lowercase letters, numbers, and underscores are allowed",
-            identifier_type, invalid_chars
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-16269c449b23", &[("v0", format!("{}", identifier_type)), ("v1", format!("{:?}", invalid_chars))])));
     }
 
     if s.chars().any(|c| c.is_ascii_uppercase()) {
-        return Err(Status::invalid_argument(format!(
-            "{} contains uppercase letters. Only lowercase letters are allowed",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3570e8f20791", &[("v0", format!("{}", identifier_type))])));
     }
 
     Ok(())
@@ -111,19 +96,13 @@ pub(crate) fn validate_user_profile(s: &str) -> Result<String, Status> {
 
 pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
     if s != s.trim() {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot have leading or trailing whitespace",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c5651b5ba5c6", &[("v0", format!("{}", identifier_type))])));
     }
 
     validate_identifier_format(s, identifier_type)?;
 
     if s.len() > MAX_IDENTIFIER_LENGTH {
-        return Err(Status::invalid_argument(format!(
-            "{} '{}' exceeds the {} character limit.",
-            identifier_type, s, MAX_IDENTIFIER_LENGTH
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-aa679e2c75e2", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", s)), ("v2", format!("{}", MAX_IDENTIFIER_LENGTH))])));
     }
 
     Ok(s.to_string())
@@ -155,13 +134,10 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fd82c9aaced2"));
     }
     if is_system_column(&canonical) && !crate::capabilities::registry().allows_system_column_alias(&canonical) {
-        return Err(Status::invalid_argument(format!(
-            "Column alias cannot be a system column name: {}",
-            system_column_names()
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ee0e6f2e1256", &[("v0", format!("{}", system_column_names()
                 .map(|name| format!("'{name}'"))
                 .collect::<Vec<_>>()
-                .join(", ")
-        )));
+                .join(", ")))])));
     }
 
     Ok(alias)
@@ -182,21 +158,15 @@ pub(crate) fn validate_table_identifier(
         TableIdentifierKind::Reference { label } => label,
     };
     if table_name.is_empty() {
-        return Err(Status::invalid_argument(format!("{} cannot be empty", identifier_type)));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-771394918cac", &[("v0", format!("{}", identifier_type))])));
     }
     if table_name != table_name.trim() {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot have leading or trailing whitespace",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c5651b5ba5c6", &[("v0", format!("{}", identifier_type))])));
     }
     if !table_name.chars().all(|character| {
         character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
     }) {
-        return Err(Status::invalid_argument(format!(
-            "{} contains invalid characters. Only ASCII letters, numbers, underscores, and hyphens are allowed",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-113405ff0423", &[("v0", format!("{}", identifier_type))])));
     }
     if !table_name
         .chars()
@@ -207,10 +177,7 @@ pub(crate) fn validate_table_identifier(
             .last()
             .is_some_and(|character| character.is_ascii_alphanumeric())
     {
-        return Err(Status::invalid_argument(format!(
-            "{} must start and end with a letter or number",
-            identifier_type
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d832080603c1", &[("v0", format!("{}", identifier_type))])));
     }
 
     let max_length = match kind {
@@ -223,28 +190,18 @@ pub(crate) fn validate_table_identifier(
         } else {
             ""
         };
-        return Err(Status::invalid_argument(format!(
-            "{} '{}' exceeds the {} character limit.{}",
-            identifier_type, table_name, max_length, explanation
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-66bdc3b1036e", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", table_name)), ("v2", format!("{}", max_length)), ("v3", format!("{}", explanation))])));
     }
 
     let canonical = common::alias::canonical_table_name(table_name);
     if kind == TableIdentifierKind::UserTable
         && (canonical == QUANTITY_LEDGER_TABLE_NAME || crate::capabilities::registry().reserved_table(&canonical))
     {
-        return Err(Status::invalid_argument(format!(
-            "Table name '{}' is reserved",
-            table_name
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ce92e6fe66de", &[("v0", format!("{}", table_name))])));
     }
 
     if is_invalid_table_name(table_name) {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot be a system column name: {}",
-            identifier_type,
-            system_column_name_list()
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d51fe90bc2a6", &[("v0", format!("{}", identifier_type)), ("v1", format!("{}", system_column_name_list()))])));
     }
 
     Ok(table_name.to_string())
@@ -255,9 +212,7 @@ pub(crate) fn resolve_money_currency(
     default_currency: Option<&str>,
     column_name: &str,
 ) -> Result<String, Status> {
-    let currency = explicit.or(default_currency).ok_or_else(|| Status::invalid_argument(format!(
-        "Currency is required for MONEY column '{column_name}' when neither the table nor profile has a default",
-    )))?;
+    let currency = explicit.or(default_currency).ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-927d43609d25", &[("v0", format!("{}", column_name))])))?;
     normalize_currency_code(currency)
 }
 
@@ -326,20 +281,14 @@ fn prepare_table_definition_with_scope(
         let col_name = validate_column_alias(&col_def.name)?;
 
         if !seen_columns.insert(canonical_alias(&col_name)) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate column name '{}'",
-                col_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0e4fc6ecaeaf", &[("v0", format!("{}", col_name))])));
         }
 
         map_field_type(&col_def.field_type)?;
 
         if let Some(linked_table_name) = link_target(&col_def.field_type) {
             if canonical_table_name(&linked_table_name) == canonical_table_name(&table_name) {
-                return Err(Status::invalid_argument(format!(
-                    "Link '{}' cannot point at the table being created",
-                    col_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f59242d48af6", &[("v0", format!("{}", col_name))])));
             }
             links.push((linked_table_name, col_name.clone()));
         }
@@ -348,10 +297,7 @@ fn prepare_table_definition_with_scope(
         let rounding = MoneyRounding::try_from(col_def.rounding)
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
         if !is_money && rounding != MoneyRounding::None {
-            return Err(Status::invalid_argument(format!(
-                "Money settings can only be applied to MONEY column '{}'",
-                col_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c455f6709a45", &[("v0", format!("{}", col_name))])));
         }
         let currency = if is_money {
             if col_def.currency.is_empty() {
@@ -361,10 +307,7 @@ fn prepare_table_definition_with_scope(
             }
         } else {
             if !col_def.currency.is_empty() {
-                return Err(Status::invalid_argument(format!(
-                    "Currency can only be applied to MONEY column '{}'",
-                    col_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-87b9f417f08f", &[("v0", format!("{}", col_name))])));
             }
             None
         };
@@ -422,16 +365,10 @@ fn prepare_table_definition_with_scope(
             ));
         }
         if !stored_columns.iter().any(|stored| stored.name == *column) {
-            return Err(Status::invalid_argument(format!(
-                "Row display column '{}' does not exist in the table definition",
-                column
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6b1080fa47fa", &[("v0", format!("{}", column))])));
         }
         if !seen_display_columns.insert(column.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Row display column '{}' is listed more than once",
-                column
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ca92b915e26d", &[("v0", format!("{}", column))])));
         }
     }
 
@@ -441,24 +378,15 @@ fn prepare_table_definition_with_scope(
         let idx_name = validate_column_alias(&idx)?;
 
         if !seen_indexes.insert(idx_name.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate index '{}'",
-                idx_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c051a5e1c9b5", &[("v0", format!("{}", idx_name))])));
         }
 
         if links.iter().any(|(_, name)| name == &idx_name) {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' is indexed automatically",
-                idx_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d940677b096e", &[("v0", format!("{}", idx_name))])));
         }
 
         if !requested_column_names.contains(&idx_name) {
-            return Err(Status::invalid_argument(format!(
-                "Index column '{}' not found",
-                idx_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-25d8b0f138ea", &[("v0", format!("{}", idx_name))])));
         }
 
         indexes.push(idx_name);
@@ -582,9 +510,7 @@ pub(crate) async fn execute_table_definition(
     .await
     .map_err(|error| crate::error::internal(format!("Table-scope lookup failed: {error}")))?;
     if conflicting_scope {
-        return Err(Status::already_exists(format!(
-            "Table '{table_name}' already exists in the other table scope"
-        )));
+        return Err(Status::already_exists(crate::i18n::text_args("server-template-f7fb23031210", &[("v0", format!("{}", table_name))])));
     }
 
     let profile_is_new = schema_id.is_none();
@@ -655,7 +581,7 @@ pub(crate) async fn execute_table_definition(
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
         let linked_id = linked_table.ok_or_else(|| {
-            Status::not_found(format!("Linked table {} not found", linked_table_name))
+            Status::not_found(crate::i18n::text_args("server-template-fae56fa54aed", &[("v0", format!("{}", linked_table_name))]))
         })?;
         resolved_links.push((linked_id, link_name));
     }

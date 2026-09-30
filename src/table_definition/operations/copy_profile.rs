@@ -336,10 +336,7 @@ fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>
     for table_name in table_names {
         let table_name = validate_table_identifier(&table_name, TableIdentifierKind::UserTable)?;
         if !seen.insert(common::alias::canonical_table_name(&table_name)) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate table name '{}'",
-                table_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fbe50bed4fe1", &[("v0", format!("{}", table_name))])));
         }
         validated.push(table_name);
     }
@@ -367,10 +364,7 @@ fn select_source_tables(
 
     for table_name in selected_table_names {
         if !available.contains(&common::alias::canonical_table_name(table_name)) {
-            return Err(Status::not_found(format!(
-                "Selected table '{}' not found in source profile",
-                table_name
-            )));
+            return Err(Status::not_found(crate::i18n::text_args("server-template-80b5298f21ac", &[("v0", format!("{}", table_name))])));
         }
     }
 
@@ -406,10 +400,7 @@ fn select_links(
                         link.source_table_name, link.linked_table_name
                     ));
                 } else {
-                    return Err(Status::failed_precondition(format!(
-                        "Selected table '{}' depends on unselected linked table '{}'",
-                        link.source_table_name, link.linked_table_name
-                    )));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c5e244907417", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))])));
                 }
             }
             Ok(link)
@@ -516,10 +507,7 @@ fn ensure_selected_tables_do_not_exist(
 ) -> Result<(), Status> {
     for table in source_tables {
         if target_existing_tables.contains_key(&common::alias::canonical_table_name(&table.table_name)) {
-            return Err(Status::already_exists(format!(
-                "Target profile already has table '{}'",
-                table.table_name
-            )));
+            return Err(Status::already_exists(crate::i18n::text_args("server-template-260c3244910f", &[("v0", format!("{}", table.table_name))])));
         }
     }
 

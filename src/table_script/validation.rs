@@ -200,11 +200,7 @@ pub(crate) fn validate_no_target_column_self_reference(
             Ok(resolved) if resolved.link.is_none()
         );
         if reads_own_row && column == target_column {
-            return Err(Status::invalid_argument(format!(
-                "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                target_column,
-                resolver.source_table()
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e24bd9257cd1", &[("v0", format!("{}", target_column)), ("v1", format!("{}", resolver.source_table()))])));
         }
     }
 
@@ -219,7 +215,7 @@ pub(crate) async fn validate_math_operations_column_types(
     expressions: &[ExprKind],
 ) -> Result<(), Status> {
     let column_refs = math_column_references(expressions)
-        .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
+        .map_err(|e| Status::invalid_argument(crate::i18n::text_args("server-template-4522195289f1", &[("v0", format!("{}", e))])))?;
     // Columns live on the table a name resolves to, never on the name as
     // written: an alias such as `odberatel` is not the name of any table.
     let column_refs = column_refs
@@ -278,25 +274,13 @@ pub(crate) async fn validate_math_operations_column_types(
                     .iter()
                     .any(|&prohibited| normalized_type.starts_with(prohibited))
                 {
-                    return Err(Status::invalid_argument(format!(
-                        "Cannot use column '{}' of type '{}' from table '{}' in mathematical operations. Mathematical operations cannot use columns of type: {}",
-                        column_name,
-                        column_type,
-                        table_name,
-                        MATH_PROHIBITED_TYPES.join(", ")
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-642549a3f733", &[("v0", format!("{}", column_name)), ("v1", format!("{}", column_type)), ("v2", format!("{}", table_name)), ("v3", format!("{}", MATH_PROHIBITED_TYPES.join(", ")))])));
                 }
             } else {
-                return Err(Status::invalid_argument(format!(
-                    "Script references column '{}' in table '{}' but this column does not exist",
-                    column_name, table_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3c6c94f795e7", &[("v0", format!("{}", column_name)), ("v1", format!("{}", table_name))])));
             }
         } else {
-            return Err(Status::invalid_argument(format!(
-                "Script references table '{}' in mathematical operations but this table does not exist in this schema",
-                table_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6284139cb278", &[("v0", format!("{}", table_name))])));
         }
     }
 
@@ -310,7 +294,7 @@ pub(crate) fn validate_target_column(
     table_columns: &Value,
 ) -> Result<String, String> {
     if SYSTEM_COLUMNS.contains(&target) {
-        return Err(format!("Cannot override system column: {}", target));
+        return Err(crate::i18n::text_args("server-template-59c0b0d9cc0f", &[("v0", format!("{}", target))]));
     }
 
     // Parse the columns JSON into a vector of strings
@@ -325,20 +309,12 @@ pub(crate) fn validate_target_column(
     })?;
     let column_type = column.field_type.clone();
     if is_ledger_backed(column) {
-        return Err(format!(
-            "Ledger-backed column '{}' cannot have a Steel script",
-            target
-        ));
+        return Err(crate::i18n::text_args("server-template-bd40a155c449", &[("v0", format!("{}", target))]));
     }
 
     // Check if the target column type is prohibited
     if is_prohibited_target_type(&column_type) {
-        return Err(format!(
-            "Cannot create script for column '{}' with type '{}'. Steel scripts cannot target columns of type: {}",
-            target,
-            column_type,
-            PROHIBITED_TARGET_TYPES.join(", ")
-        ));
+        return Err(crate::i18n::text_args("server-template-dabf3ca2762c", &[("v0", format!("{}", target)), ("v1", format!("{}", column_type)), ("v2", format!("{}", PROHIBITED_TARGET_TYPES.join(", ")))]));
     }
 
     // Add helpful info for boolean columns
@@ -452,10 +428,7 @@ pub(crate) async fn validate_script_column_references(
                 }
             }
         } else {
-            return Err(Status::invalid_argument(format!(
-                "Script references table '{}' which does not exist in this schema",
-                table_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f912feac72d6", &[("v0", format!("{}", table_name))])));
         }
     }
 
@@ -481,10 +454,7 @@ pub(crate) async fn validate_related_aggregates(
             *operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Count | AggregateOperation::CountDistinct | AggregateOperation::Any | AggregateOperation::All
         ) {
-            return Err(Status::invalid_argument(format!(
-                "Unsupported related aggregate operation '{}'",
-                operation
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-81cc0cd970c1", &[("v0", format!("{}", operation))])));
         }
 
         let (table_id, columns) = sqlx::query_as::<_, (i64, serde_json::Value)>(
@@ -495,7 +465,7 @@ pub(crate) async fn validate_related_aggregates(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
-        .ok_or_else(|| Status::invalid_argument(format!("Table '{}' does not exist", table)))?;
+        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-1a0df6ce9207", &[("v0", format!("{}", table))])))?;
         let columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_validation_columns(&mut *connection, table_id, columns).await?)
             .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
@@ -503,7 +473,7 @@ pub(crate) async fn validate_related_aggregates(
             .find(|definition| definition.name == column.as_str())
             .map(|definition| definition.field_type.to_lowercase())
             .ok_or_else(|| {
-                Status::invalid_argument(format!("Column '{}.{}' does not exist", table, column))
+                Status::invalid_argument(crate::i18n::text_args("server-template-28196db56695", &[("v0", format!("{}", table)), ("v1", format!("{}", column))]))
             })?;
 
         if matches!(*operation, AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max)
@@ -511,16 +481,10 @@ pub(crate) async fn validate_related_aggregates(
             && field_type != "money"
             && field_type != "numeric"
         {
-            return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' requires an int or numeric column, got '{}' for '{}.{}'",
-                operation, field_type, table, column
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-91887bcf6080", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))])));
         }
         if matches!(*operation, AggregateOperation::Any | AggregateOperation::All) && field_type != "boolean" {
-            return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' requires a boolean column, got '{}' for '{}.{}'",
-                operation, field_type, table, column
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-03609f36ea4b", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))])));
         }
     }
     Ok(())
@@ -538,13 +502,7 @@ fn validate_referenced_column_type(
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_reference_type(&col_def.field_type) {
-            return Err(format!(
-                "Script references column '{}' in table '{}' which has prohibited type '{}'. Steel scripts cannot access columns of type: {}",
-                column_name,
-                table_name,
-                col_def.field_type,
-                PROHIBITED_REFERENCE_TYPES.join(", ")
-            ));
+            return Err(crate::i18n::text_args("server-template-778e2516e63c", &[("v0", format!("{}", column_name)), ("v1", format!("{}", table_name)), ("v2", format!("{}", col_def.field_type)), ("v3", format!("{}", PROHIBITED_REFERENCE_TYPES.join(", ")))]));
         }
 
         let normalized_type = normalize_data_type(&col_def.field_type);
@@ -556,10 +514,7 @@ fn validate_referenced_column_type(
             );
         }
     } else {
-        return Err(format!(
-            "Script references column '{}' in table '{}' but this column does not exist",
-            column_name, table_name
-        ));
+        return Err(crate::i18n::text_args("server-template-3c6c94f795e7", &[("v0", format!("{}", column_name)), ("v1", format!("{}", table_name))]));
     }
 
     Ok(())
@@ -701,11 +656,7 @@ fn infer_call_type(
 
     if let Some(call) = roles_of(&function) {
         if list.args.len() != call.argument_count {
-            return Err(format!(
-                "{} requires exactly {} arguments",
-                function,
-                call.argument_count - 1
-            ));
+            return Err(crate::i18n::text_args("server-template-c9b1430c4527", &[("v0", format!("{}", function)), ("v1", format!("{}", call.argument_count - 1))]));
         }
     }
 
@@ -747,14 +698,14 @@ fn infer_call_type(
     let require_money = |index: usize| -> Result<Option<String>, String> {
         match argument_types.get(index) {
             Some(ScriptValueType::Money(currency)) => Ok(currency.clone()),
-            _ => Err(format!("{} argument {} must be money", function, index + 1)),
+            _ => Err(crate::i18n::text_args("server-template-6b34ff925249", &[("v0", format!("{}", function)), ("v1", format!("{}", index + 1))])),
         }
     };
     let require_same_money = || -> Result<Option<String>, String> {
         let left = require_money(0)?;
         let right = require_money(1)?;
         if let (Some(left), Some(right)) = (&left, &right) {
-            if left != right { return Err(format!("{} cannot combine {} with {}", function, left, right)); }
+            if left != right { return Err(crate::i18n::text_args("server-template-2bf7b52e9f4d", &[("v0", format!("{}", function)), ("v1", format!("{}", left)), ("v2", format!("{}", right))])); }
         }
         Ok(left.or(right))
     };
@@ -775,10 +726,7 @@ fn infer_call_type(
         "money-mul" | "money-div" => {
             let currency = require_money(0)?;
             if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
-                return Err(format!(
-                    "{} second argument must be a decimal scalar",
-                    function
-                ));
+                return Err(crate::i18n::text_args("server-template-fbb069d30e3b", &[("v0", format!("{}", function))]));
             }
             Ok(ScriptValueType::Money(currency))
         }
@@ -791,10 +739,7 @@ fn infer_call_type(
             let expected_currency = literal(2)?;
             require_iso_currency_code(&expected_currency)?;
             if actual_currency.as_ref().is_some_and(|actual| actual != &expected_currency) {
-                return Err(format!(
-                    "Currency mismatch: expected {}, got {}",
-                    expected_currency, actual_currency.unwrap_or_default()
-                ));
+                return Err(crate::i18n::text_args("server-template-d52e36b77f02", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", actual_currency.unwrap_or_default()))]));
             }
             Ok(ScriptValueType::Decimal)
         }
@@ -807,10 +752,7 @@ fn infer_call_type(
                 .iter()
                 .any(|value| matches!(value, ScriptValueType::Money(_)))
             {
-                return Err(format!(
-                    "Money cannot be used with '{}'; use an explicit money-* function",
-                    function
-                ));
+                return Err(crate::i18n::text_args("server-template-a2cec5a9025d", &[("v0", format!("{}", function))]));
             }
             if matches!(
                 function,
@@ -834,10 +776,7 @@ fn infer_call_type(
                 .iter()
                 .any(|value| matches!(value, ScriptValueType::Money(_)))
             {
-                Err(format!(
-                    "Money may not be passed to '{}'; use an explicit money-* function",
-                    function
-                ))
+                Err(crate::i18n::text_args("server-template-4238da122cf5", &[("v0", format!("{}", function))]))
             } else {
                 Ok(ScriptValueType::Unknown)
             }
@@ -863,9 +802,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         // table's row, so the name has to resolve to one.
         let resolved = resolver.resolve_stored(name_in_script).map_err(Status::from)?;
         if resolved.link.is_none() {
-            return Err(Status::invalid_argument(format!(
-                "Ledger effect target '{name_in_script}' must be a link, not this table itself"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3526bc4e64a4", &[("v0", format!("{}", name_in_script))])));
         }
         let target_table = resolved.target_table;
         let columns = sqlx::query_scalar::<_, serde_json::Value>(
@@ -888,10 +825,7 @@ pub(crate) async fn validate_ledger_effect_targets(
             .iter()
             .find(|column| column.name == target_column.as_str())
             .ok_or_else(|| {
-                Status::invalid_argument(format!(
-                    "Ledger effect target column '{}.{}' does not exist",
-                    target_table, target_column
-                ))
+                Status::invalid_argument(crate::i18n::text_args("server-template-b08f7033e7c7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", target_column))]))
             })?;
         let boolean_effect = *operation == LedgerEffectOperation::Boolean;
         let valid_target = if boolean_effect {
@@ -902,16 +836,11 @@ pub(crate) async fn validate_ledger_effect_targets(
             column.quantity_ledger && !has_boolean_ledger(column)
         };
         if !valid_target {
-            return Err(Status::invalid_argument(format!(
-                "{} effect cannot target '{}.{}'",
-                if boolean_effect {
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-91965e146ec1", &[("v0", format!("{}", if boolean_effect {
                     "Boolean ledger"
                 } else {
                     "Quantity ledger"
-                },
-                target_table,
-                target_column
-            )));
+                })), ("v1", format!("{}", target_table)), ("v2", format!("{}", target_column))])));
         }
     }
     Ok(())
@@ -948,10 +877,7 @@ pub(crate) async fn validate_money_expression(
                     (!column.currency.is_empty())
                         .then_some(column.currency.clone())
                         .ok_or_else(|| {
-                            Status::failed_precondition(format!(
-                                "Money column '{}.{}' has no currency",
-                                table, column.name
-                            ))
+                            Status::failed_precondition(crate::i18n::text_args("server-template-b85e3d81cda2", &[("v0", format!("{}", table)), ("v1", format!("{}", column.name))]))
                         })?,
                 ))
             } else if crate::capabilities::registry().decimal_type(&column.field_type) {
@@ -992,10 +918,7 @@ pub(crate) async fn validate_money_expression(
         match result_type {
             ScriptValueType::Money(None) => Ok(()),
             ScriptValueType::Money(Some(currency)) if currency == expected_currency => Ok(()),
-            ScriptValueType::Money(Some(currency)) => Err(Status::invalid_argument(format!(
-                "Money target uses {}, but script returns {}",
-                expected_currency, currency
-            ))),
+            ScriptValueType::Money(Some(currency)) => Err(Status::invalid_argument(crate::i18n::text_args("server-template-c27753e8cc8e", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", currency))]))),
             _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-690affce408e")),
         }
     } else if matches!(result_type, ScriptValueType::Money(_)) {

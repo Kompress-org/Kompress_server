@@ -29,9 +29,7 @@ pub fn validate_grant_rules(
     action: &str,
 ) -> Result<(), Status> {
     if !is_grantable_action(object, action) {
-        return Err(Status::invalid_argument(format!(
-            "Action must be one of {DATA_ACTIONS:?}, or deny_read for internal error diagnostics"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e8512c5c8d73", &[("v0", format!("{:?}", DATA_ACTIONS))])));
     }
     if !is_grantable_object(object) {
         return Err(Status::invalid_argument(format!(
@@ -47,9 +45,7 @@ pub fn validate_grant_rules(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2767e5f83e15"));
     }
     if !outranks(actor, target) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not edit the permissions of '{target}'"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
     }
     // A structural role may be handed what looks at data, what takes a copy
     // out, and the bulk load that fills a deployment -- but never the bare row

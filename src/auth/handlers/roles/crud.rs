@@ -45,14 +45,10 @@ pub async fn add_role(
     // in Rust precisely so the system-shaping plane cannot be extended through
     // the API.
     if rbac::is_structural(name) {
-        return Err(Status::already_exists(format!(
-            "Role '{name}' is a built-in structural role"
-        )));
+        return Err(Status::already_exists(crate::i18n::text_args("server-template-e120b4f9a225", &[("v0", format!("{}", name))])));
     }
     if !rbac::outranks(&actor, name) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not create a role at or above its own authority"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-54e0a6d0b271", &[("v0", format!("{}", actor))])));
     }
 
     let parent = match payload.parent.trim() {
@@ -66,9 +62,7 @@ pub async fn add_role(
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd0a5ddcdfe7"));
             }
             if !rbac::outranks(&actor, &parent) {
-                return Err(Status::permission_denied(format!(
-                    "Role '{actor}' may not hand out the permissions of '{parent}'"
-                )));
+                return Err(Status::permission_denied(crate::i18n::text_args("server-template-6760bdb6ac6c", &[("v0", format!("{}", actor)), ("v1", format!("{}", parent))])));
             }
             Some(parent)
         }
@@ -90,7 +84,7 @@ pub async fn add_role(
             .as_database_error()
             .is_some_and(|error| error.constraint() == Some("roles_pkey"))
         {
-            Status::already_exists(format!("Role '{name}' already exists"))
+            Status::already_exists(crate::i18n::text_args("server-template-5cba59b72773", &[("v0", format!("{}", name))]))
         } else {
             database_error(error)
         }
@@ -129,14 +123,10 @@ pub async fn remove_role(
     let role = load_role(pool, name).await?;
 
     if role.built_in {
-        return Err(Status::failed_precondition(format!(
-            "Built-in role '{name}' cannot be removed"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-139c511db0ad", &[("v0", format!("{}", name))])));
     }
     if !rbac::outranks(&actor, name) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not remove role '{name}'"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-6c97b1811734", &[("v0", format!("{}", actor)), ("v1", format!("{}", name))])));
     }
 
     // Grants cascade with the role; users and child roles deliberately do not,
@@ -147,12 +137,8 @@ pub async fn remove_role(
         .execute(pool)
         .await
         .map_err(|error| match error.as_database_error().and_then(|e| e.constraint()) {
-            Some("users_role_fkey") => Status::failed_precondition(format!(
-                "Role '{name}' cannot be removed while it is assigned to users"
-            )),
-            Some("roles_parent_fkey") => Status::failed_precondition(format!(
-                "Role '{name}' cannot be removed while other roles inherit from it"
-            )),
+            Some("users_role_fkey") => Status::failed_precondition(crate::i18n::text_args("server-template-24722436db74", &[("v0", format!("{}", name))])),
+            Some("roles_parent_fkey") => Status::failed_precondition(crate::i18n::text_args("server-template-fdb75de41d20", &[("v0", format!("{}", name))])),
             _ => database_error(error),
         })?;
 

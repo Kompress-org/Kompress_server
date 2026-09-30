@@ -40,10 +40,7 @@ pub(super) struct Column {
 impl Column {
     fn require(&self, allowed: &[ColumnKind]) -> Result<(), Status> {
         if !allowed.contains(&self.kind) {
-            return Err(Status::invalid_argument(format!(
-                "Inventory column {} has an incompatible type for its role",
-                self.id
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6f10bab34efe", &[("v0", format!("{}", self.id))])));
         }
         Ok(())
     }
@@ -201,9 +198,7 @@ impl Binding {
                     "instant" => ColumnKind::Instant,
                     "boolean" => ColumnKind::Boolean,
                     _ => {
-                        return Err(Status::invalid_argument(format!(
-                            "Column {id} cannot be used for the selected inventory role"
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-83d36ace0536", &[("v0", format!("{}", id))])));
                     }
                 }
             };

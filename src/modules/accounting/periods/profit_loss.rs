@@ -152,7 +152,7 @@ pub(crate) async fn post_close(
                 if denomination != currency { denominations.insert(account, (denomination.clone(), quantity)); }
             },
             Some("A" | "P") => {},
-            _ => return Err(Status::failed_precondition(format!("Classify account '{}' as A, P, N, or V before closing", path.join("/")))),
+            _ => return Err(Status::failed_precondition(crate::i18n::text_args("server-template-ea26742efca7", &[("v0", format!("{}", path.join("/")))]))),
         }
     }
     let evidence = Transfer { result_account: destination, currency: currency.to_string(), date: end.to_string(), balances, denominations };

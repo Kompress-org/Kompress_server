@@ -16,7 +16,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Configuration, Status> {
         None => Ok(Configuration::empty()),
         Some(value) => serde_json::from_value::<Configuration>(value.clone())
             .map_err(|error| {
-                Status::invalid_argument(format!("Invalid pricing blueprint: {error}"))
+                Status::invalid_argument(crate::i18n::text_args("server-template-b1fec7876410", &[("v0", format!("{}", error))]))
             })?
             .canonical(),
     }
@@ -29,10 +29,7 @@ fn validate_tables(configuration: &Configuration, tables: &[TableContract]) -> R
                 && common::alias::canonical_table_name(&table.name)
                     == common::alias::canonical_table_name(&reference.name)
         }) {
-            return Err(Status::invalid_argument(format!(
-                "Pricing requires blueprint table '{}'",
-                reference.name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-237a75bc84fb", &[("v0", format!("{}", reference.name))])));
         }
     }
     for column in configuration.column_references() {
@@ -48,10 +45,7 @@ fn validate_tables(configuration: &Configuration, tables: &[TableContract]) -> R
             common::alias::canonical_alias(&candidate.display_name)
                 == common::alias::canonical_alias(&column.alias)
         }) {
-            return Err(Status::invalid_argument(format!(
-                "Pricing requires blueprint column '{}.{}'",
-                table.name, column.alias
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f211f7eca4c5", &[("v0", format!("{}", table.name)), ("v1", format!("{}", column.alias))])));
         }
     }
     Ok(())

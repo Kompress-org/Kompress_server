@@ -39,7 +39,7 @@ impl MoneyCalculation {
 
     fn same_currency(&self, other: &Self) -> Result<(), String> {
         if self.currency != other.currency {
-            return Err(format!("Currency mismatch: {} and {}", self.currency.iso_alpha_code, other.currency.iso_alpha_code));
+            return Err(crate::i18n::text_args("server-template-731540d4bec3", &[("v0", format!("{}", self.currency.iso_alpha_code)), ("v1", format!("{}", other.currency.iso_alpha_code))]));
         }
         Ok(())
     }

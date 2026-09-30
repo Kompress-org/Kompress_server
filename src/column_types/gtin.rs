@@ -29,10 +29,7 @@ pub fn validate_gtin_values(
             }
             Some(Kind::NullValue(_)) | None => {}
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Expected a string for GTIN column '{}'",
-                    column_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a2e3d548a199", &[("v0", format!("{}", column_name))])));
             }
         }
     }

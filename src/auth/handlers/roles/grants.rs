@@ -94,9 +94,7 @@ pub async fn revoke_permission(
     let target = validate_role_name(&payload.role)?.to_string();
 
     if !rbac::outranks(&actor, &target) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not edit the permissions of '{target}'"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
     }
 
     // Keep revocation atomic with removal for the same reason as granting.
@@ -127,10 +125,7 @@ pub async fn revoke_permission(
     .map_err(database_error)?;
 
     if !removed {
-        return Err(Status::not_found(format!(
-            "Role '{}' holds no '{}' grant on '{}'",
-            target, payload.action, payload.object
-        )));
+        return Err(Status::not_found(crate::i18n::text_args("server-template-d44e3f4d322b", &[("v0", format!("{}", target)), ("v1", format!("{}", payload.action)), ("v2", format!("{}", payload.object))])));
     }
 
     audit::succeeded(
@@ -172,9 +167,7 @@ pub async fn list_grantable_objects(
     let target_role = load_role(pool, &target).await?;
 
     if !rbac::outranks(&actor, &target) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not edit the permissions of '{target}'"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
     }
 
     let target_kind =
@@ -355,7 +348,7 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
     .map_err(database_error)?;
 
     if !profile_exists {
-        return Err(Status::not_found(format!("Profile '{profile}' not found")));
+        return Err(Status::not_found(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile))])));
     }
 
     let Some(table) = rbac::object_table(object) else {

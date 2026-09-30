@@ -19,10 +19,7 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
-            return Err(format!(
-                "failed to read dump directory {}: {error}",
-                config.dump_dir.display()
-            ));
+            return Err(crate::i18n::text_args("server-template-048579f47836", &[("v0", format!("{}", config.dump_dir.display())), ("v1", format!("{}", error))]));
         }
     };
     let mut archives = Vec::new();
@@ -90,13 +87,13 @@ pub async fn resolve_archive(config: &DumpConfig, file_name: &str) -> Result<Pat
         .await
         .map_err(|error| format!("failed to find dump '{file_name}': {error}"))?;
     if !file_type.file_type().is_file() {
-        return Err(format!("dump '{file_name}' is not a regular file"));
+        return Err(crate::i18n::text_args("server-template-2403e163013b", &[("v0", format!("{}", file_name))]));
     }
     let archive = tokio::fs::canonicalize(&candidate)
         .await
         .map_err(|error| format!("failed to resolve dump '{file_name}': {error}"))?;
     if archive.parent() != Some(dump_dir.as_path()) {
-        return Err(format!("dump '{file_name}' is outside PG_DUMP_DIR"));
+        return Err(crate::i18n::text_args("server-template-1a52efe87e77", &[("v0", format!("{}", file_name))]));
     }
     Ok(archive)
 }
@@ -116,7 +113,7 @@ pub async fn restore(
         .await
         .map_err(|error| format!("failed to read dump {}: {error}", archive.display()))?;
     if !metadata.is_file() {
-        return Err(format!("dump path is not a file: {}", archive.display()));
+        return Err(crate::i18n::text_args("server-template-a635c60fa8e5", &[("v0", format!("{}", archive.display()))]));
     }
     let archive = archive
         .to_str()
@@ -153,10 +150,7 @@ pub async fn restore(
     .await
     .map_err(|error| format!("failed to inspect target database: {error}"))?;
     if has_objects {
-        return Err(format!(
-            "refusing to restore into non-empty database {}",
-            database.database_name
-        ));
+        return Err(crate::i18n::text_args("server-template-cd11b6e910fc", &[("v0", format!("{}", database.database_name))]));
     }
 
     let restored = process::run(

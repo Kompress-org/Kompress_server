@@ -21,7 +21,7 @@ impl CapabilityRegistry {
     pub(crate) fn column_role(&self, role: &str) -> Result<&'static super::ColumnRole, Status> {
         self.validate()?;
         self.entries.iter().flat_map(|entry| entry.column_roles()).find(|definition| definition.name == role)
-            .ok_or_else(|| Status::invalid_argument(format!("Unknown column role '{role}'")))
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-a9a77732f731", &[("v0", format!("{}", role))])))
     }
 
     pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
@@ -66,7 +66,7 @@ impl CapabilityRegistry {
             let installed = super::registry();
             if let Some(owner) = installed.entries.iter().find(|entry| entry.column_types().iter().any(|spec| spec.describes(&column.field_type))) {
                 if !self.contains(owner.id()) {
-                    return Err(Status::failed_precondition(format!("Module '{}' is not enabled for this scope", owner.id())));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-73a793f299e9", &[("v0", format!("{}", owner.id()))])));
                 }
             }
         }
@@ -216,7 +216,7 @@ impl CapabilityRegistry {
         self.validate_declarations(columns)?;
         for column in columns {
             if self.column_types().any(|spec| spec.describes(&column.field_type) && spec.creation_only) {
-                return Err(Status::invalid_argument(format!("{} must be selected when the table is created", column.field_type.to_ascii_uppercase())));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e95d367a5db6", &[("v0", format!("{}", column.field_type.to_ascii_uppercase()))])));
             }
             self.column_policy(column, None)?;
         }

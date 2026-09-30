@@ -77,19 +77,13 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8ca2d39e605"));
     }
     if entry.name.chars().count() > MAX_QUANTITY_NAME_LENGTH {
-        return Err(Status::invalid_argument(format!(
-            "Quantity name cannot exceed {} characters",
-            MAX_QUANTITY_NAME_LENGTH
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f50afe287ea4", &[("v0", format!("{}", MAX_QUANTITY_NAME_LENGTH))])));
     }
     if entry.unit.is_empty() || entry.unit != entry.unit.trim() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-282385142c3b"));
     }
     if entry.unit.chars().count() > MAX_QUANTITY_UNIT_LENGTH {
-        return Err(Status::invalid_argument(format!(
-            "Quantity unit cannot exceed {} characters",
-            MAX_QUANTITY_UNIT_LENGTH
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8b5a33174a14", &[("v0", format!("{}", MAX_QUANTITY_UNIT_LENGTH))])));
     }
 
     let amount = entry.change.amount();
@@ -107,10 +101,7 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
             let money =
                 money_from_decimal(amount, &entry.unit).map_err(Status::invalid_argument)?;
             if money.round(currency.exponent, Round::HalfUp) != money {
-                return Err(Status::invalid_argument(format!(
-                    "Money quantity changes cannot contain more than {} decimal places for {}",
-                    currency.exponent, currency.iso_alpha_code
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4482cb874b03", &[("v0", format!("{}", currency.exponent)), ("v1", format!("{}", currency.iso_alpha_code))])));
             }
         }
         QuantityType::Integer | QuantityType::Decimal => {}

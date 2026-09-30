@@ -258,9 +258,7 @@ impl SteelContext {
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::IntV(value) => value.to_string(),
                 SteelVal::NumV(value) => {
-                    return Err(format!(
-                        "Floating-point quantity ledger amount {value:?} is forbidden; use an integer or exact decimal"
-                    ));
+                    return Err(crate::i18n::text_args("server-template-516923af702d", &[("v0", format!("{:?}", value))]));
                 }
                 _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
             };

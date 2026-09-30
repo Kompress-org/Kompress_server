@@ -48,9 +48,7 @@ pub async fn set_table_indexes(
     for index in request.indexes {
         let index = validate_column_alias(&index)?;
         if !seen.insert(index.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate index '{index}'"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c051a5e1c9b5", &[("v0", format!("{}", index))])));
         }
         requested_indexes.push(index);
     }
@@ -82,10 +80,7 @@ pub async fn set_table_indexes(
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::Indexes)?;
     if table.row_revision != request.expected_row_version {
-        return Err(Status::failed_precondition(format!(
-            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
-            request.expected_row_version, table.row_revision
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))])));
     }
 
     let stored_indexes = serde_json::from_value::<Vec<String>>(table.indexes).map_err(|error| {
@@ -114,15 +109,13 @@ pub async fn set_table_indexes(
         .collect::<HashMap<_, _>>();
     for index in &requested_indexes {
         let column = columns_by_name.get(index.as_str()).ok_or_else(|| {
-            Status::invalid_argument(format!("Index column '{index}' not found"))
+            Status::invalid_argument(crate::i18n::text_args("server-template-25d8b0f138ea", &[("v0", format!("{}", index))]))
         })?;
         let manual_index = restrictions.get(&column.id).map(|restriction| restriction.manual_index).unwrap_or_default();
         let automatically_indexed = column.is_link
             || !manual_index.allows(stored_indexes.iter().any(|stored| stored == index));
         if automatically_indexed {
-            return Err(Status::invalid_argument(format!(
-                "Column '{index}' is indexed automatically"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4352cf3889ba", &[("v0", format!("{}", index))])));
         }
     }
 

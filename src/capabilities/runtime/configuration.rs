@@ -129,11 +129,7 @@ async fn validate_deactivation(
                 .any(|column| column.describes(&field_type))
         });
         if owns_table || owns_column {
-            return Err(Status::failed_precondition(format!(
-                "Module '{}' cannot be disabled while profile '{}' contains its table or column structures",
-                module.id(),
-                context.profile_name,
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-de9e7412d863", &[("v0", format!("{}", module.id())), ("v1", format!("{}", context.profile_name))])));
         }
     }
     crate::catalog::module_tables::registration::validate_deactivation(tx, context.schema_id, module.id()).await?;

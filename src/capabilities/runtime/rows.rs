@@ -33,9 +33,7 @@ impl CapabilityRegistry {
         let canonical = common::alias::canonical_table_name(table_name);
         for entry in &self.entries {
             if entry.row_write_tables().contains(&canonical.as_str()) && !selected.contains(entry.id()) {
-                return Err(Status::failed_precondition(format!(
-                    "Module '{}' must be enabled to write '{}'", entry.id(), table_name,
-                )));
+                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7f146a4aa080", &[("v0", format!("{}", entry.id())), ("v1", format!("{}", table_name))])));
             }
         }
         Ok(())

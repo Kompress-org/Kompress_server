@@ -59,9 +59,7 @@ impl AnalyticsServiceImpl {
         let readable = self.readable_tables(role, profile_name, tables).await?;
 
         if readable.is_empty() {
-            return Err(Status::permission_denied(format!(
-                "Role '{role}' may not read any table in profile '{profile_name}'"
-            )));
+            return Err(Status::permission_denied(crate::i18n::text_args("server-template-5a31387d5e68", &[("v0", format!("{}", role)), ("v1", format!("{}", profile_name))])));
         }
         Ok(readable)
     }
@@ -233,10 +231,7 @@ pub(crate) async fn stream_query(
             let row_bytes = row.encoded_len();
             if row_bytes > MAX_RESULT_BATCH_BYTES {
                 let _ = sender
-                    .send(Err(Status::resource_exhausted(format!(
-                        "Analytics row exceeds the {} byte result batch limit",
-                        MAX_RESULT_BATCH_BYTES
-                    ))))
+                    .send(Err(Status::resource_exhausted(crate::i18n::text_args("server-template-3ba09ad0ed94", &[("v0", format!("{}", MAX_RESULT_BATCH_BYTES))]))))
                     .await;
                 return;
             }
@@ -360,20 +355,14 @@ fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Status> {
 
 fn checked_string(value: &str) -> Result<Kind, Status> {
     if value.len() > MAX_CELL_BYTES {
-        return Err(Status::resource_exhausted(format!(
-            "Analytics cell exceeds the {} byte limit",
-            MAX_CELL_BYTES
-        )));
+        return Err(Status::resource_exhausted(crate::i18n::text_args("server-template-1c460ef2842f", &[("v0", format!("{}", MAX_CELL_BYTES))])));
     }
     Ok(Kind::StringValue(value.to_string()))
 }
 
 fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
     if value.len() > MAX_CELL_BYTES {
-        return Err(Status::resource_exhausted(format!(
-            "Analytics cell exceeds the {} byte limit",
-            MAX_CELL_BYTES
-        )));
+        return Err(Status::resource_exhausted(crate::i18n::text_args("server-template-1c460ef2842f", &[("v0", format!("{}", MAX_CELL_BYTES))])));
     }
     Ok(Kind::BytesValue(value.to_vec()))
 }

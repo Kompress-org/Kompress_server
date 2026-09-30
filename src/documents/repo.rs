@@ -362,9 +362,9 @@ fn validate_data(template: &DocumentTemplateVersionRow, data: &Value) -> Result<
 fn validate_field(data: &Value, path: &str) -> Result<()> {
     let (segment, remaining) = path.split_once('.').map(|(head, tail)| (head, Some(tail))).unwrap_or((path, None));
     let key = segment.strip_suffix("[]").unwrap_or(segment);
-    let value = data.get(key).ok_or_else(|| Status::invalid_argument(format!("Document data is missing template field '{path}'")))?;
+    let value = data.get(key).ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-ac771a1d80f8", &[("v0", format!("{}", path))])))?;
     if segment.ends_with("[]") {
-        let values = value.as_array().ok_or_else(|| Status::invalid_argument(format!("Template collection '{key}' requires an array")))?;
+        let values = value.as_array().ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-f0ba8d655b68", &[("v0", format!("{}", key))])))?;
         if let Some(remaining) = remaining { for value in values { validate_field(value, remaining)?; } }
     } else if let Some(remaining) = remaining { validate_field(value, remaining)?; }
     Ok(())
@@ -403,7 +403,7 @@ pub(crate) async fn store_template_binding(
     let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.accounting_role);
     if let Some(existing) = existing {
         if existing != expected {
-            return Err(Status::failed_precondition(format!("Document binding '{}' differs from the existing binding", binding.field_path)));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3a439e4b6fbd", &[("v0", format!("{}", binding.field_path))])));
         }
     } else {
         sqlx::query(
@@ -434,7 +434,7 @@ pub(crate) async fn ensure_enabled_template(
     ).bind(schema_id).bind(template_name).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if let Some(existing) = existing {
         if existing != (template_id, version_id, input_table_name.to_owned(), root_table_id) {
-            return Err(Status::failed_precondition(format!("Enabled template '{template_name}' differs from the existing configuration")));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c5009bec0306", &[("v0", format!("{}", template_name))])));
         }
         return Ok(());
     }

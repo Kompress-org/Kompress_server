@@ -46,7 +46,7 @@ impl Search2 for Search2Service {
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
             build_search_query(&self.db_pool, &req)
                 .await
-                .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
+                .map_err(|e| Status::invalid_argument(crate::i18n::text_args("server-template-0f790b3396f1", &[("v0", format!("{}", e))])))?;
 
         let rows = execute_query(
             &self.db_pool,
@@ -369,12 +369,12 @@ fn resolve_public_column(
         .values()
         .any(|physical_name| physical_name == public_name)
     {
-        return Err(format!("Column alias '{}' was not found", public_name));
+        return Err(crate::i18n::text_args("server-template-bc294fec3d82", &[("v0", format!("{}", public_name))]));
     }
     if is_system_column(&canonical) && !is_internal_column(&canonical) {
         return Ok(canonical);
     }
-    Err(format!("Column alias '{}' was not found", public_name))
+    Err(crate::i18n::text_args("server-template-bc294fec3d82", &[("v0", format!("{}", public_name))]))
 }
 
 async fn execute_query(

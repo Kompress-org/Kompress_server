@@ -164,9 +164,7 @@ pub(crate) async fn load_reporting_input_on(
             .segments()
             .to_vec();
         if metadata.insert(segments, value).is_some() {
-            return Err(Status::failed_precondition(format!(
-                "Multiple active account catalogue rows for '{path}'"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c2aaf47013f7", &[("v0", format!("{}", path))])));
         }
     }
     let generated_closing_journals = generated_transfers(tx, &snapshot).await?;
@@ -219,9 +217,7 @@ fn optional_column(columns: &[(String, String)], field_type: &str) -> Result<Str
     let mut matches = columns.iter().filter(|(kind, _)| kind == field_type);
     let column = matches.next();
     if matches.next().is_some() {
-        return Err(Status::failed_precondition(format!(
-            "Account catalogue has multiple {field_type} columns; keep one authoritative column"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-5ab6f5525d97", &[("v0", format!("{}", field_type))])));
     }
     Ok(column
         .map(|(_, name)| format!("source.{}", quote(name)))
@@ -237,9 +233,7 @@ fn parse_optional<T>(
     match value {
         None | Some("") => Ok(None),
         Some(value) => parse(value).map(Some).ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Account '{account}' has invalid {field}: '{value}'"
-            ))
+            Status::failed_precondition(crate::i18n::text_args("server-template-8fb015597b74", &[("v0", format!("{}", account)), ("v1", format!("{}", field)), ("v2", format!("{}", value))]))
         }),
     }
 }

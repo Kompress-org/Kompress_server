@@ -233,10 +233,7 @@ async fn put_table_data_attempt(
         .iter()
         .find(|column| is_ledger_backed(column) && data.contains_key(&column.name))
     {
-        return Err(Status::invalid_argument(format!(
-            "Quantity-ledger column '{}' is read-only",
-            column_names.alias(&column.name)?
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-698d671d164a", &[("v0", format!("{}", column_names.alias(&column.name)?))])));
     }
 
     let mut columns = Vec::new();
@@ -244,7 +241,7 @@ async fn put_table_data_attempt(
     for col_def in &stored_columns {
         let col_name = col_def.name.clone();
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
-            Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
+            Status::invalid_argument(crate::i18n::text_args("server-template-d6c075c2ad9e", &[("v0", format!("{}", col_name)), ("v1", format!("{}", e))]))
         })?;
         logical_types.insert(col_name.clone(), col_def.field_type.clone());
         columns.push((col_name, sql_type));
@@ -310,7 +307,7 @@ async fn put_table_data_attempt(
 
     for key in data.keys() {
         if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
-            return Err(Status::invalid_argument(format!("Invalid column: {}", key)));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9d4241e07afd", &[("v0", format!("{}", key))])));
         }
     }
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
@@ -576,10 +573,7 @@ async fn put_table_data_attempt(
             Some(Kind::BoolValue(b)) => b.to_string(),
             Some(Kind::NullValue(_)) | None => String::new(),
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Unsupported type for column '{}'",
-                    key
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4102ca1ca43e", &[("v0", format!("{}", key))])));
             }
         };
         update_data.insert(key.clone(), str_val);
@@ -612,10 +606,7 @@ async fn put_table_data_attempt(
                 .get(phone_name)
                 .is_some_and(|phone| !phone.is_empty())
         {
-            return Err(Status::invalid_argument(format!(
-                "Phone extension '{}' requires a non-empty phone number '{}'",
-                extension_name, phone_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-cf6efe7d3c88", &[("v0", format!("{}", extension_name)), ("v1", format!("{}", phone_name))])));
         }
     }
 
@@ -666,10 +657,7 @@ async fn put_table_data_attempt(
         .await
         .map_err(|e| {
             error!("Script execution failed for '{}': {:?}", target_column, e);
-            Status::invalid_argument(format!(
-                "Script execution failed for '{}': {}",
-                target_label, e
-            ))
+            Status::invalid_argument(crate::i18n::text_args("server-template-bd3109af328e", &[("v0", format!("{}", target_label)), ("v1", format!("{}", e))]))
         })?;
 
         let (mut script_output_vec, effects) = script_result.into_strings_and_ledger_effects();
@@ -767,7 +755,7 @@ async fn put_table_data_attempt(
                 .iter()
                 .find(|(name, _)| name == &col)
                 .map(|(_, sql_type)| sql_type.as_str())
-                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", column_label)))?
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-b201b9e8514a", &[("v0", format!("{}", column_label))])))?
         };
 
         // Handle NULL values first
@@ -778,7 +766,7 @@ async fn put_table_data_attempt(
                     "TEXT" => params.add(None::<String>),
                     sql_type if is_temporal_sql_type(sql_type) => {
                         let field_type = logical_types.get(&col).ok_or_else(|| {
-                            Status::invalid_argument(format!("Missing type for column {}", column_label))
+                            Status::invalid_argument(crate::i18n::text_args("server-template-100b68a9a64d", &[("v0", format!("{}", column_label))]))
                         })?;
                         add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
                     }
@@ -786,10 +774,7 @@ async fn put_table_data_attempt(
                     "INTEGER" => params.add(None::<i32>),
                     s if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
                     _ => {
-                        return Err(Status::invalid_argument(format!(
-                            "Unsupported type for null value: {}",
-                            sql_type
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-078d0afee401", &[("v0", format!("{}", sql_type))])));
                     }
                 }
                 .map_err(|e| {
@@ -815,46 +800,30 @@ async fn put_table_data_attempt(
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
                     params.add(value).map_err(|e| {
-                        Status::invalid_argument(format!(
-                            "Failed to add text parameter for {}: {}",
-                            column_label, e
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-e7dc347333a7", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                     })?;
                 } else {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected string for column '{}'",
-                        column_label
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-15b62340c99d", &[("v0", format!("{}", column_label))])));
                 }
             }
             "BOOLEAN" => {
                 if let Kind::BoolValue(val) = kind {
                     params.add(val).map_err(|e| {
-                        Status::invalid_argument(format!(
-                            "Failed to add boolean parameter for {}: {}",
-                            column_label, e
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-f59ff4f7d77e", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                     })?;
                 } else {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected boolean for column '{}'",
-                        column_label
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-82f2aa72fb14", &[("v0", format!("{}", column_label))])));
                 }
             }
             sql_type if is_temporal_sql_type(sql_type) => {
                 if let Kind::StringValue(value) = kind {
                     let field_type = logical_types.get(&col).ok_or_else(|| {
-                        Status::invalid_argument(format!("Missing type for column {}", column_label))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-100b68a9a64d", &[("v0", format!("{}", column_label))]))
                     })?;
                     let temporal_type = TemporalType::parse(field_type)?;
                     let normalized =
                         parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
-                            Status::invalid_argument(format!(
-                                "Invalid temporal value for {}: {}",
-                                column_label,
-                                error.message()
-                            ))
+                            Status::invalid_argument(crate::i18n::text_args("server-template-7e0b1cb26022", &[("v0", format!("{}", column_label)), ("v1", format!("{}", error.message()))]))
                         })?;
                     raw_temporal_updates.push((
                         sql_column_name.to_string(),
@@ -862,104 +831,62 @@ async fn put_table_data_attempt(
                         temporal_type.kind().source_timezone(user_timezone),
                     ));
                     normalized.add_to(&mut params).map_err(|e| {
-                        Status::invalid_argument(format!(
-                            "Failed to add temporal parameter for {}: {}",
-                            column_label, e
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-e42e7f0c40a4", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                     })?;
                 } else {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected a string for temporal column '{}'",
-                        column_label
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-54dcb9b2c32c", &[("v0", format!("{}", column_label))])));
                 }
             }
             "BIGINT" => {
                 let value = match kind {
                     Kind::NumberValue(val) => {
                         if val.fract() != 0.0 {
-                            return Err(Status::invalid_argument(format!(
-                                "Expected integer for column '{}', but got a float",
-                                column_label
-                            )));
+                            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-26e2ca47e576", &[("v0", format!("{}", column_label))])));
                         }
                         if !val.is_finite() || val.abs() > 9_007_199_254_740_991.0 {
-                            return Err(Status::invalid_argument(format!(
-                                "Integer value out of range for BIGINT column '{}'; use an integer string for values outside the exact NumberValue range",
-                                column_label
-                            )));
+                            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-547344e615b9", &[("v0", format!("{}", column_label))])));
                         }
                         let as_i64 = *val as i64;
                         if (as_i64 as f64) != *val {
-                            return Err(Status::invalid_argument(format!(
-                                "Integer value out of range for BIGINT column '{}'",
-                                column_label
-                            )));
+                            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bc54281823d7", &[("v0", format!("{}", column_label))])));
                         }
                         as_i64
                     }
                     Kind::StringValue(value) => value.parse::<i64>().map_err(|_| {
-                        Status::invalid_argument(format!(
-                            "Expected integer string for BIGINT column '{}'",
-                            column_label
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-5feb70c6d5e3", &[("v0", format!("{}", column_label))]))
                     })?,
                     _ => {
-                        return Err(Status::invalid_argument(format!(
-                            "Expected number or integer string for column '{}'",
-                            column_label
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5d37957c5210", &[("v0", format!("{}", column_label))])));
                     }
                 };
 
                 params.add(value).map_err(|e| {
-                    Status::invalid_argument(format!(
-                        "Failed to add bigint parameter for {}: {}",
-                        column_label, e
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-9b840886c332", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                 })?;
             }
             "INTEGER" => {
                 if let Kind::NumberValue(val) = kind {
                     if val.fract() != 0.0 {
-                        return Err(Status::invalid_argument(format!(
-                            "Expected integer for column '{}', but got a float",
-                            column_label
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-26e2ca47e576", &[("v0", format!("{}", column_label))])));
                     }
                     let as_i32 = *val as i32;
                     if (as_i32 as f64) != *val {
-                        return Err(Status::invalid_argument(format!(
-                            "Integer value out of range for INTEGER column '{}'",
-                            column_label
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-304fe1852d2d", &[("v0", format!("{}", column_label))])));
                     }
                     params.add(as_i32).map_err(|e| {
-                        Status::invalid_argument(format!(
-                            "Failed to add integer parameter for {}: {}",
-                            column_label, e
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-3a9967ba1d0b", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                     })?;
                 } else {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected number for column '{}'",
-                        column_label
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c8f2fc259147", &[("v0", format!("{}", column_label))])));
                 }
             }
             s if s.starts_with("NUMERIC") => {
                 let decimal_val = match kind {
                     Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
-                        Status::invalid_argument(format!(
-                            "Invalid decimal string format for column '{}': {}",
-                            column_label, s
-                        ))
+                        Status::invalid_argument(crate::i18n::text_args("server-template-3e28119d088b", &[("v0", format!("{}", column_label)), ("v1", format!("{}", s))]))
                     })?,
                     _ => {
-                        return Err(Status::invalid_argument(format!(
-                            "Expected a string representation for decimal column '{}', but received a different type.",
-                            column_label
-                        )));
+                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-696d4792dd1f", &[("v0", format!("{}", column_label))])));
                     }
                 };
                 let decimal_val = if let Some(mapping) = column_mappings
@@ -979,17 +906,11 @@ async fn put_table_data_attempt(
                     decimal_val
                 };
                 params.add(Some(decimal_val)).map_err(|e| {
-                    Status::invalid_argument(format!(
-                        "Failed to add decimal parameter for {}: {}",
-                        column_label, e
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-6aab73b12ffc", &[("v0", format!("{}", column_label)), ("v1", format!("{}", e))]))
                 })?;
             }
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Unsupported type {}",
-                    sql_type
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9bd0576e2baf", &[("v0", format!("{}", sql_type))])));
             }
         }
 
@@ -1065,10 +986,7 @@ async fn put_table_data_attempt(
             if let Some(db_err) = e.as_database_error()
                 && matches!(db_err.code().as_deref(), Some("22P02" | "22003"))
             {
-                return Err(Status::invalid_argument(format!(
-                    "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
-                    db_err.message()
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b2f87e98cc99", &[("v0", format!("{}", db_err.message()))])));
             }
             // A database error names columns physically, so it is logged for
             // the operator and summarised for the caller.

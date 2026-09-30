@@ -120,7 +120,7 @@ async fn run_psql(
         .await
         .map_err(|error| format!("failed to execute {}: {error}", binary.display()))?;
     if !status.success() {
-        return Err(format!("{} exited with {status}", binary.display()).into());
+        return Err(crate::i18n::text_args("server-template-c2d3a6823828", &[("v0", format!("{}", binary.display())), ("v1", format!("{}", status))]).into());
     }
     Ok(())
 }

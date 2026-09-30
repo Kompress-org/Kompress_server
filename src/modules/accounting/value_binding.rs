@@ -107,15 +107,15 @@ enum AccountInput {
 impl AccountInput {
     fn parse(value: Value, mode: ImportAccountMatch, field: &str) -> Result<Self, Status> {
         let text = match value.kind {
-            None | Some(Kind::NullValue(_)) => return Err(Status::invalid_argument(format!("'{field}' cannot be null"))),
+            None | Some(Kind::NullValue(_)) => return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c4ecd03c684b", &[("v0", format!("{}", field))]))),
             Some(Kind::StringValue(text)) => text,
-            _ => return Err(Status::invalid_argument(format!("'{field}' must be text"))),
+            _ => return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bb317a6d0aad", &[("v0", format!("{}", field))]))),
         };
         match mode {
             ImportAccountMatch::Path => Ok(Self::Path(text)),
             ImportAccountMatch::Id => text.parse::<i64>().ok().filter(|id| *id > 0)
                 .map(Self::Id)
-                .ok_or_else(|| Status::invalid_argument(format!("'{field}' must be a positive account ID"))),
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-6f671426ba9c", &[("v0", format!("{}", field))]))),
         }
     }
 }
@@ -140,10 +140,7 @@ pub(crate) async fn resolve_account_input(
     }
     let Some(value) = data.remove(&binding.physical_name) else {
         if account_required {
-            return Err(Status::invalid_argument(format!(
-                "'{}' is required for an accounting-enabled table",
-                binding.public_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a0ce29281359", &[("v0", format!("{}", binding.public_name))])));
         }
         return Ok(());
     };

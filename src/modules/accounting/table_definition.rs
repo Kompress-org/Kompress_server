@@ -119,10 +119,7 @@ pub(crate) fn prepare_definition(
                     && column.field_type.eq_ignore_ascii_case(definition_name)
             })
         {
-            return Err(Status::invalid_argument(format!(
-                "Definition row '{}' cannot be indexed",
-                definition_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-14d27d973b0c", &[("v0", format!("{}", definition_name))])));
         }
     }
     if let Some(account_column) = &account_column
@@ -424,9 +421,7 @@ async fn before_delete(
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            return Err(Status::failed_precondition(format!(
-                "The ACCOUNT table cannot be deleted while these tables depend on it: {dependencies}. Delete those tables first"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7d3746ceb15d", &[("v0", format!("{}", dependencies))])));
         }
     }
 

@@ -126,10 +126,7 @@ async fn register_storage(
             if hidden.contains(&column.storage.physical_name)
                 && (column.required || display_override.as_ref().unwrap_or(&spec.defaults.row_display_columns).contains(&column.storage.physical_name))
             {
-                return Err(Status::failed_precondition(format!(
-                    "Profile '{profile_name}', table '{}': hidden column '{}' cannot be required or identify rows",
-                    spec.name, column.display_name,
-                )));
+                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-12bfe79879ce", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", spec.name)), ("v2", format!("{}", column.display_name))])));
             }
         }
     }

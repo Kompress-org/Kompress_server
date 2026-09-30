@@ -298,7 +298,7 @@ async fn generate_index_sql(
                 .find(|column| &column.display_name == display_name)
                 .map(|column| column.physical_name.as_str())
                 .ok_or_else(|| {
-                    Status::invalid_argument(format!("Index column '{display_name}' not found"))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-25d8b0f138ea", &[("v0", format!("{}", display_name))]))
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;

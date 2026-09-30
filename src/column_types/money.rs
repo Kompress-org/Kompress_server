@@ -74,14 +74,9 @@ pub(crate) fn validate_money_input(
             None | Some(Kind::NullValue(_)) => {}
             Some(Kind::StringValue(value)) if value.is_empty() => {}
             Some(Kind::StringValue(value)) => {
-                parse_decimal_exact(value).map_err(|_| Status::invalid_argument(format!(
-                    "Invalid decimal string format for column '{}': {}", column.display_name, value,
-                )))?;
+                parse_decimal_exact(value).map_err(|_| Status::invalid_argument(crate::i18n::text_args("server-template-3e28119d088b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", value))])))?;
             }
-            _ => return Err(Status::invalid_argument(format!(
-                "Expected a string representation for decimal column '{}', but received a different type.",
-                column.display_name,
-            ))),
+            _ => return Err(Status::invalid_argument(crate::i18n::text_args("server-template-696d4792dd1f", &[("v0", format!("{}", column.display_name))]))),
         }
     }
     Ok(())

@@ -80,7 +80,7 @@ pub async fn require_enabled_currency(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
     let accounting = CurrencyCode::from_stored_code(&accounting_text)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == currency {
@@ -103,9 +103,7 @@ pub async fn require_enabled_currency(
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
         if !complete {
-            return Err(Status::failed_precondition(format!(
-                "Currency {currency} uses source '{source_id}', but its verified rate history is incomplete"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2b6efad87c0f", &[("v0", format!("{}", currency)), ("v1", format!("{}", source_id))])));
         }
     }
     Ok(())
@@ -202,7 +200,7 @@ pub async fn get_profile_settings(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
     let enabled_source_ids = sqlx::query_scalar::<_, String>(
         r#"SELECT source_id FROM profile_enabled_rate_sources enabled
            JOIN schemas profile ON profile.id = enabled.schema_id

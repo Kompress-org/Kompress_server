@@ -62,10 +62,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
         common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases).await?;
     if row_version != request.expected_row_version {
-        return Err(Status::failed_precondition(format!(
-            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
-            request.expected_row_version, row_version
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))])));
     }
 
     let column = sqlx::query(
@@ -146,15 +143,10 @@ pub(crate) async fn execute_set_column_option_aliases(
                 value.as_str() == requested_value
             }
         }).cloned()).ok_or_else(|| {
-            Status::invalid_argument(format!(
-                "Unknown option value '{}' for the selected column",
-                requested.value
-            ))
+            Status::invalid_argument(crate::i18n::text_args("server-template-f981c9637b3b", &[("v0", format!("{}", requested.value))]))
         })?;
         if !seen_values.insert(value.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Option value '{value}' appears more than once"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4a5dc9d64ec9", &[("v0", format!("{}", value))])));
         }
         let alias = crate::catalog::shared::aliasing::validate_visible_alias(
             &requested.alias,
@@ -165,16 +157,10 @@ pub(crate) async fn execute_set_column_option_aliases(
         }
         let canonical = canonical_alias(&alias);
         if canonical_values.contains(&canonical) {
-            return Err(Status::invalid_argument(format!(
-                "Option alias '{}' conflicts with a canonical option value",
-                alias
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-43dcfc824fb5", &[("v0", format!("{}", alias))])));
         }
         if !seen_aliases.insert(canonical) {
-            return Err(Status::already_exists(format!(
-                "Option alias '{}' appears more than once",
-                alias
-            )));
+            return Err(Status::already_exists(crate::i18n::text_args("server-template-bd23f0e3bc52", &[("v0", format!("{}", alias))])));
         }
         aliases.push(OptionValueAlias { value, alias });
     }

@@ -77,7 +77,7 @@ pub(crate) async fn reject_user_writes(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect linked value writes: {error}")))?;
     if let Some(output) = output {
-        return Err(Status::invalid_argument(format!("Linked projection column '{output}' is read-only")));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4cd5edf2259e", &[("v0", format!("{}", output))])));
     }
     Ok(())
 }
@@ -106,9 +106,7 @@ pub(crate) fn extract_accepted_versions(
             || !selection.fields.contains_key("id")
             || !selection.fields.contains_key("version")
         {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' selection must contain exactly id and version", column.name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5c38f2d59ff4", &[("v0", format!("{}", column.name))])));
         }
         let id = proto_i64(&selection.fields["id"], &column.name)?
             .filter(|id| *id > 0)
@@ -141,10 +139,7 @@ pub(crate) async fn resolve_writes_with_versions(
         .flat_map(|link| link.projections.iter())
         .find(|projection| data.contains_key(&projection.output_physical_name))
     {
-        return Err(Status::invalid_argument(format!(
-            "Linked projection column '{}' is read-only",
-            output.output_physical_name
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4cd5edf2259e", &[("v0", format!("{}", output.output_physical_name))])));
     }
 
     let mut versions = HashMap::new();
@@ -175,7 +170,7 @@ pub(crate) async fn resolve_writes_with_versions(
                     return Err(crate::i18n::status(tonic::Code::NotFound, "server-b50bea491765"));
                 }
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
-                    return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-4550169bbb78", &[("v0", format!("{}", link.display_name))])));
                 }
                 let source_value = |column: &str| {
                     let cast = if source.storage.as_ref().is_some_and(|storage| storage.columns.iter().any(|spec| {
@@ -233,16 +228,10 @@ pub(crate) async fn resolve_writes_with_versions(
                     .map_err(|error| crate::error::internal(format!(
                         "Failed to load linked row values: {error}"
                     )))?
-                    .ok_or_else(|| Status::invalid_argument(format!(
-                        "Link '{}' points to a missing row",
-                        link.display_name
-                    )))?;
+                    .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-3d3732f04ebb", &[("v0", format!("{}", link.display_name))])))?;
                 let version: i64 = row.try_get("version").map_err(row_error)?;
                 if accepted_versions.get(&link.physical_name).is_some_and(|expected| *expected != version) {
-                    return Err(Status::failed_precondition(format!(
-                        "Link '{}' target version changed; reload and accept its current version",
-                        link.display_name
-                    )));
+                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3dca6f49fc22", &[("v0", format!("{}", link.display_name))])));
                 }
                 for (index, projection) in link.projections.into_iter().enumerate() {
                     if let Some(output_version) = projection.output_version_column {
@@ -336,15 +325,11 @@ pub(crate) async fn verify_import_assertions(
         .collect::<HashMap<_, _>>();
     for (projection, supplied, target_table, link_name) in asserted {
         let expected = expected.get(&projection.output_physical_name).ok_or_else(|| {
-            Status::invalid_argument(format!("Projection verification requires link '{link_name}'"))
+            Status::invalid_argument(crate::i18n::text_args("server-template-93c20c8fcc07", &[("v0", format!("{}", link_name))]))
         })?;
         let supplied = proto_text(&supplied, &projection.output_physical_name)?;
         if &supplied != expected {
-            return Err(Status::invalid_argument(format!(
-                "Imported value for projection '{}' does not match '{}.{}' through link '{}': expected '{}', received '{}'",
-                projection.output_physical_name, target_table, projection.source_display_name, link_name,
-                expected.as_deref().unwrap_or("NULL"), supplied.as_deref().unwrap_or("NULL"),
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8e201d28eb67", &[("v0", format!("{}", projection.output_physical_name)), ("v1", format!("{}", target_table)), ("v2", format!("{}", projection.source_display_name)), ("v3", format!("{}", link_name)), ("v4", format!("{}", expected.as_deref().unwrap_or("NULL"))), ("v5", format!("{}", supplied.as_deref().unwrap_or("NULL")))])));
         }
     }
     Ok(())
@@ -424,9 +409,7 @@ fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status
     match &value.kind {
         Some(Kind::StringValue(value)) => Ok(Some(value.clone())),
         Some(Kind::NullValue(_)) | None => Ok(None),
-        _ => Err(Status::invalid_argument(format!(
-            "Import verification value for column '{column}' must be exact text"
-        ))),
+        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-1d7ab948a04d", &[("v0", format!("{}", column))]))),
     }
 }
 
@@ -442,11 +425,9 @@ pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>,
         }
         Some(Kind::StringValue(value)) if value.is_empty() => Ok(None),
         Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
-            Status::invalid_argument(format!("Link '{column}' must contain a row id"))
+            Status::invalid_argument(crate::i18n::text_args("server-template-a6d843413672", &[("v0", format!("{}", column))]))
         }),
-        _ => Err(Status::invalid_argument(format!(
-            "Link '{column}' must contain a row id"
-        ))),
+        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-a6d843413672", &[("v0", format!("{}", column))]))),
     }
 }
 

@@ -62,13 +62,9 @@ fn required_string<'a>(data: &'a PhysicalRow<Value>, names: &ColumnNames, field:
     match data.get(field).and_then(|value| value.kind.as_ref()) {
         Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
         Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
-            Err(Status::invalid_argument(format!(
-                "Validation failed for column '{label}': value is required"
-            )))
+            Err(Status::invalid_argument(crate::i18n::text_args("server-template-63eac22b0b25", &[("v0", format!("{}", label))])))
         }
-        _ => Err(Status::invalid_argument(format!(
-            "Expected a string for column '{label}'"
-        ))),
+        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-ab5c49885795", &[("v0", format!("{}", label))]))),
     }
 }
 fn validate_date(value: &str) -> Result<(), Status> {
@@ -80,17 +76,15 @@ fn validate_currency(value: &str, field: &str) -> Result<(), Status> {
     CurrencyCode::from_user_input(value)
         .map(|_| ())
         .map_err(|_| {
-            Status::invalid_argument(format!("{field} must be a recognized uppercase ISO code"))
+            Status::invalid_argument(crate::i18n::text_args("server-template-c729efccbf2f", &[("v0", format!("{}", field))]))
         })
 }
 fn validate_units(value: &str, field: &str) -> Result<(), Status> {
     let units = parse_decimal_exact(value).map_err(|_| {
-        Status::invalid_argument(format!("{field} must be an exact decimal string"))
+        Status::invalid_argument(crate::i18n::text_args("server-template-2480a4b947c9", &[("v0", format!("{}", field))]))
     })?;
     if units <= Decimal::ZERO {
-        return Err(Status::invalid_argument(format!(
-            "{field} must be greater than zero"
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d36a558f04da", &[("v0", format!("{}", field))])));
     }
     Ok(())
 }

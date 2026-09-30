@@ -327,10 +327,7 @@ pub(super) async fn preview(
                 value.to_string()
             }
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Pricing input '{}' must use its ordinary record value format",
-                    names.alias(physical)?
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8569ce0a70b4", &[("v0", format!("{}", names.alias(physical)?))])));
             }
         };
         row.insert(physical.clone(), value);

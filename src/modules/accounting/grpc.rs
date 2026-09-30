@@ -76,7 +76,7 @@ async fn authorize_accounting_setup<T>(
 /// A period that genuinely is not there. A caller who lacks the journal grant
 /// is refused explicitly instead, so the error names the missing permission.
 fn unknown_period(period_id: i64) -> Status {
-    Status::not_found(format!("Accounting period {period_id} not found"))
+    Status::not_found(crate::i18n::text_args("server-template-2613955778be", &[("v0", format!("{}", period_id))]))
 }
 
 /// The profile a period belongs to, so period-keyed calls can be authorized

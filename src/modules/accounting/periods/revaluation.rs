@@ -121,9 +121,7 @@ pub(crate) async fn config_columns(
     let mut columns = BTreeMap::new();
     for (kind, physical) in rows {
         if columns.insert(kind.clone(), physical).is_some() {
-            return Err(Status::invalid_argument(format!(
-                "Only one {kind} field is allowed in an account catalogue"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c52e39f20133", &[("v0", format!("{}", kind))])));
         }
     }
     Ok(columns)
@@ -538,13 +536,13 @@ async fn load_rules(
             continue;
         }
         if currency == book_currency {
-            return Err(Status::invalid_argument(format!("{account}: currency revaluation decisions are only for foreign-currency accounts")));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0fcb13eef7c7", &[("v0", format!("{}", account))])));
         }
         let value = |column: &str| -> Result<String, Status> {
             match settings.get(column) {
                 None | Some(serde_json::Value::Null) => Ok(String::new()),
                 Some(serde_json::Value::String(value)) => Ok(value.clone()),
-                _ => Err(Status::invalid_argument(format!("{column} must be text"))),
+                _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-f392198c4c52", &[("v0", format!("{}", column))]))),
             }
         };
         let mode = value("mode")?;
@@ -553,7 +551,7 @@ async fn load_rules(
         if mode != RevaluationMode::Automatic {
             if ["adjustment_account", "gain_account", "loss_account", "policy", "rate_source", "period"].iter()
                 .any(|column| settings.get(column).is_some_and(|value| !value.is_null() && value.as_str() != Some(""))) {
-                return Err(Status::invalid_argument(format!("{account}: clear automatic settings when selecting Manual or Not applicable")));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c6d344a4b5f9", &[("v0", format!("{}", account))])));
             }
             continue;
         }
@@ -561,7 +559,7 @@ async fn load_rules(
             let id = settings.get(column).and_then(serde_json::Value::as_i64)
                 .ok_or_else(|| Status::invalid_argument(format!("{account}: select {column}")))?;
             paths.get(&id).map(|path| path.join("/"))
-                .ok_or_else(|| Status::invalid_argument(format!("{account}: {column} must link to an active account")))
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-83e2976179e6", &[("v0", format!("{}", account)), ("v1", format!("{}", column))])))
         };
         let rule = Rule {
             account: account.clone(),
@@ -604,10 +602,7 @@ async fn load_rules(
         rules.push(rule);
     }
     if require_complete && !missing.is_empty() {
-        return Err(Status::failed_precondition(format!(
-            "Choose Manual, Automatic, or Not applicable in currency_revaluation_rules before closing these accounts: {}",
-            missing.join(", ")
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-dd9b14293c7d", &[("v0", format!("{}", missing.join(", ")))])));
     }
     for rule in &rules {
         if adjustment_accounts.contains(&rule.gain_account)

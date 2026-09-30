@@ -39,9 +39,7 @@ impl DatabaseMode {
                 }
             }
             Some("external") => Ok(Self::External),
-            Some(value) => Err(format!(
-                "RUST_DB_MODE must be embedded or external, got {value}"
-            )),
+            Some(value) => Err(crate::i18n::text_args("server-template-54c64782f0d3", &[("v0", format!("{}", value))])),
             None => {
                 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
@@ -260,7 +258,7 @@ where
         Err(std::env::VarError::NotPresent) => {
             default.ok_or_else(|| format!("{name} must be set"))
         }
-        Err(error) => Err(format!("failed to read {name}: {error}")),
+        Err(error) => Err(crate::i18n::text_args("server-template-f330554a2b46", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])),
     }
 }
 
@@ -325,7 +323,7 @@ fn embedded_password(path: &Path) -> Result<String, Box<dyn std::error::Error>> 
         let password = std::fs::read_to_string(path)?;
         let password = password.trim().to_string();
         if password.is_empty() {
-            return Err(format!("embedded PostgreSQL password file {} is empty", path.display()).into());
+            return Err(crate::i18n::text_args("server-template-9a9af0151398", &[("v0", format!("{}", path.display()))]).into());
         }
         return Ok(password);
     }

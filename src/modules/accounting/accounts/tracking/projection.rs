@@ -130,12 +130,7 @@ pub(crate) async fn ensure_account_path(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve account path: {error}")))?;
         if stored_currency != *currency {
-            return Err(Status::failed_precondition(format!(
-                "Account '{}' already exists with denomination currency {}, not {}",
-                account.segments()[..=index].join("/"),
-                stored_currency,
-                currency
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-8993e8f3af69", &[("v0", format!("{}", account.segments()[..=index].join("/"))), ("v1", format!("{}", stored_currency)), ("v2", format!("{}", currency))])));
         }
         parent_account_id = Some(account_id);
     }
@@ -185,10 +180,7 @@ pub(crate) async fn resolve_account_path_id(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
-        .ok_or_else(|| Status::failed_precondition(format!(
-            "Account '{}' is not defined by an active dynamic ACCOUNT row for {}",
-            account.as_external(), denomination_currency
-        )))
+        .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-3e099d001491", &[("v0", format!("{}", account.as_external())), ("v1", format!("{}", denomination_currency))])))
 }
 
 pub async fn resolve_external_account_id(
@@ -243,11 +235,7 @@ pub async fn resolve_external_account_id(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
     .ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Account '{}' does not accept {}",
-            path.as_external(),
-            denomination_currency
-        ))
+        Status::failed_precondition(crate::i18n::text_args("server-template-ae889866622b", &[("v0", format!("{}", path.as_external())), ("v1", format!("{}", denomination_currency))]))
     })?;
     Ok(account_id)
 }
@@ -277,11 +265,9 @@ pub(crate) async fn validate_account_id(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to validate account ID: {error}")))?
-    .ok_or_else(|| Status::not_found(format!(
-        "Account ID '{account_id}' is not defined by an active ACCOUNT row in profile '{profile_name}'"
-    )))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-d60356a35aa8", &[("v0", format!("{}", account_id)), ("v1", format!("{}", profile_name))])))?;
     if stored_currency != currency {
-        return Err(Status::failed_precondition(format!("Account ID '{account_id}' does not accept {currency}")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3caa921587f6", &[("v0", format!("{}", account_id)), ("v1", format!("{}", currency))])));
     }
     Ok(account_id)
 }

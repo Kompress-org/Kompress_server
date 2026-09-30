@@ -65,9 +65,7 @@ pub async fn create_database(
     .await
     .map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::already_exists(format!(
-            "Database name '{name}' is unavailable; no database was changed"
-        )));
+        return Err(Status::already_exists(crate::i18n::text_args("server-template-19ad2229f4a4", &[("v0", format!("{}", name))])));
     }
 
     let statement = format!("CREATE DATABASE \"{name}\"");
@@ -90,29 +88,23 @@ pub async fn run_migrations(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' is active; its migrations are managed when the server starts"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2e339a969616", &[("v0", format!("{}", name))])));
     }
     let candidate_config = config.for_database(name.to_string());
     let pool = db::create_pool(&candidate_config)
         .await
-        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
     let before = inspect_database(&pool, name.to_string(), name == config.database_name).await?;
     if !before.application_database
         && before.applied_migrations == 0
         && database_has_application_objects(&pool).await?
     {
         pool.close().await;
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' contains objects but is not a Komp database; refusing to run migrations"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-883ff2f9add9", &[("v0", format!("{}", name))])));
     }
     if before.migration_dirty {
         pool.close().await;
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' has an inconsistent SQLx migration history"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-73ef7abeccd1", &[("v0", format!("{}", name))])));
     }
 
     MIGRATOR
@@ -132,22 +124,18 @@ pub async fn validate_restore_target(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' is active; restore into a different empty database"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-d8a3b8671519", &[("v0", format!("{}", name))])));
     }
 
     let candidate = config.for_database(name.to_string());
     let pool = db::create_pool(&candidate)
         .await
-        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
     let inspected = inspect_database(&pool, name.to_string(), false).await;
     pool.close().await;
     let info = inspected?;
     if !info.empty {
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' is not empty; restore was refused"
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-fbdeb571794d", &[("v0", format!("{}", name))])));
     }
     Ok(candidate)
 }
@@ -159,7 +147,7 @@ pub(crate) async fn inspect_named_database(
 ) -> Result<DatabaseInfo, Status> {
     let pool = db::create_pool(&config.for_database(name.to_string()))
         .await
-        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
     let result = inspect_database(&pool, name.to_string(), active).await;
     pool.close().await;
     result
@@ -179,9 +167,7 @@ pub(crate) async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> R
     .await
     .map_err(crate::error::internal)?;
     if !owned {
-        return Err(Status::not_found(format!(
-            "Database '{name}' is not owned by the configured PostgreSQL user"
-        )));
+        return Err(Status::not_found(crate::i18n::text_args("server-template-bef1f2c922d9", &[("v0", format!("{}", name))])));
     }
     Ok(())
 }

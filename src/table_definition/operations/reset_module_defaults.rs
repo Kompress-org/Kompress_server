@@ -75,10 +75,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
     let policy = crate::catalog::shared::features::load(&mut *tx, table_id).await?;
     policy.require(CatalogFeature::ResetModuleDefaults)?;
     if row_version != request.expected_row_version {
-        return Err(Status::failed_precondition(format!(
-            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
-            request.expected_row_version, row_version
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))])));
     }
     if !request.column_alias_ids.is_empty() {
         policy.require(CatalogFeature::ColumnPresentation)?;
@@ -101,11 +98,11 @@ pub(crate) async fn reset_module_defaults_for_actor(
     ).bind(table_id).fetch_all(&mut *tx).await.map_err(crate::error::internal)?;
     for id in request.column_alias_ids.iter().chain(&request.column_required_ids) {
         let column = columns.iter().find(|column| column.id == *id)
-            .ok_or_else(|| Status::invalid_argument(format!("Column id {id} does not belong to this table")))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-c8b750b6228c", &[("v0", format!("{}", id))])))?;
         if !defaults.columns.iter().any(|default| default.physical_name == column.physical_name)
             || !storage.columns.iter().any(|stored| stored.physical_name == column.physical_name)
         {
-            return Err(Status::invalid_argument(format!("Column id {id} has no module defaults")));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e9ac9b3ae948", &[("v0", format!("{}", id))])));
         }
     }
 

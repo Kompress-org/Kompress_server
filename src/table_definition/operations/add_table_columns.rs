@@ -141,20 +141,14 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         let column = expanded.definition;
         let display_name = validate_column_alias(&column.name)?;
         if !seen_columns.insert(canonical_alias(&display_name)) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate column name '{}'",
-                display_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0e4fc6ecaeaf", &[("v0", format!("{}", display_name))])));
         }
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
         let rounding = MoneyRounding::try_from(column.rounding)
             .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
         if !is_money && rounding != MoneyRounding::None {
-            return Err(Status::invalid_argument(format!(
-                "Money settings can only be applied to MONEY column '{}'",
-                display_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c455f6709a45", &[("v0", format!("{}", display_name))])));
         }
         let currency = if is_money {
             if column.currency.is_empty() {
@@ -164,10 +158,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             }
         } else {
             if !column.currency.is_empty() {
-                return Err(Status::invalid_argument(format!(
-                    "Currency can only be applied to MONEY column '{}'",
-                    display_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-87b9f417f08f", &[("v0", format!("{}", display_name))])));
             }
             None
         };
@@ -190,16 +181,10 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
     for index in request.indexes {
         let index = validate_column_alias(&index)?;
         if !seen_indexes.insert(index.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate index '{}'",
-                index
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c051a5e1c9b5", &[("v0", format!("{}", index))])));
         }
         if !requested_column_names.contains(index.as_str()) {
-            return Err(Status::invalid_argument(format!(
-                "Index column '{}' must be one of the new columns",
-                index
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-de64ba0281bc", &[("v0", format!("{}", index))])));
         }
 
         indexes.push(index);
@@ -284,10 +269,7 @@ pub(crate) async fn execute_add_columns(
         .collect::<HashSet<_>>();
     for column in &prepared.columns {
         if existing_columns.contains(&canonical_alias(&column.display_name)) {
-            return Err(Status::already_exists(format!(
-                "Column '{}' already exists in table '{}'",
-                column.display_name, prepared.table_name
-            )));
+            return Err(Status::already_exists(crate::i18n::text_args("server-template-24c7de2a7783", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", prepared.table_name))])));
         }
     }
 
@@ -343,17 +325,11 @@ pub(crate) async fn execute_add_columns(
         };
 
         if prepared.indexes.contains(&column.display_name) {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' is indexed automatically",
-                column.display_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d940677b096e", &[("v0", format!("{}", column.display_name))])));
         }
 
         if canonical_table_name(&linked_table) == canonical_table_name(&stored_table_name) {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' cannot point at the table being created",
-                column.display_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f59242d48af6", &[("v0", format!("{}", column.display_name))])));
         }
 
 
@@ -374,7 +350,7 @@ pub(crate) async fn execute_add_columns(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
-        .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
+        .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-fae56fa54aed", &[("v0", format!("{}", linked_table))])))?;
 
         resolved_links.push((column.physical_name.clone(), linked.0, linked.1));
     }
@@ -637,7 +613,7 @@ fn generate_index_sql(
                 .iter()
                 .find(|column| &column.display_name == display_name)
                 .ok_or_else(|| {
-                    Status::invalid_argument(format!("Index column '{}' not found", display_name))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-25d8b0f138ea", &[("v0", format!("{}", display_name))]))
                 })?;
 
             Ok(format!(

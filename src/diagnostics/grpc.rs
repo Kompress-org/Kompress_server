@@ -157,7 +157,7 @@ fn parse_uuid(value: &str, field: &str) -> Result<Option<Uuid>, Status> {
     }
     Uuid::parse_str(value)
         .map(Some)
-        .map_err(|_| Status::invalid_argument(format!("{field} must be a UUID")))
+        .map_err(|_| Status::invalid_argument(crate::i18n::text_args("server-template-c747c8de4fdb", &[("v0", format!("{}", field))])))
 }
 
 fn push_filters(query: &mut QueryBuilder<Postgres>, filters: &Filters) {

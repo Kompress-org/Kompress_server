@@ -21,17 +21,11 @@ pub fn validate_credit_card_values(
             }
             Some(Kind::StringValue(card_number)) if card_number.validate_credit_card() => {}
             Some(Kind::StringValue(_)) => {
-                return Err(Status::invalid_argument(format!(
-                    "Invalid credit card number for '{}'",
-                    column_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f53459dfb0a4", &[("v0", format!("{}", column_name))])));
             }
             Some(Kind::NullValue(_)) | None => {}
             _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Expected a string for credit card column '{}'",
-                    column_name
-                )));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a0fc787d1b75", &[("v0", format!("{}", column_name))])));
             }
         }
     }

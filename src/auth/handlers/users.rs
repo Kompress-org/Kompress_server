@@ -69,20 +69,15 @@ pub async fn assign_user_role(
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found(format!("User '{}' not found", payload.username)))?;
+    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-6985203b7626", &[("v0", format!("{}", payload.username))])))?;
 
     // Both ends are checked: an admin may not hand out a role at or above their
     // own authority, and may not touch anyone who already holds one.
     if !rbac::outranks(&actor, &new_role) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not assign the role '{new_role}'"
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-492b932a50ca", &[("v0", format!("{}", actor)), ("v1", format!("{}", new_role))])));
     }
     if !rbac::outranks(&actor, &user.role) {
-        return Err(Status::permission_denied(format!(
-            "Role '{actor}' may not change a user who holds the role '{}'",
-            user.role
-        )));
+        return Err(Status::permission_denied(crate::i18n::text_args("server-template-0293e4568791", &[("v0", format!("{}", actor)), ("v1", format!("{}", user.role))])));
     }
 
     let updated = sqlx::query_as::<_, StoredUser>(
@@ -100,7 +95,7 @@ pub async fn assign_user_role(
             .as_database_error()
             .is_some_and(|error| error.constraint() == Some("users_role_fkey"))
         {
-            Status::not_found(format!("Role '{new_role}' does not exist"))
+            Status::not_found(crate::i18n::text_args("server-template-1786647a53e2", &[("v0", format!("{}", new_role))]))
         } else {
             database_error(error)
         }

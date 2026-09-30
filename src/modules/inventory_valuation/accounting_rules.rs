@@ -62,10 +62,7 @@ impl Rule {
         let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM inventory_accounting_rules WHERE schema_id = $1 AND effect = $2 AND binding_id IS NOT DISTINCT FROM $3 AND enabled = TRUE AND deleted = FALSE ORDER BY id")
             .bind(schema_id).bind(effect.storage()).bind(binding).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         let [id] = ids.as_slice() else {
-            return Err(Status::failed_precondition(format!(
-                "Configure exactly one enabled accounting rule for inventory {} and its document workflow",
-                effect.storage()
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-49b0b82ae7d3", &[("v0", format!("{}", effect.storage()))])));
         };
         Self::load(connection, schema_id, *id).await
     }

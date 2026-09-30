@@ -24,7 +24,7 @@ async fn may_read_sources(pool: &PgPool, role: &str, sources: &[SourceRecord]) -
 
 fn data(json: &str) -> Result<serde_json::Value, Status> {
     if json.len() > 16 * 1024 * 1024 { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-163648e66e5c")); }
-    let value: serde_json::Value = serde_json::from_str(json).map_err(|error| Status::invalid_argument(format!("Invalid document JSON: {error}")))?;
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-46bf15c8a28c", &[("v0", format!("{}", error))])))?;
     if !value.is_object() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c30f064b81f6")); }
     Ok(value)
 }

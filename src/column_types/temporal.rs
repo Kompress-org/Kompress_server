@@ -52,10 +52,7 @@ impl TemporalKind {
             "time" => Ok(Self::Time),
             "duration" => Ok(Self::Duration),
             "period" => Ok(Self::Period),
-            _ => Err(Status::invalid_argument(format!(
-                "Invalid temporal field type: {}",
-                field_type
-            ))),
+            _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-70bdcc7f23c6", &[("v0", format!("{}", field_type))]))),
         }
     }
 
@@ -73,32 +70,20 @@ impl TemporalType {
         let (kind_name, precision) =
             if let Some((kind_name, precision_with_suffix)) = normalized.split_once('(') {
                 let precision = precision_with_suffix.strip_suffix(')').ok_or_else(|| {
-                    Status::invalid_argument(format!(
-                        "Invalid temporal field type '{}': missing closing ')'",
-                        field_type
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-0afca5079cde", &[("v0", format!("{}", field_type))]))
                 })?;
                 if precision.is_empty()
                     || !precision
                         .chars()
                         .all(|character| character.is_ascii_digit())
                 {
-                    return Err(Status::invalid_argument(format!(
-                        "Invalid temporal precision in '{}': expected a number from 0 to 6",
-                        field_type
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b6239c17f11a", &[("v0", format!("{}", field_type))])));
                 }
                 if precision.len() > 1 && precision.starts_with('0') {
-                    return Err(Status::invalid_argument(format!(
-                        "Invalid temporal precision in '{}': leading zeros are not allowed",
-                        field_type
-                    )));
+                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d311bb77cf78", &[("v0", format!("{}", field_type))])));
                 }
                 let precision = precision.parse::<u8>().map_err(|_| {
-                    Status::invalid_argument(format!(
-                        "Invalid temporal precision in '{}': expected a number from 0 to 6",
-                        field_type
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-b6239c17f11a", &[("v0", format!("{}", field_type))]))
                 })?;
                 (kind_name, Some(precision))
             } else {
@@ -107,17 +92,11 @@ impl TemporalType {
 
         let kind = TemporalKind::parse(kind_name)?;
         if precision.is_some() && matches!(kind, TemporalKind::Date | TemporalKind::Period) {
-            return Err(Status::invalid_argument(format!(
-                "Temporal type '{}' does not support fractional-second precision",
-                kind_name
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2bb6553f3707", &[("v0", format!("{}", kind_name))])));
         }
         let precision = precision.unwrap_or(Self::DEFAULT_PRECISION);
         if precision > Self::MAX_PRECISION {
-            return Err(Status::invalid_argument(format!(
-                "Temporal precision {} is not supported; PostgreSQL allows 0 to 6",
-                precision
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4f9501dd38d0", &[("v0", format!("{}", precision))])));
         }
 
         Ok(Self { kind, precision })
@@ -151,7 +130,7 @@ pub fn validate_timezone(timezone: &str) -> Result<TimeZone, Status> {
     }
 
     TimeZone::get(timezone)
-        .map_err(|_| Status::invalid_argument(format!("Invalid IANA timezone: {}", timezone)))
+        .map_err(|_| Status::invalid_argument(crate::i18n::text_args("server-template-aeadafbcf069", &[("v0", format!("{}", timezone))])))
 }
 
 pub fn is_temporal_sql_type(sql_type: &str) -> bool {
@@ -172,10 +151,7 @@ fn require_configured_precision(
 ) -> Result<(), Status> {
     let precision_unit = 10_i64.pow(u32::from(9 - precision));
     if nanoseconds % precision_unit != 0 {
-        return Err(Status::invalid_argument(format!(
-            "{} exceeds the configured precision of {} fractional-second digits",
-            value_name, precision
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d302cf27575e", &[("v0", format!("{}", value_name)), ("v1", format!("{}", precision))])));
     }
     Ok(())
 }
@@ -187,16 +163,13 @@ pub(crate) fn parse_civil_date(value: &str, value_name: &str) -> Result<civil::D
         || value.contains(']')
         || value.contains('+')
     {
-        return Err(Status::invalid_argument(format!(
-            "{} must contain only a calendar date",
-            value_name
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9d13e33f71e9", &[("v0", format!("{}", value_name))])));
     }
     let date = value.parse::<civil::Date>().map_err(|error| {
         Status::invalid_argument(format!("Invalid {}: {}", value_name.to_lowercase(), error))
     })?;
     if date.to_string() != value {
-        return Err(Status::invalid_argument(format!("{value_name} must use a canonical calendar date")));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fdf1fe1dc5b0", &[("v0", format!("{}", value_name))])));
     }
     Ok(date)
 }
@@ -211,10 +184,7 @@ fn parse_civil_time(value: &str, value_name: &str) -> Result<civil::Time, Status
         || value.ends_with('Z')
         || value.ends_with('z')
     {
-        return Err(Status::invalid_argument(format!(
-            "{} must contain only a timezone-free time",
-            value_name
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-1d249cab5c75", &[("v0", format!("{}", value_name))])));
     }
     value.parse::<civil::Time>().map_err(|error| {
         Status::invalid_argument(format!("Invalid {}: {}", value_name.to_lowercase(), error))
@@ -223,18 +193,12 @@ fn parse_civil_time(value: &str, value_name: &str) -> Result<civil::Time, Status
 
 fn parse_civil_datetime(value: &str, value_name: &str) -> Result<civil::DateTime, Status> {
     let separator = value.find('T').or_else(|| value.find(' ')).ok_or_else(|| {
-        Status::invalid_argument(format!(
-            "{} must contain a date and time separated by 'T' or a space",
-            value_name
-        ))
+        Status::invalid_argument(crate::i18n::text_args("server-template-ce3aa6d55ce8", &[("v0", format!("{}", value_name))]))
     })?;
     let (date, time_with_separator) = value.split_at(separator);
     let time = time_with_separator.get(1..).unwrap_or_default();
     if date.is_empty() || time.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{} must contain both a date and a time",
-            value_name
-        )));
+        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4fff7c6f7c1a", &[("v0", format!("{}", value_name))])));
     }
 
     let date = parse_civil_date(date, value_name)?;
@@ -244,10 +208,7 @@ fn parse_civil_datetime(value: &str, value_name: &str) -> Result<civil::DateTime
 
 fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
     let duration = value.parse::<SignedDuration>().map_err(|error| {
-        Status::invalid_argument(format!(
-            "Invalid duration; use elapsed time units from hours through nanoseconds: {}",
-            error
-        ))
+        Status::invalid_argument(crate::i18n::text_args("server-template-7c1d7e71d0dc", &[("v0", format!("{}", error))]))
     })?;
     require_configured_precision(i64::from(duration.subsec_nanos()), precision, "Duration")?;
     let microseconds = i64::try_from(duration.as_micros())
@@ -262,10 +223,7 @@ fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
 
 fn parse_period(value: &str) -> Result<PgInterval, Status> {
     let period = value.parse::<Span>().map_err(|error| {
-        Status::invalid_argument(format!(
-            "Invalid period; use calendar units from years through days: {}",
-            error
-        ))
+        Status::invalid_argument(crate::i18n::text_args("server-template-e172fb14c6e5", &[("v0", format!("{}", error))]))
     })?;
     if period.get_hours() != 0
         || period.get_minutes() != 0
@@ -318,10 +276,7 @@ pub fn parse_for_sqlx(
                 .to_ambiguous_zoned(local)
                 .unambiguous()
                 .map_err(|error| {
-                    Status::invalid_argument(format!(
-                        "Instant is ambiguous or does not exist in {}: {}",
-                        user_timezone, error
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-ef065631579d", &[("v0", format!("{}", user_timezone)), ("v1", format!("{}", error))]))
                 })?;
             Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }
@@ -337,10 +292,7 @@ pub fn parse_for_sqlx(
                 .to_ambiguous_zoned(local)
                 .unambiguous()
                 .map_err(|error| {
-                    Status::invalid_argument(format!(
-                        "User datetime is ambiguous or does not exist in {}: {}",
-                        user_timezone, error
-                    ))
+                    Status::invalid_argument(crate::i18n::text_args("server-template-9bd01fb46673", &[("v0", format!("{}", user_timezone)), ("v1", format!("{}", error))]))
                 })?;
             Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }

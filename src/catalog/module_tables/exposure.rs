@@ -221,13 +221,10 @@ impl ExposedTable {
         let mut columns = Vec::with_capacity(names.len());
         for name in names {
             let column = stored.iter().find(|column| column.name == name).ok_or_else(|| {
-                Status::failed_precondition(format!("Storage column '{}.{}.{name}' is missing", schema, self.relation))
+                Status::failed_precondition(crate::i18n::text_args("server-template-8ec5833ab904", &[("v0", format!("{}", schema)), ("v1", format!("{}", self.relation)), ("v2", format!("{}", name))]))
             })?;
             let column_type = ColumnType::from_postgres_type(&column.kind).ok_or_else(|| {
-                Status::failed_precondition(format!(
-                    "Exposed column '{}.{}.{name}' has unsupported PostgreSQL type '{}'",
-                    schema, self.relation, column.kind,
-                ))
+                Status::failed_precondition(crate::i18n::text_args("server-template-02486cb30313", &[("v0", format!("{}", schema)), ("v1", format!("{}", self.relation)), ("v2", format!("{}", name)), ("v3", format!("{}", column.kind))]))
             })?;
             columns.push(ColumnSpec {
                 physical_name: name.into(),
@@ -243,9 +240,9 @@ impl ExposedTable {
         }).collect::<Vec<_>>();
         for (physical, field_type) in &self.logical_types {
             let column = defaults.iter_mut().find(|column| &column.physical_name == physical)
-                .ok_or_else(|| Status::invalid_argument(format!("Logical type target '{physical}' is not an exposed physical column")))?;
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-8064500568f3", &[("v0", format!("{}", physical))])))?;
             if column.logical_type.replace(field_type.clone()).is_some() {
-                return Err(Status::invalid_argument(format!("Column '{physical}' has more than one logical type declaration")));
+                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7c075cea7b9c", &[("v0", format!("{}", physical))])));
             }
         }
         let mut aliased = std::collections::HashSet::new();
@@ -254,7 +251,7 @@ impl ExposedTable {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c47ad602ea9"));
             }
             let column = defaults.iter_mut().find(|column| &column.physical_name == physical)
-                .ok_or_else(|| Status::invalid_argument(format!("Alias target '{physical}' is not an exposed physical column")))?;
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-5ad49bb3d631", &[("v0", format!("{}", physical))])))?;
             column.display_name = display.clone();
         }
         let row_display_columns = self.display_columns.iter().map(|physical| {
@@ -263,7 +260,7 @@ impl ExposedTable {
             }
             columns.iter().find(|column| &column.physical_name == physical)
                 .map(|column| column.physical_name.clone())
-                .ok_or_else(|| Status::invalid_argument(format!("Row display column '{physical}' is not an exposed physical column")))
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-241706dc38d7", &[("v0", format!("{}", physical))])))
         }).collect::<Result<Vec<_>, _>>()?;
         let created_at = match &self.created_at {
             CreatedAt::Auto => (self.history == HistoryPolicy::ManagedVersions || stored.iter().any(|column| column.name == "created_at")).then(|| "created_at".into()),

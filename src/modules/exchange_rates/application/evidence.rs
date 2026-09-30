@@ -31,9 +31,7 @@ pub async fn list_conversion_evidence(
         0 => DEFAULT_EVIDENCE_LIMIT,
         1..=MAX_EVIDENCE_LIMIT => request.limit,
         _ => {
-            return Err(Status::invalid_argument(format!(
-                "limit must be between 1 and {MAX_EVIDENCE_LIMIT}, or zero for the default"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e9fb99116b09", &[("v0", format!("{}", MAX_EVIDENCE_LIMIT))])));
         }
     };
 

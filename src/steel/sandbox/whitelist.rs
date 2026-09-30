@@ -317,7 +317,7 @@ pub(crate) fn validate_script_before_storage(script: &str) -> Result<(), tonic::
     let mut engine = catch_unwind(AssertUnwindSafe(Engine::new))
         .map_err(|payload| crate::error::internal(format!("Failed to initialize Steel validation engine: {}", crate::error::panic_detail(payload.as_ref()))))?;
     validate_script_against_whitelist(&mut engine, script)
-        .map_err(|error| tonic::Status::invalid_argument(format!("Unsafe Steel script rejected: {error}")))
+        .map_err(|error| tonic::Status::invalid_argument(crate::i18n::text_args("server-template-3b17872c1a2f", &[("v0", format!("{}", error))])))
 }
 
 fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
@@ -333,9 +333,7 @@ fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
                 if scope.contains(&name) || is_allowed_name(&name) {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "Steel identifier '{name}' is not on the table-script allow-list"
-                    ))
+                    Err(crate::i18n::text_args("server-template-de8e03ce1935", &[("v0", format!("{}", name))]))
                 }
             }
         },

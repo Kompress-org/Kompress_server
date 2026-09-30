@@ -85,11 +85,7 @@ pub fn money_abs(money: ScriptMoney) -> ScriptMoney {
 pub fn money_amount(money: ScriptMoney, expected_currency: String) -> Result<String, String> {
     let expected = require_iso_currency_code(&expected_currency)?;
     if money.inner().currency() != expected {
-        return Err(format!(
-            "Currency mismatch: expected {}, got {}",
-            expected.iso_alpha_code,
-            money.inner().currency().iso_alpha_code
-        ));
+        return Err(crate::i18n::text_args("server-template-d52e36b77f02", &[("v0", format!("{}", expected.iso_alpha_code)), ("v1", format!("{}", money.inner().currency().iso_alpha_code))]));
     }
     Ok(money.inner().finish(MoneyRounding::None)?.amount().to_string())
 }

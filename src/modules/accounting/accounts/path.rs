@@ -19,36 +19,20 @@ impl AccountPath {
             return Err("Posting account must contain at least one segment".to_string());
         }
         if segments.len() > MAX_ACCOUNT_SEGMENTS {
-            return Err(format!(
-                "Posting account cannot nest deeper than {} segments",
-                MAX_ACCOUNT_SEGMENTS
-            ));
+            return Err(crate::i18n::text_args("server-template-1952d4d9d449", &[("v0", format!("{}", MAX_ACCOUNT_SEGMENTS))]));
         }
         for (index, segment) in segments.iter().enumerate() {
             if segment.is_empty() {
-                return Err(format!(
-                    "Posting account segment {} cannot be empty",
-                    index + 1
-                ));
+                return Err(crate::i18n::text_args("server-template-550b7ed85603", &[("v0", format!("{}", index + 1))]));
             }
             if segment.chars().any(char::is_whitespace) {
-                return Err(format!(
-                    "Posting account segment {} cannot contain whitespace",
-                    index + 1
-                ));
+                return Err(crate::i18n::text_args("server-template-eb475968a74c", &[("v0", format!("{}", index + 1))]));
             }
             if segment.chars().any(char::is_control) {
-                return Err(format!(
-                    "Posting account segment {} cannot contain control characters",
-                    index + 1
-                ));
+                return Err(crate::i18n::text_args("server-template-75307e60b868", &[("v0", format!("{}", index + 1))]));
             }
             if segment.contains(ACCOUNT_SEGMENT_SEPARATOR) {
-                return Err(format!(
-                    "Posting account segment {} cannot contain '{}'",
-                    index + 1,
-                    ACCOUNT_SEGMENT_SEPARATOR
-                ));
+                return Err(crate::i18n::text_args("server-template-a826c4d4746c", &[("v0", format!("{}", index + 1)), ("v1", format!("{}", ACCOUNT_SEGMENT_SEPARATOR))]));
             }
         }
         let length = segments
@@ -56,10 +40,7 @@ impl AccountPath {
             .map(|segment| segment.chars().count())
             .sum::<usize>();
         if length > MAX_ACCOUNT_PATH_LENGTH {
-            return Err(format!(
-                "Posting account segments cannot exceed {} characters in total",
-                MAX_ACCOUNT_PATH_LENGTH
-            ));
+            return Err(crate::i18n::text_args("server-template-2b50dc764603", &[("v0", format!("{}", MAX_ACCOUNT_PATH_LENGTH))]));
         }
         Ok(Self { segments })
     }

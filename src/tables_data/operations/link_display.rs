@@ -119,10 +119,7 @@ pub(crate) async fn resolve_link_display_values(
             })?;
 
         if link.display_columns.is_empty() {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' can only be given as a row id: table '{}' has no row display columns",
-                link.display_name, link.target_table
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-797f421f80ab", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table))])));
         }
 
         let target_row_id = resolve_label(db_pool, link, &label, ids_by_label.as_deref_mut()).await?;
@@ -170,9 +167,7 @@ pub(crate) async fn resolve_import_link_display_values(
         let link = links
             .iter()
             .find(|link| &link.link_name == link_name)
-            .ok_or_else(|| Status::invalid_argument(format!(
-                "Column '{link_name}' is not a link column"
-            )))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-c84faf41eb59", &[("v0", format!("{}", link_name))])))?;
         let Some(value) = data.get(link_name) else {
             continue;
         };
@@ -180,18 +175,13 @@ pub(crate) async fn resolve_import_link_display_values(
             continue;
         }
         let Some(Kind::StringValue(label)) = &value.kind else {
-            return Err(Status::invalid_argument(format!(
-                "Link '{link_name}' display value must be text"
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-da479c300751", &[("v0", format!("{}", link_name))])));
         };
         if label.is_empty() {
             continue;
         }
         if link.display_columns.is_empty() {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' can only be given as a row id: table '{}' has no row display columns",
-                link.display_name, link.target_table
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-797f421f80ab", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table))])));
         }
 
         let target_row_id = resolve_label(db_pool, link, label, ids_by_label.as_deref_mut()).await?;
@@ -288,16 +278,10 @@ async fn resolve_label(
             crate::error::internal(format!("Invalid linked row id: {error}"))
         })?,
         [] => {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' has no row in '{}' displayed as '{}'",
-                link.display_name, link.target_table, label
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ea8abcd4e8cf", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table)), ("v2", format!("{}", label))])));
         }
         _ => {
-            return Err(Status::invalid_argument(format!(
-                "Link '{}' matches more than one row in '{}' displayed as '{}'; give the row id instead",
-                link.display_name, link.target_table, label
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5ef19c2b0b32", &[("v0", format!("{}", link.display_name)), ("v1", format!("{}", link.target_table)), ("v2", format!("{}", label))])));
         }
     };
 

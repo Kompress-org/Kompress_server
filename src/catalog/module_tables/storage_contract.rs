@@ -45,15 +45,11 @@ pub(crate) async fn validate(
             .iter()
             .find(|column| column.name == name)
             .ok_or_else(|| {
-                Status::failed_precondition(format!(
-                    "Storage column '{relation}.{name}' is missing"
-                ))
+                Status::failed_precondition(crate::i18n::text_args("server-template-4b40965d24ae", &[("v0", format!("{}", relation)), ("v1", format!("{}", name))]))
             })?;
         if column.kind != kind || (required && !column.required)
         {
-            return Err(Status::failed_precondition(format!(
-                "Storage column '{relation}.{name}' does not match its declaration"
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7b79da4db79d", &[("v0", format!("{}", relation)), ("v1", format!("{}", name))])));
         }
         Ok(())
     };
@@ -104,7 +100,7 @@ pub(crate) async fn validate(
                AND stored_default.oid IS NULL AND NOT (column_meta.attname = ANY($2)) LIMIT 1",
         ).bind(&relation).bind(&supplied).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
         if let Some(column) = missing {
-            return Err(Status::failed_precondition(format!("Unexposed required storage column '{column}' needs a default for catalog writes")));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2f63ad91e2b4", &[("v0", format!("{}", column))])));
         }
     }
     for column in &spec.storage.columns {
@@ -114,9 +110,7 @@ pub(crate) async fn validate(
             column.not_null,
         )?;
         if columns.iter().any(|stored| stored.name == column.physical_name && stored.required != column.not_null) {
-            return Err(Status::failed_precondition(format!(
-                "Declared nullability for storage column '{}' does not match PostgreSQL", column.physical_name,
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0c85bfd9f3fa", &[("v0", format!("{}", column.physical_name))])));
         }
     }
     for link in &spec.storage.links {
@@ -193,7 +187,7 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
     let relation = crate::catalog::shared::schema_qualifier::qualified_table_name(&spec.storage.schema, &spec.storage.relation);
     let columns = load_columns(&mut *connection, &spec.storage.schema, &spec.storage.relation).await?;
     if columns.is_empty() {
-        return Err(Status::failed_precondition(format!("Storage table '{relation}' is missing")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0f3d40770d11", &[("v0", format!("{}", relation))])));
     }
     let mut definitions = vec![
         ("deleted", "BOOLEAN NOT NULL DEFAULT FALSE", "FALSE"),
@@ -216,7 +210,7 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
     let invalid: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT EXISTS (SELECT 1 FROM {relation} WHERE {invalid})")))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if invalid {
-        return Err(Status::failed_precondition(format!("Managed lifecycle requires positive revisions and versions in '{relation}'")));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-464bd7ed6911", &[("v0", format!("{}", relation))])));
     }
     for (name, _, default) in definitions {
         let existing: Option<String> = sqlx::query_scalar(
@@ -237,7 +231,7 @@ pub(crate) async fn provision_lifecycle(connection: &mut PgConnection, spec: &Ta
     ).bind(&relation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     match trigger {
         Some(true) => {}
-        Some(false) => return Err(Status::failed_precondition(format!("Storage trigger '{relation}.bump_row_revision' conflicts with managed revision tracking"))),
+        Some(false) => return Err(Status::failed_precondition(crate::i18n::text_args("server-template-dc15c35c13d4", &[("v0", format!("{}", relation))]))),
         None => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
                 "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {relation} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"

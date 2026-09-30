@@ -100,10 +100,7 @@ pub(crate) async fn execute_set_column_presentation(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     if table.row_revision != expected_row_version {
-        return Err(Status::failed_precondition(format!(
-            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
-            expected_row_version, table.row_revision
-        )));
+        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", expected_row_version)), ("v1", format!("{}", table.row_revision))])));
     }
 
     let restrictions = crate::capabilities::registry().column_restrictions(&mut **tx, table.id).await?;
@@ -141,23 +138,14 @@ pub(crate) async fn execute_set_column_presentation(
     let mut normalized = Vec::with_capacity(requested.len());
     for column in requested {
         let stored = stored_by_id.get(&column.column_id).ok_or_else(|| {
-            Status::invalid_argument(format!(
-                "Column id {} does not belong to table '{}'",
-                column.column_id, table_name
-            ))
+            Status::invalid_argument(crate::i18n::text_args("server-template-d6a164bfcda3", &[("v0", format!("{}", column.column_id)), ("v1", format!("{}", table_name))]))
         })?;
         if !seen_ids.insert(column.column_id) {
-            return Err(Status::invalid_argument(format!(
-                "Column id {} appears more than once",
-                column.column_id
-            )));
+            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-421fa3df26fe", &[("v0", format!("{}", column.column_id))])));
         }
         let alias = validate_column_alias(&column.alias)?;
         if !seen_aliases.insert(canonical_alias(&alias)) {
-            return Err(Status::already_exists(format!(
-                "Column alias '{}' appears more than once",
-                alias
-            )));
+            return Err(Status::already_exists(crate::i18n::text_args("server-template-289dd398a1ab", &[("v0", format!("{}", alias))])));
         }
         if stored.display_name != alias {
             if let Some(message) = restrictions.get(&stored.id).and_then(|policy| policy.rename_error) {

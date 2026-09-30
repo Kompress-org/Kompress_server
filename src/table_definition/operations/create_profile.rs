@@ -24,9 +24,7 @@ pub async fn create_profile(
             .await
             .map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::already_exists(format!(
-            "Profile '{profile_name}' already exists"
-        )));
+        return Err(Status::already_exists(crate::i18n::text_args("server-template-1eecf6fdd08e", &[("v0", format!("{}", profile_name))])));
     }
     let schema_id = sqlx::query_scalar::<_, i64>(
         "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2) RETURNING id",

@@ -19,7 +19,7 @@ impl TryFrom<&str> for TableOwner {
             "core" => Ok(Self::Core),
             _ => registry().entries.into_iter().find(|module| module.id() == value)
                 .map(Self::Module)
-                .ok_or_else(|| Status::invalid_argument(format!("Unknown table owner '{value}'"))),
+                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-2f57e1314a91", &[("v0", format!("{}", value))]))),
         }
     }
 }

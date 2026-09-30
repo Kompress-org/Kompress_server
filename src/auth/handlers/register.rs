@@ -120,10 +120,7 @@ pub async fn register(
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
             if db_err.constraint() == Some("users_role_fkey") {
-                return Status::invalid_argument(format!(
-                    "Invalid role specified: '{}'",
-                    role_to_insert
-                ));
+                return Status::invalid_argument(crate::i18n::text_args("server-template-8d0269cbb5f4", &[("v0", format!("{}", role_to_insert))]));
             }
             // Check for specific constraint violations
             if let Some(constraint) = db_err.constraint() {

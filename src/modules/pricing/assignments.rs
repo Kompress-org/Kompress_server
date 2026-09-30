@@ -178,10 +178,7 @@ pub(super) fn validate(assignments: &[CustomerAssignment]) -> Result<(), Status>
     }
     for pair in sorted.windows(2) {
         if pair[0].customer == pair[1].customer && pair[0].validity.overlaps(pair[1].validity) {
-            return Err(Status::failed_precondition(format!(
-                "Customer assignments {} and {} overlap",
-                pair[0].id, pair[1].id
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6c380557127d", &[("v0", format!("{}", pair[0].id)), ("v1", format!("{}", pair[1].id))])));
         }
     }
     Ok(())

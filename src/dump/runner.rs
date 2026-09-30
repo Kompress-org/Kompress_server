@@ -135,10 +135,7 @@ async fn dump_and_verify(
     )
     .await?;
     if !verify.success {
-        return Err(format!(
-            "dump could not be read back: {}",
-            describe_failure(&config.restore_binary, &verify.combined_output)
-        ));
+        return Err(crate::i18n::text_args("server-template-49cffd1148dd", &[("v0", format!("{}", describe_failure(&config.restore_binary, &verify.combined_output)))]));
     }
 
     let sha256 = sha256_file(partial_path).await?;

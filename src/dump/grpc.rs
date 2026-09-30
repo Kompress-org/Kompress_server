@@ -271,10 +271,7 @@ impl BackupService for BackupServiceImpl {
             .await
             .map_err(|error| crate::error::internal(format!("failed to identify database: {error}")))?;
         if connected != self.state.database.database_name {
-            return Err(Status::failed_precondition(format!(
-                "refusing to dump {}: this server is connected to {connected}",
-                self.state.database.database_name
-            )));
+            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7e751cc3ab43", &[("v0", format!("{}", self.state.database.database_name)), ("v1", format!("{}", connected))])));
         }
 
         let operation = self
@@ -524,7 +521,7 @@ impl BackupServiceImpl {
         .await?;
         let pool = crate::db::create_pool(&target)
             .await
-            .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{database_name}': {error}")))?;
+            .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", database_name)), ("v1", format!("{}", error))])))?;
         let restored = dump::restore(&self.state.dump_config, &target, &pool, &archive).await;
         pool.close().await;
         restored.map_err(Status::failed_precondition)?;

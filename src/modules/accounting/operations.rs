@@ -26,7 +26,7 @@ pub(super) async fn execute(
         crate::auth::rbac::action::UPDATE,
     )?;
     let input: JournalInput = serde_json::from_value(input.clone()).map_err(|error| {
-        Status::invalid_argument(format!("Invalid journal operation input: {error}"))
+        Status::invalid_argument(crate::i18n::text_args("server-template-9df9b16ece5d", &[("v0", format!("{}", error))]))
     })?;
     match operation {
         "close_journal" => {

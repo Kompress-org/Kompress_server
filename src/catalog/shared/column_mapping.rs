@@ -286,9 +286,7 @@ pub fn dangling_link_status(
         None => return None,
     };
 
-    Some(Status::invalid_argument(format!(
-        "Column '{alias}' refers to a row that does not exist"
-    )))
+    Some(Status::invalid_argument(crate::i18n::text_args("server-template-f682a4e7518e", &[("v0", format!("{}", alias))])))
 }
 
 #[cfg(test)]
