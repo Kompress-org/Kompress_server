@@ -2496,7 +2496,8 @@ async fn document_catalog_library_is_global_read_only_and_permission_controlled(
             "SELECT count(*) FROM table_definitions definition
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
-             WHERE profile.name = $1 AND definition.deleted = FALSE",
+             WHERE profile.name = $1 AND definition.deleted = FALSE
+               AND binding.owner_module IN ('documents_text', 'documents_typst')",
         ).bind(profile).fetch_one(&pool).await.unwrap();
         assert_eq!(count, 5);
     }
@@ -2608,6 +2609,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     let (db, admin) = setup(&pool).await;
     let (indexer, _receiver) = tokio::sync::mpsc::channel(128);
     let mut journals = Vec::new();
+    let mut periods = Vec::new();
     let mut first_entries = Vec::new();
     for (profile, amount) in [("first", "12.50"), ("second", "31.25")] {
         let configuration = TableDefinitionService::new(db.clone()).set_module_configuration(request(
@@ -2619,6 +2621,11 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
             },
         )).await.unwrap().into_inner();
         assert_eq!(configuration.accounting_currency, "EUR");
+        periods.push(server::modules::accounting::configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
+            profile_name: profile.into(), period_start: "2026-01-01".into(),
+            period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
+            period_end: String::new(),
+        }).await.unwrap());
         server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
             profile_name: profile.into(), table_name: "chart".into(), accounting_currency: "EUR".into(),
             columns: vec![td::ColumnDefinition {
@@ -2761,15 +2768,10 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     let still_open: bool = sqlx::query_scalar("SELECT closed_at IS NULL FROM general_ledger WHERE id = $1")
         .bind(journals[1]).fetch_one(&pool).await.unwrap();
     assert!(still_open);
-    for (profile, journal) in ["first", "second"].into_iter().zip(journals) {
+    for ((profile, journal), period) in ["first", "second"].into_iter().zip(journals).zip(periods) {
         server::modules::accounting::close_journal(&db, CloseJournalRequest {
             profile_name: profile.into(), journal_id: journal,
         }, admin).await.unwrap();
-        let period = server::modules::accounting::configure_accounting_period(&db, ConfigureAccountingPeriodRequest {
-            profile_name: profile.into(), period_start: "2026-01-01".into(),
-            period_type: AccountingPeriodType::Year.into(), previous_period_id: None,
-            period_end: String::new(),
-        }).await.unwrap();
         test_support::close_balance_only_fixture(&db, CloseAccountingPeriodRequest {
             period_id: period.id, ..Default::default()
         }, admin).await.unwrap();
@@ -2975,7 +2977,7 @@ async fn exchange_rate_catalogs_scope_conversions_and_expose_global_rates(pool: 
     let ids_after: Vec<i64> = sqlx::query_scalar("SELECT table_definition_id FROM table_storage_bindings WHERE owner_module = 'exchange_rates' ORDER BY table_definition_id")
         .fetch_all(&pool).await.unwrap();
     assert_eq!(ids_after, ids_before);
-    assert_eq!(ids_after.len(), 6);
+    assert_eq!(ids_after.len(), 8);
     let internal: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM table_definitions WHERE table_name IN ('exchange_rate_coverage',
          'profile_enabled_rate_sources', 'profile_foreign_currency_sources', 'profile_foreign_currency_source_defaults')",

@@ -6,7 +6,7 @@ async fn registered_ids(db: &DatabaseContext, profile: &str) -> Vec<(i64, String
         "SELECT t.id, t.table_name FROM table_definitions t
          JOIN schemas p ON p.id = t.schema_id
          JOIN table_storage_bindings b ON b.table_definition_id = t.id
-         WHERE p.name = $1 ORDER BY t.id",
+         WHERE p.name = $1 AND b.owner_module <> 'core' ORDER BY t.id",
     ).bind(profile).fetch_all(db).await.unwrap()
 }
 
@@ -86,6 +86,13 @@ async fn disconnecting_an_empty_profile_ignores_other_profiles_rows_and_preserve
         "SELECT count(*) FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE",
     ).bind(first_ids.iter().map(|(id, _)| *id).collect::<Vec<_>>()).fetch_one(&pool).await.unwrap();
     assert_eq!(active, 0);
+    let core_tables: Vec<String> = sqlx::query_scalar(
+        "SELECT t.table_name FROM table_definitions t
+         JOIN schemas p ON p.id = t.schema_id
+         JOIN table_storage_bindings b ON b.table_definition_id = t.id
+         WHERE p.name = 'first' AND b.owner_module = 'core' AND t.deleted = FALSE ORDER BY t.table_name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(core_tables, ["quantity_ledger"]);
     for modules in [&["documents_text"][..], &["documents_text"][..], &["documents_typst"][..]] {
         configure(&db, admin, "first", modules).await.unwrap();
         assert_eq!(registered_ids(&db, "first").await, first_ids);
@@ -185,7 +192,7 @@ async fn registration_rejects_disabled_owners_and_mismatched_profiles_without_si
     let before = [profile_snapshot(&db, "first").await, profile_snapshot(&db, "second").await];
     for (owner, id, profile, code) in [
         ("documents_text", first, "first", Code::FailedPrecondition),
-        ("unknown_module", second, "second", Code::FailedPrecondition),
+        ("unknown_module", second, "second", Code::InvalidArgument),
         ("documents_text", first, "second", Code::InvalidArgument),
     ] {
         let mut tx = db.begin().await.unwrap();

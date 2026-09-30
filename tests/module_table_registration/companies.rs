@@ -6,6 +6,13 @@ use server::modules::companies::grpc::CompaniesService;
 #[serial_test::serial]
 async fn company_directories_enable_independently_and_keep_manual_rows_separate(pool: PgPool) {
     let (db, actor) = setup(&pool).await;
+    server::table_definition::post_table_definition(&db, td::PostTableDefinitionRequest {
+        profile_name: "directories".into(), table_name: "notes".into(),
+        columns: vec![td::ColumnDefinition {
+            name: "Note".into(), field_type: "text".into(), ..Default::default()
+        }],
+        ..Default::default()
+    }).await.unwrap();
     set_modules(&db, actor, "directories", &["companies_sk_cz"]).await.unwrap();
     let service = CompaniesService::new(pool.clone()).unwrap();
     let search = |directory: CompanyDirectory| SearchCompaniesRequest {
@@ -227,7 +234,9 @@ async fn companies_verify_manual_sources_isolate_profiles_and_preserve_selected_
         data::PostTableDataRequest {
             profile_name: "first".into(),
             table_name: "orders".into(),
-            data: HashMap::new(),
+            data: HashMap::from([("Company".into(), prost_types::Value {
+                kind: Some(prost_types::value::Kind::NullValue(0)),
+            })]),
         },
         &indexer,
     )
