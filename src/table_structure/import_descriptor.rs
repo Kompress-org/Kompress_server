@@ -142,11 +142,9 @@ pub async fn get_table_import_descriptor(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Import table revision verification failed: {error}")))?
-    .ok_or_else(|| Status::failed_precondition("Table changed while its import descriptor was being prepared; request it again"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-97f62201ac22"))?;
     if current_revision != table_revision {
-        return Err(Status::aborted(
-            "Table changed while its import descriptor was being prepared; request it again",
-        ));
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-97f62201ac22"));
     }
 
     Ok(GetTableImportDescriptorResponse {

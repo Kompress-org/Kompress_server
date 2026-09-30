@@ -18,7 +18,7 @@ impl SshAuth {
     }
     pub async fn begin_login(&self, request: BeginLoginRequest) -> Result<Challenge, Status> {
         if request.identifier.is_empty() || request.identifier.len() > 320 || request.fingerprint.len() != 50 { return Err(rejected()); }
-        let client = request.client.ok_or_else(|| Status::invalid_argument("Client details required"))?;
+        let client = request.client.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e74b536387cd"))?;
         sessions::validate_client(&client)?;
         let users: Vec<(Uuid, i32)> = sqlx::query_as("SELECT id, token_epoch FROM users WHERE username = $1 OR email = $1")
             .bind(request.identifier).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
@@ -35,7 +35,7 @@ impl SshAuth {
         crate::auth::security_policy::authorize(&self.pool, &request, &request.get_ref().current_password, true).await?;
         let body = request.into_inner();
         let label = body.label.trim();
-        if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) { return Err(Status::invalid_argument("Use a key name of 1–120 bytes without control characters")); }
+        if label.is_empty() || label.len() > 120 || label.chars().any(char::is_control) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3f4d38582cb5")); }
         let key = ssh_auth::public_key(&body.public_key).map_err(Status::invalid_argument)?;
         let epoch: i32 = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
             .bind(binding.user).fetch_one(&self.pool).await.map_err(crate::error::internal)?;
@@ -77,11 +77,11 @@ impl SshAuth {
                 crate::auth::security_policy::require_on(&mut tx, binding, crate::auth::security_policy::Access::Sensitive, true).await?;
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_ssh_keys WHERE user_id = $1")
                     .bind(flow.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
-                if count >= 20 { return Err(Status::resource_exhausted("An account can have at most 20 SSH keys")); }
+                if count >= 20 { return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-535ebbf33b11")); }
                 let inserted = sqlx::query("INSERT INTO auth_ssh_keys (id, user_id, public_key, fingerprint, label, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (user_id, fingerprint) DO NOTHING")
                     .bind(Uuid::new_v4()).bind(flow.user).bind(flow.key.to_openssh().map_err(crate::error::internal)?)
                     .bind(flow.challenge.fingerprint).bind(label).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
-                if inserted.rows_affected() != 1 { return Err(Status::already_exists("This key is already registered")); }
+                if inserted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-be306302fc19")); }
             }
             Intent::Verify { key_id, binding } => {
                 ensure_live(&mut tx, binding, server).await?;
@@ -117,14 +117,14 @@ impl SshAuth {
     }
     async fn target<T>(&self, request: &Request<T>, requested: &str) -> Result<(Uuid, String, String), Status> {
         let actor = binding(request)?.user;
-        let target = if requested.is_empty() { actor } else { Uuid::parse_str(requested).map_err(|_| Status::invalid_argument("Invalid user ID"))? };
+        let target = if requested.is_empty() { actor } else { Uuid::parse_str(requested).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-d443b8d06e43"))? };
         let actor_role = rbac::role_of(&self.pool, request).await?;
         let target_role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
-            .bind(target).fetch_optional(&self.pool).await.map_err(crate::error::internal)?.ok_or_else(|| Status::not_found("User not found"))?;
+            .bind(target).fetch_optional(&self.pool).await.map_err(crate::error::internal)?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
         if target != actor {
             crate::auth::security_policy::require(&self.pool, request).await?;
             rbac::authorize_area(&self.pool, request, rbac::area::USER).await?;
-            if !rbac::outranks(&actor_role, &target_role) { return Err(Status::permission_denied("Cannot administer this user's SSH keys")); }
+            if !rbac::outranks(&actor_role, &target_role) { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-9fafc5181cef")); }
         }
         Ok((target, actor_role, target_role))
     }
@@ -139,7 +139,7 @@ impl SshAuth {
         let actor = binding(&request)?;
         let (target, actor_role, target_role) = self.target(&request, &request.get_ref().user_id).await?;
         crate::auth::security_policy::authorize(&self.pool, &request, &request.get_ref().current_password, false).await?;
-        let id = Uuid::parse_str(&request.get_ref().id).map_err(|_| Status::invalid_argument("Invalid key ID"))?;
+        let id = Uuid::parse_str(&request.get_ref().id).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7f1deb105690"))?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton FOR SHARE")
             .fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
@@ -160,7 +160,7 @@ impl SshAuth {
             .bind(id).bind(target).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
         let deleted = sqlx::query("DELETE FROM auth_ssh_keys WHERE id = $1 AND user_id = $2")
             .bind(id).bind(target).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        if deleted.rows_affected() != 1 { return Err(Status::not_found("SSH key not found")); }
+        if deleted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::NotFound, "server-fc8fee6d1fa0")); }
         tx.commit().await.map_err(crate::error::internal)?;
         audit::succeeded(&self.pool, AuthEvent::SshKeyRemoved, AuthEventRecord::new().actor(actor.user, actor_role).subject_user(target, "").detail(id.to_string())).await;
         Ok(RemoveKeyResponse { current_session_revoked })

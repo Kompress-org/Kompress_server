@@ -38,16 +38,14 @@ pub(super) async fn adopt(
         || input.reason.len() > 2048
         || input.reason.chars().any(char::is_control)
     {
-        return Err(Status::invalid_argument(
-            "Enter a printable stock-location setup reason",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e2672348be48"));
     }
     let key = contract::key(&input.request_key)?;
     let pool_id = contract::id(&input.pool_id)?;
     let record = input
         .location
         .as_ref()
-        .ok_or_else(|| Status::invalid_argument("Select the stock location"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-500da3e48bb6"))?;
     let identity = RecordIdentity {
         table_id: contract::id(&record.table_id)?,
         row_id: contract::id(&record.row_id)?,
@@ -62,9 +60,9 @@ pub(super) async fn adopt(
     if let Some(row) = sqlx::query("SELECT request_fingerprint, result FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3")
         .bind(schema).bind(context.actor_id).bind(key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
         let previous: String = row.try_get("request_fingerprint").map_err(crate::error::internal)?;
-        if previous != fingerprint { return Err(Status::already_exists("Inventory request key already has different inputs")); }
+        if previous != fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
         let applied: AppliedOperation = serde_json::from_value(row.try_get("result").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
-        if applied.pools.len() != 1 || applied.pools[0].pool_id != pool_id { return Err(Status::data_loss("Stock-location setup has inconsistent retained identity")); }
+        if applied.pools.len() != 1 || applied.pools[0].pool_id != pool_id { return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ec8a91448dd9")); }
         tx.commit().await.map_err(crate::error::internal)?;
         return Ok(description);
     }

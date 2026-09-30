@@ -66,7 +66,7 @@ impl Pricing for PricingService {
             .get_ref()
             .row
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Sale row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
         let actor = authorize_table_action(
             &self.db_pool,
             &request,
@@ -80,7 +80,7 @@ impl Pricing for PricingService {
         let input = request.into_inner();
         let row = input
             .row
-            .ok_or_else(|| Status::invalid_argument("Sale row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
         let options = super::options::SaveOptions::from_proto(input.choices)?;
         let result = super::record_api::post(
             &self.db_pool,
@@ -105,7 +105,7 @@ impl Pricing for PricingService {
             .get_ref()
             .row
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Sale row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
         let actor = authorize_table_action(
             &self.db_pool,
             &request,
@@ -118,7 +118,7 @@ impl Pricing for PricingService {
         let input = request.into_inner();
         let row = input
             .row
-            .ok_or_else(|| Status::invalid_argument("Sale row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-bf832e56a2d8"))?;
         let options = super::options::SaveOptions::from_proto(input.choices)?;
         let result = super::record_api::put(
             &self.db_pool,

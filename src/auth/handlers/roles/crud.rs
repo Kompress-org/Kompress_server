@@ -63,9 +63,7 @@ pub async fn add_role(
             if RoleKind::parse(&stored.kind).map_err(|e| crate::error::internal(e.to_string()))?
                 != RoleKind::Data
             {
-                return Err(Status::invalid_argument(
-                    "A data role may only inherit from another data role",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd0a5ddcdfe7"));
             }
             if !rbac::outranks(&actor, &parent) {
                 return Err(Status::permission_denied(format!(

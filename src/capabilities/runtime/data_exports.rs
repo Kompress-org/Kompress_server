@@ -28,21 +28,15 @@ impl ExportRegistry {
         let mut requests = HashMap::new();
         for (module, provided, requested) in declarations {
             if !valid_name(module) || requests.insert(module, requested.to_vec()).is_some() {
-                return Err(Status::failed_precondition(
-                    "Invalid or duplicate module data declaration",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e5636bdfce61"));
             }
             for export in provided {
                 let id = export.id();
                 if id.provider() != module || !valid_name(id.name()) || id.version() == 0 {
-                    return Err(Status::failed_precondition(
-                        "A module must own every data export it declares, with a valid name and positive version",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-df71e6be59da"));
                 }
                 if export.description().trim().is_empty() {
-                    return Err(Status::failed_precondition(
-                        "Module data exports require a description",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1198e4202507"));
                 }
                 let mut languages = HashSet::new();
                 for (language, text) in export.translations() {
@@ -53,15 +47,11 @@ impl ExportRegistry {
                         || text.trim().is_empty()
                         || !languages.insert(*language)
                     {
-                        return Err(Status::failed_precondition(
-                            "Invalid or duplicate data export translation",
-                        ));
+                        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-cd85d32a2703"));
                     }
                 }
                 if exports.insert(id, *export).is_some() {
-                    return Err(Status::failed_precondition(
-                        "Module declares the same data export more than once",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3a8fab3561c8"));
                 }
             }
         }
@@ -80,9 +70,7 @@ impl ExportRegistry {
 
     pub(super) fn resolve(&self, id: &ModuleDataExportId) -> Result<DataExport, Status> {
         if !valid_name(&id.providing_module) || !valid_name(&id.name) || id.version == 0 {
-            return Err(Status::invalid_argument(
-                "Invalid module data export identity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-384b25b9850d"));
         }
         self.exports
             .values()
@@ -93,14 +81,14 @@ impl ExportRegistry {
                     && registered.version() == id.version
             })
             .copied()
-            .ok_or_else(|| Status::invalid_argument("Unknown module data export or version"))
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-9c5e4461501f"))
     }
 
     pub(super) fn get(&self, id: DataExportId) -> Result<DataExport, Status> {
         self.exports
             .get(&id)
             .copied()
-            .ok_or_else(|| Status::failed_precondition("Module data export is not registered"))
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-6bfc5553de64"))
     }
 
     pub(super) fn requested_by(&self, module: &str, id: DataExportId) -> bool {

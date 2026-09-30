@@ -68,14 +68,14 @@ impl Capability for ExchangeRatesCapability {
 
     fn validate_public_definition(&self, request: &PostTableDefinitionRequest) -> Result<(), Status> {
         if common::alias::canonical_table_name(&request.table_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            return Err(Status::failed_precondition("custom_exchange_rates is provisioned by the exchange_rates module"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-21d621ce1220"));
         }
         Ok(())
     }
 
     fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
         if common::alias::canonical_table_name(new_name) == crate::modules::exchange_rates::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            return Err(Status::invalid_argument("Table name 'custom_exchange_rates' is reserved"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c5636a5799d0"));
         }
         Ok(())
     }
@@ -108,7 +108,7 @@ impl Capability for ExchangeRatesCapability {
 
     fn prepare_definition(&self, request: &mut PostTableDefinitionRequest, _global: bool) -> Result<Option<Self::DefinitionState>, Status> {
         if common::alias::canonical_table_name(&request.table_name) == super::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            return Err(Status::failed_precondition("custom_exchange_rates is provisioned by the exchange_rates module"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-21d621ce1220"));
         }
         let currency = if request.accounting_currency.is_empty() {
             None
@@ -121,7 +121,7 @@ impl Capability for ExchangeRatesCapability {
             ),
             (None, "") if request.foreign_currencies.is_empty() => None,
             (Some(_), "") => None,
-            _ => return Err(Status::invalid_argument("accounting_currency and rate_source_id must be supplied together")),
+            _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3755fdafb829")),
         };
         Ok(Some(RateDefinition { settings }))
     }

@@ -23,9 +23,7 @@ pub(super) async fn run(
     let end = model::date(&input.through_date)?;
     let start = model::date(&binding.ledger_start_date)?;
     if end < start {
-        return Err(Status::invalid_argument(
-            "Reconciliation end precedes the ledger opening date",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fd9df20f70d3"));
     }
     let mut ledger = Vec::new();
     let mut source_count = 0;
@@ -49,17 +47,13 @@ pub(super) async fn run(
                 continue;
             }
             if record.currency != binding.currency {
-                return Err(Status::failed_precondition(
-                    "Ledger movement currency differs from the bank account; map account-currency amounts",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eeb690d8e362"));
             }
             ledger.push(record);
         }
     }
     if source_count == 0 {
-        return Err(Status::failed_precondition(
-            "Configure a ledger source before reconciling balances",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3340b2f5aa71"));
     }
     let mut fingerprint = binding.encode_to_vec();
     for record in &ledger {
@@ -96,10 +90,10 @@ pub(super) async fn run(
         if from > expected {
             report.issues.push(model::issue(
                 api::IssueKind::StatementGap,
-                format!(
-                    "No statement coverage from {expected} to {}",
-                    from.yesterday().map_err(crate::error::internal)?
-                ),
+                crate::i18n::text_args("server-bank-coverage-gap", &[
+                    ("from", expected.to_string()),
+                    ("to", from.yesterday().map_err(crate::error::internal)?.to_string()),
+                ]),
                 true,
             ));
         }
@@ -136,20 +130,20 @@ pub(super) async fn run(
         if model::decimal(&statement.opening_balance)? != ledger_opening {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
-                format!(
-                    "{} opening: bank {}, ledger {ledger_opening}",
-                    statement.bank_reference, statement.opening_balance
-                ),
+                crate::i18n::text_args("server-bank-opening-difference", &[
+                    ("reference", statement.bank_reference.clone()), ("bank", statement.opening_balance.clone()),
+                    ("ledger", ledger_opening.to_string()),
+                ]),
                 true,
             ));
         }
         if model::decimal(&statement.closing_balance)? != ledger_closing {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
-                format!(
-                    "{} closing: bank {}, ledger {ledger_closing}",
-                    statement.bank_reference, statement.closing_balance
-                ),
+                crate::i18n::text_args("server-bank-closing-difference", &[
+                    ("reference", statement.bank_reference.clone()), ("bank", statement.closing_balance.clone()),
+                    ("ledger", ledger_closing.to_string()),
+                ]),
                 true,
             ));
         }
@@ -184,10 +178,7 @@ pub(super) async fn run(
                     entry_id: entry.id.clone(),
                     ..model::issue(
                         kind,
-                        format!(
-                            "Bank transaction {} is not fully matched to the current ledger",
-                            entry.id
-                        ),
+                        crate::i18n::text_args("server-bank-transaction-unmatched", &[("id", entry.id.clone())]),
                         true,
                     )
                 });
@@ -200,7 +191,7 @@ pub(super) async fn run(
                         entry_id: entry.id.clone(),
                         ..model::issue(
                             api::IssueKind::Fee,
-                            "Bank fee needs an explicit accounting entry",
+                            crate::i18n::text("server-575f29234d16"),
                             true,
                         )
                     });
@@ -215,7 +206,7 @@ pub(super) async fn run(
                     let reference = allocation
                         .record
                         .as_ref()
-                        .ok_or_else(|| Status::data_loss("Missing ledger reference"))?;
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-ae0f8bb7b39b"))?;
                     let key = (reference.table_id.clone(), reference.row_id.clone());
                     let amount = model::decimal(&allocation.amount)?;
                     let current = statement_ledger.entry(key.clone()).or_default();
@@ -230,7 +221,7 @@ pub(super) async fn run(
                             && record.date >= statement.from_date
                             && record.date <= statement.to_date
                     }) {
-                        report.issues.push(api::Issue { entry_id: entry.id.clone(), record_id: reference.row_id.clone(), ..model::issue(api::IssueKind::MissingLedger, "Matched ledger movement falls outside this statement period or is no longer available", true) });
+                        report.issues.push(api::Issue { entry_id: entry.id.clone(), record_id: reference.row_id.clone(), ..model::issue(api::IssueKind::MissingLedger, crate::i18n::text("server-7cfe2e6fa3c5"), true) });
                     }
                 }
             }
@@ -256,11 +247,10 @@ pub(super) async fn run(
                     record_id: record.reference.row_id.clone(),
                     ..model::issue(
                         kind,
-                        format!(
-                            "Ledger record {} has amount {} but bank allocations total {amount}",
-                            record.reference.row_id,
-                            record.amount.abs()
-                        ),
+                        crate::i18n::text_args("server-bank-allocation-difference", &[
+                            ("id", record.reference.row_id.clone()), ("record", record.amount.abs().to_string()),
+                            ("allocated", amount.to_string()),
+                        ]),
                         true,
                     )
                 });
@@ -275,7 +265,7 @@ pub(super) async fn run(
     if coverage.covered.is_none_or(|date| date < end) {
         report.issues.push(model::issue(
             api::IssueKind::StatementGap,
-            "Statement coverage does not reach the requested end date",
+            crate::i18n::text("server-02b02f82a249"),
             true,
         ));
     }
@@ -288,7 +278,7 @@ pub(super) async fn run(
                 record_id: record.reference.row_id.clone(),
                 ..model::issue(
                     api::IssueKind::MissingBank,
-                    "Ledger movement has no bank transaction in the covered statements",
+                    crate::i18n::text("server-68b91ad654f3"),
                     true,
                 )
             });

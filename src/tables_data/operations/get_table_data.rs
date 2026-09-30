@@ -283,7 +283,7 @@ async fn load_table_read_plan(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup error: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     let stored_columns_json: serde_json::Value = definition
         .try_get("columns")
         .map_err(plan_row_error)?;
@@ -688,7 +688,7 @@ async fn load_table_data_payload_with_plan(
     user_timezone: &str,
 ) -> Result<LoadedRowPayload, Status> {
     if requested_version < 0 {
-        return Err(Status::not_found("Record not found"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"));
     }
     let version_sql = format!(
         "SELECT version, deleted FROM {} current_source WHERE id = $1",
@@ -699,7 +699,7 @@ async fn load_table_data_payload_with_plan(
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
-        .ok_or_else(|| Status::not_found("Record not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
     let current_version: i64 = current_row
         .try_get("version")
         .map_err(|e| crate::error::internal(format!("Version read error: {e}")))?;
@@ -709,10 +709,10 @@ async fn load_table_data_payload_with_plan(
     let selected_version = if requested_version == 0 { current_version } else { requested_version };
     let archived = selected_version != current_version;
     if archived && plan.history == HistoryPolicy::CurrentOnly {
-        return Err(Status::not_found("This table does not retain managed row versions"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-2f4d5c7ed060"));
     }
     if current_deleted && !archived {
-        return Err(Status::not_found("Record not found"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"));
     }
     let qualifier = if archived { "restored." } else { "" };
     let mut select_columns = plan.all_column_names
@@ -776,7 +776,7 @@ async fn load_table_data_payload_with_plan(
 
     let row = match row_result {
         Ok(row) => row,
-        Err(sqlx::Error::RowNotFound) => return Err(Status::not_found("Record not found")),
+        Err(sqlx::Error::RowNotFound) => return Err(crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674")),
         Err(e) => {
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {

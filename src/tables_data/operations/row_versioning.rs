@@ -34,7 +34,7 @@ pub async fn archive_table_data(
     actor_id: Uuid,
 ) -> Result<ArchiveTableDataResponse, Status> {
     if request.expected_revision < 1 {
-        return Err(Status::invalid_argument("Expected row revision must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5be743ab7ed"));
     }
     let mut tx = db_pool.begin().await.map_err(internal("start archive transaction"))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -57,7 +57,7 @@ pub async fn archive_table_data(
         .fetch_optional(&mut *tx)
         .await
         .map_err(internal("load row for archiving"))?
-        .ok_or_else(|| Status::not_found("Row not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
     let revision: i64 = row.try_get("row_revision").map_err(row_error)?;
     if revision != request.expected_revision {
         return Err(super::row_stale_status(format!(
@@ -92,7 +92,7 @@ pub async fn archive_table_data(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal("store row archive"))?
-    .ok_or_else(|| Status::already_exists("This row version is already archived"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::AlreadyExists, "server-6315c7c6fee2"))?;
     let archived_at: jiff_sqlx::Timestamp = archive.try_get("archived_at").map_err(row_error)?;
     let affected_profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
     let advance_sql = format!(
@@ -201,9 +201,7 @@ pub(crate) async fn require_archive_for_linked_table(
             .await
             .map_err(internal("check stored linked values"))?
         {
-            return Err(Status::failed_precondition(
-                "This row version supplies stored linked values; archive it before editing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a8f87ed39a56"));
         }
     }
     Ok(())
@@ -315,7 +313,7 @@ async fn current_version(
         .fetch_optional(&mut **tx)
         .await
         .map_err(internal("load row version"))?
-        .ok_or_else(|| Status::not_found("Row not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))
 }
 
 fn quote(identifier: &str) -> String {

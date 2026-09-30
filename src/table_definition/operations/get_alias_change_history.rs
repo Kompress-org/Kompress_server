@@ -34,28 +34,22 @@ pub async fn get_alias_change_history(
 ) -> Result<GetAliasChangeHistoryResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if request.table_definition_id.is_some_and(|id| id <= 0) {
-        return Err(Status::invalid_argument(
-            "table_definition_id must be positive when provided",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3a253a8548d3"));
     }
     if request.column_id.is_some_and(|id| id <= 0) {
-        return Err(Status::invalid_argument(
-            "column_id must be positive when provided",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9892ed1c55d4"));
     }
     let alias_kind = match AliasChangeKind::try_from(request.alias_kind) {
         Ok(AliasChangeKind::Unspecified) => None,
         Ok(AliasChangeKind::Column) => Some(AliasKind::Column),
         Ok(AliasChangeKind::Option) => Some(AliasKind::Option),
-        Err(_) => return Err(Status::invalid_argument("alias_kind is invalid")),
+        Err(_) => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7d08e7cf9dac")),
     };
     let option_value = request.option_value
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if alias_kind == Some(AliasKind::Column) && option_value.is_some() {
-        return Err(Status::invalid_argument(
-            "option_value cannot filter column alias history",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-baa4672da71b"));
     }
     let limit = match request.limit {
         0 => 200_i64,

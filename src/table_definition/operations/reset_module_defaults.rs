@@ -24,18 +24,18 @@ struct ResetColumn {
 
 fn validate_selection(request: &ResetModuleDefaultsRequest) -> Result<(), Status> {
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument("Expected table-definition row version must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
     if request.column_alias_ids.is_empty() && request.column_required_ids.is_empty()
         && !request.reset_row_display_columns
     {
-        return Err(Status::invalid_argument("Select at least one module setting to reset"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3ce8f702cf82"));
     }
     for ids in [&request.column_alias_ids, &request.column_required_ids] {
         let mut seen = HashSet::new();
         for id in ids {
             if *id < 1 || !seen.insert(*id) {
-                return Err(Status::invalid_argument("Reset column IDs must be positive and unique within each setting"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fbe29a25bb3f"));
             }
         }
     }
@@ -57,7 +57,7 @@ pub(crate) async fn reset_module_defaults_for_actor(
     validate_selection(&request)?;
     let profile = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile) {
-        return Err(Status::invalid_argument("Profile name is reserved and cannot be used"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(
         &request.table_name, TableIdentifierKind::Reference { label: "Table name" },

@@ -109,7 +109,7 @@ pub(crate) async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result
          LEFT JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
          WHERE definition.id = $1 AND definition.deleted = FALSE",
     ).bind(table_id).fetch_optional(executor).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Table not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     let storage = storage.map(serde_json::from_value::<StorageSpec>).transpose().map_err(crate::error::internal)?;
     Ok(CatalogFeatures::new(kind, &name, storage.as_ref()))
 }

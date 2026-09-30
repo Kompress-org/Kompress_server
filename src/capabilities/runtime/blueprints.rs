@@ -394,25 +394,19 @@ impl CapabilityRegistry {
         for provider in self.blueprints() {
             for field in provider.fields() {
                 if field.is_empty() || !fields.insert(*field) {
-                    return Err(Status::failed_precondition(
-                        "Invalid or duplicate profile blueprint field",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-86d0afac549c"));
                 }
             }
             for field in provider.table_fields() {
                 if field.is_empty() || !table_fields.insert(*field) {
-                    return Err(Status::failed_precondition(
-                        "Invalid or duplicate table blueprint field",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-56d111318974"));
                 }
             }
             for name in provider.provisioned_local_tables() {
                 if name.is_empty()
                     || !system_tables.insert(common::alias::canonical_table_name(name))
                 {
-                    return Err(Status::failed_precondition(
-                        "Invalid or duplicate blueprint system table",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a10812cbc2e3"));
                 }
             }
         }
@@ -502,9 +496,7 @@ impl CapabilityRegistry {
                 provider.binding_column(&owned_table_settings(&provider, &table.settings), role)?
             {
                 if column.replace(candidate).is_some() {
-                    return Err(Status::failed_precondition(
-                        "Ambiguous blueprint binding role",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eb2d02413489"));
                 }
             }
         }

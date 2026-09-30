@@ -27,12 +27,10 @@ pub async fn register(
 ) -> Result<Response<AuthResponse>, Status> {
     // Validate required fields
     if payload.email.trim().is_empty() {
-        return Err(Status::invalid_argument("Email is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aae929110124"));
     }
     if payload.username == payload.email {
-        return Err(Status::invalid_argument(
-            "Username and email must be different",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72479a77c0bb"));
     }
 
     // Validate passwords match
@@ -59,7 +57,7 @@ pub async fn register(
     .await
     .map_err(crate::error::internal)?;
     if identity_exists {
-        return Err(Status::already_exists("Username or email already exists"));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-73fe79e00ade"));
     }
 
     let password_hash = hash_password(&payload.password)
@@ -100,7 +98,7 @@ pub async fn register(
     .await
     .map_err(crate::error::internal)?;
     if identity_exists {
-        return Err(Status::already_exists("Username or email already exists"));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-73fe79e00ade"));
     }
 
     // Insert user

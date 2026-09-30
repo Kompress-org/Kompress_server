@@ -24,9 +24,7 @@ pub(super) enum ActivitySelection {
 impl ActivitySelection {
     pub(super) fn parse(request: &FinancialReportRequest) -> Result<Self, Status> {
         if request.profile_name.trim().is_empty() || request.period_id <= 0 || request.first_period_id < 0 {
-            return Err(Status::invalid_argument(
-                "A profile and positive period_id are required",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b9415d6484b"));
         }
         match FinancialReportBasis::try_from(request.basis) {
             Ok(FinancialReportBasis::Posted) if request.closing_journals.is_empty() => {
@@ -37,14 +35,12 @@ impl ActivitySelection {
                 let mut journals = request.closing_journals.iter().map(ClosingJournal::parse)
                     .collect::<Result<Vec<_>, _>>()?;
                 if journals.is_empty() || journals.iter().map(|j| j.id).collect::<BTreeSet<_>>().len() != journals.len() {
-                    return Err(Status::invalid_argument("Select unique technical closing journals"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a7de7147cd24"));
                 }
                 journals.sort_by_key(|j| j.id);
                 Ok(Self::BeforeClosing(journals))
             }
-            _ => Err(Status::invalid_argument(
-                "Choose a report basis; technical closing journals require BeforeTechnicalClosing",
-            )),
+            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2897e81a2bfb")),
         }
     }
 
@@ -90,12 +86,12 @@ pub(super) fn calculate(
     }
     let controls: BTreeSet<_> = journals.iter().map(|j| j.account.clone()).collect();
     for (path, (debit, credit)) in &input.closing_activity {
-        let raw = raw_direct.get(path).ok_or_else(|| Status::failed_precondition("Closing account is absent from period balances"))?;
+        let raw = raw_direct.get(path).ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919"))?;
         if debit.amount() > raw.period_debit.amount() || credit.amount() > raw.period_credit.amount() {
-            return Err(Status::failed_precondition("Closing exclusions exceed recorded account movements"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
         }
         if !controls.contains(path) && !raw.closing_balance.is_zero() {
-            return Err(Status::failed_precondition("Technical closing must leave each transferred account at zero; select the complete closing process"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ce37e0921969"));
         }
     }
     if matches!(selection, ActivitySelection::Posted | ActivitySelection::IncludeOpen) && !input.closing_activity.is_empty() {
@@ -107,12 +103,12 @@ pub(super) fn calculate(
         entry.1 = add(entry.1, credit)?;
     }
     for (path, &(debit, credit)) in &input.closing_activity {
-        if !raw_direct.contains_key(path) { return Err(Status::failed_precondition("Closing account is absent from period balances")); }
+        if !raw_direct.contains_key(path) { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919")); }
         if debit.currency() != zero.currency() || credit.currency() != zero.currency() {
-            return Err(Status::failed_precondition("Closing exclusions use a different bookkeeping currency"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c520fb28579"));
         }
         if debit.amount().is_sign_negative() || credit.amount().is_sign_negative() {
-            return Err(Status::failed_precondition("Closing exclusions exceed recorded account movements"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
         }
         for aggregate in adjusted.balances.iter_mut().filter(|b| path.starts_with(&b.account_segments)) {
             aggregate.period_debit = sub(aggregate.period_debit, debit)?;
@@ -127,9 +123,7 @@ pub(super) fn calculate(
         .keys()
         .any(|path| !direct.contains_key(path))
     {
-        return Err(Status::failed_precondition(
-            "Selected closing activity is absent from the period balances",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-69e7c4a7682e"));
     }
     let mut assets = zero;
     let mut liabilities = zero;
@@ -147,9 +141,9 @@ pub(super) fn calculate(
         issues.push(FinancialReportIssue {
             kind: FinancialReportIssueKind::UnadjustedOpenPeriod.into(), account: String::new(),
             message: if matches!(selection, ActivitySelection::IncludeOpen) {
-                "Working preview includes open journals in the selected period; draft entries and pending closing adjustments may change these figures"
+                crate::i18n::text("server-report-open-drafts")
             } else {
-                "Open-period preview includes posted journals only; pending closing adjustments, including currency revaluation, may change these figures"
+                crate::i18n::text("server-report-open-posted")
             }.into(),
         });
     }
@@ -174,9 +168,7 @@ pub(super) fn calculate(
             .iter()
             .any(|amount| amount.currency() != zero.currency())
         {
-            return Err(Status::failed_precondition(
-                "Closing exclusions use a different bookkeeping currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c520fb28579"));
         }
         let net = sub(balance.period_debit, balance.period_credit)?;
         let profit_movement = net;
@@ -206,7 +198,7 @@ pub(super) fn calculate(
             issues.push(FinancialReportIssue {
                 kind: FinancialReportIssueKind::UnexpectedBalanceSide.into(),
                 account: account.clone(),
-                message: "Closing balance is on the opposite side from account_balance_side; its signed amount is preserved".into(),
+                message: crate::i18n::text("server-report-balance-side").into(),
             });
         }
         opening = add(opening, balance.opening_balance)?;
@@ -268,32 +260,30 @@ pub(super) fn calculate(
             excluded_credit: text(excluded_credit),
         });
     }
-    for (kind, amount, label) in [
+    for (kind, amount, message_key) in [
         (
             FinancialReportIssueKind::UnbalancedOpening,
             opening,
-            "Opening balances",
+            "server-report-opening-unbalanced",
         ),
         (
             FinancialReportIssueKind::UnbalancedMovement,
             movement,
-            "Period movements",
+            "server-report-movement-unbalanced",
         ),
         (
             FinancialReportIssueKind::UnbalancedClosing,
             closing,
-            "Closing balances",
+            "server-report-closing-unbalanced",
         ),
     ] {
         if !amount.is_zero() {
             issues.push(FinancialReportIssue {
                 kind: kind.into(),
                 account: String::new(),
-                message: format!(
-                    "{label} do not reconcile: debit-minus-credit difference {} {}",
-                    text(amount),
-                    input.snapshot.currency
-                ),
+                message: crate::i18n::text_args(message_key, &[
+                    ("amount", text(amount)), ("currency", input.snapshot.currency.clone()),
+                ]),
             });
         }
     }
@@ -330,23 +320,19 @@ pub(super) fn calculate(
 pub(super) fn require_finalizable(report: &FinancialReportBundle) -> Result<(), Status> {
     let source = report.source.as_ref().ok_or_else(|| crate::error::internal("Report has no source"))?;
     if source.basis == i32::from(FinancialReportBasis::IncludeOpenJournals) {
-        return Err(Status::failed_precondition("Reports including open journals are preview-only; select posted journals to finalize"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-390bfe799186"));
     }
     let period = source.period.as_ref().ok_or_else(|| crate::error::internal("Report has no source period"))?;
     if source.periods.is_empty() || source.periods.iter().any(|p|
         p.status != i32::from(AccountingPeriodStatus::Closed) || p.closed_at.is_empty())
         || period.status != i32::from(AccountingPeriodStatus::Closed) || period.closed_at.is_empty() {
-        return Err(Status::failed_precondition(
-            "Only closed periods can produce finalized reports",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1d994745cb2a"));
     }
     for issue in &report.issues {
         match FinancialReportIssueKind::try_from(issue.kind) {
             Ok(FinancialReportIssueKind::UnexpectedBalanceSide) => {}
             _ => {
-                return Err(Status::failed_precondition(
-                    "Resolve report reconciliation issues before finalizing",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-12866d224cfc"));
             }
         }
     }

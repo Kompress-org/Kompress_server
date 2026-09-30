@@ -16,9 +16,7 @@ pub async fn create_invoice_template_table(
     _db_pool: &DatabaseContext,
     _request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
-    Err(Status::failed_precondition(
-        "Use ApplyInvoiceTemplateTable with administrator-approved typed tables and field bindings",
-    ))
+    Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-43de97292806"))
 }
 
 pub async fn apply_invoice_template_table(
@@ -27,12 +25,10 @@ pub async fn apply_invoice_template_table(
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     let selected_template_name = request.template_name.trim();
     if selected_template_name.is_empty() {
-        return Err(Status::invalid_argument("Template name is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-daeed4c50d96"));
     }
     if request.template_version_id <= 0 {
-        return Err(Status::invalid_argument(
-            "A positive document template version ID is required",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-70b831bc5a71"));
     }
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
     let mut tx = db_pool
@@ -42,7 +38,7 @@ pub async fn apply_invoice_template_table(
     let profile_name = crate::table_definition::operations::post_table_definition::validate_user_profile(&request.profile_name)?;
     crate::capabilities::runtime::configuration::lock_configuration(&mut tx).await?;
     let modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut tx, &profile_name).await?;
-    let format = modules.document_format()?.ok_or_else(|| Status::failed_precondition("No document module is enabled for this profile"))?;
+    let format = modules.document_format()?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb"))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
         .bind(selected_template_name)
         .execute(&mut *tx)
@@ -56,7 +52,7 @@ pub async fn apply_invoice_template_table(
     .await?;
     let root_table_name = template.input_table_name.clone();
     if template.format != format {
-        return Err(Status::failed_precondition("Template format does not match the profile's document module"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5"));
     }
     let contract = format.fields(&template.source_code)?;
     let approved = validate_admin_bundle(
@@ -196,7 +192,7 @@ fn validate_admin_bundle(
     bindings: Vec<InvoiceTemplateFieldBinding>,
 ) -> Result<ApprovedBundle, Status> {
     if profile_name.is_empty() {
-        return Err(Status::invalid_argument("Profile name is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57318ff7ee1f"));
     }
     let scopes = group_fields_by_scope(contract.to_vec())?;
     let expected_scopes = scopes
@@ -230,9 +226,7 @@ fn validate_admin_bundle(
             )));
         }
         if definition.global {
-            return Err(Status::invalid_argument(
-                "Invoice template tables cannot be global",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f4f37525d3da"));
         }
         if collection_path.is_none()
             && canonical_table_name(&definition.table_name)
@@ -263,9 +257,7 @@ fn validate_admin_bundle(
         });
     }
     if definitions_by_scope.keys().cloned().collect::<HashSet<_>>() != expected_scopes {
-        return Err(Status::invalid_argument(
-            "Exactly one table definition is required for the root and every [] scope",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c490d938d980"));
     }
     let mut table_names = HashSet::new();
     for table in &approved_tables {
@@ -392,7 +384,7 @@ fn validate_admin_bundle(
             source_table_name: (!source_table_name.is_empty()).then(|| source_table_name.to_string()),
             source_column_name: (!source_column_name.is_empty()).then(|| source_column_name.to_string()),
             ordinal: i32::try_from(ordinal)
-                .map_err(|_| Status::invalid_argument("Too many field bindings"))?,
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-defba8fc1a7d"))?,
         });
     }
     if submitted_paths != contract_set {
@@ -623,9 +615,7 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
     let mut paths = HashSet::new();
     for path in fields {
         if path.trim().is_empty() {
-            return Err(Status::invalid_argument(
-                "Invoice template field path cannot be empty",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-11a31deb07e6"));
         }
         if !paths.insert(path.clone()) {
             return Err(Status::invalid_argument(format!(

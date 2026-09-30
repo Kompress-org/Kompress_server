@@ -42,9 +42,7 @@ impl OperationState {
             "ready" => Ok(Self::Ready),
             "applied" => Ok(Self::Applied),
             "cancelled" => Ok(Self::Cancelled),
-            _ => Err(tonic::Status::data_loss(
-                "Unknown inventory operation state",
-            )),
+            _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-35d4ffc6503b")),
         }
     }
 }

@@ -30,7 +30,7 @@ pub async fn reject_system_table_rows_by_name(
          WHERE definition.schema_id = $1 AND definition.canonical_table_name = $2 AND definition.deleted = FALSE",
     ).bind(schema_id).bind(common::alias::canonical_table_name(table_name))
         .fetch_optional(db_pool).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Table not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     super::features::require(db_pool, table_id,
         common::proto::komp_ac::table_definition::CatalogFeature::WriteRows).await
 }

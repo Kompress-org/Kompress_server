@@ -110,7 +110,7 @@ fn calculate_balance(previous: Decimal, entry: &PostQuantityEntry) -> Result<Dec
     match entry.change {
         QuantityChange::Add(amount) => previous.exact_add(amount),
         QuantityChange::Subtract(amount) => previous.exact_sub(amount),
-    }.ok_or_else(|| Status::out_of_range("Quantity balance cannot be represented exactly"))
+    }.ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-75167732b564"))
 }
 
 pub(crate) async fn read_current_quantity_in_transaction(
@@ -133,9 +133,7 @@ pub async fn get_current_quantity(
     name: &str,
 ) -> Result<QuantityLedgerEntry, Status> {
     if name.is_empty() || name != name.trim() {
-        return Err(Status::invalid_argument(
-            "Quantity name must be non-empty and cannot have surrounding whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8ca2d39e605"));
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(

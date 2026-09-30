@@ -66,14 +66,10 @@ pub(crate) fn prepare_definition(
     let account = has_account_column(&request.columns);
     let accounting_transfer = has_accounting_transfer_column(&request.columns);
     if global && (account || accounting || accounting_transfer) {
-        return Err(Status::invalid_argument(
-            "Global tables cannot use account, accounting, or ledger-backed columns",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ab481b7b76e9"));
     }
     if account && (accounting || accounting_transfer) {
-        return Err(Status::invalid_argument(
-            "ACCOUNTING features can only be used after the profile's ACCOUNT table has been created",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5a751e384624"));
     }
     let account_columns = request
         .columns
@@ -81,9 +77,7 @@ pub(crate) fn prepare_definition(
         .filter(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
         .collect::<Vec<_>>();
     if account_columns.len() > 1 {
-        return Err(Status::invalid_argument(
-            "A table can contain only one ACCOUNT column",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9cd36c338dbd"));
     }
     let account_column = account_columns.first().map(|column| column.name.clone());
     if accounting {
@@ -103,9 +97,7 @@ pub(crate) fn prepare_definition(
         .count()
         > 1
     {
-        return Err(Status::invalid_argument(
-            "A table can contain only one ACCOUNTING definition",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f3a5da396249"));
     }
     if request
         .columns
@@ -118,9 +110,7 @@ pub(crate) fn prepare_definition(
         .count()
         > 1
     {
-        return Err(Status::invalid_argument(
-            "A table can contain only one ACCOUNTING_TRANSFER definition",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-98c0b0af140d"));
     }
     for definition_name in ["accounting", ACCOUNTING_TRANSFER_FIELD_TYPE] {
         if request.indexes.iter().any(|index| index == definition_name)
@@ -138,9 +128,7 @@ pub(crate) fn prepare_definition(
     if let Some(account_column) = &account_column
         && request.indexes.iter().any(|index| index == account_column)
     {
-        return Err(Status::invalid_argument(
-            "The ACCOUNT column is unique and indexed automatically",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a6f83a8929e0"));
     }
     let accounting_currency = if request.accounting_currency.is_empty() {
         None
@@ -199,9 +187,7 @@ pub(crate) fn column_policy(
         .is_some_and(|target| canonical_table_name(&target) == LEDGER_ACCOUNTS_TABLE_NAME)
         && !is_account
     {
-        return Err(Status::invalid_argument(
-            "The account relationship is built into ACCOUNTING and cannot be declared as a link",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-267ca4ce4477"));
     }
     Ok(ColumnPolicy {
         required: column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
@@ -293,9 +279,7 @@ pub(crate) async fn definition(
                 crate::error::internal(format!("Accounting definition lookup failed: {error}"))
             })?;
             if exists {
-                return Err(Status::already_exists(
-                    "A profile can contain only one ACCOUNTING definition",
-                ));
+                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-188fd9e86a73"));
             }
         }
         return Ok(());

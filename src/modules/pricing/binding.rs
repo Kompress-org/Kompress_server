@@ -52,7 +52,7 @@ impl FieldPath {
         let version_column = link
             .version_column
             .as_deref()
-            .ok_or_else(|| Status::data_loss("Pricing link version metadata is missing"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-f055af7a4c94"))?;
         let version = records::id(row, version_column)?;
         let target = records::read(connection, link.require_link()?, row_id, Some(version)).await?;
         Ok(target
@@ -97,15 +97,13 @@ impl Binding {
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Pricing binding not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a64818b9f6bc"))?;
         let table_id = row
             .try_get("sale_table_id")
             .map_err(crate::error::internal)?;
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id || tables::ALL.contains(&table.relation.as_str()) {
-            return Err(Status::invalid_argument(
-                "Choose a business table in the pricing profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-340b103b35f3"));
         }
         let columns = source::columns(&mut *connection, table_id).await?;
         let own_column = |field: &str| {
@@ -121,15 +119,11 @@ impl Binding {
         )
         .await?;
         if source.table_id == table_id {
-            return Err(Status::invalid_argument(
-                "Price entries cannot also be priced sales",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fdfe002b66e"));
         }
         let item = own_column("item_column_id")?;
         if item.require_link()? != source.item.require_link()? {
-            return Err(Status::invalid_argument(
-                "Sale item and price-entry item must link to the same table",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dba4ffc87cc4"));
         }
         let quantity = own_column("quantity_column_id")?;
         quantity.require_type(&["numeric", "int", "bigint"])?;
@@ -138,7 +132,7 @@ impl Binding {
         let currency = price
             .currency
             .as_deref()
-            .ok_or_else(|| Status::invalid_argument("Sale price requires a currency"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-d3e46e30c32d"))?;
         crate::column_types::money::require_iso_currency_code(currency)
             .map_err(Status::invalid_argument)?;
         let customer_id: Option<i64> = row
@@ -152,9 +146,7 @@ impl Binding {
                 Some(FieldPath::load(&mut *connection, &columns, via_customer, column).await?)
             }
             None if via_customer.is_some() => {
-                return Err(Status::invalid_argument(
-                    "Select the customer column reached through the customer link",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d4925e301344"));
             }
             None => None,
         };
@@ -165,14 +157,10 @@ impl Binding {
                 .as_ref()
                 .is_some_and(|column| column.target_table != Some(target))
             {
-                return Err(Status::invalid_argument(
-                    "Sale customer and price-entry customer must link to the same table",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e5ad85aa000c"));
             }
         } else if source.customer.is_some() {
-            return Err(Status::invalid_argument(
-                "Map a sale customer for customer-specific prices",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6cbe9aad57a"));
         }
         if let Some(assignments) =
             super::assignments::AssignmentSource::load(&mut *connection, schema_id, &source).await?
@@ -180,9 +168,7 @@ impl Binding {
             if customer.as_ref().map(|path| path.column.target_table)
                 != Some(assignments.customer.target_table)
             {
-                return Err(Status::invalid_argument(
-                    "Sale customer must use the customer assignment table's link target",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2a961eb6628e"));
             }
         }
         let date = FieldPath::load(
@@ -208,9 +194,7 @@ impl Binding {
             let valid: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM price_lists WHERE schema_id = $1 AND id = $2 AND source_id = $3 AND deleted = FALSE)")
                 .bind(schema_id).bind(list_id).bind(source.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if !valid {
-                return Err(Status::invalid_argument(
-                    "Default price list must use the binding's pricing source",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fb350f0b20b4"));
             }
         }
         let calculated: bool = sqlx::query_scalar(
@@ -218,9 +202,7 @@ impl Binding {
                  OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE output_column_id = $3)",
         ).bind(table_id).bind(&price.physical).bind(price.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if calculated {
-            return Err(Status::invalid_argument(
-                "Accepted price must be an editable money field without a script or linked-value writer",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-15ba96dc6626"));
         }
         Ok(Self {
             id,
@@ -254,7 +236,7 @@ pub(super) async fn load_policy(
     let row = records::read(connection, table, policy_id, version).await?;
     let required = records::text(&row, "require_manual_reason")?
         .parse::<bool>()
-        .map_err(|_| Status::invalid_argument("Manual reason policy must be a boolean"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b9483a4ab27b"))?;
     Ok(Policy {
         selection: SelectionStrategy::parse(records::text(&row, "selection_strategy")?)?,
         missing: MissingPricePolicy::parse(records::text(&row, "missing_price")?)?,

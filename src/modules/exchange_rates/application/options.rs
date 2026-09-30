@@ -23,7 +23,7 @@ pub(super) fn selection_for_request(request: &ConversionRequest) -> Result<Optio
         }).transpose(),
         ConversionPurpose::ClosingValuation { policy, source_id, reason } => {
             if request.options.is_some() {
-                return Err(Status::invalid_argument("Closing valuation uses its configured policy, not posting options"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-163a2f9619cd"));
             }
             Ok(Some(ExchangeRateSelection {
                 date_rule: ExchangeRateDateRule::OnOrBeforeDate.into(),
@@ -52,15 +52,13 @@ pub struct Selection {
 impl Selection {
     pub fn from_proto(value: ExchangeRateSelection) -> Result<Self, Status> {
         let date_rule = ExchangeRateDateRule::try_from(value.date_rule)
-            .map_err(|_| Status::invalid_argument("Invalid conversion date rule"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-010c9a257cd9"))?;
         let source = ExchangeRateSource::try_from(value.source)
-            .map_err(|_| Status::invalid_argument("Invalid conversion source"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-78ae209395f4"))?;
         if date_rule == ExchangeRateDateRule::Unspecified
             || source == ExchangeRateSource::Unspecified
         {
-            return Err(Status::invalid_argument(
-                "Conversion date rule and source are required",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6ca7cfe6ffc"));
         }
         let specific_rate_date = value
             .specific_rate_date
@@ -69,7 +67,7 @@ impl Selection {
                     .ok()
                     .filter(|date| date.to_string() == value)
                     .ok_or_else(|| {
-                        Status::invalid_argument("specific_rate_date must use YYYY-MM-DD")
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-5f50cd5b06fb")
                     })
             })
             .transpose()?;

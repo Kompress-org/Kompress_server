@@ -48,20 +48,20 @@ impl Rule {
     }
     fn from_values(values: &[Vec<i32>]) -> Result<Self, Status> {
         if values.len() > 32 {
-            return Err(Status::invalid_argument("Select at most 32 authentication groups"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d64362fe67da"));
         }
         let mut groups = Vec::new();
         for group in values {
-            if group.is_empty() { return Err(Status::invalid_argument("Each authentication group needs at least one method")); }
+            if group.is_empty() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6363b4f5c4f")); }
             let mut methods = Methods::default();
             for value in group {
-                let method = Method::try_from(*value).map_err(|_| Status::invalid_argument("Unknown authentication method"))?;
+                let method = Method::try_from(*value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-16cf7d790073"))?;
                 if method == Method::Unspecified || methods.contains(Methods::one(method)) {
-                    return Err(Status::invalid_argument("Invalid or duplicate authentication method"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-791a4580c654"));
                 }
                 methods = methods.with(method);
             }
-            if groups.contains(&methods) { return Err(Status::invalid_argument("Duplicate authentication group")); }
+            if groups.contains(&methods) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3aff5942204d")); }
             groups.push(methods);
         }
         Ok(Self(groups))
@@ -167,7 +167,7 @@ pub async fn verified(
         .bind(actor.session).bind(actor.user).bind(actor.epoch).bind(sessions::now())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
     let (password, ssh, totp) =
-        row.ok_or_else(|| Status::unauthenticated("Session expired or revoked; sign in again"))?;
+        row.ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let since = match access {
         Access::Everyday => 0,
         Access::Sensitive => sessions::now() - RECENT_SECONDS,
@@ -230,7 +230,7 @@ pub async fn verify_password_on(
         return Ok(());
     }
     if supplied.len() > 1024 {
-        return Err(Status::permission_denied("Current password is incorrect"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-6958aed8d429"));
     }
     let hash: Option<String> = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1")
         .bind(actor.user)
@@ -238,13 +238,13 @@ pub async fn verify_password_on(
         .await
         .map_err(crate::error::internal)?;
     let Some(hash) = hash else {
-        return Err(Status::permission_denied("This account has no password"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-80e300a7a332"));
     };
     if !crate::auth::identity::verify_password(supplied, &hash)
         .await
         .map_err(crate::error::internal)?
     {
-        return Err(Status::permission_denied("Current password is incorrect"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-6958aed8d429"));
     }
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE id = $1")
         .bind(actor.session)
@@ -279,9 +279,7 @@ pub async fn ensure_removal(
     let policy = load(connection, user).await?;
     let remaining = policy.available.without(method);
     if !policy.login.satisfied(remaining) || !policy.sensitive.satisfied(remaining) {
-        return Err(Status::failed_precondition(
-            "Configure another authentication method or change your policies before removing this method",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-472b7db6d7a0"));
     }
     Ok(())
 }

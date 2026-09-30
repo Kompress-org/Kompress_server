@@ -48,9 +48,7 @@ pub(super) fn compare(
     after: &ReplayResult,
 ) -> Result<CorrectionImpact, Status> {
     if before.pool != after.pool {
-        return Err(Status::invalid_argument(
-            "Correction results must belong to the same profile/item pool and policy setup",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-54f0f41130a7"));
     }
     let zero = IsoMoney::from_decimal(Decimal::ZERO, before.pool.currency);
     let ids = before

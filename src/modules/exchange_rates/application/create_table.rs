@@ -17,9 +17,7 @@ pub async fn create_custom_exchange_rates_table(
 ) -> Result<CreateCustomExchangeRatesTableResponse, Status> {
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;

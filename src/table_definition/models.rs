@@ -279,9 +279,7 @@ impl GeneratedAliases {
         for alias in aliases {
             let generated_name = alias.generated_name.trim();
             if generated_name.is_empty() {
-                return Err(Status::invalid_argument(
-                    "A generated-column alias must say which generated column it renames",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6f80a3e41fd2"));
             }
             // The display spelling is broad Unicode; its canonical lookup key
             // still may not claim a system column.

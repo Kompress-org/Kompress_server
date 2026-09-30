@@ -97,7 +97,7 @@ impl<T: BlueprintOperation> BlueprintStep<T> {
     pub(crate) async fn execute(&self, tx: &mut Transaction<'_, Postgres>, phase: BlueprintImportPhase, context: &BlueprintImportContext<'_>) -> Result<BlueprintApplyResult, Status> {
         match self {
             Self::Execute(operation) if operation.phase() == phase => operation.execute(tx, context).await,
-            Self::Conflict { .. } => Err(Status::failed_precondition("Cannot execute a conflicting module operation")),
+            Self::Conflict { .. } => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f19009ae151b")),
             _ => Ok(BlueprintApplyResult::default()),
         }
     }

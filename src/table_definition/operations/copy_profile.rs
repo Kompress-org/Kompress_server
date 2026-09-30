@@ -83,15 +83,11 @@ pub async fn copy_profile(
     let selected_table_names = validate_selected_table_names(request.table_names)?;
 
     if is_reserved_schema(&target_profile_name) {
-        return Err(Status::invalid_argument(
-            "Target profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8d205132501c"));
     }
 
     if source_profile_name == target_profile_name {
-        return Err(Status::invalid_argument(
-            "Source and target profile names must be different",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6356e84473de"));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -139,7 +135,7 @@ async fn execute_copy_profile(
     crate::capabilities::runtime::configuration::lock_configuration(tx).await?;
     let source_schema_id = get_schema_id(tx, source_profile_name)
         .await?
-        .ok_or_else(|| Status::not_found("Source profile not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-ea92ba5d939e"))?;
 
     let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;

@@ -20,7 +20,7 @@ pub async fn logout(
     let role = rbac::role_of(pool, &request).await?;
 
     let session = request.extensions().get::<crate::connection_management::SessionId>()
-        .ok_or_else(|| Status::unauthenticated("Device session is missing"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-e19fd8522c51"))?;
     crate::connection_management::sessions::revoke(pool, session.0, user_id).await?;
 
     audit::succeeded(

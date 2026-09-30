@@ -66,7 +66,7 @@ pub(super) async fn binding(
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Bank binding not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-ded89f4262ae"))?;
     let mut binding: api::Binding = decode(
         &row.try_get::<Vec<u8>, _>("binding")
             .map_err(crate::error::internal)?,
@@ -95,7 +95,7 @@ pub(super) async fn statement(
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Bank statement not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-fd45b4df0500"))?;
     decode(&bytes)
 }
 
@@ -112,7 +112,7 @@ pub(super) async fn entry(
     .fetch_optional(connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Bank transaction not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a524ef4e4792"))?;
     let mut entry: api::Entry = decode(&bytes)?;
     entry.id = id.into();
     Ok((binding, entry))

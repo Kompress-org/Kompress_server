@@ -24,9 +24,7 @@ pub(super) fn new_columns(definition: &EmptyTableDefinition) -> Result<Vec<Colum
     definition.columns.iter().filter_map(|entry| match &entry.column {
         Some(Column::NewColumn(column)) => Some(Ok(column.clone())),
         Some(Column::ExistingColumnId(id)) if *id > 0 => None,
-        _ => Some(Err(Status::invalid_argument(
-            "Each replacement column must contain a positive existing column ID or a new column definition",
-        ))),
+        _ => Some(Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-551d0b4c1288"))),
     }).collect()
 }
 
@@ -74,7 +72,7 @@ pub(super) async fn prepare(
     let mut order = Vec::new();
     let mut ordered = Vec::new();
     for entry in definition.columns {
-        let entry = entry.column.ok_or_else(|| Status::invalid_argument("Missing replacement column"))?;
+        let entry = entry.column.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-fa79de43694d"))?;
         if let Column::ExistingColumnId(id) = &entry {
             let column = columns.iter().find(|column| column.id == *id)
                 .ok_or_else(|| Status::invalid_argument(format!("Column ID {id} does not belong to this table")))?;
@@ -125,7 +123,7 @@ pub(super) async fn apply_order(
     for (index, column) in ordered.iter().enumerate() {
         definitions.push(by_alias.remove(&column.display_name)
             .ok_or_else(|| crate::error::internal("Stored column definition is missing"))?);
-        let ordinal = i32::try_from(index + 1).map_err(|_| Status::invalid_argument("Too many columns"))?;
+        let ordinal = i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f0cf4e4433c2"))?;
         sqlx::query("UPDATE table_definition_columns SET ordinal = $1 WHERE id = $2")
             .bind(ordinal).bind(column.id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }

@@ -22,7 +22,7 @@ pub(crate) async fn lock_table(
          WHERE id = $1 AND deleted = FALSE FOR UPDATE",
     )
         .bind(table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| tonic::Status::not_found("Table not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     crate::catalog::shared::features::require(&mut **tx, table_id,
         common::proto::komp_ac::table_definition::CatalogFeature::Validation).await
 }
@@ -56,13 +56,13 @@ pub(crate) async fn store_field_validation(
         source.storage = Some(storage.clone());
     }
     if origin != RequiredSettingSource::Module && table.try_get::<bool, _>("deleted").map_err(crate::error::internal)? {
-        return Err(Status::failed_precondition("This table does not support catalog validation changes"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6946aa0eb35"));
     }
     let (column_id, alias, field_type, hidden, generated, saved_override): (i64, String, String, bool, Option<String>, Option<bool>) = sqlx::query_as(
         "SELECT id, display_name, field_type, hidden_from_forms, generated_from_physical_column, module_required_override
          FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
     ).bind(table_id).bind(physical).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::invalid_argument("Validation column is not exposed"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a55ebfd6d2bb"))?;
     let mut definitions: Vec<ColumnDefinition> = serde_json::from_value(table.try_get("columns").map_err(crate::error::internal)?)
         .map_err(crate::error::internal)?;
     let definition = definitions.iter_mut().find(|column| column.name == alias)

@@ -8,15 +8,13 @@ pub(super) fn id(value: &str) -> Result<i64, Status> {
         || value.starts_with('0')
         || !value.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(Status::invalid_argument(
-            "Expected a canonical positive identifier",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-05a17926bb1d"));
     }
     value
         .parse::<i64>()
         .ok()
         .filter(|value| *value > 0)
-        .ok_or_else(|| Status::invalid_argument("Expected a positive record or column identifier"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-59a5f931c5ca"))
 }
 
 pub(super) fn decimal(value: &str) -> Result<Decimal, Status> {
@@ -33,11 +31,11 @@ pub(super) fn date(value: &str) -> Result<Date, Status> {
             .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
         || value.starts_with("0000")
     {
-        return Err(Status::invalid_argument("Expected an ISO calendar date"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"));
     }
     value
         .parse::<Date>()
-        .map_err(|_| Status::invalid_argument("Expected an ISO calendar date"))
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"))
 }
 
 pub(super) fn sum(values: impl IntoIterator<Item = Decimal>) -> Result<Decimal, Status> {
@@ -49,7 +47,7 @@ pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status>
 }
 
 fn exact_add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    let error = || Status::invalid_argument("Amount calculation exceeds supported precision");
+    let error = || crate::i18n::status(tonic::Code::InvalidArgument, "server-83f2e52efe2e");
     let left = left.normalize();
     let right = right.normalize();
     let mut scale = left.scale().max(right.scale());
@@ -74,9 +72,7 @@ pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
         Ok(
             kind @ (api::SourceKind::Payment | api::SourceKind::Invoice | api::SourceKind::Ledger),
         ) => Ok(kind),
-        _ => Err(Status::invalid_argument(
-            "Choose payment, invoice, or ledger matching",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b968489a344e")),
     }
 }
 
@@ -88,9 +84,7 @@ pub(super) fn flow(value: i32) -> Result<api::Flow, Status> {
             | api::Flow::Outgoing
             | api::Flow::DebitCredit),
         ) => Ok(flow),
-        _ => Err(Status::invalid_argument(
-            "Choose a signed, incoming, or outgoing amount mapping",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b7c1e29a8e67")),
     }
 }
 
@@ -99,9 +93,7 @@ pub(super) fn signed(amount: Decimal, flow: api::Flow) -> Result<Decimal, Status
         api::Flow::Signed => Ok(amount),
         api::Flow::Incoming if amount >= Decimal::ZERO => Ok(amount),
         api::Flow::Outgoing if amount >= Decimal::ZERO => Ok(-amount),
-        _ => Err(Status::invalid_argument(
-            "Unsigned amount mapping contains a negative value",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e0f862b4f7be")),
     }
 }
 
@@ -113,7 +105,7 @@ pub(super) fn iban(value: &str) -> Result<String, Status> {
         .to_ascii_uppercase();
     normalized
         .parse::<iban::Iban>()
-        .map_err(|_| Status::invalid_argument("Invalid IBAN"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f72052bfbbbd"))?;
     Ok(normalized)
 }
 
@@ -144,9 +136,7 @@ pub(super) fn allocation_total(allocations: &[api::Allocation]) -> Result<Decima
 
 pub(super) fn require_allocation(available: Decimal, amount: Decimal) -> Result<(), Status> {
     if amount <= Decimal::ZERO || amount > available {
-        return Err(Status::failed_precondition(
-            "Allocation exceeds the remaining amount or is not positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5cc1964725cb"));
     }
     Ok(())
 }

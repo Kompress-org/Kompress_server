@@ -39,9 +39,7 @@ impl Settings {
              FROM inventory_settings WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
         ).bind(schema_id).fetch_all(connection).await.map_err(crate::error::internal)?;
         if rows.len() != 1 {
-            return Err(invalid(Status::failed_precondition(
-                "Configure exactly one inventory valuation settings row for this profile",
-            ), WarningReason::SettingsCardinality));
+            return Err(invalid(crate::i18n::status(tonic::Code::FailedPrecondition, "server-51143da09097"), WarningReason::SettingsCardinality));
         }
         let row = &rows[0];
         let text = |column: &str| {
@@ -63,9 +61,7 @@ impl Settings {
                 EffectiveTime::Instant(instant.to_jiff())
             }
             _ => {
-                return Err(invalid(Status::invalid_argument(
-                    "Choose exactly one cutover value matching the configured temporal precision",
-                ), WarningReason::InvalidStartDate));
+                return Err(invalid(crate::i18n::status(tonic::Code::InvalidArgument, "server-a6b5e57920ca"), WarningReason::InvalidStartDate));
             }
         };
         Ok(Self {
@@ -134,9 +130,7 @@ pub(super) async fn row(
                 _ => false,
             };
             if used {
-                return Err(Status::failed_precondition(
-                    "Inventory configuration is referenced by bindings or retained history; it cannot be deleted",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6c9b443c6da"));
             }
         }
         return Ok(());
@@ -159,12 +153,10 @@ pub(super) async fn row(
     .await
     .map_err(crate::error::internal)?;
     if name.trim().is_empty() || name.len() > 2048 || name.chars().any(char::is_control) {
-        return Err(Status::invalid_argument(
-            "Enter an inventory configuration name containing at most 2048 printable bytes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9aba3f33f196"));
     }
     let actor = context.actor_id.ok_or_else(|| {
-        Status::unauthenticated("Inventory configuration changes require an authenticated actor")
+        crate::i18n::status(tonic::Code::Unauthenticated, "server-19d37a41c05c")
     })?;
     let settings = Settings::load(&mut **tx, schema_id).await?;
     validate_connections(tx, &settings, context.table.profile_name).await?;
@@ -181,7 +173,7 @@ pub(super) async fn row(
         .map_err(crate::error::internal)?;
         if history {
             let previous = previous.as_ref().ok_or_else(|| {
-                Status::data_loss("Inventory history has no accepted policy revision")
+                crate::i18n::status(tonic::Code::DataLoss, "server-e1dbea794330")
             })?;
             for field in [
                 "currency",
@@ -190,15 +182,13 @@ pub(super) async fn row(
                 "cutover",
             ] {
                 if previous.get(field) != snapshot.get(field) {
-                    return Err(Status::failed_precondition(
-                        "Currency, costing and cutover changes require an explicit inventory migration once pools exist",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-229b4abb7f00"));
                 }
             }
             if settings.accounting_enabled && previous.get("accounting_enabled") != Some(&Value::Bool(true)) {
                 let valued: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1 AND active_calculation_id IS NOT NULL)")
                     .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-                if valued { return Err(Status::failed_precondition("Reconcile existing inventory to its accounting opening position before enabling recognition")); }
+                if valued { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-16145735bb47")); }
             }
         }
         sqlx::query(
@@ -215,9 +205,7 @@ pub(super) async fn row(
             let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM inventory_binding_revisions WHERE schema_id = $1 AND binding_id = $2 ORDER BY id DESC LIMIT 1")
                 .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
             if previous.as_deref() != Some(fingerprint.as_str()) {
-                return Err(Status::failed_precondition(
-                    "Posted binding roles and units require an explicit migration; create a new binding for a new workflow",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-71895357d96a"));
             }
         }
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str())
@@ -258,38 +246,30 @@ pub(super) async fn validate_bindings(
         if binding.enabled
             && binding.preflight_fingerprint.as_deref() != Some(binding.fingerprint()?.as_str())
         {
-            return Err(Status::failed_precondition(
-                "An enabled inventory binding's catalog or workflow changed; disable it and repeat adoption preflight",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a2dd38e95598"));
         }
         let kind = match settings.precision {
             TemporalPrecision::Date => ColumnKind::Date,
             TemporalPrecision::Instant => ColumnKind::Instant,
         };
         if binding.date.kind != kind {
-            return Err(Status::invalid_argument(
-                "Binding business date precision must match the profile inventory policy",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ef6f31931d05"));
         }
         let item_table = binding
             .item
             .target_table_id
-            .ok_or_else(|| Status::invalid_argument("Item role has no target directory"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-69ee46563e85"))?;
         if units
             .insert(item_table, binding.units.base.clone())
             .is_some_and(|previous| previous != binding.units.base)
         {
-            return Err(Status::invalid_argument(
-                "Bindings into the same item directory require the same base stock unit; configure explicit input conversions",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8a476bde0f04"));
         }
         if binding.enabled
             && binding.effect.moves_quantity()
             && !sources.insert(binding.source_table_id)
         {
-            return Err(Status::already_exists(
-                "Two enabled bindings cannot post the same source row's physical stock movement",
-            ));
+            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-79314f0157eb"));
         }
     }
     Ok(())
@@ -311,18 +291,14 @@ async fn validate_connections(
             crate::modules::accounting::inventory::profile_currency(tx, settings.schema_id)
                 .await?;
         if currency != settings.currency {
-            return Err(Status::invalid_argument(
-                "Inventory valuation currency must match this profile's accounting currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e9061d4a93a"));
         }
     }
     if !settings.sales_enabled {
         let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_document_allocations WHERE schema_id = $1 AND allocation_kind IN ('sales_invoice', 'sales_credit'))")
             .bind(settings.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if linked {
-            return Err(Status::failed_precondition(
-                "Retained sales allocations must remain connected",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2fb52bf6b235"));
         }
     }
     Ok(())
@@ -331,7 +307,7 @@ async fn validate_connections(
 fn record_id(context: &RowContext<'_, ()>) -> Result<i64, Status> {
     context
         .record_id
-        .ok_or_else(|| Status::internal("Inventory configuration row has no identity"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-87cd77aaef40"))
 }
 
 fn fingerprint(value: &Value) -> Result<String, Status> {

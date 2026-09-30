@@ -20,9 +20,7 @@ pub(crate) async fn require_account_catalog(
     .await
     .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
     if !exists {
-        return Err(Status::failed_precondition(
-            "Create a dynamic table with an ACCOUNT column before using accounting features",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-55fdb6f805c3"));
     }
     Ok(())
 }
@@ -67,7 +65,7 @@ pub(crate) async fn register_account_catalog(
         if error.as_database_error().is_some_and(|database_error| {
             database_error.constraint() == Some("profile_account_definitions_pkey")
         }) {
-            return Status::already_exists("A profile can contain only one ACCOUNT column");
+            return crate::i18n::status(tonic::Code::AlreadyExists, "server-8d8526553c7a");
         }
         crate::error::internal(format!("Failed to register account catalogue: {error}"))
     })?;
@@ -257,7 +255,7 @@ pub(crate) async fn remove_account_row(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
-    .ok_or_else(|| Status::not_found("Account source row was not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-9ae703ba55ee"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
     crate::modules::accounting::periods::profit_loss::ensure_account_not_configured(tx, profile_name, account_id).await?;
     let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
@@ -274,9 +272,7 @@ pub(crate) async fn remove_account_row(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to validate ledger account removal: {error}")))?;
     if !removable {
-        return Err(Status::failed_precondition(
-            "An account with journal activity or child accounts cannot be deleted",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-46507d012292"));
     }
     Ok(())
 }

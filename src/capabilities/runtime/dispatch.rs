@@ -103,7 +103,7 @@ impl Module {
         let mut names = HashSet::new();
         for table in &tables {
             if !names.insert(common::alias::canonical_table_name(table.name())) {
-                return Err(Status::invalid_argument("Module declares a table more than once"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0484e4b3cd28"));
             }
         }
         for table in &tables {

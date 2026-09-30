@@ -18,7 +18,7 @@ impl Policy {
             || settings.reauthenticate_after_seconds == Some(0)
             || settings.refresh_unused_seconds == 0
         {
-            return Err(Status::invalid_argument("Durations must be positive; disable an optional timeout instead of setting it to zero"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4459065a4a19"));
         }
         Ok(Self {
             allow_persistent: settings.allow_persistent_sign_in,

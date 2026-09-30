@@ -54,7 +54,7 @@ async fn factor(connection: &mut PgConnection, user: Uuid) -> Result<Factor, Sta
         .bind(user).fetch_one(connection).await.map_err(crate::error::internal)
 }
 fn rejected() -> Status {
-    Status::unauthenticated("Verification expired or invalid; sign in again")
+    crate::i18n::status(tonic::Code::Unauthenticated, "server-cbd9b8edf3d7")
 }
 
 async fn account(
@@ -98,9 +98,7 @@ async fn verify_supplied(connection: &mut PgConnection, actor: Binding, password
 }
 fn available(state: &Factor) -> Result<(), Status> {
     if state.blocked_until > sessions::now() {
-        return Err(Status::resource_exhausted(
-            "Too many verification attempts; wait five minutes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-19c0f8b190c7"));
     }
     Ok(())
 }
@@ -122,9 +120,7 @@ async fn failure(connection: &mut PgConnection, user: Uuid, state: &Factor) -> R
         .execute(connection)
         .await
         .map_err(crate::error::internal)?;
-    Err(Status::permission_denied(
-        "Authenticator or recovery code is incorrect, expired, or already used",
-    ))
+    Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-631186ea6700"))
 }
 async fn verify(
     connection: &mut PgConnection,
@@ -136,7 +132,7 @@ async fn verify(
     let encrypted = state
         .secret
         .as_deref()
-        .ok_or_else(|| Status::failed_precondition("Authenticator protection is not enabled"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7afcf582ca71"))?;
     let recovery = match proof.and_then(|proof| proof.value) {
         Some(Value::AuthenticatorCode(code)) => {
             let secret = crypto::open(&crypto::encryption_key()?, user, encrypted)?;
@@ -223,9 +219,7 @@ pub async fn begin_login_on(
             .await
             .map_err(crate::error::internal)?;
     if count >= 5 {
-        return Err(Status::resource_exhausted(
-            "Too many pending verification requests; wait five minutes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-1054a4e1d72b"));
     }
     let server: Uuid =
         sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
@@ -256,7 +250,7 @@ async fn revoke_others(connection: &mut PgConnection, actor: Binding) -> Result<
 async fn use_recovery_session(connection: &mut PgConnection, actor: Binding) -> Result<bool, Status> {
     let consumed = sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = NULL WHERE id = $1 AND user_id = $2 AND recovery_code_grant_expires > $3")
         .bind(actor.session).bind(actor.user).bind(sessions::now()).execute(connection).await.map_err(crate::error::internal)?;
-    if consumed.rows_affected() != 1 { return Err(Status::permission_denied("Recovery sign-in authorization expired or was already used")); }
+    if consumed.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-41ed685347eb")); }
     Ok(false)
 }
 
@@ -272,14 +266,14 @@ impl TwoFactorService {
         account(&mut tx, actor).await?;
         security_policy::verify_password_on(&mut tx, actor, &body.current_password).await?;
         let state = factor(&mut tx, actor.user).await?;
-        if state.secret.is_none() { return Err(Status::failed_precondition("Authenticator protection is not enabled")); }
+        if state.secret.is_none() { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7afcf582ca71")); }
         if operation == Management::Disable {
             security_policy::ensure_removal(&mut tx, actor.user, AuthenticationMethod::Totp).await?;
         }
         let body_had_proof = body.proof.is_some();
         let result = if body.use_recovery_session {
             if operation != Management::ReplaceCodes || body.proof.is_some() || state.secret.is_none() {
-                return Err(Status::invalid_argument("Recovery sign-in can only replace recovery codes"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cdc91910bf5f"));
             }
             use_recovery_session(&mut tx, actor).await
         } else if body.proof.is_some() { verify(&mut tx, actor.user, &state, body.proof).await } else { Ok(false) };
@@ -360,12 +354,12 @@ impl TwoFactorAuth for TwoFactorService {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        let scope = SecurityPolicyScope::try_from(body.scope).map_err(|_| Status::invalid_argument("Invalid security policy scope"))?;
-        let settings = body.policy.ok_or_else(|| Status::invalid_argument("Security policy is required"))?;
+        let scope = SecurityPolicyScope::try_from(body.scope).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-20f2170eb0ed"))?;
+        let settings = body.policy.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-90e3c8d2d0da"))?;
         let policy = Policy::parse(&settings)?;
         let login = settings.login_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
         if login.as_ref().is_some_and(|rule| !rule.satisfied(Methods::default()) && rule.satisfied(Methods::one(AuthenticationMethod::Totp))) {
-            return Err(Status::invalid_argument("Everyday access must include a password or SSH key; authenticator-only verification is available for sensitive actions"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-429f11a1d54b"));
         }
         let sensitive = settings.sensitive_policy.as_ref().map(|p| Rule::parse(p)).transpose()?;
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
@@ -373,7 +367,7 @@ impl TwoFactorAuth for TwoFactorService {
         sqlx::query("SELECT singleton FROM auth_security_policy WHERE singleton FOR UPDATE").execute(&mut *tx).await.map_err(crate::error::internal)?;
         let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1").bind(actor.user).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
         let can_edit = role == crate::auth::rbac::SUPERADMIN;
-        if scope == SecurityPolicyScope::Server && !can_edit { return Err(Status::permission_denied("Only superadmin can change minimum security requirements")); }
+        if scope == SecurityPolicyScope::Server && !can_edit { return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-099ffc6117ad")); }
         let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
             Ok(recovery) => recovery,
             Err(error) => {
@@ -384,8 +378,8 @@ impl TwoFactorAuth for TwoFactorService {
         security_policy::require_on(&mut tx, actor, Access::Sensitive, false).await?;
         match scope {
             SecurityPolicyScope::Server => {
-                let login = login.ok_or_else(|| Status::invalid_argument("Everyday minimum requirements are required"))?;
-                let sensitive = sensitive.ok_or_else(|| Status::invalid_argument("Sensitive minimum requirements are required"))?;
+                let login = login.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-076514ccecd2"))?;
+                let sensitive = sensitive.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-83fbdd75a62c"))?;
                 sqlx::query("UPDATE auth_security_policy SET allow_persistent_sign_in = $1, idle_seconds = $2,
                     reauthenticate_seconds = $3, refresh_unused_seconds = $4, login_groups = $5, sensitive_groups = $6 WHERE singleton")
                     .bind(policy.allow_persistent).bind(policy.idle.map(i64::from)).bind(policy.reauthenticate.map(i64::from))
@@ -404,7 +398,7 @@ impl TwoFactorAuth for TwoFactorService {
         }
         let effective = security_policy::load(&mut tx, actor.user).await?;
         if !effective.login.satisfied(effective.available) || !effective.sensitive.satisfied(effective.available) {
-            return Err(Status::failed_precondition("Set up the required methods on your account before saving these requirements"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9e9c2edb4662"));
         }
         let without_totp = effective.available.without(AuthenticationMethod::Totp);
         if scope == SecurityPolicyScope::Server && (!effective.login.satisfied(without_totp) || !effective.sensitive.satisfied(without_totp)) { crypto::encryption_key()?; }
@@ -430,7 +424,7 @@ impl TwoFactorAuth for TwoFactorService {
         authenticate(&self.pool, &mut request).await?;
         let actor = binding(&request)?;
         let body = request.into_inner();
-        if body.current_password.is_empty() && body.proof.is_none() { return Err(Status::invalid_argument("Supply a password or verification code")); }
+        if body.current_password.is_empty() && body.proof.is_none() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-258d3d3b0566")); }
         let mut tx = self.pool.begin().await.map_err(crate::error::internal)?;
         account(&mut tx, actor).await?;
         let used_recovery = match verify_supplied(&mut tx, actor, &body.current_password, body.proof).await {
@@ -479,9 +473,7 @@ impl TwoFactorAuth for TwoFactorService {
         let state = factor(&mut tx, actor.user).await?;
         available(&state)?;
         if state.secret.is_some() {
-            return Err(Status::failed_precondition(
-                "Disable the existing authenticator before setting up a replacement",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5d3995ccd31c"));
         }
         let secret = totp_rs::Secret::generate();
         let encrypted = crypto::seal(&key, actor.user, secret.as_bytes())?;
@@ -518,14 +510,12 @@ impl TwoFactorAuth for TwoFactorService {
             || state.pending_epoch != Some(actor.epoch)
             || state.pending_expires.is_none_or(|v| v <= sessions::now())
         {
-            return Err(Status::failed_precondition(
-                "Authenticator setup expired; start setup again",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0399fc9821df"));
         }
         let encrypted = state
             .pending_secret
             .as_deref()
-            .ok_or_else(|| Status::failed_precondition("Start authenticator setup first"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5fec36559612"))?;
         let secret = crypto::open(&crypto::encryption_key()?, actor.user, encrypted)?;
         let Some(step) = crypto::verify(
             &secret,

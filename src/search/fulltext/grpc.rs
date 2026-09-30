@@ -228,12 +228,12 @@ impl Searcher for AuthorizedSearchService {
 
         let (metadata, extensions, mut query) = request.into_parts();
         let table_name = query.table_name.clone().filter(|name| !name.is_empty())
-            .ok_or_else(|| Status::invalid_argument("Filtered navigation requires a table"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8795c38f7dd4"))?;
         if query.version_scope != 0 {
-            return Err(Status::invalid_argument("Filtered navigation requires current rows"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e288026a718"));
         }
         if query.free_query.trim().is_empty() && query.must.is_empty() {
-            return Err(Status::invalid_argument("Filtered navigation requires text or a column constraint"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3ee4e6e9c227"));
         }
         let position = u64::from(query.offset.unwrap_or(0)) + 1;
         query.limit = Some(1);
@@ -242,11 +242,11 @@ impl Searcher for AuthorizedSearchService {
         count_query.limit = None;
         let hits = self.search(Request::from_parts(metadata.clone(), extensions.clone(), query.clone())).await?;
         let hit = hits.into_inner().hits.into_iter().next()
-            .ok_or_else(|| Status::not_found("Filtered form position no longer exists"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-adcf3b67c2db"))?;
         let total = self.count(Request::from_parts(metadata.clone(), extensions.clone(), count_query))
             .await?.into_inner().count;
         if position > total {
-            return Err(Status::not_found("Filtered form position no longer exists"));
+            return Err(crate::i18n::status(tonic::Code::NotFound, "server-adcf3b67c2db"));
         }
         let mut response = crate::tables_data::grpc::read_authorized_table_data(
             &self.db_pool,
@@ -273,7 +273,7 @@ impl Searcher for AuthorizedSearchService {
 
         rbac::role_of(&self.db_pool, &request).await?;
         if request.get_ref().requests.len() > 64 {
-            return Err(Status::invalid_argument("A count batch may contain at most 64 requests"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-87fdfbfcfa12"));
         }
         let (metadata, extensions, batch) = request.into_parts();
         let results = stream::iter(batch.requests.into_iter().map(|query| {
@@ -297,7 +297,7 @@ impl Searcher for AuthorizedSearchService {
     ) -> Result<Response<SearchCountResponse>, Status> {
         let profile_name = request.get_ref().profile_name.clone();
         let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
-            Status::invalid_argument("table_name is required when counting search results")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-23e0bbdc6c2f")
         })?;
         rbac::authorize_table(
             &self.db_pool,

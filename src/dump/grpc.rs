@@ -214,9 +214,7 @@ impl BackupService for BackupServiceImpl {
             BackupType::Diff => "diff",
             BackupType::Incr => "incr",
             BackupType::Unspecified => {
-                return Err(Status::invalid_argument(
-                    "backup_type must be full, diff, or incr",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d744029d9f2"));
             }
         };
 
@@ -362,7 +360,7 @@ impl BackupService for BackupServiceImpl {
         let mut config = self.state.config.lock().await;
         let running = self.state.running_operation.lock().await;
         if running.is_some() {
-            return Err(Status::failed_precondition("another backup operation is already running"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
         }
         let mut settings = config.settings.clone();
         settings.enabled = false;
@@ -379,12 +377,12 @@ impl BackupService for BackupServiceImpl {
         settings.enabled = false;
         let mut config = self.state.config.lock().await;
         if config.settings.enabled {
-            return Err(Status::failed_precondition("Disable pgBackRest before changing its configuration"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e2ef201f509"));
         }
         {
             let running = self.state.running_operation.lock().await;
             if running.is_some() {
-                return Err(Status::failed_precondition("another backup operation is already running"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
             }
             config.save(settings).await?;
         }
@@ -403,14 +401,14 @@ impl BackupService for BackupServiceImpl {
         authorize_backup(&self.db_pool, &request).await?;
         let operation_id = request.into_inner().operation_id;
         if operation_id.is_empty() {
-            return Err(Status::invalid_argument("operation_id is required"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-23a5bc8a0f0d"));
         }
 
         let operations = self.state.operations.lock().await;
         let operation = operations
             .get(&operation_id)
             .cloned()
-            .ok_or_else(|| Status::not_found("backup operation not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-014142815aca"))?;
         Ok(Response::new(operation))
     }
 
@@ -494,9 +492,7 @@ impl BackupService for BackupServiceImpl {
         {
             let mut running = self.state.running_operation.lock().await;
             if running.is_some() {
-                return Err(Status::failed_precondition(
-                    "another backup, dump, or restore operation is already running",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-79589fd9b80b"));
             }
             *running = Some(reservation.clone());
         }
@@ -557,9 +553,7 @@ impl BackupServiceImpl {
     ) -> Result<BackupOperationResponse, Status> {
         let mut running = self.state.running_operation.lock().await;
         if running.is_some() {
-            return Err(Status::failed_precondition(
-                "another backup operation is already running",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7652708a3c54"));
         }
 
         let operation_id = Uuid::new_v4().to_string();

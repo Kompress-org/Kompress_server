@@ -42,7 +42,7 @@ pub async fn load_runtime_validations(
     for rule in rules {
         let physical_name = rule.data_key.clone();
         let display_name = rule.display_name.ok_or_else(|| {
-            Status::failed_precondition("A stored validation column has no public alias mapping")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5")
         })?;
         let validation =
             deserialize_field_validation(display_name, rule.config).map_err(|e| {
@@ -212,7 +212,7 @@ fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Resul
 
 fn count_text(text: &str, count_mode: i32) -> Result<usize, Status> {
     let count_mode = CountMode::try_from(count_mode)
-        .map_err(|_| Status::invalid_argument("Invalid validation count mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-1d5ecc6f3f16"))?;
 
     let core_mode = match count_mode {
         CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,

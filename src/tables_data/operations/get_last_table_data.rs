@@ -28,7 +28,7 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetLastTableDataResponse, Status> {
     RowNavigationMode::try_from(request.navigation_mode)
-        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let read_plans = crate::catalog::shared::read_plan_cache::read(db_pool).await;
     crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -55,7 +55,7 @@ pub(crate) async fn get_last_table_data_with_resolved(
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetLastTableDataResponse, Status> {
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
-        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
 
     let profile_name = request.profile_name;
     let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
@@ -142,9 +142,9 @@ pub(crate) fn validate_adjacent_request(
     request: &GetAdjacentTableDataRequest,
 ) -> Result<RowIdDirection, Status> {
     let direction = RowIdDirection::try_from(request.direction)
-        .map_err(|_| Status::invalid_argument("Unknown row-id navigation direction"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-160b2737616b"))?;
     if request.anchor_id < 0 {
-        return Err(Status::invalid_argument("Anchor id cannot be negative"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-315295ff1106"));
     }
     Ok(direction)
 }
@@ -162,7 +162,7 @@ pub(crate) async fn get_adjacent_table_data_with_resolved(
     let profile_name = request.profile_name;
     let qualified_table = crate::catalog::shared::table_source::load(db_pool, resolved.table_definition_id).await?.read_sql();
     let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
-        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
     let next = direction == RowIdDirection::Next;
     let (adjacent_id, last_id, visible_count) =
         crate::tables_data::navigation_index::adjacent_id_and_total(

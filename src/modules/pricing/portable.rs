@@ -172,17 +172,13 @@ impl Configuration {
 
     pub(super) fn validate(&self) -> Result<(), Status> {
         if self.version != 1 {
-            return Err(Status::invalid_argument(
-                "Unsupported pricing configuration version",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea41acc9649e"));
         }
         fn keys(values: impl Iterator<Item = (i64, String)>) -> Result<HashSet<i64>, Status> {
             let mut keys = HashSet::new();
             for (key, name) in values {
                 if key <= 0 || !keys.insert(key) {
-                    return Err(Status::invalid_argument(
-                        "Pricing configuration keys must be positive and distinct",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9737674bba7b"));
                 }
                 label(&name)?;
             }
@@ -206,9 +202,7 @@ impl Configuration {
         let mut entry_tables = HashSet::new();
         for source in &self.sources {
             if source.entries.global || !entry_tables.insert(source.entries.clone()) {
-                return Err(Status::invalid_argument(
-                    "Pricing sources require distinct local entry tables",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4d99496f04ef"));
             }
             for role in [
                 SourceRole::List,
@@ -238,9 +232,7 @@ impl Configuration {
                     Some(&source.entries)
                 };
                 if expected != Some(&column.table) {
-                    return Err(Status::invalid_argument(
-                        "Pricing source column belongs to the wrong table",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-957fb21afd1c"));
                 }
             }
             if let Some(assignment) = &source.assignments {
@@ -249,24 +241,20 @@ impl Configuration {
                     || !source.columns.contains_key(&SourceRole::AssignmentCustomer)
                     || !source.columns.contains_key(&SourceRole::AssignmentList)
                 {
-                    return Err(Status::invalid_argument(
-                        "Pricing assignments require a distinct local table and customer/list columns",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-488b6180b00f"));
                 }
             }
         }
         for list in &self.lists {
             if !sources.contains(&list.source) {
-                return Err(Status::invalid_argument(
-                    "Price list references an unknown pricing source",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-94e45c37dd00"));
             }
             let parse = |value: &Option<String>| {
                 value
                     .as_ref()
                     .map(|value| {
                         crate::column_types::temporal::parse_civil_date(value, "Date")
-                            .map_err(|_| Status::invalid_argument("Invalid price list date"))
+                            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-dc4cd61ec5ac"))
                     })
                     .transpose()
             };
@@ -284,18 +272,14 @@ impl Configuration {
                 || !policies.contains(&binding.policy)
                 || binding.default_list.is_some_and(|id| !lists.contains(&id))
             {
-                return Err(Status::invalid_argument(
-                    "Pricing binding has an unresolved configuration reference",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4303c20d6785"));
             }
             if binding.default_list.is_some_and(|id| {
                 self.lists
                     .iter()
                     .any(|list| list.key == id && list.source != binding.source)
             }) {
-                return Err(Status::invalid_argument(
-                    "Default list and pricing binding use different sources",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a30fe4ffe996"));
             }
             for role in [
                 BindingRole::Item,
@@ -318,17 +302,13 @@ impl Configuration {
                     _ => false,
                 };
                 if !indirect && column.table != binding.sales {
-                    return Err(Status::invalid_argument(
-                        "Pricing binding column must belong to its sale table unless reached through a mapped link",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b697a24c31cf"));
                 }
             }
             if binding.columns.contains_key(&BindingRole::CustomerLink)
                 && !binding.columns.contains_key(&BindingRole::Customer)
             {
-                return Err(Status::invalid_argument(
-                    "Select the customer column reached through the customer link",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d4925e301344"));
             }
             if binding.enabled {
                 let column = &binding.columns[&BindingRole::Price];
@@ -336,9 +316,7 @@ impl Configuration {
                     column.table.clone(),
                     common::alias::canonical_alias(&column.alias),
                 )) {
-                    return Err(Status::invalid_argument(
-                        "Multiple enabled pricing bindings target the same price column",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-88df19f60fdc"));
                 }
             }
         }
@@ -458,9 +436,7 @@ impl Configuration {
 
 fn label(value: &str) -> Result<(), Status> {
     if value.trim().is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
-        return Err(Status::invalid_argument(
-            "Pricing names must contain at most 2048 printable bytes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b7b7578f550a"));
     }
     Ok(())
 }
@@ -566,7 +542,7 @@ pub(super) async fn capture(
                 columns,
                 enabled: records::text(&row, "enabled")?
                     .parse()
-                    .map_err(|_| Status::data_loss("Invalid pricing binding state"))?,
+                    .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-dac9768db972"))?,
             });
         }
     }
@@ -587,9 +563,7 @@ pub(super) async fn ensure_empty(
     .await
     .map_err(crate::error::internal)?;
     if occupied {
-        return Err(Status::failed_precondition(
-            "The destination already has pricing setup; review and merge it through the configuration tables instead of overwriting it",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b5c64ab90b1e"));
     }
     Ok(())
 }

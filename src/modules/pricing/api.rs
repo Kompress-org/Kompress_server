@@ -213,9 +213,7 @@ pub(super) async fn preview(
             .is_some_and(|revision| revision <= 0)
         || input.record_id.is_some() != input.expected_revision.is_some()
     {
-        return Err(Status::invalid_argument(
-            "Existing-row pricing requires its positive record ID and revision",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9dd7ec679095"));
     }
     rbac::authorize_table_for_role_any(
         database,
@@ -266,9 +264,7 @@ pub(super) async fn preview(
         Some(id) => {
             let row = records::read(&mut tx, table_id, id, None).await?;
             if records::id(&row, "row_revision")? != input.expected_revision.unwrap_or_default() {
-                return Err(Status::aborted(
-                    "The sale changed; reload it before pricing",
-                ));
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-96badaa5b8fa"));
             }
             Some(row)
         }
@@ -360,15 +356,13 @@ pub(super) async fn preview(
             .any(|binding| binding.id == conversion.binding_id)
             || conversions.contains_key(&conversion.binding_id)
         {
-            return Err(Status::invalid_argument(
-                "Conversion options require distinct active pricing bindings",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-58a393d7fe41"));
         }
         conversions.insert(
             conversion.binding_id,
             conversion
                 .options
-                .ok_or_else(|| Status::invalid_argument("Conversion options are missing"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e1536e3865ef"))?,
         );
     }
     configuration::lock(&mut tx, schema_id).await?;
@@ -490,17 +484,13 @@ pub(super) async fn history(
         || input.before_decision_id.is_some_and(|id| id <= 0)
         || input.through_revision < 0
     {
-        return Err(Status::invalid_argument(
-            "Invalid pricing history reference",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-411a9675c530"));
     }
     let limit = match input.limit {
         0 => 50,
         1..=200 => input.limit,
         _ => {
-            return Err(Status::invalid_argument(
-                "Pricing history limit must be between one and 200",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-105dfacbc333"));
         }
     };
     let resolved = rbac::guard::authorize_table_read_for_role(
@@ -529,9 +519,9 @@ pub(super) async fn history(
     for row in rows.into_iter().take(limit as usize) {
         let evidence: DecisionEvidence =
             serde_json::from_value(row.try_get("evidence").map_err(crate::error::internal)?)
-                .map_err(|_| Status::data_loss("Stored pricing evidence is invalid"))?;
+                .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-6335bf7bfcc4"))?;
         if evidence.quote.version != 1 {
-            return Err(Status::data_loss("Unsupported pricing evidence version"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-140c8f3c20e9"));
         }
         let origin = match model::PriceOrigin::parse(
             &row.try_get::<String, _>("origin")

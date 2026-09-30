@@ -7,9 +7,7 @@ use tonic::Status;
 pub fn validate_database_name(name: &str) -> Result<&str, Status> {
     let name = name.trim();
     if !db::is_valid_managed_database_name(name) {
-        return Err(Status::invalid_argument(
-            "Database name must start with a lowercase letter, contain only lowercase letters, numbers, and underscores, and cannot be a PostgreSQL maintenance database",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-985181d6ef40"));
     }
     Ok(name)
 }

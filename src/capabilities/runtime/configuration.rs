@@ -29,7 +29,7 @@ impl ModuleScope {
                 };
                 Ok(Self::Profile(name))
             }
-            None => Err(Status::invalid_argument("Module scope is required")),
+            None => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-162d516fe391")),
         }
     }
 
@@ -149,7 +149,7 @@ pub(crate) async fn set_configuration(
         None
     } else {
         if matches!(scope, ModuleScope::Defaults) {
-            return Err(Status::invalid_argument("Bookkeeping currency belongs to a profile, not module defaults"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ed250c7b852d"));
         }
         Some(crate::column_types::money::normalize_currency_code(&request.accounting_currency)?)
     };
@@ -160,7 +160,7 @@ pub(crate) async fn set_configuration(
         ModuleScope::Profile(name) => name,
         ModuleScope::Defaults => {
             if !access_updates.is_empty() {
-                return Err(Status::invalid_argument("Module data access must be approved separately for each profile"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-137f35397b14"));
             }
             let mut tx = db.begin().await.map_err(crate::error::internal)?;
             lock_configuration(&mut tx).await?;
@@ -192,14 +192,14 @@ pub(crate) async fn set_configuration(
         })?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
         .bind(profile_name).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Profile not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     if let Some(currency) = currency {
         let stored = sqlx::query_scalar::<_, Option<String>>(
             "SELECT accounting_currency FROM schemas WHERE name = $1 FOR UPDATE",
         ).bind(profile_name).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Profile not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
         if stored.as_ref().is_some_and(|stored| stored != &currency) {
-            return Err(Status::failed_precondition("Profile accounting currency cannot change"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d7b24c6abe33"));
         }
         if stored.is_none() {
             sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE name = $1")
@@ -294,7 +294,7 @@ pub(crate) async fn activate_module(
 ) -> Result<(), Status> {
     let selected = for_profile_on(&mut **tx, context.profile_name).await?;
     let module = selected.entries.iter().find(|module| module.id() == module_id)
-        .ok_or_else(|| Status::failed_precondition("The table's module is not enabled"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-47842b38d83c"))?;
     module.activate(tx, context).await
 }
 

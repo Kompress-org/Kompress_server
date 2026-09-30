@@ -260,7 +260,7 @@ impl RowOptions {
         let pricing_fingerprint = options.fingerprint()?;
         let mut values = existing.as_ref().map(|options| options.values().clone()).unwrap_or_default();
         if values.pricing.is_some() {
-            return Err(Status::invalid_argument("Pricing options were supplied twice"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-db05ee95ec7b"));
         }
         let prior = existing.as_ref().map(|options| options.fingerprint()).unwrap_or_default();
         let mut fingerprint = b"record-options:pricing:v1".to_vec();

@@ -32,7 +32,7 @@ impl Flows {
     pub fn insert(&mut self, flow: Flow) -> Result<Challenge, Status> {
         self.entries.retain(|_, flow| flow.deadline > Instant::now());
         if self.entries.len() >= 512 || self.entries.values().filter(|f| f.user == flow.user).count() >= 5 {
-            return Err(Status::resource_exhausted("Too many pending SSH sign-in requests"));
+            return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-a5e6d90b173c"));
         }
         let challenge = flow.challenge.clone();
         self.entries.insert(Uuid::parse_str(&challenge.id).map_err(crate::error::internal)?, flow);
@@ -47,4 +47,4 @@ impl Flows {
         Ok(flow)
     }
 }
-pub fn rejected() -> Status { Status::unauthenticated("SSH authentication failed, expired, or was already used") }
+pub fn rejected() -> Status { crate::i18n::status(tonic::Code::Unauthenticated, "server-e068391b57cc") }

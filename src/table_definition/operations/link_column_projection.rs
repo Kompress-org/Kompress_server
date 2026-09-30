@@ -39,7 +39,7 @@ fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDef
         let ready = pending.iter().position(|column| {
             let Some(linked) = &column.linked_value else { return true };
             !pending.iter().any(|candidate| canonical_alias(&candidate.name) == canonical_alias(&linked.link_column))
-        }).ok_or_else(|| Status::invalid_argument("Linked value definitions contain a cyclic FK dependency"))?;
+        }).ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8225b81597b2"))?;
         ordered.push(pending.remove(ready));
     }
     Ok(ordered)

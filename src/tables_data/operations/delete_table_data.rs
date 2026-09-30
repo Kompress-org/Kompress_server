@@ -43,14 +43,12 @@ async fn delete_table_data_attempt(
     actor_id: Option<uuid::Uuid>,
 ) -> Result<DeleteTableDataResponse, Status> {
     if request.record_id <= 0 {
-        return Err(Status::invalid_argument("Record ID must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c0c276b5d95"));
     }
 
     let expected_revision = request.expected_revision;
     if expected_revision < 1 {
-        return Err(Status::invalid_argument(
-            "Expected row revision must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5be743ab7ed"));
     }
     crate::catalog::shared::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -135,9 +133,7 @@ async fn delete_table_data_attempt(
     )
     .await?
     {
-        return Err(Status::failed_precondition(
-            "Archive this row before deleting it because current records still use its version",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-4b2d8d0941a7"));
     }
     let capability_context = crate::capabilities::RowContext {
         table: crate::capabilities::TableContext {

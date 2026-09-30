@@ -20,7 +20,7 @@ macro_rules! wire_enum {
         fn $from(value: i32) -> Result<$domain, Status> {
             match <$wire>::try_from(value) {
                 $(Ok(<$wire>::$wire_variant) => Ok(<$domain>::$domain_variant),)+
-                _ => Err(Status::invalid_argument("Choose a valid inventory workflow option")),
+                _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a9267162355d")),
             }
         }
         fn $to(value: $domain) -> i32 {
@@ -145,7 +145,7 @@ pub(super) async fn fields(
             .find(|column| column.name == name)
             .map(|column| td::BooleanLedgerOperator::try_from(column.boolean_ledger))
             .transpose()
-            .map_err(|_| Status::data_loss("Unknown boolean ledger type"))?
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-8a44d44ddaec"))?
             .is_some_and(|kind| kind != td::BooleanLedgerOperator::Unspecified);
         let quantity_ledger = definitions.iter().find(|column| column.name == name).is_some_and(|column| column.quantity_ledger);
         fields.push(api::DocumentField {
@@ -176,7 +176,7 @@ pub(super) async fn save(
     let key = contract::key(&input.request_key)?;
     let input = input
         .binding
-        .ok_or_else(|| Status::invalid_argument("Choose the document workflow"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-857cc47a12cb"))?;
     let mutation = if input.id.is_empty() {
         RowMutation::Insert
     } else {
@@ -271,15 +271,13 @@ pub(super) async fn save(
         let (profile, table, previous, id): (String, String, Vec<u8>, Option<i64>) = sqlx::query_as("SELECT profile_name, table_name, request_hash, inserted_id FROM table_data_post_idempotency WHERE actor_id = $1 AND idempotency_key = $2")
             .bind(context.actor_id).bind(key).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
         if profile != context.profile_name || table != tables::BINDINGS || previous != hash {
-            return Err(Status::already_exists(
-                "This request key was already used for another configuration save",
-            ));
+            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-980f674b0edb"));
         }
         let result = read(
             &mut tx,
             schema,
             context.role,
-            id.ok_or_else(|| Status::data_loss("Incomplete configuration save"))?,
+            id.ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-b424dca8e7ae"))?,
         )
         .await?;
         tx.commit().await.map_err(crate::error::internal)?;
@@ -289,9 +287,7 @@ pub(super) async fn save(
         .bind(schema).bind(tables::BINDINGS).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     let mut query = if mutation == RowMutation::Insert {
         if !input.revision.is_empty() {
-            return Err(Status::invalid_argument(
-                "New workflows cannot have an existing revision",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a7aaaf903233"));
         }
         let mut query = QueryBuilder::<Postgres>::new(
             "INSERT INTO inventory_bindings (schema_id, name, source_table_id, header_table_id, effect, posting_trigger, amount_semantics, ownership, base_unit, input_unit, unit_numerator, unit_denominator, enabled",
@@ -376,7 +372,7 @@ pub(super) async fn save(
         .fetch_optional(&mut *tx)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::aborted("This workflow changed; reload it before saving"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-af1351790127"))?;
     let table_source = table_source::load(&mut *tx, table_id).await?;
     let qualified = table_source.physical_relation();
     configuration::row(

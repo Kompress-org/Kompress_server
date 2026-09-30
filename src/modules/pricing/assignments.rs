@@ -52,33 +52,27 @@ impl AssignmentSource {
                 .iter()
                 .any(Option::is_some)
             {
-                return Err(Status::invalid_argument(
-                    "Select a customer assignment table before mapping its columns",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec295ebbf289"));
             }
             return Ok(None);
         };
         if table_id == source.table_id {
-            return Err(Status::invalid_argument(
-                "Customer assignments and price entries need separate tables",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-68608b048c13"));
         }
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id {
-            return Err(Status::invalid_argument(
-                "Customer assignments must belong to the pricing profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d1bfd9f15167"));
         }
         let columns = source::columns(&mut *connection, table_id).await?;
         let customer = source::column(
             &columns,
             customer_id
-                .ok_or_else(|| Status::invalid_argument("Select the assignment customer column"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4260f3ca1f85"))?,
         )?;
         let list = source::column(
             &columns,
             list_id.ok_or_else(|| {
-                Status::invalid_argument("Select the assignment price list column")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-8a4706e8b2f7")
             })?,
         )?;
         let customer_target = customer.require_link()?;
@@ -87,14 +81,10 @@ impl AssignmentSource {
             .as_ref()
             .is_some_and(|column| column.target_table != Some(customer_target))
         {
-            return Err(Status::invalid_argument(
-                "Assignments and price entries must use the same customer table",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a4bcbe78da6d"));
         }
         if list.require_link()? != source.list.require_link()? || customer.id == list.id {
-            return Err(Status::invalid_argument(
-                "Assignment price list must link to this profile's price lists",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d155aa757c02"));
         }
         let valid_from = from_id.map(|id| source::column(&columns, id)).transpose()?;
         let valid_until = until_id
@@ -147,9 +137,7 @@ impl AssignmentSource {
                 .map_err(crate::error::internal)?
                 != Some(source_id)
             {
-                return Err(Status::invalid_argument(
-                    "Assigned price list must use this pricing source",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-59c3adee3b6b"));
             }
             let customer = RecordIdentity::new(
                 self.customer.require_link()?,
@@ -166,9 +154,7 @@ impl AssignmentSource {
             };
             assignment.validity.validate()?;
             if assignment.id <= 0 || assignment.list_id <= 0 || !ids.insert(assignment.id) {
-                return Err(Status::invalid_argument(
-                    "Customer assignment references must be positive and distinct",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3aa805ccb1e6"));
             }
             assignments.push(assignment);
         }

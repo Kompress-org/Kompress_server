@@ -36,9 +36,7 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
         .map(|report| report.id)
         .collect::<HashSet<_>>();
     if ids.len() != reports.len() {
-        return Err(Status::invalid_argument(
-            "Duplicate blueprint report identifier",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-33f9b10d105a"));
     }
     for report in reports {
         reporting::validate_draft(&report.definition).map_err(Status::invalid_argument)?;
@@ -48,9 +46,7 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
                     .iter()
                     .any(|id| !dashboard.queries.iter().any(|query| query.key == *id))
             {
-                return Err(Status::invalid_argument(
-                    "Blueprint reports must include their dataset definitions",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bc7457ea8952"));
             }
             for panel in &dashboard.panels {
                 for action in &panel.actions {
@@ -63,9 +59,7 @@ pub(crate) fn validate(reports: &[ReportContract]) -> Result<(), Status> {
                                     Some(report_definition::Content::Dashboard(_))
                                 )
                         }) {
-                            return Err(Status::invalid_argument(
-                                "A report action references a dashboard outside this blueprint",
-                            ));
+                            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a2976f26d8f9"));
                         }
                     }
                 }

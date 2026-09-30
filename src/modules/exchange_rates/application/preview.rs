@@ -15,24 +15,20 @@ pub async fn preview_direct_conversion(
 ) -> Result<PreviewDirectConversionResponse, Status> {
     crate::capabilities::runtime::selection::require_enabled(pool, &request.profile_name, "exchange_rates").await?;
     if request.original_amount != request.original_amount.trim() {
-        return Err(Status::invalid_argument(
-            "original_amount cannot have leading or trailing whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e5a1af8b52eb"));
     }
     let amount = parse_decimal_exact(&request.original_amount)
-        .map_err(|_| Status::invalid_argument("original_amount must be an exact decimal string"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-906b3a101446"))?;
     if request.conversion_basis_date != request.conversion_basis_date.trim() {
-        return Err(Status::invalid_argument(
-            "conversion_basis_date cannot have leading or trailing whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9cae2521bb19"));
     }
     let conversion_basis_date_text = request.conversion_basis_date.as_str();
     let conversion_basis_date = crate::column_types::temporal::parse_civil_date(conversion_basis_date_text, "Date")
         .ok()
         .filter(|date| date.to_string() == conversion_basis_date_text)
-        .ok_or_else(|| Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-980de706fa22"))?;
     if request.profile_name.trim().is_empty() {
-        return Err(Status::invalid_argument("profile_name is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64a87b5c1606"));
     }
     let original_money =
         money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
@@ -40,8 +36,8 @@ pub async fn preview_direct_conversion(
     let accounting_currency = sqlx::query_scalar::<_, Option<String>>("SELECT accounting_currency FROM schemas WHERE name = $1")
         .bind(&request.profile_name).fetch_optional(&mut *tx).await
         .map_err(|error| crate::error::internal(error.to_string()))?
-        .ok_or_else(|| Status::not_found("Profile not found"))?
-        .ok_or_else(|| Status::failed_precondition("Profile accounting currency is not configured"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-62867ef06f8c"))?;
     let options = request.exchange_rate_selection.map(super::conversion_options).transpose()?;
     let conversion = crate::currency_conversion::preview(&mut tx, &ConversionRequest {
         profile_name: request.profile_name,

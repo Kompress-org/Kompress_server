@@ -95,12 +95,10 @@ impl RevisionSnapshot {
 
     pub(super) fn decode(value: serde_json::Value, fingerprint: &str) -> Result<Self, Status> {
         let snapshot: Self = serde_json::from_value(value)
-            .map_err(|_| Status::data_loss("Stored price list snapshot is invalid"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-7d3f834ad5e9"))?;
         let (_, actual) = snapshot.encode()?;
         if actual != fingerprint {
-            return Err(Status::data_loss(
-                "Stored price list snapshot fingerprint does not match",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-8220b946b1f9"));
         }
         Ok(snapshot)
     }
@@ -109,7 +107,7 @@ impl RevisionSnapshot {
 fn validity(from: &Option<String>, until: &Option<String>) -> Result<Validity, Status> {
     let parse = |value: &str| {
         crate::column_types::temporal::parse_civil_date(value, "Date")
-            .map_err(|_| Status::data_loss("Stored price list date is invalid"))
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-f183cf272894"))
     };
     let validity = Validity {
         from: from.as_deref().map(parse).transpose()?,

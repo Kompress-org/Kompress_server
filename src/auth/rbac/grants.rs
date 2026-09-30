@@ -41,12 +41,10 @@ pub fn validate_grant_rules(
         )));
     }
     if is_internal_error_object(object) && target_kind == RoleKind::Structural {
-        return Err(Status::permission_denied("Admin and superadmin retain access to all error diagnostics"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-81d4b9c569ad"));
     }
     if is_exchange_rate_object(object) && action != action::READ {
-        return Err(Status::invalid_argument(
-            "Exchange-rate conversion data is written by the server and can only be granted for reading",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2767e5f83e15"));
     }
     if !outranks(actor, target) {
         return Err(Status::permission_denied(format!(

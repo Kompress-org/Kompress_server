@@ -104,7 +104,7 @@ pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
 pub(crate) fn validate_user_profile(s: &str) -> Result<String, Status> {
     let name = validate_exact_identifier(s, "Profile name")?;
     if name.eq_ignore_ascii_case(GLOBAL_SCHEMA_NAME) || is_reserved_schema(&name) {
-        return Err(Status::invalid_argument("Profile name is reserved and cannot be used"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     Ok(name)
 }
@@ -152,9 +152,7 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
     let alias = crate::catalog::shared::aliasing::validate_visible_alias(alias, "Column alias")?;
     let canonical = canonical_alias(&alias);
     if canonical.is_empty() {
-        return Err(Status::invalid_argument(
-            "Column alias must contain a letter, number, punctuation mark, or non-emoji symbol",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fd82c9aaced2"));
     }
     if is_system_column(&canonical) && !crate::capabilities::registry().allows_system_column_alias(&canonical) {
         return Err(Status::invalid_argument(format!(
@@ -291,9 +289,7 @@ fn prepare_table_definition_with_scope(
     };
 
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
 
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
@@ -302,7 +298,7 @@ fn prepare_table_definition_with_scope(
     let capability_state = modules.prepare_definition(&mut request, global)?;
     let row_display_columns = request.row_display_columns.clone();
     if global && request.columns.iter().any(is_ledger_backed) {
-        return Err(Status::invalid_argument("Global tables cannot use ledger-backed columns"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dea7d479fa5c"));
     }
     for column in &request.columns {
         validate_ledger_configuration(column)?;
@@ -350,7 +346,7 @@ fn prepare_table_definition_with_scope(
 
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
         let rounding = MoneyRounding::try_from(col_def.rounding)
-            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
         if !is_money && rounding != MoneyRounding::None {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
@@ -375,7 +371,7 @@ fn prepare_table_definition_with_scope(
         let required = col_def.required || policy.required;
         let physical_name = policy.physical_name.unwrap_or_else(|| (idx + 1).to_string());
         if !physical_names.insert(physical_name.clone()) {
-            return Err(Status::failed_precondition("Capabilities assigned duplicate physical column names"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ae666f85f7d9"));
         }
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
@@ -551,7 +547,7 @@ pub(crate) async fn execute_table_definition(
     let selected_modules = crate::capabilities::runtime::configuration::selection_for_creation_on(&mut **tx, &profile_name).await?;
     selected_modules.require_modules(&required_modules)?;
     if selected_modules.ids() != prepared_modules {
-        return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-96fead034337"));
     }
     let uses_quantity_ledger = sql_columns.iter().any(|column| column.quantity_ledger);
 

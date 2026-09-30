@@ -65,33 +65,23 @@ fn replay_inner(
     pool: &Pool, events: &[Event], cost_revisions: &[ReceiptCostRevision], current_event: &mut Option<EventId>, failure_reason: &mut ReplayFailureReason,
 ) -> Result<ReplayResult, Status> {
     if pool.profile_id <= 0 || pool.item.table_id <= 0 || pool.item.row_id <= 0 {
-        return Err(Status::invalid_argument(
-            "Inventory pool requires valid profile and item identities",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-668979fd1daf"));
     }
     if pool.unit.is_empty() || pool.unit != pool.unit.trim() {
-        return Err(Status::invalid_argument(
-            "Inventory pool requires an explicit base unit",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62e43cf665bc"));
     }
     let mut ids = BTreeSet::new();
     let mut receipts = BTreeMap::new();
     for event in events {
         *current_event = Some(event.id);
         if event.id.0 <= 0 || event.order.event != event.id || !ids.insert(event.id) {
-            return Err(Status::invalid_argument(
-                "Inventory event identity is invalid or duplicated",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d208228248b9"));
         }
         if !pool.cutover.same_precision(event.order.time) {
-            return Err(Status::invalid_argument(
-                "Inventory pool cannot mix date-only and timestamp events",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1022c2347bbc"));
         }
         if event.order.time < pool.cutover {
-            return Err(Status::failed_precondition(
-                "Movement precedes inventory cutover; correct the opening position explicitly",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d7e376fb9889"));
         }
         match &event.movement {
             Movement::Receipt { portions, .. } => {
@@ -108,9 +98,7 @@ fn replay_inner(
                     || !pool.cutover.same_precision(acquisition_order.time)
                     || *acquisition_order > event.order
                 {
-                    return Err(Status::invalid_argument(
-                        "Opening availability must equal cutover and acquisition ordering cannot be later",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f2662e7fcc7a"));
                 }
                 receipts.insert(event.id, (portions.as_slice(), true));
             }
@@ -125,12 +113,10 @@ fn replay_inner(
             || !revision_ids.insert(revision.id)
             || revision.reason.trim().is_empty()
         {
-            return Err(Status::invalid_argument(
-                "Cost revision requires a unique identity and reason",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2782ed53a118"));
         }
         let (portions, opening) = receipts.get_mut(&revision.receipt).ok_or_else(|| {
-            Status::invalid_argument("Cost revision does not reference a receipt or opening")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-69af99ff24dd")
         })?;
         let required_mode = if *opening {
             CorrectionMode::CorrectOpening
@@ -138,19 +124,13 @@ fn replay_inner(
             CorrectionMode::RestateHistory
         };
         if revision.mode != required_mode {
-            return Err(Status::invalid_argument(
-                "Cost revision uses the wrong correction mode for its source",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-82f2fa7d1edc"));
         }
         if accepted_cost_revisions.get(&revision.receipt).copied() != revision.previous_revision {
-            return Err(Status::failed_precondition(
-                "Receipt cost revision chain changed; refresh the correction preview",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-af86af87de50"));
         }
         if validate_portions(pool, &revision.portions)? != quantity_total(portions)? {
-            return Err(Status::invalid_argument(
-                "Cost-only revision cannot change receipt quantity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f2a0373c15f5"));
         }
         *portions = &revision.portions;
         accepted_cost_revisions.insert(revision.receipt, revision.id);
@@ -180,9 +160,7 @@ fn replay_inner(
         match &event.movement {
             Movement::ValueAdjustment { adjustment, reason } => {
                 if reason.trim().is_empty() {
-                    return Err(Status::invalid_argument(
-                        "Value adjustment requires an explicit reason",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-40363c92ef14"));
                 }
                 state.adjust_value(event, adjustment)?;
             }
@@ -190,7 +168,7 @@ fn replay_inner(
                 validate_physical_location(*location)?;
                 let portions = receipts
                     .get(&event.id)
-                    .ok_or_else(|| Status::internal("Receipt missing from replay input"))?
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-fafcc9a5c608"))?
                     .0;
                 let order = match &event.movement {
                     Movement::Opening {
@@ -206,9 +184,7 @@ fn replay_inner(
                 kind,
             } => {
                 if !matches!(kind, OutgoingKind::Delivery | OutgoingKind::Scrap) {
-                    return Err(Status::invalid_argument(
-                        "Supplier returns and count shortages require their dedicated operation",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4581498f92a9"));
                 }
                 state.issue(event, *location, *quantity, *kind, None)?;
             }
@@ -230,9 +206,7 @@ fn replay_inner(
                         .iter()
                         .any(|original| original.id == *receipt && original.order < event.order)
                 {
-                    return Err(Status::invalid_argument(
-                        "Supplier return requires an earlier receipt in the same pool",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c66293412c54"));
                 }
                 positive(*quantity)?;
                 let returned = add(
@@ -240,9 +214,7 @@ fn replay_inner(
                     *quantity,
                 )?;
                 if returned > quantity_total(receipts[receipt].0)? {
-                    return Err(Status::failed_precondition(
-                        "Supplier returns exceed the original received quantity",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c43beaea1c91"));
                 }
                 supplier_returned.insert(*receipt, returned);
                 let origin = match policy {
@@ -266,16 +238,14 @@ fn replay_inner(
                 validate_physical_location(*from)?;
                 validate_physical_location(*to)?;
                 if from == to {
-                    return Err(Status::invalid_argument(
-                        "Transfer dispatch requires different source and destination locations",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-07fd4bc5a307"));
                 }
                 state.transfer(event, *from, Location::InTransit(event.id), *quantity)?;
                 state.dispatches.insert(event.id, *to);
             }
             Movement::Arrival { dispatch, quantity } => {
                 let destination = state.dispatches.get(dispatch).copied().ok_or_else(|| {
-                    Status::invalid_argument("Transfer receipt must reference an earlier dispatch")
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-a74a1599bf76")
                 })?;
                 state.transfer(
                     event,
@@ -291,16 +261,12 @@ fn replay_inner(
             } => {
                 validate_physical_location(*location)?;
                 if *counted < Decimal::ZERO {
-                    return Err(Status::invalid_argument(
-                        "Physical stock count cannot be negative",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dddf99f6a55d"));
                 }
                 let before = state.physical.get(location).copied().unwrap_or_default();
                 if *counted < before {
                     if surplus.is_some() {
-                        return Err(Status::invalid_argument(
-                            "A count shortage cannot supply surplus cost",
-                        ));
+                        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5aaa012f2766"));
                     }
                     state.issue(
                         event,
@@ -311,21 +277,15 @@ fn replay_inner(
                     )?;
                 } else if *counted > before {
                     let cost = surplus.as_ref().ok_or_else(|| {
-                        Status::failed_precondition(
-                            "Count surplus requires an explicit accepted cost",
-                        )
+                        crate::i18n::status(tonic::Code::FailedPrecondition, "server-a2841f9228ed")
                     })?;
                     if cost.quantity != subtract(*counted, before)? {
-                        return Err(Status::failed_precondition(
-                            "Count difference changed; refresh the surplus-cost preview",
-                        ));
+                        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ceb7c5c2f054"));
                     }
                     validate_portions(pool, std::slice::from_ref(cost))?;
                     state.receive(event, *location, std::slice::from_ref(cost), event.order)?;
                 } else if surplus.is_some() {
-                    return Err(Status::failed_precondition(
-                        "Count has no surplus; refresh the preview",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-261c2b7da58f"));
                 }
             }
         }
@@ -502,9 +462,7 @@ impl Replay<'_> {
         validate_physical_location(location)?;
         positive(quantity)?;
         let allocations = self.returnable.get_mut(&issue).ok_or_else(|| {
-            Status::invalid_argument(
-                "Customer return must reference an earlier delivery in the same pool",
-            )
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-8e870827e371")
         })?;
         let mut remaining = quantity;
         let mut restored = Vec::new();
@@ -558,9 +516,7 @@ impl Replay<'_> {
             ValueAdjustment::ReverseWriteDown { original, amount } => {
                 validate_amount(*amount)?;
                 if !self.write_downs.contains(original) {
-                    return Err(Status::invalid_argument(
-                        "Reversal must reference an earlier write-down in the same pool",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5ba964500b90"));
                 }
                 (
                     *amount,
@@ -572,9 +528,7 @@ impl Replay<'_> {
         };
         validate_amount(amount.abs())?;
         if amount.is_zero() || amount.currency() != self.pool.currency {
-            return Err(Status::invalid_argument(
-                "Value adjustment requires a nonzero amount in the valuation currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c6bb36c9954c"));
         }
         self.layers.sort_by_key(|layer| (layer.order, layer.id));
         let mut selected = Vec::new();
@@ -603,9 +557,7 @@ impl Replay<'_> {
                 .iter()
                 .try_fold(Decimal::ZERO, |sum, amount| add(sum, *amount))?;
             if *amount.amount() > reversible {
-                return Err(Status::failed_precondition(
-                    "Reversal exceeds the write-down remaining in available stock",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-871d1561522a"));
             }
         }
         let allocated = distribute(amount.abs(), &weights)?;
@@ -650,7 +602,7 @@ impl Replay<'_> {
     ) -> Result<(), Status> {
         positive(quantity)?;
         if from == to {
-            return Err(Status::invalid_argument("Transfer locations must differ"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a7d05f13afea"));
         }
         self.decrease(event, from, quantity)?;
         self.increase(to, quantity)
@@ -695,9 +647,7 @@ impl Replay<'_> {
             add(sum, layer.balance.available())
         })?;
         if physical != financial {
-            return Err(Status::internal(
-                "Inventory quantity and cost-layer projections diverged",
-            ));
+            return Err(crate::i18n::status(tonic::Code::Internal, "server-78a96bad789c"));
         }
         Ok(())
     }
@@ -711,7 +661,7 @@ fn layer_id(incoming: EventId, index: usize) -> Result<LayerId, Status> {
     Ok(LayerId {
         incoming,
         portion: u32::try_from(index)
-            .map_err(|_| Status::out_of_range("Too many incoming cost portions"))?,
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-de37581c9685"))?,
     })
 }
 
@@ -719,9 +669,7 @@ fn validate_physical_location(location: Location) -> Result<(), Status> {
     match location {
         Location::Unlocated => Ok(()),
         Location::Site(record) if record.table_id > 0 && record.row_id > 0 => Ok(()),
-        _ => Err(Status::invalid_argument(
-            "Use a valid physical location; in-transit stock requires linked dispatch/receipt operations",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2c1163a2dc4a")),
     }
 }
 
@@ -733,23 +681,17 @@ fn quantity_total(portions: &[CostPortion]) -> Result<Decimal, Status> {
 
 fn validate_portions(pool: &Pool, portions: &[CostPortion]) -> Result<Decimal, Status> {
     if portions.is_empty() {
-        return Err(Status::invalid_argument(
-            "Receipt requires an explicit accepted cost, including for zero-cost goods",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8869fbb58126"));
     }
     for portion in portions {
         positive(portion.quantity)?;
         validate_amount(portion.total)?;
         if portion.total.currency() != pool.currency {
-            return Err(Status::invalid_argument(
-                "Accepted receipt cost must use the profile valuation currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-15403abf8415"));
         }
         if let CostFinality::Provisional { reason, .. } = &portion.finality {
             if reason.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "Provisional cost requires an estimate reason/source",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ba23c526fa30"));
             }
         }
     }

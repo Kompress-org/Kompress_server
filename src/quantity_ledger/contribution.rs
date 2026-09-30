@@ -72,7 +72,7 @@ pub async fn reconcile_script_effects(
 
     for (effect_index, effect) in effects.iter().enumerate() {
         let effect_index = i32::try_from(effect_index)
-            .map_err(|_| Status::invalid_argument("Too many quantity ledger effects"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67633a03aa19"))?;
         let target = resolve_target(
             tx,
             profile_name,
@@ -90,7 +90,7 @@ pub async fn reconcile_script_effects(
             if same_target(&previous, &target) {
                 let delta = signed_amount
                     .exact_sub(previous.signed_amount)
-                    .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
                 let previous_target = resolve_stored_target(
@@ -395,23 +395,19 @@ fn quantity_metadata(
     let field_type = column.field_type.to_ascii_lowercase();
     if matches!(field_type.as_str(), "int" | "bigint") {
         if effect_currency.is_some() {
-            return Err(Status::failed_precondition(
-                "Money quantity cannot target an integer column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d38fc7bae3cc"));
         }
         return Ok((QuantityType::Integer, "unit".to_string()));
     }
     if field_type == "numeric" {
         if effect_currency.is_some() {
-            return Err(Status::failed_precondition(
-                "Money quantity cannot target a numeric column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-88550ac7f859"));
         }
         return Ok((QuantityType::Decimal, "unit".to_string()));
     }
     if field_type == "money" {
         let currency = column_currency
-            .ok_or_else(|| Status::failed_precondition("Money quantity target has no currency"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"))?;
         crate::column_types::money::require_iso_currency_code(currency).map_err(Status::failed_precondition)?;
         if effect_currency != Some(currency) {
             return Err(Status::failed_precondition(format!(
@@ -531,7 +527,7 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
 fn negate(value: Decimal) -> Result<Decimal, Status> {
     Decimal::ZERO
         .exact_sub(value)
-        .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {

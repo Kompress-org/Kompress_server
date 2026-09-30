@@ -106,16 +106,12 @@ async fn save_added_columns(
 pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
 
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.columns.is_empty() {
-        return Err(Status::invalid_argument(
-            "At least one column must be provided",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7d58b611f867"));
     }
     crate::capabilities::registry().validate_column_additions(&request.columns)?;
     let required_modules = crate::capabilities::registry().definition_modules(
@@ -153,7 +149,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
         let rounding = MoneyRounding::try_from(column.rounding)
-            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-67bde3d7060c"))?;
         if !is_money && rounding != MoneyRounding::None {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
@@ -236,9 +232,7 @@ pub(crate) async fn execute_add_columns(
             .iter()
             .any(|column| column.quantity_ledger || column.boolean_ledger != 0)
     {
-        return Err(Status::invalid_argument(
-            "Global tables cannot use ledger-backed columns",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dea7d479fa5c"));
     }
     if prepared.columns.iter().any(|column| column.quantity_ledger) {
         provision_quantity_ledger_system_table(
@@ -261,7 +255,7 @@ pub(crate) async fn execute_add_columns(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let default_currency = sqlx::query_scalar::<_, Option<String>>(
         "SELECT COALESCE(definition.default_currency, profile.accounting_currency)

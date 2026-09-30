@@ -132,14 +132,10 @@ async fn post_journal_changes(
                 require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
             }
             if !description.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Journal description may only be supplied when creating a journal",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0e52524c2fcd"));
             }
             if !journal_name.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Journal name may only be supplied when creating a journal",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-53762a3cd321"));
             }
             (String::new(), Some(resolve_create_accounting_date(&accounting_date)?))
         }
@@ -169,9 +165,9 @@ async fn post_journal_changes(
         Some(journal_id) => {
             let journal_currency = lock_mutable_journal(tx, &relations, journal_id).await?;
             let period_id = ensure_journal_period_mutable(tx, &relations, journal_id).await?;
-            let accounting_date = create_accounting_date.ok_or_else(|| Status::invalid_argument("A posting date is required"))?;
+            let accounting_date = create_accounting_date.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-1429ffdbc096"))?;
             if resolve_accounting_period(tx, relations.schema_id(), accounting_date).await? != period_id {
-                return Err(Status::invalid_argument("The posting date belongs to a different accounting period than the journal"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e23f1bd773e"));
             }
             if journal_currency != accounting_currency {
                 return Err(Status::failed_precondition(format!(
@@ -202,10 +198,10 @@ async fn post_journal_changes(
         .enumerate()
     {
         let line_offset =
-            i32::try_from(index).map_err(|_| Status::out_of_range("Journal has too many lines"))?;
+            i32::try_from(index).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-554e8d248e94"))?;
         let line_number = first_line_number
             .checked_add(line_offset)
-            .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
 
         // A line arriving in another currency is converted into the profile accounting
         // currency and its direct-rate evidence is retained atomically.
@@ -663,7 +659,7 @@ pub async fn soft_delete_journal_line(
 ) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
     if request.journal_line_id <= 0 {
-        return Err(Status::invalid_argument("Journal line ID must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5ccd8948b970"));
     }
 
     let mut tx = db_pool.begin().await.map_err(|error| {
@@ -733,9 +729,7 @@ pub async fn correct_journal(
     let correction_date = resolve_create_accounting_date(&tax_point_date)?;
     validate_journal_id(journal_id)?;
     if corrections.is_empty() {
-        return Err(Status::invalid_argument(
-            "At least one journal line correction is required",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de1d359d3ed8"));
     }
     if corrections.len() > MAX_JOURNAL_CORRECTIONS {
         return Err(Status::invalid_argument(format!(
@@ -808,7 +802,7 @@ pub async fn correct_journal(
     let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
     let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
     if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await? != period_id {
-        return Err(Status::invalid_argument("The correction date belongs to a different accounting period than the journal"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9784b7f94b76"));
     }
 
     let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
@@ -869,10 +863,10 @@ pub async fn correct_journal(
         validated.into_iter().enumerate()
     {
         let line_offset = i32::try_from(index)
-            .map_err(|_| Status::out_of_range("Journal has too many corrected lines"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-5c108e6e331e"))?;
         let line_number = first_line_number
             .checked_add(line_offset)
-            .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-2027d56be049"))?;
         let account_id = resolve_account_path_id(
             &mut tx,
             &relations,
@@ -973,9 +967,7 @@ pub async fn correct_journal(
             ))
         })?;
         if !balanced {
-            return Err(Status::failed_precondition(
-                "A closed journal correction must leave the journal balanced; include every affected line in one correction",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d1c8a8e226d8"));
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
@@ -1026,7 +1018,7 @@ pub async fn soft_delete_source_lines(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve source profile: {error}")))?
-    .ok_or_else(|| Status::not_found("Source table definition was not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d785a1840441"))?;
     let Some(relations) = find_accounting_relations_in_transaction(tx, &profile_name).await? else {
         return Ok(());
     };
@@ -1152,7 +1144,7 @@ pub(crate) async fn refresh_journal_totals(
     .await
     .map_err(|error| journal_mutation_error("load journal totals", error))?;
     let active_line_count = i64::try_from(lines.len())
-        .map_err(|_| Status::out_of_range("Journal line count overflow"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-0b247da317fc"))?;
     for line in lines {
         let side: AccountSide = line.try_get::<String, _>("side").map_err(row_error)?
             .parse().map_err(crate::error::internal)?;
@@ -1204,9 +1196,7 @@ fn validate_journal_description(description: &str) -> Result<(), Status> {
 fn validate_journal_name(journal_name: &str) -> Result<String, Status> {
     let journal_name = journal_name.trim();
     if journal_name.is_empty() {
-        Err(Status::invalid_argument(
-            "Journal name is required when creating a journal",
-        ))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-58499f9e8286"))
     } else if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
         Err(Status::invalid_argument(format!(
             "Journal name cannot exceed {} characters",
@@ -1265,7 +1255,7 @@ fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
     if journal_id > 0 {
         Ok(())
     } else {
-        Err(Status::invalid_argument("Journal ID must be positive"))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7d4cb894b48"))
     }
 }
 
@@ -1483,7 +1473,7 @@ fn decode_page_token(page_token: &str) -> Result<i64, Status> {
         .parse::<i64>()
         .ok()
         .filter(|journal_id| *journal_id > 0)
-        .ok_or_else(|| Status::invalid_argument("page_token is invalid"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-25e03c45c4b1"))
 }
 
 fn unbalanced_journal_from_row(
@@ -1626,9 +1616,7 @@ pub(super) async fn prepare_journal_amount(
 ) -> Result<PreparedJournalAmount, Status> {
     if money.currency().iso_alpha_code == accounting_currency {
         if conversion_options.is_some() {
-            return Err(Status::invalid_argument(
-                "conversion_options is allowed only when the line requires currency conversion",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e246419892b9"));
         }
         return Ok(PreparedJournalAmount {
             amount: *money.amount(),

@@ -94,7 +94,7 @@ impl CandidateIndex {
     pub fn consume(&mut self, matching: &api::Match) -> Result<(), Status> {
         if matching.purpose != api::MatchPurpose::Allocation as i32 { return Ok(()); }
         for allocation in &matching.allocations {
-            let reference = allocation.record.as_ref().ok_or_else(|| Status::data_loss("Missing allocation reference"))?;
+            let reference = allocation.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
             let amount = self.allocated.entry((reference.kind, reference.table_id.clone(), reference.row_id.clone())).or_default();
             *amount = model::sum([*amount, model::decimal(&allocation.amount)?])?;
         }
@@ -102,7 +102,7 @@ impl CandidateIndex {
     }
 
     pub fn candidates(&self, entry: &api::Entry, kind: api::SourceKind, remaining: Decimal, query: &str) -> Result<Vec<api::Candidate>, Status> {
-        if query.len() > 200 { return Err(Status::invalid_argument("Search is limited to 200 characters")); }
+        if query.len() > 200 { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e4ef65036f6")); }
         let query = query.trim().to_lowercase();
         let entry_amount = model::decimal(&entry.amount)?;
         let mut candidates = Vec::new();
@@ -162,7 +162,7 @@ pub(super) async fn current_record(
         .iter()
         .find(|mapping| mapping.kind == reference.kind && mapping.table_id == reference.table_id)
         .ok_or_else(|| {
-            Status::failed_precondition("Record is not part of this account's source bindings")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-835979c25c7d")
         })?;
     let source = bindings::source(connection, schema, role, binding, mapping).await?;
     if lock {
@@ -183,7 +183,7 @@ pub(super) async fn current_record(
 pub(super) fn linked_invoices(index: &CandidateIndex, payments: &[api::Allocation]) -> Result<Vec<api::Allocation>, Status> {
     let mut linked = HashMap::<(String, String), api::Allocation>::new();
     for payment in payments {
-        let reference = payment.record.as_ref().ok_or_else(|| Status::data_loss("Missing payment reference"))?;
+        let reference = payment.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
         let Some(record) = index.records.iter().find(|record| record.reference == *reference) else { return Ok(Vec::new()); };
         let invoices: Vec<_> = index.records.iter().filter(|invoice| invoice.reference.kind == api::SourceKind::Invoice as i32
             && invoice.currency == record.currency && record.links.contains(&(invoice.reference.table_id.clone(), invoice.reference.row_id.clone()))).collect();
@@ -206,16 +206,14 @@ pub(super) async fn confirm(
     input: api::ConfirmMatchRequest,
 ) -> Result<api::Match, Status> {
     let kind = model::kind(input.kind)?;
-    let purpose = api::MatchPurpose::try_from(input.purpose).map_err(|_| Status::invalid_argument("Unknown match purpose"))?;
+    let purpose = api::MatchPurpose::try_from(input.purpose).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-a66c639a92d9"))?;
     if purpose == api::MatchPurpose::Unspecified || (purpose != api::MatchPurpose::Allocation && kind != api::SourceKind::Invoice) {
-        return Err(Status::invalid_argument("Choose a valid resolution for this transaction"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fdbf18886b1d"));
     }
     let operation = Uuid::parse_str(&input.operation_id)
-        .map_err(|_| Status::invalid_argument("A UUID operation identifier is required"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-ecaa17fc4dd7"))?;
     if (input.allocations.is_empty() && purpose != api::MatchPurpose::NoInvoice) || input.allocations.len() > 100 || input.reason.len() > 2000 {
-        return Err(Status::invalid_argument(
-            "Choose between 1 and 100 allocations and a reason of at most 2000 characters",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-24d8a980c222"));
     }
     storage::lock(connection, schema).await?;
     let (binding_id, entry) = storage::entry(connection, schema, &input.entry_id).await?;
@@ -224,39 +222,39 @@ pub(super) async fn confirm(
     let hash = model::sha256(&input.encode_to_vec());
     if let Some(row) = sqlx::query("SELECT request_sha256, decision FROM bank_matches WHERE schema_id = $1 AND operation_id = $2")
         .bind(schema).bind(operation).fetch_optional(&mut *connection).await.map_err(crate::error::internal)? {
-        if row.try_get::<String, _>("request_sha256").map_err(crate::error::internal)? != hash { return Err(Status::already_exists("Operation identifier was used for a different match")); }
+        if row.try_get::<String, _>("request_sha256").map_err(crate::error::internal)? != hash { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-104a0fbdb982")); }
         return storage::decode(&row.try_get::<Vec<u8>, _>("decision").map_err(crate::error::internal)?);
     }
     if !binding.sources.iter().any(|source| source.kind == kind as i32) {
-        return Err(Status::failed_precondition("Configure this source before confirming a match"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9930411ed275"));
     }
     let amount = model::decimal(&entry.amount)?;
     let previous = storage::matches(connection, schema, model::id(&input.entry_id)?).await?;
     let remaining = model::subtract(amount.abs(), entry_allocated(&previous, kind)?)?;
     if previous.iter().any(|matching| matching.kind == kind as i32 && matching.state == api::MatchState::Confirmed as i32
         && (matching.purpose == api::MatchPurpose::NoInvoice as i32 || purpose != api::MatchPurpose::Allocation)) {
-        return Err(Status::failed_precondition("Undo the previous invoice decision before changing it"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-aa4cb6b2cdae"));
     }
     if purpose == api::MatchPurpose::NoInvoice {
-        if !input.allocations.is_empty() || input.reason.trim().is_empty() { return Err(Status::invalid_argument("Explain why no invoice applies")); }
+        if !input.allocations.is_empty() || input.reason.trim().is_empty() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cf6e1009538e")); }
         for allocation in previous.iter().filter(|matching| matching.kind == api::SourceKind::Payment as i32
             && matching.state == api::MatchState::Confirmed as i32).flat_map(|matching| &matching.allocations) {
-            let reference = allocation.record.as_ref().ok_or_else(|| Status::data_loss("Missing payment reference"))?;
+            let reference = allocation.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
             let payment = current_record(connection, schema, role, &binding, reference, true).await?;
             if payment.links.iter().any(|(table, _)| binding.sources.iter().any(|source| source.kind == api::SourceKind::Invoice as i32 && &source.table_id == table)) {
-                return Err(Status::failed_precondition("The existing payment links to an invoice; review that relationship"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b47ee682cd35"));
             }
         }
     } else { model::require_allocation(remaining, model::allocation_total(&input.allocations)?)?; }
     if purpose == api::MatchPurpose::LinkedInvoice {
         let payments: Vec<_> = previous.iter().filter(|matching| matching.kind == api::SourceKind::Payment as i32 && matching.state == api::MatchState::Confirmed as i32)
             .flat_map(|matching| matching.allocations.clone()).collect();
-        if model::allocation_total(&payments)? != amount.abs() { return Err(Status::failed_precondition("Confirm the existing payment first")); }
+        if model::allocation_total(&payments)? != amount.abs() { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-55d2411ef053")); }
         let mut index = CandidateIndex { records: Vec::new(), allocated: HashMap::new() };
         for payment in &payments {
-            let reference = payment.record.as_ref().ok_or_else(|| Status::data_loss("Missing payment reference"))?;
+            let reference = payment.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
             let current = current_record(connection, schema, role, &binding, reference, true).await?;
-            if current.reference != *reference { return Err(Status::failed_precondition("Payment changed; analyse again")); }
+            if current.reference != *reference { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9e753418f39c")); }
             for (table, row) in &current.links {
                 if !binding.sources.iter().any(|source| source.kind == api::SourceKind::Invoice as i32 && &source.table_id == table)
                     || index.records.iter().any(|record| record.reference.kind == api::SourceKind::Invoice as i32 && &record.reference.table_id == table && &record.reference.row_id == row) { continue; }
@@ -270,7 +268,7 @@ pub(super) async fn confirm(
         let linked = linked_invoices(&index, &payments)?;
         if linked.len() != input.allocations.len() || input.allocations.iter().any(|allocation| !linked.iter().any(|expected|
             expected.record == allocation.record && model::decimal(&expected.amount).ok() == model::decimal(&allocation.amount).ok())) {
-            return Err(Status::failed_precondition("Invoice relationships changed; analyse again"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-29a4c7adc741"));
         }
     }
     let mut seen = HashSet::new();
@@ -290,26 +288,20 @@ pub(super) async fn confirm(
         let reference = allocation
             .record
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Allocation record is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-22c235c21a06"))?;
         if model::kind(reference.kind)? != kind
             || !seen.insert((&reference.table_id, &reference.row_id))
         {
-            return Err(Status::invalid_argument(
-                "Allocation kind differs or record is selected twice",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-210b453641df"));
         }
         let record = current_record(connection, schema, role, &binding, reference, true).await?;
         if record.reference.version != reference.version {
-            return Err(Status::failed_precondition(
-                "Source record changed; refresh the suggestions",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-fe0b0f361173"));
         }
         if record.currency != entry.currency
             || (purpose == api::MatchPurpose::Allocation && record.amount.is_sign_negative() != amount.is_sign_negative())
         {
-            return Err(Status::failed_precondition(
-                "Source currency or payment direction differs",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bcb12d737a8e"));
         }
         if purpose == api::MatchPurpose::Allocation {
             let available = model::subtract(
@@ -347,7 +339,7 @@ pub(super) async fn confirm(
         let reference = allocation
             .record
             .as_ref()
-            .ok_or_else(|| Status::data_loss("Missing allocation reference"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
         sqlx::query("INSERT INTO bank_allocations (match_id, schema_id, table_id, row_id, version, amount) VALUES ($1, $2, $3, $4, $5, $6)")
             .bind(id).bind(schema).bind(model::id(&reference.table_id)?).bind(model::id(&reference.row_id)?).bind(model::id(&reference.version)?).bind(model::decimal(&allocation.amount)?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
@@ -375,9 +367,7 @@ pub(super) async fn undo(
     input: api::UndoMatchRequest,
 ) -> Result<api::Match, Status> {
     if input.reason.trim().is_empty() || input.reason.len() > 2000 {
-        return Err(Status::invalid_argument(
-            "Explain why the match is being undone (at most 2000 characters)",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e82411a917c"));
     }
     storage::lock(connection, schema).await?;
     let bytes: Vec<u8> = sqlx::query_scalar(
@@ -388,7 +378,7 @@ pub(super) async fn undo(
     .fetch_optional(&mut *connection)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Match not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-688010d88614"))?;
     let mut matching: api::Match = storage::decode(&bytes)?;
     let (binding_id, _) = storage::entry(connection, schema, &matching.entry_id).await?;
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
@@ -443,7 +433,7 @@ pub(super) async fn states(
             if matching.purpose == api::MatchPurpose::NoInvoice as i32 {
                 for allocation in matches.iter().filter(|matching| matching.kind == api::SourceKind::Payment as i32
                     && matching.state == api::MatchState::Confirmed as i32).flat_map(|matching| &matching.allocations) {
-                    let reference = allocation.record.as_ref().ok_or_else(|| Status::data_loss("Missing payment reference"))?;
+                    let reference = allocation.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-8216e958f6ee"))?;
                     match current_record(connection, schema, role, binding, reference, false).await {
                         Ok(payment) => stale |= payment.links.iter().any(|(table, _)| binding.sources.iter().any(|source| source.kind == api::SourceKind::Invoice as i32 && &source.table_id == table)),
                         Err(error) if matches!(error.code(), tonic::Code::NotFound | tonic::Code::FailedPrecondition | tonic::Code::InvalidArgument) => stale = true,
@@ -457,7 +447,7 @@ pub(super) async fn states(
                 let mut evidence = CandidateIndex { records: Vec::new(), allocated: HashMap::new() };
                 stale |= model::allocation_total(&payments)? != model::decimal(&entry.amount)?.abs();
                 for allocation in payments.iter().chain(matching.allocations.iter()) {
-                    let reference = allocation.record.as_ref().ok_or_else(|| Status::data_loss("Missing linked record reference"))?;
+                    let reference = allocation.record.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-296494cfeedf"))?;
                     match current_record(connection, schema, role, binding, reference, false).await {
                         Ok(record) => {
                             stale |= record.reference != *reference;
@@ -475,7 +465,7 @@ pub(super) async fn states(
                 let reference = allocation
                     .record
                     .as_ref()
-                    .ok_or_else(|| Status::data_loss("Missing allocation reference"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-42a8f7f57ddc"))?;
                 match current_record(connection, schema, role, binding, reference, false).await {
                     Ok(record) => {
                         stale |= record.reference.version != reference.version

@@ -36,18 +36,14 @@ pub(crate) async fn execute_set_column_form_visibility(
 ) -> Result<SetColumnFormVisibilityResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.column_id < 1 {
-        return Err(Status::invalid_argument("Column id must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aaaf3e18f081"));
     }
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument(
-            "Expected table-definition row version must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -66,7 +62,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())

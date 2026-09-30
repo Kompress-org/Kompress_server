@@ -45,9 +45,7 @@ pub async fn change_password(
     .await
     .map_err(database_error)?;
     if update.rows_affected() == 0 {
-        return Err(Status::aborted(
-            "Password changed concurrently; retry with the current password",
-        ));
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-d2e4dcf3ca0e"));
     }
     sqlx::query(
         "UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3)
@@ -114,9 +112,7 @@ pub async fn reset_user_password(
     .await
     .map_err(database_error)?;
     if update.rows_affected() == 0 {
-        return Err(Status::aborted(
-            "The target user's role changed concurrently; retry the reset",
-        ));
+        return Err(crate::i18n::status(tonic::Code::Aborted, "server-00cfda9432fe"));
     }
 
     audit::succeeded(
@@ -133,10 +129,10 @@ pub async fn reset_user_password(
 
 fn validate_new_password(password: &str, confirmation: &str) -> Result<(), Status> {
     if password.is_empty() {
-        return Err(Status::invalid_argument("New password is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-757b294785e7"));
     }
     if password != confirmation {
-        return Err(Status::invalid_argument("Passwords do not match"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b6eb82cd3300"));
     }
     Ok(())
 }
@@ -149,7 +145,7 @@ async fn find_user_by_id(pool: &PgPool, id: uuid::Uuid) -> Result<PasswordUser, 
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::unauthenticated("Authenticated user no longer exists"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))
 }
 
 async fn find_user_by_username(pool: &PgPool, username: &str) -> Result<PasswordUser, Status> {

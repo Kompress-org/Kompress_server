@@ -39,41 +39,41 @@ pub(super) enum WarningReason {
 }
 
 impl WarningReason {
-    pub fn description(self) -> &'static str {
+    pub fn description(self) -> String {
         match self {
-            Self::InvalidDocument => "An ERP document contains invalid or incomplete inventory inputs.",
-            Self::InvalidValuation => "The source movements cannot produce a valid inventory valuation.",
-            Self::InsufficientStock => "This movement exceeds the available stock with eligible costs.",
-            Self::ExcessReturn => "This return exceeds the quantity still eligible for return.",
-            Self::OpeningAfterStart => "Opening stock acquisition must be on or before the inventory start date.",
-            Self::MappingChanged => "This source mapping changed and needs validation before inventory can be refreshed.",
-            Self::InvalidMapping => "This source mapping contains invalid or unavailable field references or valuation options.",
-            Self::SettingsCardinality => "Inventory requires exactly one settings record for this profile.",
-            Self::InvalidCurrency => "The inventory valuation currency is not a supported ISO currency.",
-            Self::InvalidStartDate => "Choose exactly one inventory start date or timestamp matching the configured temporal precision.",
-            Self::InvalidTemporalPrecision => "Inventory temporal precision must be date-only or timestamp-based.",
-            Self::InvalidCostingPolicy => "The inventory costing policy is invalid or unsupported.",
-            Self::InvalidClosurePolicy => "An inventory closure policy is invalid or unsupported.",
-            Self::InvalidSettings => "Inventory settings are missing or invalid. Check the currency, start date, temporal precision, and valuation policies.",
-            Self::InvalidQuantityMapping => "The inventory item or its ERP quantity mapping is unavailable or invalid.",
-            Self::QuantityMismatch => "ERP quantities do not match the source documents for this inventory item and location.",
-            Self::RefreshUnavailable => "Inventory could not read or calculate the required data.",
-            Self::AccessDenied => "Inventory cannot read required data with your current permissions.",
+            Self::InvalidDocument => crate::i18n::text("server-aaaf17cfced0"),
+            Self::InvalidValuation => crate::i18n::text("server-0729d864ff33"),
+            Self::InsufficientStock => crate::i18n::text("server-c09472a4f0c5"),
+            Self::ExcessReturn => crate::i18n::text("server-68be058ad289"),
+            Self::OpeningAfterStart => crate::i18n::text("server-76bbcc4cfbee"),
+            Self::MappingChanged => crate::i18n::text("server-5df4d523ee8b"),
+            Self::InvalidMapping => crate::i18n::text("server-7293ea68ec89"),
+            Self::SettingsCardinality => crate::i18n::text("server-9d437a9c7e9f"),
+            Self::InvalidCurrency => crate::i18n::text("server-68e9d510c7d7"),
+            Self::InvalidStartDate => crate::i18n::text("server-0c65392307bf"),
+            Self::InvalidTemporalPrecision => crate::i18n::text("server-c48a08bf6502"),
+            Self::InvalidCostingPolicy => crate::i18n::text("server-1248ad1b0cb9"),
+            Self::InvalidClosurePolicy => crate::i18n::text("server-2a26c3868be7"),
+            Self::InvalidSettings => crate::i18n::text("server-1b2ff3b794e6"),
+            Self::InvalidQuantityMapping => crate::i18n::text("server-a71a3d499bf5"),
+            Self::QuantityMismatch => crate::i18n::text("server-0b2b7e346116"),
+            Self::RefreshUnavailable => crate::i18n::text("server-67329260e5a5"),
+            Self::AccessDenied => crate::i18n::text("server-7b9e3053fd2a"),
         }
     }
 
-    pub fn correction(self) -> &'static str {
+    pub fn correction(self) -> String {
         match self {
-            Self::InvalidValuation => "Review source movements and inventory valuation inputs, then refresh inventory.",
-            Self::MappingChanged => "Open the inventory source mapping, validate it, then refresh inventory.",
-            Self::InvalidMapping => "Review the linked inventory source mapping and its field references, validate it, then refresh inventory.",
+            Self::InvalidValuation => crate::i18n::text("server-834cdde9db35"),
+            Self::MappingChanged => crate::i18n::text("server-9091e21c2e4d"),
+            Self::InvalidMapping => crate::i18n::text("server-de01cc3ac16e"),
             Self::InvalidSettings | Self::SettingsCardinality | Self::InvalidCurrency | Self::InvalidStartDate
-            | Self::InvalidTemporalPrecision | Self::InvalidCostingPolicy | Self::InvalidClosurePolicy => "Review inventory settings, correct the invalid or missing values, then refresh inventory.",
-            Self::InvalidQuantityMapping => "Review the inventory item's ERP quantity mapping, correct it, then refresh inventory.",
-            Self::QuantityMismatch => "Compare the ERP quantity record with the supporting documents for this item and location. Correct the ERP facts, then refresh inventory.",
-            Self::RefreshUnavailable => "Retry Refresh inventory. If the failure persists, ask an administrator to check the refresh service.",
-            Self::AccessDenied => "Ask an authorized user to review the required data or restore read access, then refresh inventory.",
-            _ => "Correct the failed ERP document, using the supporting evidence as needed, then refresh inventory.",
+            | Self::InvalidTemporalPrecision | Self::InvalidCostingPolicy | Self::InvalidClosurePolicy => crate::i18n::text("server-cd5ad5f25c0e"),
+            Self::InvalidQuantityMapping => crate::i18n::text("server-42d4be6a5634"),
+            Self::QuantityMismatch => crate::i18n::text("server-811dedb21231"),
+            Self::RefreshUnavailable => crate::i18n::text("server-bcaeff5421b0"),
+            Self::AccessDenied => crate::i18n::text("server-c69c659db653"),
+            _ => crate::i18n::text("server-2c161c8b3e2e"),
         }
     }
 }
@@ -252,7 +252,7 @@ impl Record {
     }
 
     fn value(&self, column: &Column) -> Result<&str, Status> {
-        self.field(column)?.text().ok_or_else(|| Status::data_loss("Expected a non-temporal inventory field"))
+        self.field(column)?.text().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-4e51dc398d77"))
     }
 
     fn snapshot(&self) -> BTreeMap<String, Option<String>> {
@@ -287,16 +287,14 @@ fn identity(record: &Record, column: &Column) -> Result<RecordIdentity, Status> 
     let row_id = record
         .value(column)?
         .parse::<i64>()
-        .map_err(|_| Status::invalid_argument("Inventory link must identify one record"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-fdfbca874191"))?;
     if row_id <= 0 {
-        return Err(Status::invalid_argument(
-            "Inventory link must identify one record",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fdfbca874191"));
     }
     Ok(RecordIdentity {
         table_id: column
             .target_table_id
-            .ok_or_else(|| Status::data_loss("Inventory link has no target"))?,
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2507586ec120"))?,
         row_id,
     })
 }
@@ -310,7 +308,7 @@ fn value<'a>(
         line.value(column)
     } else {
         header
-            .ok_or_else(|| Status::failed_precondition("Inventory document header is required"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f"))?
             .value(column)
     }
 }
@@ -319,18 +317,18 @@ fn temporal(line: &Record, header: Option<&Record>, column: &Column) -> Result<E
     let record = if column.table_id == line.dependency.source.table_id {
         line
     } else {
-        header.ok_or_else(|| Status::failed_precondition("Inventory document header is required"))?
+        header.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-30c1db22915f"))?
     };
     match record.field(column)? {
         FieldValue::Temporal(value) => Ok(*value),
-        _ => Err(Status::data_loss("Expected a temporal inventory field")),
+        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-4cd494c75cce")),
     }
 }
 
 fn date(line: &Record, header: Option<&Record>, column: &Column) -> Result<jiff::civil::Date, Status> {
     match temporal(line, header, column)? {
         EffectiveTime::Date(date) => Ok(date),
-        _ => Err(Status::data_loss("Expected an inventory date without a time")),
+        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-5c60fc16b4c0")),
     }
 }
 
@@ -342,7 +340,7 @@ fn flag(record: &Record, column: &Column) -> Result<bool, Status> {
     {
         Some("true") => Ok(true),
         None | Some("false") => Ok(false),
-        _ => Err(Status::data_loss("Inventory posting flag is not a boolean")),
+        _ => Err(crate::i18n::status(tonic::Code::DataLoss, "server-59fe78943e59")),
     }
 }
 
@@ -398,9 +396,7 @@ pub(super) async fn preflight(
                 | BindingEffect::StockCount
         )
     {
-        return Err(Status::failed_precondition(
-            "This document role requires its explicit inventory adapter; choose a supported stock movement role",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8ff861728517"));
     }
     for table in std::iter::once(binding.source_table_id).chain(binding.header_table_id) {
         let kind: crate::table_definition::managed_table::ManagedTableKind =
@@ -410,9 +406,7 @@ pub(super) async fn preflight(
                 .await
                 .map_err(crate::error::internal)?;
         if kind != crate::table_definition::managed_table::ManagedTableKind::Dynamic {
-            return Err(Status::invalid_argument(
-                "Inventory document bindings require user-defined tables",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6af82c065bce"));
         }
     }
     Ok(())
@@ -426,9 +420,7 @@ async fn derive_line(
 ) -> Result<(i64, EventDraft, SourceEvidence), RefreshFailure> {
     if let Some(owned) = &binding.owned {
         if value(&line, header, owned)? != "true" {
-            return Err(Status::failed_precondition(
-                "This line is not confirmed as profile-owned stock",
-            ).into());
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-858c157a99d3").into());
         }
     }
     let item = identity(&line, &binding.item)?;
@@ -444,7 +436,7 @@ async fn derive_line(
     let effective = if opening {
         let cutover = configuration::Settings::load(&mut **tx, binding.schema_id).await?.cutover;
         if !source_time.same_precision(cutover) || source_time > cutover {
-            return Err(RefreshFailure { status: Status::invalid_argument("Opening stock acquisition must be on or before the inventory start date"), targets: Vec::new(), reason: WarningReason::OpeningAfterStart });
+            return Err(RefreshFailure { status: crate::i18n::status(tonic::Code::InvalidArgument, "server-04772b030ee7"), targets: Vec::new(), reason: WarningReason::OpeningAfterStart });
         }
         cutover
     } else { source_time };
@@ -466,14 +458,12 @@ async fn derive_line(
         if let Some(change) = change {
             for draft in &change.events {
                 if draft.external_identity.as_ref().and_then(|key| sources.get(key)).is_some_and(|source| source.line.source == original) {
-                    ids.push(draft.reserved_id.ok_or_else(|| Status::data_loss("A prepared document movement has no reserved identity"))?.0);
+                    ids.push(draft.reserved_id.ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5"))?.0);
                 }
             }
         }
         let [id] = ids.as_slice() else {
-            return Err(Status::failed_precondition(
-                "Select an original line with exactly one accepted movement for this item",
-            ).into());
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-317a6e146fc7").into());
         };
         Some(EventId(*id))
     } else {
@@ -507,7 +497,7 @@ async fn derive_line(
         }
         BindingEffect::StockCount => {
             if !counted_locations.insert((pool_id, location, header.unwrap_or(line).dependency.source)) {
-                return Err(Status::invalid_argument("A stock-count document must contain only one count for each item and location").into());
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e249541be01b").into());
             }
             let before = count_balance(tx, binding.schema_id, pool_id, active, effective, sequence, location, line.dependency.source, planned.get(&pool_id), sources, unprocessed, actor.role).await?;
             let surplus = if quantity > before {
@@ -516,7 +506,7 @@ async fn derive_line(
             } else {
                 if let Some(amount) = &binding.amount {
                     if line.fields.get(&amount.physical).and_then(|value| value.as_ref()).and_then(FieldValue::text).is_some_and(|value| !value.is_empty()) {
-                        return Err(Status::invalid_argument("This count has no surplus; leave its surplus cost empty").into());
+                        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-268832f0f3bf").into());
                     }
                 }
                 None
@@ -558,9 +548,7 @@ async fn derive_line(
             quantity,
         },
         _ => {
-            return Err(Status::failed_precondition(
-                "This document role requires its explicit inventory adapter",
-            ).into());
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e2b0bec2bb").into());
         }
     };
     let key = format!(
@@ -591,13 +579,13 @@ async fn derive_line(
 }
 
 fn require_original(original: Option<EventId>) -> Result<EventId, Status> {
-    original.ok_or_else(|| Status::failed_precondition("Select the original inventory movement"))
+    original.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-67587f1c60ac"))
 }
 
 fn accepted_cost(binding: &Binding, line: &Record, currency: &str, base_quantity: rust_decimal::Decimal) -> Result<crate::column_types::money::IsoMoney, Status> {
-    let column = binding.amount.as_ref().ok_or_else(|| Status::failed_precondition("Map the accepted stock cost"))?;
+    let column = binding.amount.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-61e422e63b76"))?;
     if column.currency.as_deref() != Some(currency) {
-        return Err(Status::failed_precondition("Accept an inventory currency conversion before posting this cost"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5974caf2422a"));
     }
     let amount = money_from_decimal(parse_decimal_exact(line.value(column)?).map_err(Status::invalid_argument)?, currency)
         .map_err(Status::invalid_argument)?;
@@ -629,7 +617,7 @@ async fn count_balance(
     if let Some(planned) = planned {
         super::movement_corrections::revise(active, &mut events, &mut costs, &planned.corrections)?;
         for draft in &planned.events {
-            let id = draft.reserved_id.ok_or_else(|| Status::data_loss("A prepared document movement has no reserved identity"))?;
+            let id = draft.reserved_id.ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a15e709cbce5"))?;
             events.push(Event { id, order: EffectiveOrder { time: draft.effective, sequence: draft.sequence, event: id }, movement: draft.movement.clone() });
         }
     }
@@ -660,18 +648,18 @@ fn finality(binding: &Binding, line: &Record, header: Option<&Record>) -> Result
     match value(line, header, column)? {
         "false" => Ok(CostFinality::Final),
         "true" => {
-            let reason = binding.estimate_reason.as_ref().ok_or_else(|| Status::failed_precondition("Map the provisional cost reason"))?;
-            let estimate_date = binding.estimate_date.as_ref().ok_or_else(|| Status::failed_precondition("Map the provisional cost estimate date"))?;
+            let reason = binding.estimate_reason.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b71307f41058"))?;
+            let estimate_date = binding.estimate_date.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-cac2afa81930"))?;
             let reason = value(line, header, reason)?;
             if reason.trim().is_empty() || reason.len() > 2048 || reason.chars().any(char::is_control) {
-                return Err(Status::invalid_argument("Provisional purchase costs require a printable estimate reason of at most 2048 bytes"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1bc337383407"));
             }
             Ok(CostFinality::Provisional {
                 reason: reason.to_owned(),
                 estimated_on: date(line, header, estimate_date)?,
             })
         }
-        _ => Err(Status::invalid_argument("Provisional cost flag must be an explicit boolean")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9b0091f6dca0")),
     }
 }
 
@@ -686,7 +674,7 @@ fn location(
             let record = if column.table_id == line.dependency.source.table_id {
                 line
             } else {
-                header.ok_or_else(|| Status::failed_precondition("Select the document header"))?
+                header.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7b96a0f694f1"))?
             };
             Ok(Location::Site(identity(record, column)?))
         }
@@ -699,9 +687,7 @@ fn location_value(
     header: Option<&Record>,
 ) -> Result<Location, Status> {
     if column.is_none() {
-        return Err(Status::failed_precondition(
-            "Map the destination stock location",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c872b1505f03"));
     }
     location(column, line, header)
 }
@@ -731,7 +717,7 @@ async fn active_source(
         let saved: serde_json::Value = sqlx::query_scalar(
             "SELECT COALESCE((SELECT evidence->'source' FROM inventory_movement_revisions WHERE event_id = event.id ORDER BY id DESC LIMIT 1), source_snapshot->'source') FROM inventory_events event WHERE id = $1 AND schema_id = $2",
         ).bind(id).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if found.is_some() { return Err(Status::data_loss("A document contribution has more than one active inventory movement")); }
+        if found.is_some() { return Err(crate::i18n::status(tonic::Code::DataLoss, "server-315e09cec906")); }
         let mut event = event.clone();
         if let Some(revision) = calculation.snapshot.inputs().cost_revisions().iter().rev().find(|revision| revision.receipt == event.id) {
             if let Movement::Receipt { portions, .. } = &mut event.movement { *portions = revision.portions.clone(); }
@@ -759,7 +745,7 @@ pub(super) async fn refresh_sources(
         let fingerprint = binding.fingerprint()
             .map_err(|status| RefreshFailure::configuration(status, WarningReason::InvalidMapping, targets.clone()))?;
         if binding.enabled && binding.preflight_fingerprint.as_deref() != Some(fingerprint.as_str()) {
-            return Err(RefreshFailure::configuration(Status::failed_precondition("Inventory mapping changed; validate its configuration before refreshing"), WarningReason::MappingChanged, targets));
+            return Err(RefreshFailure::configuration(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f953ba5ecc1e"), WarningReason::MappingChanged, targets));
         }
         rbac::authorize_catalogue_read_on(&mut **tx, actor.role, table).await?;
         for id in crate::tables_data::source_record_ids(&mut **tx, table).await? {
@@ -799,7 +785,7 @@ pub(super) async fn refresh_sources(
             if !binding.enabled && old.is_none() { continue; }
             let contributes = match binding.trigger {
                 PostingTrigger::RowWrite => true,
-                PostingTrigger::BooleanTransition => flag(header.as_ref().unwrap_or(&line), binding.posting.as_ref().ok_or_else(|| Status::data_loss("Document posting mapping is missing"))?)?,
+                PostingTrigger::BooleanTransition => flag(header.as_ref().unwrap_or(&line), binding.posting.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-7979a24d7802"))?)?,
                 PostingTrigger::QuantityContribution => crate::quantity_ledger::has_source_contribution(
                     &mut **tx, binding.source_table_id, line_id,
                     header.as_ref().map(|row| (row.dependency.source.table_id, row.dependency.source.row_id)),
@@ -816,7 +802,7 @@ pub(super) async fn refresh_sources(
             if !active && old.is_none() { continue; }
             let effective = if active && binding.effect == BindingEffect::Opening { cutover }
             else if active { temporal(&line, header.as_ref(), &binding.date)? } else {
-                old.as_ref().ok_or_else(|| Status::data_loss("Removed document movement is missing"))?.2.order.time
+                old.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-50962209fe05"))?.2.order.time
             };
             if old.is_none() && effective < cutover { continue; }
             pending.push((effective, line_id, binding.clone(), line, header, old, revision, fingerprint.clone(), active));
@@ -860,7 +846,7 @@ pub(super) async fn refresh_sources(
                     draft.replaces = replaces;
                     draft.reserved_id = Some(EventId(sqlx::query_scalar("SELECT nextval(pg_get_serial_sequence('inventory_events', 'id'))")
                         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?));
-                    sources.insert(draft.external_identity.clone().ok_or_else(|| Status::data_loss("Document event has no identity"))?, source);
+                    sources.insert(draft.external_identity.clone().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-c116d6edadc0"))?, source);
                     pools.entry(pool).or_insert_with(|| PoolChange { pool_id: pool, events: vec![], costs: vec![], corrections: vec![] }).events.push(draft);
                 }
             }

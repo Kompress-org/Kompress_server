@@ -110,7 +110,7 @@ impl CapabilityRegistry {
             policy.required |= next.required;
             if let Some(name) = next.physical_name {
                 if policy.physical_name.as_ref().is_some_and(|existing| existing != &name) {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting physical column names"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6022e61b4806"));
                 }
                 policy.physical_name = Some(name);
             }
@@ -146,13 +146,13 @@ impl CapabilityRegistry {
             presentation.read_only |= next.read_only;
             if let Some(required) = next.required_capability {
                 if presentation.required_capability.is_some_and(|current| current != required) {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting column requirements"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-4c856a54c37c"));
                 }
                 presentation.required_capability = Some(required);
             }
             if let Some(data_type) = next.data_type {
                 if presentation.data_type.is_some_and(|current| current != data_type) {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting public column types"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2efc55bf7ceb"));
                 }
                 presentation.data_type = Some(data_type);
             }
@@ -204,7 +204,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_table_rename(&self, new_name: &str) -> Result<(), Status> {
         if super::registry().reserved_table(&common::alias::canonical_table_name(new_name)) {
-            return Err(Status::invalid_argument("Table name is reserved for a module"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-311e21cf6ff8"));
         }
         for entry in &self.entries {
             entry.validate_table_rename(new_name)?;
@@ -282,10 +282,10 @@ impl CapabilityRegistry {
             if owned.is_empty() { continue; }
             for (table_id, physical, semantics) in entry.column_metadata(pool, &owned).await? {
                 if !owned.contains(&table_id) {
-                    return Err(Status::failed_precondition("Capability returned column metadata for an unrequested table"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-806fb91ae7e7"));
                 }
                 if metadata.insert((table_id, physical), semantics).is_some() {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting column metadata"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-be0c86a1a5cf"));
                 }
             }
         }
@@ -337,7 +337,7 @@ impl CapabilityRegistry {
         let selected = super::selection::for_profile_on(&mut **tx, table.profile_name).await?;
         selected.validate()?;
         if state.is_some_and(|state| selected.ids() != state.iter().map(|entry| entry.module_id()).collect::<Vec<_>>()) {
-            return Err(Status::aborted("Module selection changed during table preparation; retry the request"));
+            return Err(crate::i18n::status(tonic::Code::Aborted, "server-96fead034337"));
         }
         if phase == DefinitionPhase::ProfileCreated {
             for entry in &selected.entries {

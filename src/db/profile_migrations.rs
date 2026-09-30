@@ -12,17 +12,17 @@ pub(crate) async fn migrate_profile_module(
     let profile_name =
         crate::table_definition::operations::post_table_definition::validate_user_profile(context.profile_name)?;
     if context.global {
-        return Err(Status::invalid_argument("Profile migrations require a local profile"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-42b14629555b"));
     }
     let history_name = format!("_sqlx_migrations_{migration_id}");
     if migration_id.is_empty()
         || !migration_id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
         || history_name.len() > 63
     {
-        return Err(Status::invalid_argument("Invalid profile migration identity"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-94db0bbc586e"));
     }
     if migrator.no_tx || migrator.iter().any(|migration| migration.no_tx) {
-        return Err(Status::failed_precondition("Profile migrations must be transactional"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1e75fbaaacc8"));
     }
 
     let mut migration_tx = tx.begin().await.map_err(crate::error::internal)?;
@@ -39,9 +39,9 @@ pub(crate) async fn migrate_profile_module(
         .fetch_optional(&mut *migration_tx)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Migration profile was not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0e34ba3755ae"))?;
         if profile.0 != profile_name {
-            return Err(Status::invalid_argument("Migration profile does not match its schema ID"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4a33bb2953ea"));
         }
 
         let previous = sqlx::query_as::<_, (String, Option<String>, Option<String>)>(

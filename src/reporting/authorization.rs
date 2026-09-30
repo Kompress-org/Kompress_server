@@ -17,16 +17,14 @@ impl Actor {
     }
 
     pub fn require_edit(&self, asset: &store::Asset) -> Result<(), Status> {
-        if self.can_edit(asset) { Ok(()) } else { Err(Status::permission_denied("You may edit only your own report drafts")) }
+        if self.can_edit(asset) { Ok(()) } else { Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-2df72e8c1c65")) }
     }
 
     pub fn require_manage(&self) -> Result<(), Status> {
         if self.manage {
             Ok(())
         } else {
-            Err(Status::permission_denied(
-                "Managing analytics reports requires structural analytics permission",
-            ))
+            Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-425e45005bef"))
         }
     }
 }
@@ -74,7 +72,7 @@ impl ReportingServiceImpl {
         _definition: &ReportDefinition,
         _snapshots: &[ReportDatasetSnapshot],
     ) -> Result<(), Status> {
-        Err(Status::unimplemented("Analytics reports require the datafusion feature"))
+        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-6a961f1b4909"))
     }
 }
 

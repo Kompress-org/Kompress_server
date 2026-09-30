@@ -52,18 +52,14 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> 
             || binding.state_column.trim().is_empty()
             || !tables.insert(common::alias::canonical_table_name(&binding.table))
         {
-            return Err(Status::invalid_argument(
-                "Sales blueprint has missing or duplicate document bindings",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f80387174977"));
         }
         for line in &binding.lines {
             if line.table.trim().is_empty()
                 || line.parent_column.trim().is_empty()
                 || !tables.insert(common::alias::canonical_table_name(&line.table))
             {
-                return Err(Status::invalid_argument(
-                    "Sales blueprint has missing or duplicate line bindings",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6072ec9ea8d1"));
             }
         }
     }
@@ -139,9 +135,7 @@ async fn resolve(
         crate::catalog::shared::table_resolution::resolve_visible_table(&mut **tx, profile, table)
             .await?;
     if table.is_global {
-        return Err(Status::invalid_argument(
-            "Sales bindings cannot refer to global tables",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-09566761e928"));
     }
     let columns: Vec<(i64, String)> = sqlx::query_as(
         "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1",
@@ -155,7 +149,7 @@ async fn resolve(
         .find(|(_, alias)| {
             common::alias::canonical_alias(alias) == common::alias::canonical_alias(column)
         })
-        .ok_or_else(|| Status::invalid_argument("Sales blueprint column is missing"))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-ea1719567108"))?
         .0;
     Ok((table.table_definition_id, column))
 }
@@ -205,9 +199,7 @@ async fn apply(
             {
                 continue;
             }
-            return Err(Status::failed_precondition(
-                "Destination Sales binding differs; detach it explicitly before import",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-89c878ce0ee7"));
         }
         storage::validate_binding(&mut *tx, profile, schema, &binding).await?;
         storage::save(&mut *tx, profile, &binding).await?;
@@ -231,20 +223,20 @@ impl ProfileBlueprint for SalesBlueprint {
         for binding in decode(settings)? {
             let (customer, total) = binding.business_columns()?;
             let table = tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
-                .ok_or_else(|| Status::invalid_argument("Sales blueprint is missing its document table"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2"))?;
             let find_column = |alias: &str| table.columns.iter().find(|column| common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(alias))
                 .ok_or_else(|| Status::invalid_argument(format!("Sales blueprint is missing column '{}.{}'", binding.table, alias)));
             let customer = find_column(customer)?;
             let total = find_column(total)?;
             if !table.links.iter().any(|link| link.physical_column == customer.physical_name) {
-                return Err(Status::invalid_argument("Sales customer must be a link column"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1a4391284f6e"));
             }
             let required = table.validations.iter().find(|validation| validation.data_key == customer.physical_name)
                 .map(|validation| crate::table_validation::config::deserialize_field_validation(customer.display_name.clone(), validation.config.clone()))
                 .transpose().map_err(|error| Status::invalid_argument(format!("Invalid Sales customer validation: {error}")))?.is_some_and(|validation| validation.required);
-            if !required { return Err(Status::invalid_argument("Sales customer must have required-field validation in the blueprint")); }
+            if !required { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0d14baa95caf")); }
             if !total.field_type.eq_ignore_ascii_case("money") {
-                return Err(Status::invalid_argument("Sales total must be a money column in the blueprint"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3410aabf302c"));
             }
             crate::column_types::money::require_iso_currency_code(total.currency.as_deref().unwrap_or_default()).map_err(Status::invalid_argument)?;
             for (name, column, header) in
@@ -263,7 +255,7 @@ impl ProfileBlueprint for SalesBlueprint {
                                 == common::alias::canonical_table_name(name)
                     })
                     .ok_or_else(|| {
-                        Status::invalid_argument("Sales blueprint is missing a bound table")
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-8534706b53a1")
                     })?;
                 let column = table
                     .columns
@@ -273,10 +265,10 @@ impl ProfileBlueprint for SalesBlueprint {
                             == common::alias::canonical_alias(column)
                     })
                     .ok_or_else(|| {
-                        Status::invalid_argument("Sales blueprint is missing a bound column")
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-8996b3a1170d")
                     })?;
                 if header && !column.field_type.eq_ignore_ascii_case("text") {
-                    return Err(Status::invalid_argument("Sales state column must be text"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b16a85f75b65"));
                 }
                 if !header
                     && !table.links.iter().any(|link| {
@@ -286,9 +278,7 @@ impl ProfileBlueprint for SalesBlueprint {
                                 == common::alias::canonical_table_name(&binding.table)
                     })
                 {
-                    return Err(Status::invalid_argument(
-                        "Sales line must link to its document table",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-deb1be004d64"));
                 }
             }
         }

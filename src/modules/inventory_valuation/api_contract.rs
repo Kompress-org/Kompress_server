@@ -9,16 +9,14 @@ use crate::column_types::money::{IsoMoney, require_iso_currency_code};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(Status::invalid_argument(
-            "Inventory identities must be positive integer strings",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d6aed7bec638"));
     }
     value
         .parse::<i64>()
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| {
-            Status::invalid_argument("Inventory identity is outside its supported range")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4fe0952fda2b")
         })
 }
 
@@ -26,35 +24,31 @@ pub(super) fn key(value: &str) -> Result<Uuid, Status> {
     Uuid::parse_str(value)
         .ok()
         .filter(|key| !key.is_nil())
-        .ok_or_else(|| Status::invalid_argument("A nonempty inventory request UUID is required"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5485f6c23a77"))
 }
 
 pub(super) fn decimal(value: &str) -> Result<Decimal, Status> {
     Decimal::from_str_exact(value)
-        .map_err(|_| Status::invalid_argument("An exact inventory decimal amount is required"))
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-89e41c74c62d"))
 }
 
 fn sequence(value: &str) -> Result<u64, Status> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
-        return Err(Status::invalid_argument(
-            "Inventory ordering requires a nonnegative integer string",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-38fbd98d7358"));
     }
     value
         .parse::<u64>()
         .ok()
         .filter(|value| *value <= i64::MAX as u64)
-        .ok_or_else(|| Status::invalid_argument("Inventory ordering exceeds its supported range"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-693377ead24b"))
 }
 
 fn date(value: &str) -> Result<Date, Status> {
     let date: Date = value.parse().map_err(|_| {
-        Status::invalid_argument("Use a canonical YYYY-MM-DD inventory business date")
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-dc79529ebf37")
     })?;
     if date.to_string() != value {
-        return Err(Status::invalid_argument(
-            "Use a canonical YYYY-MM-DD inventory business date",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dc79529ebf37"));
     }
     Ok(date)
 }
@@ -67,11 +61,9 @@ pub(super) fn time(value: api::EffectiveTime) -> Result<EffectiveTime, Status> {
             .parse::<Timestamp>()
             .map(EffectiveTime::Instant)
             .map_err(|_| {
-                Status::invalid_argument("Inventory timestamps require an explicit offset")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-4346d72f1fd6")
             }),
-        _ => Err(Status::invalid_argument(
-            "Choose a valid inventory temporal precision",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5a4e3f5e6ca3")),
     }
 }
 
@@ -89,9 +81,7 @@ pub(super) fn mode(value: i32) -> Result<OpeningMode, Status> {
     match api::OpeningMode::try_from(value) {
         Ok(api::OpeningMode::CreateQuantity) => Ok(OpeningMode::CreateQuantity),
         Ok(api::OpeningMode::AttachExisting) => Ok(OpeningMode::AttachExistingQuantity),
-        _ => Err(Status::invalid_argument(
-            "Choose whether opening stock creates quantities or attaches to existing quantities",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9b849684b4d3")),
     }
 }
 
@@ -101,7 +91,7 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
         .map(|value| {
             require_iso_currency_code(&value.currency).map_err(Status::invalid_argument)?;
             let currency = rusty_money::iso::find(&value.currency)
-                .ok_or_else(|| Status::invalid_argument("Unknown inventory valuation currency"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b5fff556a4b6"))?;
             let finality = match api::Finality::try_from(value.finality) {
                 Ok(api::Finality::Final)
                     if value.estimate_reason.is_empty() && value.estimated_on.is_empty() =>
@@ -113,9 +103,7 @@ fn portions(values: Vec<api::CostPortion>) -> Result<Vec<CostPortion>, Status> {
                     estimated_on: date(&value.estimated_on)?,
                 },
                 _ => {
-                    return Err(Status::invalid_argument(
-                        "Choose final cost or supply an explicit provisional estimate reason/date",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d77da49bb20f"));
                 }
             };
             Ok(CostPortion {
@@ -132,10 +120,10 @@ pub(super) fn location(value: Option<api::StockLocation>) -> Result<Location, St
     match api::LocationKind::try_from(value.kind) {
         Ok(api::LocationKind::Unlocated) if value.record.is_none() && value.dispatch_event_id.is_empty() => Ok(Location::Unlocated),
         Ok(api::LocationKind::Site) if value.dispatch_event_id.is_empty() => {
-            let record = value.record.ok_or_else(|| Status::invalid_argument("Choose the stock location record"))?;
+            let record = value.record.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-401370ad7a68"))?;
             Ok(Location::Site(RecordIdentity { table_id: id(&record.table_id)?, row_id: id(&record.row_id)? }))
         }
-        _ => Err(Status::invalid_argument("Choose an unlocated or physical stock location; transit is controlled by dispatch and arrival documents")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bfb88866e52a")),
     }
 }
 
@@ -152,33 +140,29 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
     let effective = time(
         value
             .effective
-            .ok_or_else(|| Status::invalid_argument("Inventory effective date is required"))?,
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-9c858fee6e9c"))?,
     )?;
     let kind = api::EntryKind::try_from(value.kind)
-        .map_err(|_| Status::invalid_argument("Invalid inventory entry kind"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-72b768a13ff3"))?;
     if kind == api::EntryKind::Arrival && location != Location::Unlocated {
-        return Err(Status::invalid_argument("An arrival uses its dispatch destination; do not supply another location"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fea440e536ae"));
     }
     if kind != api::EntryKind::Opening
         && (value.acquisition_time.is_some()
             || !value.acquisition_sequence.is_empty()
             || value.opening_mode != 0)
     {
-        return Err(Status::invalid_argument(
-            "Opening ordering and adoption mode belong only to opening stock",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d1f14aab6813"));
     }
     let linked = matches!(kind, api::EntryKind::CustomerReturn | api::EntryKind::SupplierReturn | api::EntryKind::Arrival);
-    if !linked && !value.original_event_id.is_empty() { return Err(Status::invalid_argument("An original movement belongs only to a return or arrival")); }
+    if !linked && !value.original_event_id.is_empty() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-925e81222d50")); }
     if !matches!(kind, api::EntryKind::Transfer | api::EntryKind::Dispatch) && value.destination.is_some() {
-        return Err(Status::invalid_argument("A destination belongs only to a transfer or dispatch"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3165eb28c394"));
     }
     let movement = match kind {
         api::EntryKind::Receipt | api::EntryKind::Opening => {
             if !value.quantity.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Receipt quantities are specified by their accepted cost portions",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9951c27447d5"));
             }
             let portions = portions(value.portions)?;
             if kind == api::EntryKind::Receipt {
@@ -193,7 +177,7 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
                     mode: mode(value.opening_mode)?,
                     acquisition_order: EffectiveOrder {
                         time: time(value.acquisition_time.ok_or_else(|| {
-                            Status::invalid_argument("Opening acquisition ordering is required")
+                            crate::i18n::status(tonic::Code::InvalidArgument, "server-0b88f2b80145")
                         })?)?,
                         sequence: sequence(&value.acquisition_sequence)?,
                         event: EventId(0),
@@ -203,9 +187,7 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
         }
         api::EntryKind::Delivery | api::EntryKind::Scrap => {
             if !value.portions.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Outgoing costs are assigned by FIFO; do not supply receipt costs",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e0f5b5cfffac"));
             }
             Movement::Issue {
                 location,
@@ -219,7 +201,7 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
         }
         api::EntryKind::CustomerReturn | api::EntryKind::SupplierReturn | api::EntryKind::Arrival
         | api::EntryKind::Transfer | api::EntryKind::Dispatch => {
-            if !value.portions.is_empty() { return Err(Status::invalid_argument("Returns and transfers retain their original stock costs")); }
+            if !value.portions.is_empty() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b63c65977a1c")); }
             let quantity = decimal(&value.quantity)?;
             match kind {
                 api::EntryKind::CustomerReturn => Movement::CustomerReturn { location, quantity, issue: EventId(id(&value.original_event_id)?) },
@@ -232,11 +214,11 @@ fn entry(value: api::Entry) -> Result<operation::EventDraft, Status> {
         }
         api::EntryKind::StockCount => {
             let mut portions = portions(value.portions)?;
-            if portions.len() > 1 { return Err(Status::invalid_argument("A stock count has at most one surplus cost")); }
+            if portions.len() > 1 { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0bdb1f2c86f9")); }
             Movement::StockCount { location, counted: decimal(&value.quantity)?, surplus: portions.pop() }
         }
         api::EntryKind::Unspecified => {
-            return Err(Status::invalid_argument("Choose an inventory entry kind"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0715bbc908f5"));
         }
     };
     Ok(operation::EventDraft {
@@ -261,9 +243,7 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
         Ok(api::OperationKind::AcceptCosts) => operation::OperationKind::AcceptCosts,
         Ok(api::OperationKind::CorrectMovements) => operation::OperationKind::CorrectMovements,
         _ => {
-            return Err(Status::invalid_argument(
-                "Choose a valid inventory operation",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-815c4c69257d"));
         }
     };
     let pools = value
@@ -275,10 +255,10 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
                 corrections: pool.corrections.into_iter().map(|correction| {
                     let change = match api::MovementCorrectionAction::try_from(correction.action) {
                         Ok(api::MovementCorrectionAction::Replace) => operation::MovementChange::Replace {
-                            replacement: entry(correction.replacement.ok_or_else(|| Status::invalid_argument("Supply the corrected movement"))?)?,
+                            replacement: entry(correction.replacement.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-d410d3d709e6"))?)?,
                         },
                         Ok(api::MovementCorrectionAction::Void) if correction.replacement.is_none() => operation::MovementChange::Void,
-                        _ => return Err(Status::invalid_argument("Choose replace or cancel for a movement correction")),
+                        _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-56ba3093bdd2")),
                     };
                     Ok(operation::MovementCorrection { event: EventId(id(&correction.event_id)?), expected_calculation: id(&correction.expected_calculation_id)?, change })
                 }).collect::<Result<_, Status>>()?,
@@ -308,9 +288,7 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
                                     CorrectionMode::CorrectOpening
                                 }
                                 _ => {
-                                    return Err(Status::invalid_argument(
-                                        "Choose a supported inventory correction mode",
-                                    ));
+                                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c7ca76ac79c4"));
                                 }
                             },
                         })
@@ -331,9 +309,7 @@ pub(super) fn request(value: api::PreviewRequest) -> Result<operation::ManualReq
                     Some(accounting::OpeningRecognition::ReconcileExisting)
                 }
                 _ => {
-                    return Err(Status::invalid_argument(
-                        "Invalid opening accounting treatment",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-14176249747d"));
                 }
             };
             let adjustment =

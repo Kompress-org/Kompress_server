@@ -50,7 +50,7 @@ pub(super) async fn execute(
             )
             .await?
         }
-        _ => return Err(Status::not_found("Unknown accounting operation")),
+        _ => return Err(crate::i18n::status(tonic::Code::NotFound, "server-1d95639a0b30")),
     }
     Ok(json!({"journal_id": input.journal_id}))
 }

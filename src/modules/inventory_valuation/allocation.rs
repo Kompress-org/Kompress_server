@@ -48,9 +48,7 @@ impl ValueBalance {
 
     fn debit(&mut self, allocated: IsoMoney) -> Result<(), Status> {
         if *allocated.amount() < Decimal::ZERO || allocated.amount() > self.remaining.amount() {
-            return Err(Status::internal(
-                "Cost component allocation exceeds its remaining amount",
-            ));
+            return Err(crate::i18n::status(tonic::Code::Internal, "server-3cb742e0d4a1"));
         }
         self.remaining = subtract_money(self.remaining, allocated).map_err(Status::out_of_range)?;
         Ok(())
@@ -100,14 +98,10 @@ impl CostBalance {
         carrying: IsoMoney,
     ) -> Result<Self, Status> {
         if acquisition.currency() != carrying.currency() {
-            return Err(Status::invalid_argument(
-                "Acquisition and carrying currencies must match",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-03bbe9bb3fe6"));
         }
         if acquisition.amount() != carrying.amount() {
-            return Err(Status::invalid_argument(
-                "Different carrying value requires explicit adjustment evidence",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fedaa71a220"));
         }
         Ok(Self {
             available: quantity,
@@ -134,9 +128,7 @@ impl CostBalance {
         if result.carrying().currency() != cost.carrying.currency()
             || result.carrying().amount() != cost.carrying.amount()
         {
-            return Err(Status::invalid_argument(
-                "Restored cost components do not reconcile to carrying value",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-84ce2bba31dc"));
         }
         Ok(result)
     }
@@ -166,9 +158,7 @@ impl CostBalance {
     pub fn take_with_evidence(&mut self, quantity: Decimal) -> Result<CostSlice, Status> {
         positive(quantity)?;
         if quantity > self.available {
-            return Err(Status::failed_precondition(
-                "Allocation exceeds remaining layer quantity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a33a36ab9beb"));
         }
         let mut next = self.clone();
         let carrying = next.carrying.portion(quantity, next.available)?;
@@ -190,9 +180,7 @@ impl CostBalance {
         let minimum = subtract(*carrying.amount(), increases)?.max(Decimal::ZERO);
         let maximum = add(*carrying.amount(), decreases)?.min(*next.acquisition().amount());
         if minimum > maximum {
-            return Err(Status::internal(
-                "Carrying allocation cannot reconcile its cost components",
-            ));
+            return Err(crate::i18n::status(tonic::Code::Internal, "server-5a47d76b16da"));
         }
         let acquisition = IsoMoney::from_decimal(
             (*ideal_acquisition.amount()).clamp(minimum, maximum),
@@ -217,16 +205,14 @@ impl CostBalance {
             delta = subtract(delta, change)?;
         }
         if !delta.is_zero() {
-            return Err(Status::internal(
-                "Cost adjustment rounding did not conserve value",
-            ));
+            return Err(crate::i18n::status(tonic::Code::Internal, "server-dea0a26cdce7"));
         }
         next.acquisition.debit(acquisition)?;
         next.carrying.debit(carrying)?;
         for (id, amount) in &adjustments {
             next.adjustments
                 .get_mut(id)
-                .ok_or_else(|| Status::internal("Cost component missing"))?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-6720cb2fff9e"))?
                 .value
                 .debit(amount.abs())?;
         }
@@ -241,9 +227,7 @@ impl CostBalance {
 
     pub fn adjust(&mut self, event: EventId, amount: IsoMoney) -> Result<(), Status> {
         if event.0 <= 0 || self.adjustments.contains_key(&event) {
-            return Err(Status::invalid_argument(
-                "Carrying adjustment requires a unique positive event identity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f69f1bac8808"));
         }
         validate_amount(amount.abs())?;
         let total = add_money(self.carrying(), amount).map_err(Status::invalid_argument)?;
@@ -274,16 +258,14 @@ impl CostBalance {
         if amount.currency() != self.carrying().currency()
             || amount.amount() > self.remaining_reduction(event).amount()
         {
-            return Err(Status::failed_precondition(
-                "Reversal exceeds the unconsumed write-down",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3dcb04748f79"));
         }
         let carrying = ValueBalance::new(
             self.available,
             add_money(self.carrying(), amount).map_err(Status::out_of_range)?,
         )?;
         let component = self.adjustments.get_mut(&event).ok_or_else(|| {
-            Status::invalid_argument("Original write-down does not affect this layer")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-78806fe4dec3")
         })?;
         let remaining =
             subtract_money(component.value.remaining(), amount).map_err(Status::out_of_range)?;
@@ -295,45 +277,37 @@ impl CostBalance {
 
 pub(super) fn positive(quantity: Decimal) -> Result<(), Status> {
     if quantity <= Decimal::ZERO {
-        return Err(Status::invalid_argument(
-            "Inventory quantity must be greater than zero",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0bcb77b03712"));
     }
     Ok(())
 }
 
 pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
     if *amount.amount() < Decimal::ZERO {
-        return Err(Status::invalid_argument(
-            "Inventory cost cannot be negative",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7805a83b31d0"));
     }
     let rounded = MoneyCalculation::from(amount)
         .finish(MoneyRounding::HalfUp)
         .map_err(Status::out_of_range)?;
     if rounded.amount() != amount.amount() {
-        return Err(Status::invalid_argument(
-            "Inventory total exceeds currency precision",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-af5e02e96f1e"));
     }
     Ok(())
 }
 
 pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
     left.exact_add(right)
-        .ok_or_else(|| Status::out_of_range("Inventory quantity overflow"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
 pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
     left.exact_sub(right)
-        .ok_or_else(|| Status::out_of_range("Inventory quantity overflow"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
 pub(super) fn distribute(total: IsoMoney, weights: &[Decimal]) -> Result<Vec<IsoMoney>, Status> {
     if weights.is_empty() {
-        return Err(Status::invalid_argument(
-            "Cost allocation requires at least one positive weight",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c284f28377b8"));
     }
     let sum = weights.iter().try_fold(Decimal::ZERO, |sum, weight| {
         positive(*weight)?;

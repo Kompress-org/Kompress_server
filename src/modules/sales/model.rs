@@ -3,13 +3,13 @@ use tonic::Status;
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     value.parse::<i64>().ok().filter(|id| *id > 0)
-        .ok_or_else(|| Status::invalid_argument("Expected a positive record identity"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-eb4e8c12ce3c"))
 }
 
 pub(super) fn kind(value: i32) -> Result<DocumentKind, Status> {
     match DocumentKind::try_from(value) {
         Ok(kind @ (DocumentKind::Quote | DocumentKind::Order)) => Ok(kind),
-        _ => Err(Status::invalid_argument("Choose quote or order workflow")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f471779d0b75")),
     }
 }
 
@@ -20,7 +20,7 @@ pub(super) fn state(value: &str) -> Result<SaleState, Status> {
         "accepted" => Ok(SaleState::Accepted),
         "confirmed" => Ok(SaleState::Confirmed),
         "cancelled" => Ok(SaleState::Cancelled),
-        _ => Err(Status::invalid_argument("Invalid Sales state; use a canonical workflow value")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a166bdf949e2")),
     }
 }
 
@@ -30,7 +30,7 @@ pub(super) fn validate_state(kind: DocumentKind, state: SaleState) -> Result<(),
         DocumentKind::Order => matches!(state, SaleState::Draft | SaleState::Confirmed | SaleState::Cancelled),
         DocumentKind::Unspecified => false,
     };
-    if valid { Ok(()) } else { Err(Status::invalid_argument("State does not belong to this Sales workflow")) }
+    if valid { Ok(()) } else { Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3e3ebe01e421")) }
 }
 
 pub(super) fn transition(kind: DocumentKind, from: SaleState, to: SaleState) -> Result<(), Status> {
@@ -46,5 +46,5 @@ pub(super) fn transition(kind: DocumentKind, from: SaleState, to: SaleState) -> 
             | (SaleState::Confirmed, SaleState::Cancelled)),
         DocumentKind::Unspecified => false,
     };
-    if allowed { Ok(()) } else { Err(Status::failed_precondition("Sales transition is not allowed")) }
+    if allowed { Ok(()) } else { Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5819eb875442")) }
 }

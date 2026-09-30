@@ -31,9 +31,7 @@ pub async fn record(
         .await
         .map_err(crate::error::internal)?;
         if !visible {
-            return Err(Status::not_found(
-                "Changed row does not belong to the table's scope",
-            ));
+            return Err(crate::i18n::status(tonic::Code::NotFound, "server-4f48c00ff555"));
         }
     }
     crate::search::enqueue_search_index_job(

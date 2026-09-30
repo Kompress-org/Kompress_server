@@ -30,9 +30,9 @@ pub(crate) struct ClosingJournal {
 impl ClosingJournal {
     pub(crate) fn parse(value: &TechnicalClosingJournal) -> Result<Self, Status> {
         let kind = TechnicalClosingKind::try_from(value.kind)
-            .map_err(|_| Status::invalid_argument("Unknown technical closing kind"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7d8f5c6641cd"))?;
         if value.journal_id <= 0 || kind == TechnicalClosingKind::Unspecified {
-            return Err(Status::invalid_argument("A positive journal ID and technical closing kind are required"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ce859347b622"));
         }
         let account = AccountPath::parse(&value.closing_account).map_err(Status::invalid_argument)?;
         Ok(Self { id: value.journal_id, kind, account: account.segments().to_vec() })
@@ -78,7 +78,7 @@ pub(crate) async fn report_catalogue<'e>(
     .fetch_optional(executor)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::failed_precondition("Financial statements require an account catalogue"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c1dd7f81e4db"))
 }
 
 pub(crate) async fn load_reporting_input_on(
@@ -103,9 +103,7 @@ pub(crate) async fn load_reporting_input_on(
     .await
     .map_err(crate::error::internal)?;
     if !belongs {
-        return Err(Status::not_found(
-            "Accounting period was not found in this profile",
-        ));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-d1a003dbe900"));
     }
     let (snapshot, periods) = super::period_snapshot::load_period_range_on(
         tx, requester, profile, first_period_id, period_id, journal_scope,
@@ -175,7 +173,7 @@ pub(crate) async fn load_reporting_input_on(
     for selection in closing_journals {
         if let Some(generated) = generated_closing_journals.iter().find(|generated| generated.id == selection.id) {
             if selection.kind != generated.kind || selection.account != generated.account {
-                return Err(Status::invalid_argument("Generated transfer identity must match its recorded closing account and purpose"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a819ab68d715"));
             }
         }
     }
@@ -260,9 +258,7 @@ async fn load_closing_activity(
         return Ok(BTreeMap::new());
     }
     if ids.iter().any(|id| *id <= 0) || ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
-        return Err(Status::invalid_argument(
-            "Closing journal IDs must be positive and unique",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-32c483b60718"));
     }
     let profile = &snapshot.period.profile_name;
     data_access::require_on(tx, requester, profile, REPORT_CLOSING_ACTIVITY.id()).await?;
@@ -283,9 +279,7 @@ async fn load_closing_activity(
     .await
     .map_err(crate::error::internal)?;
     if count != ids.len() as i64 {
-        return Err(Status::failed_precondition(
-            "Every selected closing journal must be closed, belong to this profile, and be dated at the report end",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bd1617ca1ffa"));
     }
     let revaluation: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
@@ -296,7 +290,7 @@ async fn load_closing_activity(
            )"#,
     ).bind(profile).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if revaluation {
-        return Err(Status::failed_precondition("Currency revaluation and its reversals must remain in financial reports"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e4e34dbf0ad"));
     }
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -320,9 +314,7 @@ async fn load_closing_activity(
     for row in rows {
         let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
         if currency != snapshot.currency {
-            return Err(Status::failed_precondition(
-                "Selected closing journal uses a different bookkeeping currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8b6e67cdf8fc"));
         }
         let path: String = row.try_get("full_path").map_err(crate::error::internal)?;
         let segments = AccountPath::parse(&path)
@@ -340,7 +332,7 @@ async fn load_closing_activity(
     }
     let mut activity = BTreeMap::new();
     for selection in selections {
-        let rows = journals.get(&selection.id).ok_or_else(|| Status::failed_precondition("Empty technical closing journal"))?;
+        let rows = journals.get(&selection.id).ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-51340245946a"))?;
         if !generated { validate_closing_journal(selection, rows, metadata, all_closings)?; }
         for (path, &(debit, credit)) in rows {
             let zero = crate::column_types::money::money_from_decimal(rust_decimal::Decimal::ZERO, &snapshot.currency).map_err(crate::error::internal)?;
@@ -366,7 +358,7 @@ fn validate_closing_journal(
         TechnicalClosingKind::Unspecified => false,
     };
     if !valid_control || !rows.contains_key(&selection.account) || rows.len() < 2 {
-        return Err(Status::failed_precondition("Technical closing requires its declared closing account and transferred accounts; income closing uses an unclassified or equity account, balance closing an unclassified account"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-35a55530c0e0"));
     }
     for path in rows.keys().filter(|p| **p != selection.account) {
         let valid = match selection.kind {
@@ -376,7 +368,7 @@ fn validate_closing_journal(
             TechnicalClosingKind::Unspecified => false,
         };
         if !valid {
-            return Err(Status::failed_precondition("Selected journal contains activity outside its technical closing purpose"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-23f7889e969e"));
         }
     }
     Ok(())
@@ -417,7 +409,7 @@ pub(crate) async fn lock_report_period_on(
     .fetch_all(&mut **tx)
     .await
     .map_err(crate::error::internal)?;
-    if ids.is_empty() { return Err(Status::not_found("Accounting period range was not found in this profile")); }
+    if ids.is_empty() { return Err(crate::i18n::status(tonic::Code::NotFound, "server-a73c1fd4fb00")); }
     Ok(())
 }
 

@@ -28,10 +28,10 @@ pub(crate) async fn read_column_quantity(
 ) -> Result<rust_decimal::Decimal, tonic::Status> {
     let source = crate::tables_data::read_source_record(connection, table, row,
         &[(physical.to_owned(), crate::tables_data::SourceFieldKind::Text)]).await?;
-    if source.deleted { return Err(tonic::Status::failed_precondition("ERP quantity record is deleted")); }
+    if source.deleted { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9fd825e876b5")); }
     match source.fields.get(physical).and_then(|value| value.as_ref()) {
         Some(crate::tables_data::SourceFieldValue::Text(value)) => value.parse::<rust_decimal::Decimal>()
-            .map_err(|_| tonic::Status::data_loss("ERP quantity column is not an exact decimal")),
-        _ => Err(tonic::Status::failed_precondition("ERP quantity column has no quantity")),
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-186d41addc8e")),
+        _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6a051de8e9ba")),
     }
 }

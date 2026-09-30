@@ -112,10 +112,10 @@ pub(crate) fn extract_accepted_versions(
         }
         let id = proto_i64(&selection.fields["id"], &column.name)?
             .filter(|id| *id > 0)
-            .ok_or_else(|| Status::invalid_argument("Selected link id must be positive"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7234fe50c5a9"))?;
         let version = proto_i64(&selection.fields["version"], &column.name)?
             .filter(|version| *version > 0)
-            .ok_or_else(|| Status::invalid_argument("Selected link version must be positive"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2ff1a09db7ad"))?;
         accepted.insert(column.name.clone(), version);
         value.kind = Some(Kind::StringValue(id.to_string()));
     }
@@ -172,7 +172,7 @@ pub(crate) async fn resolve_writes_with_versions(
                 let history = source.history() == crate::catalog::module_tables::table_spec::HistoryPolicy::ManagedVersions;
                 let inherited = inherited_versions.get(&link.physical_name).copied().flatten();
                 if !history && inherited.is_some_and(|version| version != 1) {
-                    return Err(Status::not_found("Linked row version is unavailable"));
+                    return Err(crate::i18n::status(tonic::Code::NotFound, "server-b50bea491765"));
                 }
                 if inherited_versions.contains_key(&link.physical_name) && inherited.is_none() {
                     return Err(Status::failed_precondition(format!("Copied link '{}' has no saved target version", link.display_name)));

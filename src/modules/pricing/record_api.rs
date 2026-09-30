@@ -57,7 +57,7 @@ pub(super) async fn put(
     expected_affected_profiles: Vec<String>,
 ) -> Result<PutTableDataResponse, Status> {
     if request.data.is_empty() {
-        return Err(Status::invalid_argument("A priced save must include the accepted price field"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fdaa5598fb7"));
     }
     let options = options(pool, &request.profile_name, pricing, accounting_conversion).await?;
     crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(

@@ -70,24 +70,20 @@ pub(super) async fn row<O>(
             for list in lists {
                 let row = sqlx::query("SELECT source_id, publication FROM price_lists WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
                     .bind(schema).bind(list).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-                    .ok_or_else(|| Status::invalid_argument("Choose a price list from this profile"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-47f27bf1b2c8"))?;
                 if row
                     .try_get::<i64, _>("source_id")
                     .map_err(crate::error::internal)?
                     != *source_id
                 {
-                    return Err(Status::invalid_argument(
-                        "Price list and entry table must use the same pricing source",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-41b1a05c4f15"));
                 }
                 if Publication::parse(
                     &row.try_get::<String, _>("publication")
                         .map_err(crate::error::internal)?,
                 )? != Publication::Draft
                 {
-                    return Err(Status::failed_precondition(
-                        "Switch the price list to draft before changing its entries; published prices remain saved",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7c4488b48609"));
                 }
             }
         }
@@ -101,9 +97,7 @@ pub(super) async fn row<O>(
         let row = records::read(&mut **tx, table_id, id, None).await?;
         let label = records::text(&row, "name")?;
         if label.trim().is_empty() || label.len() > 2048 || label.chars().any(char::is_control) {
-            return Err(Status::invalid_argument(
-                "Enter a pricing name containing at most 2048 printable bytes",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de017c788231"));
         }
     }
     match name {
@@ -126,9 +120,7 @@ pub(super) async fn row<O>(
                  )",
             ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if duplicate {
-                return Err(Status::already_exists(
-                    "A table can belong to only one pricing source",
-                ));
+                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-e7d977f67771"));
             }
         }
         tables::LISTS => {
@@ -156,7 +148,7 @@ pub(super) async fn row<O>(
                 .transpose()?;
             if should_publish(context.mutation, previous, publication) {
                 let actor = context.actor_id.ok_or_else(|| {
-                    Status::unauthenticated("Publishing prices requires an authenticated actor")
+                    crate::i18n::status(tonic::Code::Unauthenticated, "server-1db1f3296df5")
                 })?;
                 revisions::publish(tx, schema, id, actor).await?;
             } else if publication == Publication::Retired {
@@ -177,9 +169,7 @@ pub(super) async fn row<O>(
             .await
             .map_err(crate::error::internal)?;
             if enabled && duplicate {
-                return Err(Status::already_exists(
-                    "Only one enabled pricing binding can write this price column",
-                ));
+                return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-4f8c6736ff8b"));
             }
         }
         _ => {}
@@ -194,7 +184,7 @@ pub(super) async fn row<O>(
                 .await?
                 .into_iter()
                 .find(|entry| entry.id == id)
-                .ok_or_else(|| Status::data_loss("Saved price entry is unavailable"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-6a492c611252"))?;
             engine::validate_revision(&PriceListRevision {
                 list_id,
                 revision: 1,
@@ -232,9 +222,7 @@ async fn before<O>(
             })
         });
         if state != Publication::Draft && substantive {
-            return Err(Status::failed_precondition(
-                "Switch the price list to draft in a separate save before editing its configuration",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-386da9bd43d6"));
         }
         let published: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND list_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
@@ -245,9 +233,7 @@ async fn before<O>(
                     .and_then(|row| row.get("source_id"))
                     .is_some_and(|value| differs(previous.get("source_id"), value)))
         {
-            return Err(Status::failed_precondition(
-                "Published lists retain their source and history; retire the list instead",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9319bbaf237d"));
         }
     }
     if name == tables::SOURCES {
@@ -264,9 +250,7 @@ async fn before<O>(
                      OR EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND source_id = $2)",
             ).bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
-                return Err(Status::failed_precondition(
-                    "Pricing source mappings are in use; create a new source for different mappings",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2e9019accc65"));
             }
         }
     }
@@ -284,9 +268,7 @@ async fn before<O>(
             let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1 AND binding_id = $2)")
                 .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used {
-                return Err(Status::failed_precondition(
-                    "This binding has saved price history; create a new binding to target a different sale table or price column",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3e7d58febd3f"));
             }
         }
     }
@@ -294,9 +276,7 @@ async fn before<O>(
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_bindings WHERE schema_id = $1 AND policy_id = $2 AND deleted = FALSE)")
             .bind(schema).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
-            return Err(Status::failed_precondition(
-                "This policy is used by pricing bindings; change those bindings before deleting it",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f19d0c14777b"));
         }
     }
     Ok(())
@@ -318,7 +298,7 @@ fn differs(previous: Option<&String>, value: &prost_types::Value) -> bool {
 fn record_id<O>(context: &RowContext<'_, O>) -> Result<i64, Status> {
     context
         .record_id
-        .ok_or_else(|| Status::internal("Pricing row identity is missing"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-bf45234a5705"))
 }
 
 pub(super) fn should_publish(

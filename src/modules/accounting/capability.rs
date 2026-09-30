@@ -289,9 +289,7 @@ impl Capability for AccountingCapability {
                     .await?
                 && input.data.contains_key(&column)
             {
-                return Err(Status::failed_precondition(
-                    "An ACCOUNT value cannot be changed after its row has been created",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-53d40c80e81e"));
             }
         }
         if let Some(column) = input.columns.iter().find(|column| {
@@ -308,7 +306,7 @@ impl Capability for AccountingCapability {
             let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
                 .bind(input.table.schema_id).fetch_all(pool).await.map_err(crate::error::internal)?;
             let [period_id] = periods.as_slice() else {
-                return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before entering opening balances"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f510b37adf9"));
             };
             let value = prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(period_id.to_string())) };
             let missing = match input.data.get(&column.name).and_then(|value| value.kind.as_ref()) {
@@ -373,7 +371,7 @@ impl Capability for AccountingCapability {
     fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
         if error.code().as_deref() == Some("23505") && error.constraint() == Some("profit_loss_transfer_rule_singleton") {
-            return Some(Status::already_exists("This profile already has a profit/loss transfer rule; edit its result account"));
+            return Some(crate::i18n::status(tonic::Code::AlreadyExists, "server-d359cbb0ece6"));
         }
         if error.code().as_deref() == Some("23505")
             && error.constraint() == Some("account_catalog_account_unique")

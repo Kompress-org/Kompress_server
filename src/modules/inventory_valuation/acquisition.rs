@@ -44,9 +44,7 @@ pub(super) fn allocate_charge(
 ) -> Result<Vec<AcquisitionChange>, Status> {
     validate_amount(amount.abs())?;
     if amount.is_zero() || targets.is_empty() {
-        return Err(Status::invalid_argument(
-            "Acquisition charge requires a nonzero amount and explicit receipt portions",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-301d1e613001"));
     }
     let mut targets = targets.iter().collect::<Vec<_>>();
     targets.sort_by_key(|target| target.receipt_portion);
@@ -58,16 +56,12 @@ pub(super) fn allocate_charge(
                 .accepted_revision
                 .is_some_and(|revision| revision <= 0)
         {
-            return Err(Status::invalid_argument(
-                "Acquisition allocation contains an invalid or duplicated receipt portion",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-32e8ffbcf040"));
         }
         positive(target.quantity)?;
         validate_amount(target.accepted_total)?;
         if target.accepted_total.currency() != amount.currency() {
-            return Err(Status::invalid_argument(
-                "Acquisition allocations must use the profile valuation currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6639819e48bc"));
         }
     }
     let deltas = match allocation {
@@ -93,7 +87,7 @@ pub(super) fn allocate_charge(
                         IsoMoney::from_decimal(Decimal::ZERO, amount.currency())
                     } else {
                         allocated.next().ok_or_else(|| {
-                            Status::internal("Acquisition allocation weight is missing")
+                            crate::i18n::status(tonic::Code::Internal, "server-4ed969af47ab")
                         })?
                     };
                     Ok(if *amount.amount() < Decimal::ZERO {
@@ -106,32 +100,24 @@ pub(super) fn allocate_charge(
         }
         ChargeAllocation::Explicit(supplied) => {
             if supplied.len() != targets.len() {
-                return Err(Status::invalid_argument(
-                    "Explicit acquisition allocation must name each selected receipt portion exactly once",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7bba957f869"));
             }
             let mut supplied_ids = BTreeSet::new();
             let mut total = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
             for (id, value) in supplied {
                 if !ids.contains(id) || !supplied_ids.insert(*id) {
-                    return Err(Status::invalid_argument(
-                        "Explicit acquisition allocation has an unknown or repeated receipt portion",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e40ccbe8d51d"));
                 }
                 validate_amount(value.abs())?;
                 if !value.is_zero()
                     && value.amount().is_sign_negative() != amount.amount().is_sign_negative()
                 {
-                    return Err(Status::invalid_argument(
-                        "Explicit allocation amounts must have the charge's sign",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3c13c847f551"));
                 }
                 total = add_money(total, *value).map_err(Status::invalid_argument)?;
             }
             if total.amount() != amount.amount() {
-                return Err(Status::invalid_argument(
-                    "Explicit acquisition allocations must equal the accepted charge exactly",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d45ade90cd5d"));
             }
             targets
                 .iter()
@@ -141,7 +127,7 @@ pub(super) fn allocate_charge(
                         .find(|(id, _)| *id == target.receipt_portion)
                         .map(|(_, amount)| *amount)
                         .ok_or_else(|| {
-                            Status::invalid_argument("Explicit receipt allocation is missing")
+                            crate::i18n::status(tonic::Code::InvalidArgument, "server-2cb7f33063c3")
                         })
                 })
                 .collect::<Result<Vec<_>, Status>>()?

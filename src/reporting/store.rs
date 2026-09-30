@@ -29,16 +29,16 @@ pub(super) fn database_error(error: sqlx::Error) -> Status {
 }
 
 pub(super) fn uuid(value: &str) -> Result<Uuid, Status> {
-    Uuid::parse_str(value).map_err(|_| Status::invalid_argument("Invalid report identifier"))
+    Uuid::parse_str(value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-2df57ff71980"))
 }
 
 pub(super) fn revision(value: u64) -> Result<i64, Status> {
     i64::try_from(value)
-        .map_err(|_| Status::invalid_argument("Report revision is outside the supported range"))
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-92968ee597b3"))
 }
 
 pub(super) fn conflict() -> Status {
-    Status::aborted("This report changed in another session. Reload it before saving.")
+    crate::i18n::status(tonic::Code::Aborted, "server-535f97e7d919")
 }
 
 pub(super) fn check_revision(asset: &Asset, expected: u64) -> Result<(), Status> {
@@ -50,14 +50,14 @@ pub(super) fn check_revision(asset: &Asset, expected: u64) -> Result<(), Status>
 
 pub(super) async fn profile_id(pool: &PgPool, profile: &str) -> Result<i64, Status> {
     if profile.trim().is_empty() {
-        return Err(Status::invalid_argument("A profile is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-71e5bc0b405d"));
     }
     sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
         .bind(profile)
         .fetch_optional(pool)
         .await
         .map_err(database_error)?
-        .ok_or_else(|| Status::not_found("Profile not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))
 }
 
 pub(super) async fn load(pool: &PgPool, reference: &ReportAssetRef) -> Result<Asset, Status> {
@@ -72,7 +72,7 @@ pub(super) async fn load(pool: &PgPool, reference: &ReportAssetRef) -> Result<As
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found("Report not found in this profile"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-9fe6bee2613e"))
 }
 
 pub(super) async fn lock(
@@ -90,13 +90,13 @@ pub(super) async fn lock(
     .fetch_optional(&mut **tx)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found("Report not found in this profile"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-9fe6bee2613e"))
 }
 
 pub(super) async fn version(pool: &PgPool, asset: &Asset, version: u64) -> Result<Version, Status> {
     sqlx::query_as("SELECT definition, datasets FROM analytics_report_versions WHERE asset_id = $1 AND version = $2")
         .bind(asset.id).bind(revision(version)?).fetch_optional(pool).await.map_err(database_error)?
-        .ok_or_else(|| Status::not_found("Published report version not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2f4d4b872c97"))
 }
 
 pub(super) async fn published(
@@ -104,7 +104,7 @@ pub(super) async fn published(
     asset: &Asset,
 ) -> Result<Version, Status> {
     if asset.archived || asset.published_version == 0 {
-        return Err(Status::not_found("Published report not found"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-89b2c5852b89"));
     }
     let version = version(pool, asset, asset.published_version as u64).await?;
     Ok(version)

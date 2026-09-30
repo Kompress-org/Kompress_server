@@ -29,8 +29,8 @@ pub(super) fn parse_scalar(value: &ReportScalar, kind: ReportDataType) -> Result
     let value = value
         .value
         .as_ref()
-        .ok_or_else(|| Status::invalid_argument("A parameter value needs a kind"))?;
-    let invalid = || Status::invalid_argument("Parameter value does not match its declared type");
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a3892bcda0ba"))?;
+    let invalid = || crate::i18n::status(tonic::Code::InvalidArgument, "server-e619a72a1c14");
     let parsed = match value {
         Value::NullValue(0) => Scalar::Null,
         Value::Text(value)
@@ -73,7 +73,7 @@ fn default_values(parameter: &ReportParameter, today: Date) -> Result<Vec<Report
         ReportDefaultKind::MonthStart => today.first_of_month(),
         ReportDefaultKind::YearStart => today.first_of_year(),
         ReportDefaultKind::Unspecified => {
-            return Err(Status::invalid_argument("A default kind is required"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e84fbd1162a5"));
         }
     };
     Ok(vec![ReportScalar {
@@ -122,7 +122,7 @@ pub(super) fn validate_value(
                     choice
                         .value
                         .as_ref()
-                        .ok_or_else(|| Status::invalid_argument("A choice value is required"))?,
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-10e1eefb5063"))?,
                     kind,
                 )
             })
@@ -195,7 +195,7 @@ pub(super) fn validate_period(
 ) -> Result<(), Status> {
     let Some(period) = &dashboard.period else { return Ok(()); };
     let value = |key: &str| values.get(key).and_then(|parameter| parameter.values.first());
-    let missing = || Status::invalid_argument("Choose a valid report period");
+    let missing = || crate::i18n::status(tonic::Code::InvalidArgument, "server-8000abc272a6");
     match period.selection.as_ref().ok_or_else(missing)? {
         report_period::Selection::DateRange(range) => {
             let boundary: ReportPeriodBoundary = enum_value(range.end_boundary, "period end boundary")
@@ -203,7 +203,7 @@ pub(super) fn validate_period(
             match (value(&range.start_filter), value(&range.end_filter)) {
                 (Some(Scalar::Date(start)), Some(Scalar::Date(end))) => {
                     if start > end || (boundary == ReportPeriodBoundary::Exclusive && start == end) {
-                        return Err(Status::invalid_argument("The report period ends before it starts"));
+                        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea5d722f2e0d"));
                     }
                 }
                 _ if required => return Err(missing()),
@@ -244,7 +244,7 @@ pub(super) fn validate_defaults(definition: &ReportDefinition, today: Date) -> R
             .iter()
             .filter_map(|filter| filter.parameter.clone())
             .collect(),
-        None => return Err(Status::invalid_argument("A definition is required")),
+        None => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6")),
     };
     resolve(&parameters, &[], today, true)?;
     for parameter in parameters {
@@ -255,7 +255,7 @@ pub(super) fn validate_defaults(definition: &ReportDefinition, today: Date) -> R
                 choice
                     .value
                     .as_ref()
-                    .ok_or_else(|| Status::invalid_argument("A choice value is required"))?,
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-10e1eefb5063"))?,
                 kind,
             )?;
         }
@@ -278,7 +278,7 @@ pub(super) fn sql_values(
             ReportDataType::Date => DataType::Date32,
             ReportDataType::Timestamp => DataType::Timestamp(TimeUnit::Microsecond, Some("UTC".into())),
             ReportDataType::Boolean => DataType::Boolean,
-            ReportDataType::Unspecified => return Err(Status::invalid_argument("Parameter type is required")),
+            ReportDataType::Unspecified => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bb7566f15d5f")),
         };
         let null = || ScalarValue::try_from(&data_type).map_err(|error| Status::invalid_argument(error.to_string()));
         let values = parameter.values.iter().map(|value| Ok(match value {
@@ -286,9 +286,9 @@ pub(super) fn sql_values(
             Scalar::Text(value) => ScalarValue::Utf8(Some(value.clone())),
             Scalar::Integer(value) => ScalarValue::Int64(Some(*value)),
             Scalar::Decimal(value) => {
-                let multiplier = 10i128.checked_pow(scale - value.scale()).ok_or_else(|| Status::invalid_argument("Decimal parameter scale is too large"))?;
+                let multiplier = 10i128.checked_pow(scale - value.scale()).ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a8a43210322f"))?;
                 let mantissa = value.mantissa().checked_mul(multiplier).filter(|number| number.unsigned_abs() < 10u128.pow(38))
-                    .ok_or_else(|| Status::invalid_argument("Decimal parameters cannot share a scale without exceeding precision 38"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-297decf440f9"))?;
                 ScalarValue::Decimal128(Some(mantissa), 38, scale as i8)
             }
             Scalar::Date(value) => {

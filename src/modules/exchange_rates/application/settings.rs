@@ -37,13 +37,13 @@ impl ProfileRateConfiguration {
             CurrencyCode::from_stored_code(&binding.currency)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
             if !enabled.contains(&binding.source) || !bindings.insert(binding) {
-                return Err(Status::invalid_argument("Currency source must be enabled and occur only once"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-53be8bc148d6"));
             }
         }
         let mut defaults = BTreeSet::new();
         for binding in &self.foreign_currency_defaults {
             if !bindings.contains(binding) || !defaults.insert(&binding.currency) {
-                return Err(Status::invalid_argument("Currency default must name a configured source and occur only once per currency"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7e16af2b44af"));
             }
         }
         Ok(())
@@ -207,7 +207,7 @@ pub(super) fn prepare_currency_source(
     let provider = super::source(source_id)
         .ok_or_else(|| Status::invalid_argument(format!("Unknown exchange-rate source '{source_id}'")))?;
     if accounting == foreign {
-        return Err(Status::invalid_argument("The accounting currency needs no source"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
     }
     if !provider.supports_pair(accounting, foreign) {
         return Err(Status::invalid_argument(format!(
@@ -324,9 +324,7 @@ pub async fn add_currency_source(
     let accounting = CurrencyCode::from_stored_code(&profile.1)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == foreign {
-        return Err(Status::invalid_argument(
-            "The accounting currency needs no source",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5de5547306a9"));
     }
     if !provider.supports_pair(accounting, foreign) {
         return Err(Status::invalid_argument(format!(

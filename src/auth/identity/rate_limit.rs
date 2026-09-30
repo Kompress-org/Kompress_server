@@ -55,9 +55,7 @@ impl FixedWindowLimiter {
             };
         }
         if window.attempts >= self.maximum {
-            return Err(Status::resource_exhausted(
-                "Too many authentication attempts; try again later",
-            ));
+            return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-10ad7be0503b"));
         }
 
         window.attempts += 1;

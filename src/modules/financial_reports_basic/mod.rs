@@ -45,9 +45,7 @@ impl Capability for ReportsCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Financial reports belong to an individual profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6bbde40bbfc4"));
         }
         Ok(())
     }

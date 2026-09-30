@@ -107,9 +107,7 @@ impl PgBackRestConfig {
 
     pub fn require_enabled(&self) -> Result<(), Status> {
         if !self.settings.enabled {
-            return Err(Status::failed_precondition(
-                "pgBackRest is disabled on the server",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-566eac29fcb4"));
         }
         Ok(())
     }

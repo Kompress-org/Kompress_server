@@ -17,7 +17,7 @@ pub async fn server_id(pool: &PgPool) -> Result<Uuid, Status> {
 
 pub fn token_hash(token: &str) -> Result<Vec<u8>, Status> {
     if token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(Status::unauthenticated("Session credential is invalid"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-ce411ebb5607"));
     }
     Ok(Sha256::digest(token.as_bytes()).to_vec())
 }
@@ -28,11 +28,11 @@ fn secret() -> String {
 
 pub fn validate_client(client: &ClientInfo) -> Result<Uuid, Status> {
     let installation = Uuid::parse_str(&client.installation_id)
-        .map_err(|_| Status::invalid_argument("Invalid client installation identity"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-d6ed3801d592"))?;
     if installation.is_nil() || client.device_label.trim().is_empty() || client.device_label.len() > 120
         || client.device_label.chars().any(char::is_control) || client.version.len() > 64
         || !matches!(ClientKind::try_from(client.kind), Ok(ClientKind::Desktop | ClientKind::Tui | ClientKind::Web)) {
-        return Err(Status::invalid_argument("Invalid client session details"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1532012fdcf8"));
     }
     Ok(installation)
 }
@@ -50,7 +50,7 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
     });
     let installation = validate_client(&client)?;
     if client.remember && !policy.allow_persistent {
-        return Err(Status::permission_denied("The administrator does not allow persistent sign-in"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-55ee5bb3e766"));
     }
     let server: Uuid = sqlx::query_scalar("SELECT instance_id FROM server_identity WHERE singleton")
         .fetch_one(&mut *connection).await.map_err(internal)?;
@@ -73,7 +73,7 @@ pub(crate) async fn issue_on(connection: &mut sqlx::PgConnection, user: Uuid, ep
         .bind(id).bind(user).bind(server).bind(epoch).bind(installation).bind(client.device_label.trim())
         .bind(client.kind).bind(&client.version).bind(token_hash(&refresh)?).bind(created).bind(expires)
         .bind(idle).bind(client.remember).execute(connection).await.map_err(internal)?;
-    if inserted.rows_affected() != 1 { return Err(Status::unauthenticated("Account changed; sign in again")); }
+    if inserted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-47aac78f78ca")); }
     Ok(credentials)
 }
 
@@ -136,21 +136,21 @@ pub async fn ensure_live(pool: &PgPool, claims: &jwt::SessionClaims) -> Result<(
         .bind(claims.sid).bind(claims.claims.sub).bind(claims.aud).bind(claims.claims.epoch)
         .fetch_optional(&mut *connection).await.map_err(internal)?;
     if !row.is_some_and(|session| session.live(policy)) {
-        return Err(Status::unauthenticated("Session expired or revoked; sign in again"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"));
     }
     Ok(())
 }
 
 pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Result<SessionCredentials, Status> {
     let hash = token_hash(token)?;
-    if server != server_id(pool).await? { return Err(Status::unauthenticated("Server identity changed")); }
+    if server != server_id(pool).await? { return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-4c7b713ed02c")); }
     let mut tx = pool.begin().await.map_err(internal)?;
     let row: Session = sqlx::query_as(
         "SELECT user_id, epoch, refresh_hash, created_at, last_refresh_at, last_activity_at,
              expires_at, revoked_at, server_id, persistent
          FROM connection_sessions WHERE id = $1 FOR UPDATE")
         .bind(id).fetch_optional(&mut *tx).await.map_err(internal)?
-        .ok_or_else(|| Status::unauthenticated("Session expired or revoked; sign in again"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"))?;
     let (user, epoch) = (row.user_id, row.epoch);
     let policy = Policy::load_for(&mut tx, user).await?;
     if row.refresh_hash != hash {
@@ -163,12 +163,12 @@ pub async fn refresh(pool: &PgPool, id: Uuid, server: Uuid, token: &str) -> Resu
             audit::record(pool, AuthEvent::SessionRefreshRejected, false,
                 AuthEventRecord::new().subject_user(user, "").detail("Consumed refresh credential reused; session revoked")).await;
         }
-        return Err(Status::unauthenticated("Session credential is invalid; sign in again"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-cc65f1434cd5"));
     }
     let current_epoch: Option<i32> = sqlx::query_scalar("SELECT token_epoch FROM users WHERE id = $1")
         .bind(user).fetch_optional(&mut *tx).await.map_err(internal)?;
     if !row.live(policy) || row.server_id != server || current_epoch != Some(epoch) {
-        return Err(Status::unauthenticated("Session expired or revoked; sign in again"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-51db2eb9009e"));
     }
     let next = secret();
     let refreshed = now();

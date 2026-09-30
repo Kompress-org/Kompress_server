@@ -18,9 +18,7 @@ pub async fn delete_table(
 ) -> Result<DeleteTableResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
 
@@ -61,7 +59,7 @@ pub async fn delete_table(
             t.try_get("id")
                 .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?
         }
-        None => return Err(Status::not_found("Table not found in profile")),
+        None => return Err(crate::i18n::status(tonic::Code::NotFound, "server-845b95976944")),
     };
 
     let lock_table_sql = format!(

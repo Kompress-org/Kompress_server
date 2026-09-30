@@ -23,9 +23,9 @@ async fn may_read_sources(pool: &PgPool, role: &str, sources: &[SourceRecord]) -
 }
 
 fn data(json: &str) -> Result<serde_json::Value, Status> {
-    if json.len() > 16 * 1024 * 1024 { return Err(Status::invalid_argument("Document data exceeds the 16 MiB limit")); }
+    if json.len() > 16 * 1024 * 1024 { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-163648e66e5c")); }
     let value: serde_json::Value = serde_json::from_str(json).map_err(|error| Status::invalid_argument(format!("Invalid document JSON: {error}")))?;
-    if !value.is_object() { return Err(Status::invalid_argument("Document data must be an object")); }
+    if !value.is_object() { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c30f064b81f6")); }
     Ok(value)
 }
 
@@ -84,7 +84,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let created_by = actor(&request);
         let request = request.into_inner();
         if !may_read_sources(&self.db_pool, &role, &request.source_records).await? {
-            return Err(Status::permission_denied("Role may not read every document source table"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
         }
         let result = repo::generate_document(&self.db_pool, repo::GeneratedDocumentInput {
             profile_name: request.profile_name, source_records: request.source_records, template_name: request.template_name,
@@ -186,9 +186,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
 impl DocumentDataServiceImpl {
     async fn require_document(&self, role: &str, profile: &str, run: i64) -> Result<(), Status> {
         let snapshot = repo::get_latest_snapshot_for_run(&self.db_pool, profile, run).await.map_err(repo::status)?
-            .ok_or_else(|| Status::not_found("Document not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
         if !may_read_sources(&self.db_pool, role, &snapshot.source_records).await? {
-            return Err(Status::permission_denied("Role may not read every document source table"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-1888a4035671"));
         }
         Ok(())
     }

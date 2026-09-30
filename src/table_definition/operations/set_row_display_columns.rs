@@ -34,23 +34,17 @@ pub async fn set_row_display_columns(
 ) -> Result<SetRowDisplayColumnsResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument(
-            "Expected table-definition row version must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
 
     let mut seen = HashSet::new();
     for column in &request.row_display_columns {
         if column == "id" {
-            return Err(Status::invalid_argument(
-                "Row display columns cannot include 'id'; leave them empty to identify rows by id alone",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-19b5ae27b1bd"));
         }
         if !seen.insert(column) {
             return Err(Status::invalid_argument(format!(
@@ -80,7 +74,7 @@ pub async fn set_row_display_columns(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut *tx, table.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
@@ -142,7 +136,7 @@ pub(crate) async fn store_row_display_columns(
     let mut seen_physical = HashSet::new();
     for physical in &physical_display {
         if !seen_physical.insert(physical) {
-            return Err(Status::invalid_argument("Row display column is listed more than once"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b4704251f4ce"));
         }
         if reset_override && physical == "id" {
             continue;

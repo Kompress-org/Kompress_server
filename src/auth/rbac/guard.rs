@@ -20,7 +20,7 @@ pub fn claims<T>(request: &Request<T>) -> Result<&Claims, Status> {
     request
         .extensions()
         .get::<Claims>()
-        .ok_or_else(|| Status::unauthenticated("Missing authentication claims"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))
 }
 
 /// The role the caller holds *now*, read from the row rather than from the
@@ -32,7 +32,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
     if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
         return (user.id == claims.sub)
             .then(|| user.role.clone())
-            .ok_or_else(|| Status::unauthenticated("Authentication context does not match token"));
+            .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-f963597ebb8f"));
     }
     let user_id = claims.sub;
     sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
@@ -40,7 +40,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
         .fetch_optional(pool)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load authenticated user: {error}")))?
-        .ok_or_else(|| Status::unauthenticated("Authenticated user no longer exists"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-bb0bb8377cf2"))
 }
 
 fn denied(role: &str, object: &str, action: &str) -> Status {
@@ -374,7 +374,7 @@ pub(crate) async fn authorize_catalogue_on(
 ) -> Result<(), Status> {
     reject_structural_write(role, action)?;
     let object = table_definition_object(connection, id).await?
-        .ok_or_else(|| Status::permission_denied("The source account catalogue is no longer accessible"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"))?;
     if enforce(role, &object, action).map_err(crate::error::internal)? {
         Ok(())
     } else {

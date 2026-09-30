@@ -6,9 +6,9 @@ use crate::auth::{audit::{self, AuthEvent, AuthEventRecord}, middleware::authent
 use super::{SessionId, sessions};
 
 pub struct ConnectionManagementService { pub pool: PgPool }
-fn uuid(value: &str) -> Result<Uuid, Status> { Uuid::parse_str(value).map_err(|_| Status::invalid_argument("Invalid session or user identity")) }
+fn uuid(value: &str) -> Result<Uuid, Status> { Uuid::parse_str(value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3603e1b95f17")) }
 fn current<T>(request: &Request<T>) -> Result<Uuid, Status> {
-    request.extensions().get::<SessionId>().map(|id| id.0).ok_or_else(|| Status::unauthenticated("Device session is missing"))
+    request.extensions().get::<SessionId>().map(|id| id.0).ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-e19fd8522c51"))
 }
 
 impl ConnectionManagementService {
@@ -16,12 +16,12 @@ impl ConnectionManagementService {
         let actor = rbac::claims(request)?.sub;
         let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
             .bind(user).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("User not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
         if user != actor {
             crate::auth::security_policy::require(&self.pool, request).await?;
             rbac::authorize_area(&self.pool, request, rbac::area::USER).await?;
             if !rbac::outranks(&rbac::role_of(&self.pool, request).await?, &role) {
-                return Err(Status::permission_denied("Cannot manage this user's sessions"));
+                return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-608a5243a67e"));
             }
         }
         Ok(role)
@@ -63,12 +63,12 @@ impl ConnectionManagement for ConnectionManagementService {
         let id = uuid(&request.get_ref().session_id)?;
         let user: Uuid = sqlx::query_scalar("SELECT user_id FROM connection_sessions WHERE id = $1")
             .bind(id).fetch_optional(&self.pool).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Session not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-0969eab86273"))?;
         let role = self.authorize_user(&request, user).await?;
         let updated = sqlx::query("UPDATE connection_sessions s SET revoked_at = COALESCE(s.revoked_at, $3)
             FROM users u WHERE s.id = $1 AND s.user_id = u.id AND u.role = $2")
             .bind(id).bind(role).bind(sessions::now()).execute(&self.pool).await.map_err(crate::error::internal)?;
-        if updated.rows_affected() != 1 { return Err(Status::aborted("Account changed; retry session revocation")); }
+        if updated.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::Aborted, "server-2b4f83676d79")); }
         audit::succeeded(&self.pool, AuthEvent::DeviceSessionRevoked,
             AuthEventRecord::new().actor(actor, rbac::role_of(&self.pool, &request).await?).subject_user(user, "").detail(id.to_string())).await;
         Ok(Response::new(SessionOperationResponse {}))

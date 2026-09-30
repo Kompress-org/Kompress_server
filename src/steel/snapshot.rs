@@ -55,11 +55,11 @@ pub async fn prepare_script_context(
     let target_money_currency =
         if target.target_column_type.eq_ignore_ascii_case("money") {
             Some(target.currency.ok_or_else(|| {
-                Status::failed_precondition("Money script target has no currency")
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-d733797fcba2")
             })?)
         } else if crate::capabilities::registry().decimal_type(&target.target_column_type) {
             Some(row_money_currencies.get(&target.physical_name).cloned().ok_or_else(|| {
-                Status::failed_precondition("Transfer money script target requires its row currency")
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-5057e3fd804c")
             })?)
         } else {
             None
@@ -198,7 +198,7 @@ pub async fn prepare_script_context(
                             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = currency.as_deref().ok_or_else(|| {
-                                Status::failed_precondition("Money script input has no currency")
+                                crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8717a5eb368")
                             })?;
                             let sql = dependency_column_sql(
                                 &source, &physical_column,
@@ -359,7 +359,7 @@ pub(crate) async fn aggregate_dependency_value(
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     if field_type.is_some_and(|field_type| crate::capabilities::registry().decimal_type(field_type)) {
-        return Err(Status::failed_precondition("Transfer money aggregates require explicit currency grouping"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2294aa8bbd2b"));
     }
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
@@ -631,11 +631,11 @@ fn script_value(
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     if field_type.is_some_and(|field_type| crate::capabilities::registry().decimal_type(field_type)) {
-        return Err(Status::failed_precondition("Transfer money input requires its row currency"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c97d41445d19"));
     }
     if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
         let currency = currency
-            .ok_or_else(|| Status::failed_precondition("Money script input has no currency"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8717a5eb368"))?;
         let amount = parse_decimal_exact(value).map_err(|_| {
             Status::failed_precondition(format!("Invalid stored money amount: {}", value))
         })?;

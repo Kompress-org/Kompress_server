@@ -29,7 +29,7 @@ impl EffectKind {
 
     pub fn parse(value: &str) -> Result<Self, Status> {
         serde_json::from_value(serde_json::Value::String(value.into()))
-            .map_err(|_| Status::invalid_argument("Invalid inventory accounting effect"))
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-cf4468a1de9d"))
     }
 
     pub fn storage(self) -> &'static str {
@@ -79,7 +79,7 @@ fn classify(event: &Event, replay: &ReplayResult) -> Result<Option<EffectKind>, 
             ..
         } => EffectKind::Scrap,
         Movement::Issue { .. } => {
-            return Err(Status::data_loss("Invalid direct inventory issue kind"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-6dde463bedb6"));
         }
         Movement::CustomerReturn { .. } => EffectKind::CustomerReturn,
         Movement::SupplierReturn { .. } => EffectKind::SupplierReturn,
@@ -115,21 +115,17 @@ pub(super) fn effects(
     replay: &ReplayResult,
 ) -> Result<BTreeMap<(EventId, EffectKind), FinancialEffect>, Status> {
     if events.len() != replay.value_effects.len() {
-        return Err(Status::data_loss(
-            "Inventory value evidence does not cover its events",
-        ));
+        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-1681718b4dc1"));
     }
     let mut result = BTreeMap::new();
     for event in events {
         let value = replay
             .value_effects
             .get(&event.id)
-            .ok_or_else(|| Status::data_loss("Inventory event is missing its value evidence"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-94807693c13f"))?;
         let Some(kind) = classify(event, replay)? else {
             if !value.acquisition.is_zero() || !value.carrying.is_zero() {
-                return Err(Status::data_loss(
-                    "Internal transfer or unchanged count changed profile inventory value",
-                ));
+                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-2079ead90711"));
             }
             continue;
         };
@@ -145,7 +141,7 @@ pub(super) fn effects(
             )
             .is_some()
         {
-            return Err(Status::data_loss("Duplicate inventory financial event"));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-f8d556d79bed"));
         }
     }
     Ok(result)
@@ -158,9 +154,7 @@ pub(super) fn changes(
     after: &ReplayResult,
 ) -> Result<Vec<EffectChange>, Status> {
     if before.pool != after.pool {
-        return Err(Status::invalid_argument(
-            "Accounting changes require the same inventory pool",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c7110c39f3e"));
     }
     let before = effects(before_events, before)?;
     let after = effects(after_events, after)?;
@@ -175,7 +169,7 @@ pub(super) fn changes(
         let new = after.get(&(event, kind));
         let currency = old
             .or(new)
-            .ok_or_else(|| Status::internal("Missing accounting change"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-d73d2da68598"))?
             .carrying
             .currency();
         let zero = IsoMoney::from_decimal(rust_decimal::Decimal::ZERO, currency);

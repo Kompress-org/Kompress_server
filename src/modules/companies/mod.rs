@@ -91,9 +91,7 @@ impl Capability for CompaniesCapability {
         context: crate::capabilities::contracts::ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Enable companies in an individual profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e4352f9a533"));
         }
         Ok(())
     }
@@ -115,22 +113,18 @@ impl Capability for CompaniesCapability {
                 continue;
             }
             let Some(Kind::StringValue(value)) = &value.kind else {
-                return Err(Status::invalid_argument("Company fields must be text"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-123ecfbe63e4"));
             };
             if value.len() > 2048 || value.chars().any(char::is_control) {
-                return Err(Status::invalid_argument(
-                    "Company fields must contain at most 2048 printable bytes",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f6ad71b61310"));
             }
             if name == "name" && value.trim().is_empty() {
-                return Err(Status::invalid_argument("Company name is required"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5006e8423f55"));
             }
             if name == "country_code"
                 && (value.len() != 2 || !value.bytes().all(|c| c.is_ascii_uppercase()))
             {
-                return Err(Status::invalid_argument(
-                    "Country must be a two-letter uppercase code",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c33aa96384c6"));
             }
         }
         Ok(())

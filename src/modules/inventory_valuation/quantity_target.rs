@@ -61,16 +61,14 @@ impl Projection {
     ) -> Result<Self, Status> {
         let source = table_source::load(&mut **tx, identity.row.table_id).await?;
         if source.schema_id != schema_id || identity.row.row_id <= 0 {
-            return Err(Status::invalid_argument(
-                "Inventory quantity targets must be valid rows in this profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec1a118a06be"));
         }
         let row = sqlx::query(
             "SELECT column_meta.physical_name, column_meta.display_name, column_meta.field_type, definition.columns
              FROM table_definition_columns column_meta JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
              WHERE column_meta.id = $1 AND definition.id = $2 AND definition.deleted = FALSE",
         ).bind(identity.column_id).bind(identity.row.table_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::invalid_argument("Inventory quantity column does not belong to the target table"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-87ca3cf0ca3a"))?;
         let columns: Vec<ColumnDefinition> =
             serde_json::from_value(row.try_get("columns").map_err(crate::error::internal)?)
                 .map_err(crate::error::internal)?;
@@ -82,20 +80,16 @@ impl Projection {
             .iter()
             .find(|column| column.name == alias)
             .ok_or_else(|| {
-                Status::data_loss("Inventory quantity column has no matching catalog definition")
+                crate::i18n::status(tonic::Code::DataLoss, "server-b8759ad5dabc")
             })?;
         if !column.quantity_ledger || !column.field_type.eq_ignore_ascii_case(&field_type) {
-            return Err(Status::invalid_argument(
-                "Inventory quantity projection requires a consistent quantity-ledger column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-45ce0eb211d8"));
         }
         let quantity_type = match field_type.to_ascii_lowercase().as_str() {
             "int" | "bigint" => QuantityType::Integer,
             "numeric" => QuantityType::Decimal,
             _ => {
-                return Err(Status::invalid_argument(
-                    "Inventory stock cannot use a money or non-numeric quantity target",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e87502136c5"));
             }
         };
         Ok(Self {
@@ -132,25 +126,17 @@ pub(super) fn check_balance(
         || expected < Decimal::ZERO
         || (quantity_type == QuantityType::Integer && !expected.fract().is_zero())
     {
-        return Err(Status::invalid_argument(
-            "Inventory stock requires a nonnegative quantity matching its integer or decimal target",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a4328e4decda"));
     }
     if let Some(entry) = entry {
         if entry.quantity_type != quantity_type || entry.unit != unit {
-            return Err(Status::failed_precondition(
-                "Existing stock ledger type or unit differs from the configured base unit; resolve the unit mapping before adoption",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1da32d7ea429"));
         }
         if entry.balance != expected {
-            return Err(Status::failed_precondition(
-                "Stock ledger and inventory quantities differ; reconcile them before posting",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-731e0aea203c"));
         }
     } else if !expected.is_zero() {
-        return Err(Status::failed_precondition(
-            "Existing stock quantity has no matching quantity-ledger balance",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-88c4a27c6532"));
     }
     Ok(())
 }
@@ -167,13 +153,13 @@ pub(super) async fn adopt(
            AND EXISTS (SELECT 1 FROM inventory_operations operation WHERE operation.schema_id = $1 AND operation.id = $3 AND operation.actor_id = $4)
          FOR UPDATE OF pool",
     ).bind(operation.schema_id).bind(adoption.pool_id).bind(operation.id).bind(operation.actor_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Inventory pool or adoption operation not found for this actor and profile"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-50b6196f6b11"))?;
     let profile: String = row
         .try_get("profile_name")
         .map_err(crate::error::internal)?;
     let unit: String = row.try_get("base_unit").map_err(crate::error::internal)?;
     if unit.is_empty() || unit.trim() != unit || unit.chars().count() > 32 {
-        return Err(Status::data_loss("Inventory pool has an invalid base unit"));
+        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-17ae967657b6"));
     }
     let (ledger_name, quantity_type, projection) = match adoption.target {
         TargetSpec::Ledger {
@@ -181,9 +167,7 @@ pub(super) async fn adopt(
             quantity_type,
         } => {
             if name.starts_with("column:") {
-                return Err(Status::invalid_argument(
-                    "Column-backed ledgers must be adopted through their catalog column identity",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d32509e3252"));
             }
             (name, quantity_type, None)
         }
@@ -201,36 +185,26 @@ pub(super) async fn adopt(
         || ledger_name.trim() != ledger_name
         || ledger_name.chars().count() > 128
     {
-        return Err(Status::invalid_argument(
-            "Inventory ledger name must contain 1 to 128 characters without surrounding whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d075af107420"));
     }
     if adoption.mode == OpeningMode::CreateQuantity && !adoption.expected_quantity.is_zero() {
-        return Err(Status::invalid_argument(
-            "Create-quantity adoption requires an empty stock target; use attach-existing for recorded units",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4d455804de5c"));
     }
     match adoption.location {
         Location::Unlocated => {}
         Location::Site(identity) => {
             let source = table_source::load(&mut **tx, identity.table_id).await?;
             if source.schema_id != operation.schema_id {
-                return Err(Status::invalid_argument(
-                    "Stock location must belong to this profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d9f90ff94223"));
             }
             if crate::tables_data::read_source_record(&mut **tx, identity.table_id, identity.row_id, &[]).await?.deleted {
-                return Err(Status::invalid_argument(
-                    "Stock location row does not exist",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6c136304ea2c"));
             }
         }
         Location::InTransit(event) => {
             if event.0 <= 0 || adoption.mode != OpeningMode::CreateQuantity || projection.is_some()
             {
-                return Err(Status::invalid_argument(
-                    "In-transit stock requires an empty dedicated ledger for its dispatch",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-326533d0ddcc"));
             }
         }
     }
@@ -265,7 +239,7 @@ pub(super) async fn adopt(
             let target = targets
                 .iter()
                 .find(|target| target.id == id)
-                .ok_or_else(|| Status::data_loss("Adopted inventory target is missing"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-59134b5d9fe0"))?;
             if target.ledger_name == ledger_name
                 && target.quantity_type == quantity_type
                 && target.mode == adoption.mode
@@ -276,15 +250,11 @@ pub(super) async fn adopt(
                 return Ok(id);
             }
         }
-        return Err(Status::already_exists(
-            "Inventory location or quantity target has already been adopted with different inputs",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-39ae9c80b164"));
     }
     if let Some(projection) = &projection {
         if projection.lock(tx).await? != adoption.expected_quantity {
-            return Err(Status::failed_precondition(
-                "Quantity column differs from the accepted adoption quantity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3b211facf0a4"));
         }
     }
     let current = ledger::read_current_quantity_in_transaction(tx, &profile, &ledger_name).await?;
@@ -346,9 +316,7 @@ pub(super) async fn load(
                 .await?,
             ),
             _ => {
-                return Err(Status::data_loss(
-                    "Inventory quantity target has incomplete column identity",
-                ));
+                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-a46920323653"));
             }
         };
         let quantity_type = QuantityType::from_code(
@@ -361,9 +329,7 @@ pub(super) async fn load(
                 column.quantity_type != quantity_type || column.ledger_name() != ledger_name
             })
         {
-            return Err(Status::failed_precondition(
-                "Inventory quantity target type or physical identity changed",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-712d73b565f3"));
         }
         let mode = match row
             .try_get::<String, _>("opening_mode")
@@ -372,7 +338,7 @@ pub(super) async fn load(
         {
             "create_quantity" => OpeningMode::CreateQuantity,
             "attach_existing_quantity" => OpeningMode::AttachExistingQuantity,
-            _ => return Err(Status::data_loss("Invalid inventory opening-quantity mode")),
+            _ => return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ca1f7b1803da")),
         };
         targets.push(Target {
             id: row.try_get("id").map_err(crate::error::internal)?,

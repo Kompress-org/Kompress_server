@@ -43,6 +43,6 @@ pub(crate) async fn get_table_data_count_with_resolved(
     .await?;
     Ok(CountResponse {
         count: i64::try_from(count)
-            .map_err(|_| Status::out_of_range("Visible row count exceeds the supported range"))?,
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-3b2b87a472ee"))?,
     })
 }

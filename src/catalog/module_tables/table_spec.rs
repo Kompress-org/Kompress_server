@@ -39,7 +39,7 @@ impl TableSpec {
         )?;
         let identifier = |name: &str| {
             if name.is_empty() || name.len() > 63 || name.contains('\0') {
-                Err(Status::invalid_argument("Invalid storage identifier"))
+                Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-12b25458db73"))
             } else {
                 Ok(())
             }
@@ -53,9 +53,7 @@ impl TableSpec {
             if common::system_column::system_column_names().any(|name| name == column.physical_name)
                 || !physical.insert(&column.physical_name)
             {
-                return Err(Status::invalid_argument(
-                    "Duplicate or reserved declared column",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3f7021ac5eaa"));
             }
         }
         let mut defaults = HashSet::new();
@@ -65,11 +63,11 @@ impl TableSpec {
             if !physical.contains(&column.physical_name)
                 || !defaults.insert(&column.physical_name)
             {
-                return Err(Status::invalid_argument("Invalid declared column defaults"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9fd64a1919ff"));
             }
             if let Some(logical_type) = &column.logical_type {
                 let storage = self.storage.columns.iter().find(|storage| storage.physical_name == column.physical_name)
-                    .ok_or_else(|| Status::invalid_argument("Logical type target is not exposed"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4680ab41fcdf"))?;
                 let types = crate::column_types::registry::column_type_catalog();
                 let declared = types.iter().find(|kind| kind.describes(logical_type))
                     .ok_or_else(|| Status::invalid_argument(format!("Unknown logical type '{logical_type}' for column '{}'", column.physical_name)))?;
@@ -95,10 +93,10 @@ impl TableSpec {
                 }
             }
             aliases.insert(&column.display_name, &column.physical_name)
-                .map_err(|_| Status::invalid_argument("Duplicate declared column alias"))?;
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-dbee157131b3"))?;
         }
         if defaults != physical {
-            return Err(Status::invalid_argument("Every storage column requires module defaults"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d4dcb0227639"));
         }
         let mut link_columns = HashSet::new();
         let mut version_columns = HashSet::new();
@@ -111,7 +109,7 @@ impl TableSpec {
                 || matches!(&self.storage.row_scope, RowScope::Profile { column } if column == &link.version_column)
                 || !self.storage.columns.iter().any(|column| column.physical_name == link.column && column.column_type == ColumnType::BigInt)
             {
-                return Err(Status::invalid_argument("Invalid catalog link declaration"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-259ecf7c01d6"));
             }
             crate::table_definition::operations::post_table_definition::validate_table_identifier(
                 &link.target_table, crate::table_definition::operations::post_table_definition::TableIdentifierKind::Reference { label: "Link target" },
@@ -125,7 +123,7 @@ impl TableSpec {
                 || !physical.contains(&projection.output_column)
                 || !link_columns.contains(&projection.link_column)
             {
-                return Err(Status::invalid_argument("Invalid catalog projection declaration"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8e8cf0d7c0c9"));
             }
         }
         for output in &outputs {
@@ -133,7 +131,7 @@ impl TableSpec {
             let mut current = output.as_str();
             while let Some(projection) = self.storage.projections.iter().find(|projection| projection.output_column == current) {
                 if !visited.insert(current) {
-                    return Err(Status::invalid_argument("Catalog projections contain a cycle"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bc15489bc549"));
                 }
                 current = &projection.link_column;
             }
@@ -142,34 +140,30 @@ impl TableSpec {
             if name != "id"
                 && !physical.contains(name)
             {
-                return Err(Status::invalid_argument(
-                    "Row display column is not declared",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f07a76b0bde1"));
             }
         }
         if self.storage.catalog_managed()
             && self.storage.columns.iter().any(|column| column.column_type == ColumnType::TextArray)
         {
-            return Err(Status::invalid_argument("Array storage columns can only be exposed read-only"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30147f59f1e1"));
         }
         if self.storage.catalog_managed()
             && (self.storage.history != HistoryPolicy::ManagedVersions
                 || self.storage.deletion != DeletionPolicy::ManagedSoftDelete)
         {
-            return Err(Status::invalid_argument("Catalog-managed storage requires managed versions and soft deletion"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e95e08d0b855"));
         }
         if let RowScope::Profile { column } = &self.storage.row_scope {
             if self.storage.catalog_managed()
                 && (common::system_column::is_system_column(column)
                     || self.storage.columns.iter().any(|exposed| &exposed.physical_name == column))
             {
-                return Err(Status::invalid_argument("Catalog-managed profile ownership requires an unexposed, non-system column"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8f4b7c119170"));
             }
             identifier(column)?;
             if self.storage.navigation == NavigationPolicy::Tracked {
-                return Err(Status::invalid_argument(
-                    "Scoped relations require direct navigation",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7b15bfb3dc1b"));
             }
         }
         if let Some(column) = &self.storage.created_at {
@@ -178,17 +172,13 @@ impl TableSpec {
         if self.storage.navigation == NavigationPolicy::Tracked
             && !self.storage.deletion.is_soft_delete()
         {
-            return Err(Status::invalid_argument(
-                "Tracked navigation requires soft-delete storage",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-76bc4521d75c"));
         }
         if self.storage.history == HistoryPolicy::ManagedVersions
             && (!self.storage.deletion.is_soft_delete()
                 || self.storage.created_at.as_deref() != Some("created_at"))
         {
-            return Err(Status::invalid_argument(
-                "Managed history requires the standard deleted and created_at columns",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cc638fce7c40"));
         }
         Ok(())
     }

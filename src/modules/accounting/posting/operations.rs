@@ -85,9 +85,7 @@ async fn post_source(
 
     let Some(definition) = definition else {
         if conversion_options.is_some() {
-            return Err(Status::invalid_argument(
-                "conversion_options is allowed only for an ACCOUNTING-enabled table",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30a56175b207"));
         }
         return Ok(None);
     };
@@ -171,9 +169,7 @@ pub async fn repost_after_update(
     })?;
     if !accounting_enabled {
         if conversion_options.is_some() {
-            return Err(Status::invalid_argument(
-                "conversion_options is allowed only for an ACCOUNTING-enabled table",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30a56175b207"));
         }
         return Ok(None);
     }
@@ -255,16 +251,14 @@ async fn load_source_posting(
         .map_err(|error| {
             crate::error::internal(format!("Failed to load accounting source row: {error}"))
         })?
-        .ok_or_else(|| Status::failed_precondition("Inserted accounting row is unavailable"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9d3478376df"))?;
 
     let journal_name = row
         .try_get::<Option<String>, _>("journal_name")
         .map_err(|error| crate::error::internal(format!("Failed to read journal name: {error}")))?
         .unwrap_or_default();
     if journal_name.is_empty() || journal_name != journal_name.trim() {
-        return Err(Status::invalid_argument(
-            "Accounting name must be non-empty and cannot have surrounding whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0bbc41a123e2"));
     }
     if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
         return Err(Status::invalid_argument(format!(
@@ -275,14 +269,14 @@ async fn load_source_posting(
     let tax_point_date = row
         .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
         .map_err(|error| crate::error::internal(format!("Failed to read tax point date: {error}")))?
-        .ok_or_else(|| Status::invalid_argument("Tax point date is required"))?
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-51c4bc11fac5"))?
         .to_jiff();
     // The source row already references the account by id; rebuild its path so
     // the posting plan carries the same segments a gRPC caller would have sent.
     let account_id = row
         .try_get::<Option<i64>, _>("account_id")
         .map_err(|error| crate::error::internal(format!("Failed to read accounting account: {error}")))?
-        .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     let account_denomination_currency = row
         .try_get::<Option<String>, _>("account_denomination_currency")
         .map_err(|error| {
@@ -290,7 +284,7 @@ async fn load_source_posting(
                 "Failed to read account denomination currency: {error}"
             ))
         })?
-        .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     if account_denomination_currency != currency {
         return Err(Status::failed_precondition(format!(
             "Account {account_id} accepts {account_denomination_currency}, but the source table posts {currency}"
@@ -318,14 +312,10 @@ async fn load_source_posting(
             String::new(),
         ),
         (Some(_), Some(_)) => {
-            return Err(Status::invalid_argument(
-                "Exactly one of debit or credit must be supplied",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62466f135f5d"));
         }
         (None, None) => {
-            return Err(Status::invalid_argument(
-                "Exactly one of debit or credit must be supplied as a nonzero amount",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-db2f412644e3"));
         }
     }
     .map_err(Status::invalid_argument)?;
@@ -377,7 +367,7 @@ async fn resolve_mutable_journal(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock accounting journal: {error}")))?
-    .ok_or_else(|| Status::aborted("Journal creation raced with another transaction; retry"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::Aborted, "server-565fb12bf485"))?;
     let journal_id: i64 = journal
         .try_get("id")
         .map_err(|error| crate::error::internal(format!("Failed to read journal id: {error}")))?;

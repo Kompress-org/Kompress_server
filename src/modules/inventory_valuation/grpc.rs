@@ -96,7 +96,7 @@ impl InventoryValuation for InventoryValuationService {
             profile_name: &profile,
         };
         if input.kind != api::OperationKind::AcceptCosts as i32 {
-            return Err(Status::failed_precondition("Correct document and quantity facts in ERP, then refresh inventory"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0353da194542"));
         }
         let key = contract::key(&input.request_key)?;
         let result =
@@ -140,7 +140,7 @@ impl InventoryValuation for InventoryValuationService {
         };
         let operation = operations::get_preview(&self.db_pool, &context, contract::id(&input.operation_id)?).await?;
         if operation.prepared.kind != super::operation_model::OperationKind::AcceptCosts {
-            return Err(Status::failed_precondition("Correct document and quantity facts in ERP, then refresh inventory"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0353da194542"));
         }
         Ok(Response::new(service::applied(
             operations::apply(

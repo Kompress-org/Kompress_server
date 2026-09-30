@@ -48,7 +48,7 @@ pub(crate) async fn load_period_snapshot(
     period_id: i64,
 ) -> Result<PeriodSnapshot, Status> {
     if period_id <= 0 {
-        return Err(Status::invalid_argument("period_id must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ad97f158d62c"));
     }
 
     let mut tx = db_pool.begin().await.map_err(|error| {
@@ -75,7 +75,7 @@ pub(crate) async fn load_period_snapshot_on(
     journal_scope: JournalScope,
 ) -> Result<PeriodSnapshot, Status> {
     if period_id <= 0 {
-        return Err(Status::invalid_argument("period_id must be positive"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ad97f158d62c"));
     }
     let period = load_period(&mut **tx, period_id).await?;
     crate::capabilities::runtime::data_access::require_on(
@@ -193,7 +193,7 @@ pub(crate) async fn load_period_range_on(
     ).bind(profile).bind(first_id).bind(last_id).fetch_all(&mut **tx).await
         .map_err(crate::error::internal)?;
     if ids.first() != Some(&first_id) || ids.last() != Some(&last_id) {
-        return Err(Status::invalid_argument("Select an ordered period range in this profile"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-029e1a975b09"));
     }
     let mut snapshots = Vec::new();
     for id in ids {
@@ -215,17 +215,17 @@ fn merge_period_snapshots(
             let amounts = [balance.opening_balance, balance.period_debit, balance.period_credit, balance.closing_balance];
             if !paths.insert(balance.account_segments.clone()) || balance.currency != snapshot.currency
                 || amounts.iter().any(|m| m.currency() != zero.currency()) {
-                return Err(Status::failed_precondition("Invalid or duplicate account currency in a source period"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-de30244b6d48"));
             }
             let closing = subtract_money(add_money(balance.opening_balance, balance.period_debit).map_err(crate::error::internal)?, balance.period_credit)
                 .map_err(crate::error::internal)?;
             if closing != balance.closing_balance {
-                return Err(Status::failed_precondition("Inconsistent account arithmetic in a source period"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5593dc13d7b1"));
             }
         }
         for path in &paths {
             if path.is_empty() || (path.len() > 1 && !paths.contains(&path[..path.len() - 1])) {
-                return Err(Status::failed_precondition("Missing account ancestor in a source period"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b305e0fefff6"));
             }
         }
         if snapshots.len() > 1 {
@@ -238,13 +238,13 @@ fn merge_period_snapshots(
             let draft_tail = journal_scope == JournalScope::IncludeOpen && index + 1 == snapshots.len()
                 && snapshot.period.status == i32::from(AccountingPeriodStatus::Open);
             if !opening.is_zero() || (!closing.is_zero() && !draft_tail) {
-                return Err(Status::failed_precondition("Every source period must reconcile before combining reports"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0cbee169b14f"));
             }
         }
     }
     let periods: Vec<_> = snapshots.iter().map(|s| s.period.clone()).collect();
     let mut iter = snapshots.into_iter();
-    let mut result = iter.next().ok_or_else(|| Status::invalid_argument("Empty report range"))?;
+    let mut result = iter.next().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c9d0ba0ed4b"))?;
     let zero = money_from_decimal(rust_decimal::Decimal::ZERO, &result.currency)
         .map_err(crate::error::internal)?;
     let mut previous = result.period.clone();
@@ -259,7 +259,7 @@ fn merge_period_snapshots(
                 .map_err(crate::error::internal)?
                 != parse_accounting_date(&period.period_start, "period_start")?
         {
-            return Err(Status::failed_precondition("Report periods must be consecutive, linked, and use one profile currency"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2ce4f2e731c4"));
         }
         let next: BTreeMap<_, _> = snapshot.balances.into_iter()
             .map(|b| (b.account_segments.clone(), b)).collect();
@@ -268,7 +268,7 @@ fn merge_period_snapshots(
             let old_closing = balances.get(&path).map(|b| b.closing_balance).unwrap_or(zero);
             let opening = next.get(&path).map(|b| b.opening_balance).unwrap_or(zero);
             if old_closing != opening {
-                return Err(Status::failed_precondition("Period carry-forward balances do not match; report the periods separately or repair the accounting source"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9b5dc153f5b6"));
             }
             let row = balances.entry(path.clone()).or_insert_with(|| AccountBalance {
                 account_segments: path, currency: result.currency.clone(),

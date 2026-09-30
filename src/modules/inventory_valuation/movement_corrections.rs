@@ -31,13 +31,13 @@ pub(super) async fn source(
     .await
     .map_err(crate::error::internal)?
     .ok_or_else(|| {
-        Status::not_found("Original inventory movement is unavailable in this profile")
+        crate::i18n::status(tonic::Code::NotFound, "server-1ce735c32f83")
     })?;
     let evidence: Option<SourceEvidence> = serde_json::from_value(
         snapshot
             .get("source")
             .cloned()
-            .ok_or_else(|| Status::data_loss("Inventory movement has no source evidence"))?,
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-baff6a1d8fa0"))?,
     )
     .map_err(crate::error::internal)?;
     if let Some(evidence) = &evidence {
@@ -45,9 +45,7 @@ pub(super) async fn source(
             rbac::authorize_catalogue_read_on(&mut **tx, role, record.source.table_id).await?;
             let source = table_source::load(&mut **tx, record.source.table_id).await?;
             if source.schema_id != schema {
-                return Err(Status::data_loss(
-                    "Correction source belongs to another profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::DataLoss, "server-ea75624aafff"));
             }
             crate::tables_data::read_source_record(&mut **tx, record.source.table_id, record.source.row_id, &[]).await?;
         }
@@ -72,17 +70,13 @@ pub(super) fn revise(
     let mut result = Vec::new();
     for correction in corrections {
         if correction.event.0 <= 0 || !seen.insert(correction.event) {
-            return Err(Status::invalid_argument(
-                "Correct each existing movement only once in an operation",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de21fa6fa84e"));
         }
         if active != Some(correction.expected_calculation) {
-            return Err(Status::failed_precondition(
-                "Inventory changed since this correction was opened; reload the current movements",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-42ee21039a44"));
         }
         let index = events.iter().position(|event| event.id == correction.event)
-            .ok_or_else(|| Status::failed_precondition("Movement is not active in this item; it may already have been cancelled or corrected to another item"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7532ebe70a82"))?;
         let mut before = events[index].clone();
         if let Some(cost) = costs
             .iter()
@@ -94,9 +88,7 @@ pub(super) fn revise(
                     *portions = cost.portions.clone()
                 }
                 _ => {
-                    return Err(Status::data_loss(
-                        "Accepted receipt cost belongs to an outgoing movement",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::DataLoss, "server-b9ed90704e9a"));
                 }
             }
         }
@@ -105,7 +97,7 @@ pub(super) fn revise(
             MovementChange::AmendReceiptDetails { effective, location, .. } => {
                 let mut after = before.clone();
                 let Movement::Receipt { location: current, .. } = &mut after.movement else {
-                    return Err(Status::invalid_argument("Receipt detail changes require an existing receipt"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e4b8b63ee17"));
                 };
                 *current = *location;
                 after.order.time = *effective;
@@ -113,16 +105,12 @@ pub(super) fn revise(
             },
             MovementChange::Replace { replacement } => {
                 if replacement.replaces.is_some() || replacement.external_identity.is_some() {
-                    return Err(Status::invalid_argument(
-                        "A movement correction preserves its original identity",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a73a5a01a48f"));
                 }
                 if std::mem::discriminant(&before.movement)
                     != std::mem::discriminant(&replacement.movement)
                 {
-                    return Err(Status::invalid_argument(
-                        "A replacement must keep the movement kind; cancel a wrongly classified movement and add the correct one in the same operation",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8f7ed616422b"));
                 }
                 let mut movement = replacement.movement.clone();
                 if let Movement::Opening {

@@ -19,7 +19,7 @@ impl DocumentBlueprint {
     fn decode(&self, settings: &BlueprintSettings) -> Result<DocumentContract, Status> {
         let value = settings
             .get(self.0.module_id())
-            .ok_or_else(|| Status::invalid_argument("Document blueprint settings are missing"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2c34b174b6c2"))?;
         serde_json::from_value(value.clone()).map_err(|error| {
             Status::invalid_argument(format!("Invalid document blueprint: {error}"))
         })
@@ -45,9 +45,7 @@ impl ProfileBlueprint for DocumentBlueprint {
             self.0.fields(&template.source_code)?;
             self.0.validate_renderer(&template.renderer_version)?;
             if digest(template.source_code.as_bytes()) != template.source_sha256 {
-                return Err(Status::invalid_argument(
-                    "Document template source checksum does not match",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1cb0d6d73ecb"));
             }
         }
         Ok(())
@@ -198,7 +196,7 @@ impl BlueprintOperation for DocumentOperation {
                 normalize_contract(&mut actual);
                 normalize_contract(&mut expected);
                 if actual != expected {
-                    return Err(Status::failed_precondition("Imported document templates or bindings failed final contract verification"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a15193dfc040"));
                 }
             }
         }
@@ -272,9 +270,7 @@ fn validate_contract(
             || template.name.len() > 512
             || template.name != template.name.trim()
         {
-            return Err(Status::invalid_argument(
-                "Blueprint template name is empty or has surrounding whitespace",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-43f678edd921"));
         }
         validate_table_identifier(
             &template.input_table_name,
@@ -289,9 +285,7 @@ fn validate_contract(
             )));
         }
         if template.source_code.is_empty() || template.source_code.len() > 1024 * 1024 {
-            return Err(Status::invalid_argument(
-                "Template source must contain between 1 byte and 1 MiB",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79"));
         }
         let fields = format.fields(&template.source_code)?;
         format.validate_renderer(&template.renderer_version)?;
@@ -523,9 +517,7 @@ fn validate_contract(
                 })
             };
             if !table.create || !in_family {
-                return Err(Status::invalid_argument(
-                    "Document bindings must use the imported template's root and child table family",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-190074930fde"));
             }
         }
         let declared = template_fields
@@ -546,9 +538,7 @@ fn validate_contract(
         .iter()
         .any(|(key, _)| !enabled_names.contains(key))
     {
-        return Err(Status::invalid_argument(
-            "Blueprint contains invoice bindings for a template that is not enabled",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-20808942782c"));
     }
     Ok(())
 }
@@ -692,7 +682,7 @@ async fn plan_document_configuration(
         }
     }
     let template = |name: &str, hash: &str| blueprint.templates.iter().find(|template| common::alias::canonical_table_name(&template.name) == common::alias::canonical_table_name(name) && template.source_sha256 == hash)
-        .cloned().ok_or_else(|| Status::invalid_argument("Document operation references a missing template version"));
+        .cloned().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-24ac6c3d3fe0"));
     for enabled in &blueprint.enabled_templates {
         let existing = if has_table {
             sqlx::query_as::<_, (String, String, String)>(
@@ -732,7 +722,7 @@ async fn execute_template(
             let exists = sqlx::query_scalar::<_, bool>(
                 "SELECT EXISTS (SELECT 1 FROM document_template_versions WHERE id = $1 AND template_id = $2)",
             ).bind(version_id).bind(template_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            if !exists { return Err(Status::failed_precondition("Planned document template version disappeared")); }
+            if !exists { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-001174427539")); }
             Ok(BlueprintApplyResult { templates_reused: 1, ..Default::default() })
         }
         TemplateResolution::Create => {
@@ -761,7 +751,7 @@ async fn resolve_template_ids(
          ORDER BY version.version LIMIT 1",
     ).bind(&template.name).bind(format).bind(&template.source_sha256).bind(&template.source_code).bind(&template.renderer_version)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition("Planned document template version is missing"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f8363d78bcf"))?;
     Ok(HashMap::from([((common::alias::canonical_table_name(&template.name), template.source_sha256.clone()), ids)]))
 }
 

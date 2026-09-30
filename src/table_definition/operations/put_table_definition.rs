@@ -60,42 +60,32 @@ pub async fn put_table_definition(
     let mut request = request;
     if let Some(replacement) = &request.replacement {
         if !request.remove_column_ids.is_empty() || !request.add_columns.is_empty() {
-            return Err(Status::invalid_argument(
-                "A replacement definition cannot be combined with column additions or removals",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c43bc736a79"));
         }
         request.add_columns = super::replace_empty_definition::new_columns(replacement)?;
     }
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     let new_table_name = validate_table_identifier(&request.new_table_name, TableIdentifierKind::UserTable)?;
     let rename_requested = new_table_name != table_name;
     crate::capabilities::registry().validate_table_rename(&new_table_name)?;
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument(
-            "Expected table-definition row version must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
     if request.remove_column_ids.is_empty()
         && request.add_columns.is_empty()
         && !rename_requested
         && request.replacement.is_none()
     {
-        return Err(Status::invalid_argument(
-            "At least one column must be added or removed, or the table must be renamed",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f3e583e15ea6"));
     }
     if request.add_columns.is_empty()
         && (!request.add_indexes.is_empty() || !request.generated_aliases.is_empty())
     {
-        return Err(Status::invalid_argument(
-            "New indexes and generated aliases require at least one new column",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7d8da7791069"));
     }
 
     let prepared_additions =
@@ -123,9 +113,7 @@ pub async fn put_table_definition(
     let mut seen_remove_ids = HashSet::new();
     for id in &request.remove_column_ids {
         if *id <= 0 {
-            return Err(Status::invalid_argument(
-                "Removed column IDs must be positive",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5f04a247f33c"));
         }
         if !seen_remove_ids.insert(*id) {
             return Err(Status::invalid_argument(format!(
@@ -185,7 +173,7 @@ async fn execute_put(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let source = crate::catalog::shared::table_source::load(&mut **tx, table.id).await?;
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
@@ -490,9 +478,7 @@ async fn remove_columns(
         if remove_ids.contains(&projection.link_column_id)
             && !remove_ids.contains(&projection.output_column_id)
         {
-            return Err(Status::invalid_argument(
-                "A link column must be removed together with all columns projected through it",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-903cffd4e97d"));
         }
         if remove_ids.contains(&projection.source_column_id)
             && !remove_ids.contains(&projection.output_column_id)
@@ -586,9 +572,7 @@ async fn remove_columns(
         .await
         .map_err(|error| {
             if error.as_database_error().and_then(|error| error.code()).as_deref() == Some("2BP01") {
-                Status::failed_precondition(
-                    "A database object depends on a removed column. Add a compatible replacement and redirect or remove the dependency before removing the original column",
-                )
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-43c62ca59d24")
             } else {
                 crate::error::internal(format!("Column removal failed: {error}"))
             }
@@ -639,9 +623,7 @@ async fn reject_managed_or_scripted_columns(
     .await
     .map_err(|error| crate::error::internal(format!("Script dependency lookup failed: {error}")))?;
     if scripted {
-        return Err(Status::failed_precondition(
-            "Columns cannot be removed while table scripts depend on this table. Add replacement columns of the required types and update the scripts and their dependencies first",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ef246bdb91ca"));
     }
     Ok(())
 }

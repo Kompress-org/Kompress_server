@@ -78,13 +78,11 @@ pub(crate) fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
     let trimmed = script.trim();
 
     if trimmed.is_empty() {
-        return Err(Status::invalid_argument("Script cannot be empty"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1a81b9827071"));
     }
 
     if !trimmed.starts_with('(') {
-        return Err(Status::invalid_argument(
-            "Script must start with an opening parenthesis '('",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fa6f5bf40efd"));
     }
 
     Ok(())
@@ -985,12 +983,12 @@ pub(crate) async fn validate_money_expression(
 
     if crate::capabilities::registry().decimal_type(target_type) && !crate::table_definition::models::column_semantics(target_type, None).read_only {
         return if matches!(result_type, ScriptValueType::Money(_)) { Ok(()) } else {
-            Err(Status::invalid_argument("Transfer money target must return currency-tagged money"))
+            Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f36c06d3ef3c"))
         };
     }
     if target_type.eq_ignore_ascii_case("money") {
         let expected_currency = target_currency
-            .ok_or_else(|| Status::failed_precondition("Money target column has no currency"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1b89171a7198"))?;
         match result_type {
             ScriptValueType::Money(None) => Ok(()),
             ScriptValueType::Money(Some(currency)) if currency == expected_currency => Ok(()),
@@ -998,14 +996,10 @@ pub(crate) async fn validate_money_expression(
                 "Money target uses {}, but script returns {}",
                 expected_currency, currency
             ))),
-            _ => Err(Status::invalid_argument(
-                "Money target must return a value created by a money-* function or money column",
-            )),
+            _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-690affce408e")),
         }
     } else if matches!(result_type, ScriptValueType::Money(_)) {
-        Err(Status::invalid_argument(
-            "A money result can only be stored in a money target column",
-        ))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-58b70d15fc48"))
     } else {
         Ok(())
     }

@@ -73,7 +73,7 @@ pub(crate) async fn store_table_script(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
-    .ok_or_else(|| Status::not_found("Table definition not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
     crate::catalog::shared::features::require(&mut **tx, request.table_definition_id,
         common::proto::komp_ac::table_definition::CatalogFeature::Scripts).await?;
 
@@ -83,7 +83,7 @@ pub(crate) async fn store_table_script(
         request.script = naming.to_stored(&request.script)?;
     }
     if SYSTEM_COLUMNS.contains(&request.target_column.as_str()) {
-        return Err(Status::invalid_argument("Cannot override a system column"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-78af9fb547a5"));
     }
     let physical_columns = crate::table_script::validation::physical_validation_columns(
         &mut **tx, table_def.id, table_def.columns.clone(),
@@ -106,7 +106,7 @@ pub(crate) async fn store_table_script(
     let target_column = stored_columns
         .into_iter()
         .find(|column| column.name == request.target_column)
-        .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5542691eaa4c"))?;
     if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only {
         return Err(Status::invalid_argument(format!(
             "Column '{}' is read-only",
@@ -219,9 +219,7 @@ pub(crate) async fn store_table_script(
         })
         .count();
     if aggregate_count > 16 {
-        return Err(Status::invalid_argument(
-            "A table script may contain at most 16 distinct related aggregates",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-78b7ac673cfe"));
     }
 
     if policy == ScriptWritePolicy::RestoreMissing {
@@ -230,7 +228,7 @@ pub(crate) async fn store_table_script(
         ).bind(table_def.id).bind(&stored_target_column).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if let Some((id, script, kind, description)) = existing {
             if script != stored_script || kind != column_type || description != request.description {
-                return Err(Status::failed_precondition("Existing script differs from imported configuration"));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-60c1bf92e524"));
             }
             return Ok(TableScriptResponse { id, warnings: String::new() });
         }
@@ -263,7 +261,7 @@ pub(crate) async fn store_table_script(
             if db_err.constraint()
                 == Some("table_scripts_table_definitions_id_target_column_key") =>
         {
-            Status::already_exists("Script already exists for this column")
+            crate::i18n::status(tonic::Code::AlreadyExists, "server-38102dbef8da")
         }
         _ => crate::error::internal(format!("Failed to insert script: {}", e)),
     })?;
@@ -299,10 +297,7 @@ fn generate_warnings(
 
     // Check for many dependencies
     if dependencies.len() > 5 {
-        warnings.push(format!(
-            "Warning: Script has {} dependencies, which may affect processing performance.",
-            dependencies.len()
-        ));
+        warnings.push(crate::i18n::text_args("server-script-dependency-warning", &[("count", dependencies.len().to_string())]));
     }
 
     warnings.join(" ")

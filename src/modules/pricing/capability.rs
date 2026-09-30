@@ -73,9 +73,7 @@ impl Capability for PricingCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Enable pricing in an individual profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f9a6f1aefc2b"));
         }
         Ok(())
     }
@@ -121,9 +119,7 @@ impl Capability for PricingCapability {
                      OR EXISTS (SELECT 1 FROM pricing_decisions WHERE sale_table_id = $1)",
             ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if used || !referenced_columns(&mut **tx, table_id).await?.is_empty() {
-                return Err(Status::failed_precondition(
-                    "This table is referenced by pricing configuration or saved pricing history",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-acc2f6db09f5"));
             }
         }
         if phase == DefinitionPhase::AfterChange {
@@ -164,9 +160,7 @@ impl Capability for PricingCapability {
                  OR EXISTS (SELECT 1 FROM pricing_list_revisions WHERE schema_id = $1 AND withdrawn_at IS NULL)",
         ).bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if used {
-            return Err(Status::failed_precondition(
-                "Disable pricing bindings and retire published lists before disabling pricing; saved history will be retained",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e22762e65046"));
         }
         Ok(())
     }
@@ -179,7 +173,7 @@ impl Capability for PricingCapability {
         let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pricing_decisions WHERE schema_id = $1)")
             .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if history {
-            return Err(Status::failed_precondition("The profile contains accepted pricing history and cannot be deleted"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ebbe1d9f81cc"));
         }
         for table in [
             tables::DECISIONS,

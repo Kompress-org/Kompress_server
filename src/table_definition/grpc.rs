@@ -317,9 +317,7 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<DeleteProfileResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         if rbac::role_of(&self.db_pool, &request).await? != rbac::SUPERADMIN {
-            return Err(Status::permission_denied(
-                "Only superadmin can delete an entire profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-e7e4d4eb1e5d"));
         }
         let response = delete_profile(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))

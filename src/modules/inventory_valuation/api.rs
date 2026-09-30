@@ -41,7 +41,7 @@ pub(super) async fn pool_description(
 ) -> Result<api::Pool, Status> {
     let row = sqlx::query("SELECT item_table_id, item_row_id, base_unit, currency, generation, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Inventory item pool not found in this profile"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4e487988372b"))?;
     let table: i64 = row
         .try_get("item_table_id")
         .map_err(crate::error::internal)?;
@@ -62,7 +62,7 @@ pub(super) async fn pool_description(
             id: target.id.to_string(), location: Some(contract::location_value(target.location)), table_name,
             opening_mode: match target.mode { OpeningMode::CreateQuantity => api::OpeningMode::CreateQuantity, OpeningMode::AttachExistingQuantity => api::OpeningMode::AttachExisting } as i32,
             adopted_quantity: target.adopted.normalize().to_string(),
-            quantity_type: match target.quantity_type { QuantityType::Integer => api::StockQuantityType::Integer, QuantityType::Decimal => api::StockQuantityType::Decimal, QuantityType::Money => return Err(Status::data_loss("Physical stock target cannot use money quantities")) } as i32,
+            quantity_type: match target.quantity_type { QuantityType::Integer => api::StockQuantityType::Integer, QuantityType::Decimal => api::StockQuantityType::Decimal, QuantityType::Money => return Err(crate::i18n::status(tonic::Code::DataLoss, "server-e89529ae29f7")) } as i32,
         });
     }
     Ok(api::Pool {
@@ -261,9 +261,7 @@ pub(super) async fn workspace(
                     OperationState::Applied => api::OperationState::Applied,
                     OperationState::Cancelled => api::OperationState::Cancelled,
                     OperationState::Preparing => {
-                        return Err(Status::data_loss(
-                            "Incomplete inventory preview in recent operations",
-                        ));
+                        return Err(crate::i18n::status(tonic::Code::DataLoss, "server-abfdfcfd7d15"));
                     }
                 } as i32,
             });
@@ -306,14 +304,12 @@ pub(super) async fn create_pool(
         || input.reason.len() > 2048
         || input.reason.chars().any(char::is_control)
     {
-        return Err(Status::invalid_argument(
-            "Choose an explicit base unit and a printable stock-adoption reason",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-764e26baff35"));
     }
     let item = input
         .item
         .as_ref()
-        .ok_or_else(|| Status::invalid_argument("Choose the item catalogue row"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-41bd44f32e4c"))?;
     let identity = RecordIdentity {
         table_id: contract::id(&item.table_id)?,
         row_id: contract::id(&item.row_id)?,
@@ -327,9 +323,9 @@ pub(super) async fn create_pool(
     rbac::authorize_catalogue_read_on(&mut *tx, context.role, identity.table_id).await?;
     if let Some(row) = sqlx::query("SELECT request_fingerprint, result FROM inventory_operations WHERE schema_id = $1 AND actor_id = $2 AND request_key = $3")
         .bind(schema).bind(context.actor_id).bind(request_key).fetch_optional(&mut *tx).await.map_err(crate::error::internal)? {
-        if row.try_get::<String, _>("request_fingerprint").map_err(crate::error::internal)? != request_fingerprint { return Err(Status::already_exists("Inventory request key already has different inputs")); }
+        if row.try_get::<String, _>("request_fingerprint").map_err(crate::error::internal)? != request_fingerprint { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-f33f07f67c43")); }
         let applied: AppliedOperation = serde_json::from_value(row.try_get("result").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
-        let first = applied.pools.first().ok_or_else(|| Status::data_loss("Inventory adoption has no retained pool"))?;
+        let first = applied.pools.first().ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-eb6ee50fb678"))?;
         let result = pool_description(&mut tx, schema, context.role, first.pool_id).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         return Ok(result);
@@ -337,9 +333,7 @@ pub(super) async fn create_pool(
     let settings = Settings::load(&mut *tx, schema).await?;
     let source = table_source::load(&mut *tx, identity.table_id).await?;
     if source.schema_id != schema && source.schema != table_resolution::GLOBAL_SCHEMA_NAME {
-        return Err(Status::invalid_argument(
-            "Item catalogue belongs to another profile",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5f45d234dc8e"));
     }
     let kind: ManagedTableKind =
         sqlx::query_scalar("SELECT table_kind FROM table_definitions WHERE id = $1")
@@ -348,19 +342,15 @@ pub(super) async fn create_pool(
             .await
             .map_err(crate::error::internal)?;
     if kind != ManagedTableKind::Dynamic {
-        return Err(Status::invalid_argument(
-            "Choose an item from a user-defined catalogue",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c0c2e4a591d"));
     }
     if crate::tables_data::read_source_record(&mut *tx, identity.table_id, identity.row_id, &[]).await?.deleted {
-        return Err(Status::not_found("Item catalogue row is unavailable"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-f946f771df7c"));
     }
     let duplicate: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3)")
         .bind(schema).bind(identity.table_id).bind(identity.row_id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if duplicate {
-        return Err(Status::already_exists(
-            "This item already has an inventory cost pool in the profile",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-728b040771be"));
     }
     let operation_id: i64 = sqlx::query_scalar("INSERT INTO inventory_operations (schema_id, actor_id, request_key, request_fingerprint, operation_kind, reason, state, result) VALUES ($1, $2, $3, $4, $5, $6, 'preparing', '{}') RETURNING id")
         .bind(schema).bind(context.actor_id).bind(request_key).bind(request_fingerprint).bind(OperationKind::AdoptPool.storage()).bind(&input.reason).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
@@ -432,9 +422,7 @@ pub(super) async fn preview_on(
             OperationState::Applied => api::OperationState::Applied,
             OperationState::Cancelled => api::OperationState::Cancelled,
             OperationState::Preparing => {
-                return Err(Status::failed_precondition(
-                    "Inventory preparation has not completed",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a494afbdeeaf"));
             }
         } as i32,
         pools: Vec::new(),
@@ -574,9 +562,7 @@ pub(super) async fn position(
             calculation.state,
             CalculationState::Active | CalculationState::Superseded
         ) {
-            return Err(Status::failed_precondition(
-                "Choose an activated inventory calculation for historical reads",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-239756e6177f"));
         }
         let full = calculation.snapshot.verify()?;
         let cutoff = input.cutoff.map(contract::time).transpose()?;
@@ -614,7 +600,7 @@ pub(super) async fn position(
                 let revision = contract::id(&movement.accepted_cost_revision_id)?;
                 movement.cost_revision_reason = calculation.snapshot.inputs().cost_revisions().iter()
                     .find(|cost| cost.id == revision)
-                    .ok_or_else(|| Status::data_loss("Accepted inventory cost revision is missing"))?.reason.clone();
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-752cddd833b1"))?.reason.clone();
             }
         }
         result.remaining = Some(contract::amounts(
@@ -709,7 +695,7 @@ async fn refresh_status(
     else { read.rollback().await.map_err(crate::error::internal)?; }
     match current {
         Ok(current) if snapshot.as_ref() == Some(&current) => Ok((api::RefreshState::Current, Vec::new())),
-        _ => Ok((state, vec![api::RefreshWarning { problem: "ERP facts or valuation settings have changed, or inventory has not been refreshed.".into(), correction: "Refresh inventory to calculate current results.".into(), records: Vec::new() }])),
+        _ => Ok((state, vec![api::RefreshWarning { problem: crate::i18n::text("server-e9c87012f7b0").into(), correction: crate::i18n::text("server-04f757e661c4").into(), records: Vec::new() }])),
     }
 }
 
@@ -812,10 +798,10 @@ pub(super) async fn warning_targets(
                 "SELECT profile.name, definition.table_name FROM table_definitions definition JOIN schemas profile ON profile.id = definition.schema_id
                  WHERE definition.id = $1 AND definition.deleted = FALSE",
             ).bind(identity.table_id).fetch_optional(&mut *read).await.map_err(crate::error::internal)?
-                .ok_or_else(|| Status::not_found("Warning source table is unavailable"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-eded6db5bcb7"))?;
             let (deleted, revision) = if name == "quantity_ledger" {
                 if !crate::quantity_ledger::ledger::contains_record_in_transaction(&mut read, &profile_name, identity.row_id).await? {
-                    return Err(Status::not_found("Warning quantity record is unavailable"));
+                    return Err(crate::i18n::status(tonic::Code::NotFound, "server-632af7ab3a4d"));
                 }
                 (false, 0)
             } else if name == tables::POOLS {
@@ -823,7 +809,7 @@ pub(super) async fn warning_targets(
                 let exists: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                     "SELECT EXISTS (SELECT 1 FROM {} WHERE id = $1 AND {})", source.physical_relation(), source.scope_predicate(),
                 ))).bind(identity.row_id).fetch_one(&mut *read).await.map_err(crate::error::internal)?;
-                if !exists { return Err(Status::not_found("Warning inventory pool is unavailable")); }
+                if !exists { return Err(crate::i18n::status(tonic::Code::NotFound, "server-31b342f0a7b0")); }
                 (false, 0)
             } else {
                 let row = crate::tables_data::read_source_record(&mut *read, identity.table_id, identity.row_id, &[]).await?;

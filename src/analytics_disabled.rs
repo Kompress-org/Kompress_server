@@ -43,17 +43,13 @@ impl AnalyticsService for AnalyticsServiceImpl {
         &self,
         _request: Request<GetAnalyticsCatalogRequest>,
     ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
-        Err(Status::unimplemented(
-            "Analytics requires the datafusion feature",
-        ))
+        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-b6557cf50de8"))
     }
 
     async fn execute_analytics_query(
         &self,
         _request: Request<ExecuteAnalyticsQueryRequest>,
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
-        Err(Status::unimplemented(
-            "Analytics requires the datafusion feature",
-        ))
+        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-b6557cf50de8"))
     }
 }

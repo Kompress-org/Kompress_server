@@ -334,18 +334,18 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             let to = period.required("ToDtTm")?;
             let (from, to, complete) = period_dates(from, to)?;
             if !complete {
-                issues.push(model::issue(api::IssueKind::IncompleteCoverage, "Reporting period covers partial calendar days; continuous reconciliation is unconfirmed", false));
+                issues.push(model::issue(api::IssueKind::IncompleteCoverage, crate::i18n::text("server-31501f81db6c"), false));
             }
             if opening_date > from || closing_date != to {
                 issues.push(model::issue(
                     api::IssueKind::IncompleteCoverage,
-                    "Booked balance dates do not establish the reporting-period boundaries",
+                    crate::i18n::text("server-c5438fe6f699"),
                     false,
                 ));
             }
             (from, to)
         } else {
-            issues.push(model::issue(api::IssueKind::IncompleteCoverage, "Statement has no explicit reporting period; balance dates are shown and continuous reconciliation remains unconfirmed", false));
+            issues.push(model::issue(api::IssueKind::IncompleteCoverage, crate::i18n::text("server-ae1cb91f1531"), false));
             (opening_date, closing_date)
         };
         if from_date > to_date {

@@ -69,7 +69,7 @@ pub(crate) trait Capability {
     fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
 
     async fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: &str) -> Result<String, Status> {
-        Err(Status::failed_precondition("Capability does not resolve column roles"))
+        Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-11fc30dbc04e"))
     }
 
     fn operations(&self) -> &'static [&'static str] {
@@ -296,6 +296,6 @@ pub(crate) trait Capability {
         _operation: &str,
         _input: &serde_json::Value,
     ) -> Result<serde_json::Value, Status> {
-        Err(Status::unimplemented("Operation is not implemented"))
+        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-9734c6f5a73f"))
     }
 }

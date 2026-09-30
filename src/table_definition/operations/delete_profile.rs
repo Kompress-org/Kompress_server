@@ -25,9 +25,7 @@ pub async fn delete_profile(
     if is_reserved_schema(&profile_name)
         || profile_name.eq_ignore_ascii_case(crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
     {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be deleted",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6c0577e8375f"));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -100,9 +98,7 @@ pub async fn delete_profile(
         .await
         .map_err(|error| crate::error::internal(format!("Archived-row lookup failed: {error}")))?;
         if has_archived_rows {
-            return Err(Status::failed_precondition(
-                "The profile cannot be deleted because its tables contain historical data",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-652d815d3433"));
         }
     }
     let has_staged_import = sqlx::query_scalar::<_, bool>(
@@ -125,9 +121,7 @@ pub async fn delete_profile(
     if has_staged_import
         || has_posted_record_history
     {
-        return Err(Status::failed_precondition(
-            "The profile cannot be deleted because it contains document, import, posted-record, or accounting data",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
     }
 
     crate::capabilities::registry().delete_profile(&mut transaction, schema_id).await?;

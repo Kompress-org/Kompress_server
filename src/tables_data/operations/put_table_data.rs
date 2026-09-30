@@ -180,9 +180,7 @@ async fn put_table_data_attempt(
     let record_id = request.id;
     let expected_revision = request.expected_revision;
     if expected_revision < 1 {
-        return Err(Status::invalid_argument(
-            "Expected row revision must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a5be743ab7ed"));
     }
 
     // Fetch schema and table metadata
@@ -206,7 +204,7 @@ async fn put_table_data_attempt(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -449,7 +447,7 @@ async fn put_table_data_attempt(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
-        .ok_or_else(|| Status::not_found("Record not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674"))?;
 
     if !data.is_empty() || capability_options.is_some() {
         let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
@@ -762,7 +760,7 @@ async fn put_table_data_attempt(
             match col.as_str() {
                 "deleted" => "BOOLEAN",
                 _ if col.ends_with("_id") => "BIGINT",
-                _ => return Err(Status::invalid_argument("Invalid system column")),
+                _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-98ef13664fef")),
             }
         } else {
             columns
@@ -1054,7 +1052,7 @@ async fn put_table_data_attempt(
 
     let updated_id = match result {
         Ok(Some(id)) => id,
-        Ok(None) => return Err(Status::not_found("Record not found")),
+        Ok(None) => return Err(crate::i18n::status(tonic::Code::NotFound, "server-60de363f3674")),
         Err(e) => {
             if let Some(status) = dangling_link_status(&e, &column_mappings) {
                 return Err(status);

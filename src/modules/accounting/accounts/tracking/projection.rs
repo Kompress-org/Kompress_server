@@ -146,9 +146,7 @@ pub async fn ensure_account(
     _db_pool: &PgPool,
     _request: EnsureAccountRequest,
 ) -> Result<Account, Status> {
-    Err(Status::failed_precondition(
-        "Accounts must be created as rows in the profile's dynamic ACCOUNT table",
-    ))
+    Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-463590062e0c"))
 }
 
 pub(crate) async fn resolve_account_path_id(
@@ -164,7 +162,7 @@ pub(crate) async fn resolve_account_path_id(
         accounting.profile_name(),
     )
     .await?
-    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
     let source = format!(
         "{}.{}",
         quote_identifier(accounting.profile_name()),
@@ -222,7 +220,7 @@ pub async fn resolve_external_account_id(
         profile_name,
     )
     .await?
-    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
     let source = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -265,7 +263,7 @@ pub(crate) async fn validate_account_id(
     let (source_table, source_column) = crate::modules::accounting::account_source_for_profile(
         db_pool, profile_name,
     ).await?
-    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-0e4b405d09a8"))?;
     let source = format!("{}.{}", quote_identifier(profile_name), quote_identifier(&source_table));
     let stored_currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.denomination_currency
@@ -655,7 +653,7 @@ async fn post_account_change(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update account {column}: {error}")))?;
     if updated.rows_affected() != 1 {
-        return Err(Status::not_found("Account was not found in this profile"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-17f450c97ece"));
     }
     Ok(())
 }

@@ -29,7 +29,7 @@ impl Capability for SalesCapability {
     }
     fn profile_blueprint(&self) -> Option<Self::ProfileBlueprint> { Some(blueprint::SalesBlueprint) }
     async fn activate(&self, _tx: &mut Transaction<'_, Postgres>, context: ModuleContext<'_>) -> Result<(), Status> {
-        if context.global { return Err(Status::invalid_argument("Sales belongs to an individual profile")); }
+        if context.global { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7aff879f7682")); }
         Ok(())
     }
     async fn row_input(&self, pool: &sqlx::PgPool, input: &mut RowInput<'_, ()>) -> Result<(), Status> {
@@ -74,7 +74,7 @@ impl Capability for SalesCapability {
             "SELECT EXISTS (SELECT 1 FROM {sales}sales_bindings WHERE table_id = $1)
                  OR EXISTS (SELECT 1 FROM {sales}sales_line_bindings l JOIN table_definition_columns c ON c.id = l.link_column_id WHERE c.table_definition_id = $1)"))
             .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-        if used { return Err(Status::failed_precondition("Detach the Sales binding before deleting its table")); }
+        if used { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-4f759b26416f")); }
         Ok(())
     }
     async fn profile_copy(&self, tx: &mut Transaction<'_, Postgres>, phase: crate::capabilities::contracts::ProfileCopyPhase, context: &crate::capabilities::contracts::ProfileCopyContext<'_>) -> Result<(), Status> {

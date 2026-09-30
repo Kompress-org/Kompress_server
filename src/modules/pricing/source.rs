@@ -83,9 +83,7 @@ pub(super) fn column(columns: &[SourceColumn], id: i64) -> Result<SourceColumn, 
         .find(|column| column.id == id)
         .cloned()
         .ok_or_else(|| {
-            Status::invalid_argument(
-                "Selected pricing column does not belong to the configured table",
-            )
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-cf3e907b131a")
         })
 }
 
@@ -106,7 +104,7 @@ pub(super) struct PriceSource {
 impl PriceSource {
     pub(super) fn currency(&self) -> Result<&str, Status> {
         let currency = self.price.currency.as_deref().ok_or_else(|| {
-            Status::failed_precondition("Price column requires currency metadata")
+            crate::i18n::status(tonic::Code::FailedPrecondition, "server-154dfc3200ef")
         })?;
         crate::column_types::money::require_iso_currency_code(currency)
             .map_err(Status::invalid_argument)?;
@@ -128,15 +126,13 @@ impl PriceSource {
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Pricing source not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-cb151c6598a5"))?;
         let table_id = row
             .try_get("entry_table_id")
             .map_err(crate::error::internal)?;
         let table = table_source::load(&mut *connection, table_id).await?;
         if table.schema_id != schema_id {
-            return Err(Status::invalid_argument(
-                "Price entries must belong to the pricing profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4001d117b794"));
         }
         let columns = columns(&mut *connection, table_id).await?;
         let required = |name: &str| -> Result<SourceColumn, Status> {
@@ -169,9 +165,7 @@ impl PriceSource {
         .await
         .map_err(crate::error::internal)?;
         if source.list.require_link()? != list_table {
-            return Err(Status::invalid_argument(
-                "Price list column must link to this profile's price lists",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-acea195499cc"));
         }
         source.item.require_link()?;
         if let Some(customer) = &source.customer {
@@ -205,9 +199,7 @@ impl PriceSource {
                 .as_ref()
                 .is_some_and(|customer| required_ids.contains(&customer.id))
         {
-            return Err(Status::invalid_argument(
-                "Each pricing field must use a distinct column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0823c66e591a"));
         }
         Ok(source)
     }
@@ -263,7 +255,7 @@ impl PriceSource {
                         .map(|id| {
                             RecordIdentity::new(
                                 customer_table.ok_or_else(|| {
-                                    Status::data_loss("Price customer target is missing")
+                                    crate::i18n::status(tonic::Code::DataLoss, "server-1e0f51c19c0d")
                                 })?,
                                 id,
                             )

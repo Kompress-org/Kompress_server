@@ -65,20 +65,14 @@ impl UnitConversion {
                 || unit.chars().count() > 32
                 || unit.chars().any(char::is_control)
             {
-                return Err(Status::invalid_argument(
-                    "Stock units must contain 1 to 32 printable characters without surrounding whitespace",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-90c2d846f42b"));
             }
         }
         if self.numerator <= Decimal::ZERO || self.denominator <= Decimal::ZERO {
-            return Err(Status::invalid_argument(
-                "Unit conversion requires positive numerator and denominator",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4b1e5e3c8799"));
         }
         if self.base == self.input && self.numerator != self.denominator {
-            return Err(Status::invalid_argument(
-                "The base unit cannot have a nonidentity conversion to itself",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e2e51c426d0d"));
         }
         Ok(())
     }
@@ -86,9 +80,7 @@ impl UnitConversion {
     pub fn convert(&self, quantity: Decimal) -> Result<Decimal, Status> {
         self.validate()?;
         if quantity < Decimal::ZERO {
-            return Err(Status::invalid_argument(
-                "Stock quantity cannot be negative",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-36235a5b1946"));
         }
         exact_decimal(&(rational(quantity) * rational(self.numerator) / rational(self.denominator)))
             .map_err(Status::out_of_range)
@@ -140,7 +132,7 @@ impl Binding {
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Inventory binding not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4abc9cd74965"))?;
         let source_table_id: i64 = row
             .try_get("source_table_id")
             .map_err(crate::error::internal)?;
@@ -154,16 +146,12 @@ impl Binding {
         let available: Vec<i64> = sqlx::query_scalar("SELECT id FROM table_definitions WHERE id = ANY($1) AND deleted = FALSE ORDER BY id")
             .bind(&tables).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if available != tables {
-            return Err(Status::invalid_argument(
-                "Inventory source/header table is unavailable",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e033ac50a27"));
         }
         for table_id in &tables {
             let source = table_source::load(&mut *connection, *table_id).await?;
             if source.schema_id != schema_id {
-                return Err(Status::invalid_argument(
-                    "Inventory documents must belong to their valuation profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-956f2a908584"));
             }
         }
         let rows = sqlx::query(
@@ -199,9 +187,7 @@ impl Binding {
             let field_type: String = row.try_get("field_type").map_err(crate::error::internal)?;
             let declared_link = crate::table_definition::models::link_target(&field_type).is_some();
             if declared_link != target_table_id.is_some() {
-                return Err(Status::invalid_argument(
-                    "Inventory link type and catalog target metadata disagree",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1c69d6c1f668"));
             }
             let kind = if target_table_id.is_some() {
                 ColumnKind::Link
@@ -240,9 +226,7 @@ impl Binding {
         let required = |name: &str| -> Result<Column, Status> {
             let id: i64 = row.try_get(name).map_err(crate::error::internal)?;
             columns.get(&id).cloned().ok_or_else(|| {
-                Status::invalid_argument(
-                    "Inventory column is not in the configured source/header tables",
-                )
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-81e07ceb01ae")
             })
         };
         let optional = |name: &str| -> Result<Option<Column>, Status> {
@@ -250,9 +234,7 @@ impl Binding {
                 .map_err(crate::error::internal)?
                 .map(|id| {
                     columns.get(&id).cloned().ok_or_else(|| {
-                        Status::invalid_argument(
-                            "Inventory column is not in the configured source/header tables",
-                        )
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-81e07ceb01ae")
                     })
                 })
                 .transpose()
@@ -304,14 +286,12 @@ impl Binding {
         {
             let target = column
                 .target_table_id
-                .ok_or_else(|| Status::invalid_argument("Inventory link has no catalog target"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-594feb546cdd"))?;
             let linked = table_source::load(&mut *connection, target).await?;
             if linked.schema_id != schema_id
                 && !(column.id == binding.item.id && linked.schema == GLOBAL_SCHEMA_NAME)
             {
-                return Err(Status::invalid_argument(
-                    "Only item directories may be shared; other inventory references must remain in this profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1c94169ef249"));
             }
         }
         Ok(binding)
@@ -320,9 +300,7 @@ impl Binding {
     pub fn validate(&self) -> Result<(), Status> {
         self.units.validate()?;
         if self.source_table_id <= 0 || self.schema_id <= 0 || self.id <= 0 {
-            return Err(Status::invalid_argument(
-                "Invalid inventory binding identity",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-da1e3b8137df"));
         }
         self.item.require(&[ColumnKind::Link])?;
         self.quantity
@@ -335,9 +313,7 @@ impl Binding {
             .chain(self.original.iter())
         {
             if column.table_id != self.source_table_id {
-                return Err(Status::invalid_argument(
-                    "Item, quantity, amount and original movement must come from the source line",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-44dde2d6746b"));
             }
         }
         match (self.header_table_id, &self.header_link) {
@@ -347,9 +323,7 @@ impl Binding {
                     && link.table_id == self.source_table_id
                     && link.target_table_id == Some(header) => {}
             _ => {
-                return Err(Status::invalid_argument(
-                    "Document lines require a valid link to a distinct header table",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b754b93df8f7"));
             }
         }
         for column in self
@@ -363,19 +337,15 @@ impl Binding {
         if let Some(amount) = &self.amount {
             amount.require(&[ColumnKind::Money])?;
             require_iso_currency_code(amount.currency.as_deref().ok_or_else(|| {
-                Status::invalid_argument("Inventory amount requires currency metadata")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-1d8785dbd00d")
             })?)
             .map_err(Status::invalid_argument)?;
         }
         if self.effect.requires_amount() && self.amount.is_none() {
-            return Err(Status::invalid_argument(
-                "This inventory document role requires an accepted amount column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e5e63f6b10c8"));
         }
         if self.effect.requires_original() && self.original.is_none() {
-            return Err(Status::invalid_argument(
-                "This inventory document role requires an original-movement link",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b0ee9240879"));
         }
         match (&self.provisional, &self.estimate_reason, &self.estimate_date) {
             (None, None, None) => {}
@@ -384,7 +354,7 @@ impl Binding {
                 reason.require(&[ColumnKind::Text])?;
                 date.require(&[ColumnKind::Date])?;
             }
-            _ => return Err(Status::invalid_argument("Provisional opening stock and receipts require a boolean flag, estimate reason and estimate date mapping")),
+            _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e96ee0335b42")),
         }
         if let Some(date) = &self.accounting_date { date.require(&[ColumnKind::Date])?; }
         if matches!(
@@ -392,15 +362,11 @@ impl Binding {
             BindingEffect::Transfer | BindingEffect::Dispatch
         ) && (self.location.is_none() || self.destination.is_none())
         {
-            return Err(Status::invalid_argument(
-                "Transfers require source and destination location links",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2b6e3de9db72"));
         }
         if let (Some(from), Some(to)) = (&self.location, &self.destination) {
             if from.id == to.id || from.target_table_id != to.target_table_id {
-                return Err(Status::invalid_argument(
-                    "Transfer locations require distinct columns into the same location directory",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ee92953e9fba"));
             }
         }
         match (self.trigger, &self.posting) {
@@ -408,15 +374,11 @@ impl Binding {
             (PostingTrigger::BooleanTransition, Some(column)) => {
                 column.require(&[ColumnKind::Boolean])?;
                 if column.table_id != self.header_table_id.unwrap_or(self.source_table_id) {
-                    return Err(Status::invalid_argument(
-                        "Posting state must belong to the document header when one is configured",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-06b5f971b9e6"));
                 }
             }
             _ => {
-                return Err(Status::invalid_argument(
-                    "A posting flag requires a boolean column; row and contribution triggers do not",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cec1c9dfe007"));
             }
         }
         match (self.ownership, &self.owned) {
@@ -425,9 +387,7 @@ impl Binding {
                 column.require(&[ColumnKind::Boolean])?
             }
             _ => {
-                return Err(Status::invalid_argument(
-                    "Ownership flag mapping must match the selected ownership policy",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-671d70405259"));
             }
         }
         let roles = [&self.item, &self.quantity, &self.date]
@@ -450,14 +410,10 @@ impl Binding {
                 || (column.kind == ColumnKind::Link
                     && column.target_table_id.is_none_or(|id| id <= 0))
             {
-                return Err(Status::invalid_argument(
-                    "Inventory role has an invalid catalog identity",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c14ef00544a4"));
             }
             if !ids.insert(column.id) {
-                return Err(Status::invalid_argument(
-                    "An inventory column cannot serve conflicting roles",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b97b2eb9308c"));
             }
         }
         Ok(())

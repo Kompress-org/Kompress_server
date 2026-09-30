@@ -153,15 +153,11 @@ async fn quote_with_provider(
     }
     let quote = provider.quote(connection, request).await?;
     if quote.converted.currency() != request.target_currency {
-        return Err(Status::failed_precondition(
-            "Conversion module returned the wrong currency",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f9bef06768ea"));
     }
     if crate::column_types::money::round_money(quote.converted, request.rounding) != quote.converted
     {
-        return Err(Status::failed_precondition(
-            "Conversion module did not apply the requested rounding",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-34293b9b61a8"));
     }
     if quote.details.target_units.is_some() != quote.details.source_units.is_some()
         || quote
@@ -173,9 +169,7 @@ async fn quote_with_provider(
             .source_units
             .is_some_and(|value| value <= Decimal::ZERO)
     {
-        return Err(Status::failed_precondition(
-            "Conversion module returned an invalid quote",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6d4523117770"));
     }
     Ok(ConversionResult {
         original: request.original,
@@ -209,16 +203,14 @@ async fn convert_with_provider(
         .fetch_optional(&mut **tx)
         .await
         .map_err(db)?
-        .ok_or_else(|| Status::not_found("Conversion profile does not exist"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-47ad1b62bddf"))?;
     match &context.target {
         ConversionTarget::Record(target) => {
             if target.record_id <= 0
                 || target.row_revision <= 0
                 || target.column_physical_name.trim().is_empty()
             {
-                return Err(Status::invalid_argument(
-                    "Invalid conversion record reference",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5f3dcd2fae19"));
             }
             let exists = sqlx::query_scalar::<_, bool>(
                 r#"SELECT EXISTS (
@@ -238,23 +230,19 @@ async fn convert_with_provider(
             .await
             .map_err(db)?;
             if !exists {
-                return Err(Status::invalid_argument(
-                    "Conversion target is not a column in this profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-18a973c4c2c0"));
             }
         }
         ConversionTarget::Operation { name, reference } => {
             if name.trim().is_empty() || reference.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "Conversion operation name and reference are required",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1ce28f24160"));
             }
         }
     };
     let result = quote_with_provider(&mut **tx, request, module_id, provider).await?;
     let record = provider.record(tx, request, &context, &result).await?;
     if record.record_id <= 0 || record.table_definition_id <= 0 {
-        return Err(Status::failed_precondition("Conversion module returned an invalid history reference"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c3774e0f3f3"));
     }
     Ok(ConversionReceipt {
         conversion: result,

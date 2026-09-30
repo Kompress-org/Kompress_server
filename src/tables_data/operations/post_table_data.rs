@@ -357,7 +357,7 @@ async fn post_table_data_attempt(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
-    let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
+    let table_def = table_def.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -639,9 +639,7 @@ async fn post_table_data_attempt(
                 || previous.1 != table_name
                 || previous.2 != idempotency.request_hash
             {
-                return Err(Status::failed_precondition(
-                    "Idempotency key was already used for a different request",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d186595a99cf"));
             }
 
             let (Some(inserted_id), Some(row_revision)) = (previous.3, previous.4) else {
@@ -799,7 +797,7 @@ async fn post_table_data_attempt(
             match col.as_str() {
                 "deleted" => "BOOLEAN",
                 _ if col.ends_with("_id") => "BIGINT",
-                _ => return Err(Status::invalid_argument("Invalid system column")),
+                _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-98ef13664fef")),
             }
         } else {
             columns
@@ -1072,7 +1070,7 @@ async fn post_table_data_attempt(
     }
 
     if columns_list.is_empty() {
-        return Err(Status::invalid_argument("No valid columns to insert"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c515ecaf3da8"));
     }
 
     // SQL INJECTION chatgpt said its safe I didnt verify

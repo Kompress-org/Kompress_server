@@ -42,9 +42,9 @@ pub async fn list_internal_errors(
         i64::from(payload.limit.min(500))
     };
     let offset = i64::try_from(payload.offset)
-        .map_err(|_| Status::invalid_argument("offset is too large"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6b3a1a36fea6"))?;
     let sort = InternalErrorSort::try_from(payload.sort)
-        .map_err(|_| Status::invalid_argument("Unknown internal error sort"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-671458109f82"))?;
 
     let mut count = QueryBuilder::<Postgres>::new(
         "SELECT COUNT(*) FROM internal_errors error_entry WHERE TRUE",
@@ -98,9 +98,9 @@ pub async fn get_internal_error(
 ) -> Result<Response<InternalError>, Status> {
     let role = rbac::role_of(pool, &request).await?;
     let reference_id = parse_uuid(&request.get_ref().reference_id, "reference_id")?
-        .ok_or_else(|| Status::invalid_argument("reference_id is required"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-3addd497ef07"))?;
     if !rbac::may_lookup_internal_error(&role, reference_id)? {
-        return Err(Status::permission_denied("Role may not read this error diagnostic"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-3d696ea95852"));
     }
     let row = sqlx::query_as::<_, InternalErrorRow>(
         r#"SELECT error_entry.reference_id, error_entry.user_id, error_entry.username,
@@ -112,7 +112,7 @@ pub async fn get_internal_error(
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found("Internal error reference not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d16816c7c733"))?;
     Ok(Response::new(row.into()))
 }
 
@@ -121,9 +121,7 @@ async fn authorize<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status>
     if rbac::is_structural(&role) {
         Ok(())
     } else {
-        Err(Status::permission_denied(
-            "Only admin or superadmin may browse internal error diagnostics",
-        ))
+        Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-159db7fdb082"))
     }
 }
 
@@ -132,9 +130,7 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         && payload.occurred_to_unix_seconds != 0
         && payload.occurred_from_unix_seconds > payload.occurred_to_unix_seconds
     {
-        return Err(Status::invalid_argument(
-            "occurred_from_unix_seconds must not be after occurred_to_unix_seconds",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c9dc87f93f6e"));
     }
     Ok(Filters {
         reference_id: parse_uuid(&payload.reference_id, "reference_id")?,
@@ -144,12 +140,12 @@ fn parse_filters(payload: &ListInternalErrorsRequest) -> Result<Filters, Status>
         occurred_from: (payload.occurred_from_unix_seconds != 0)
             .then(|| Timestamp::from_second(payload.occurred_from_unix_seconds)
                 .map(jiff_sqlx::Timestamp::from)
-                .map_err(|_| Status::invalid_argument("occurred_from_unix_seconds is outside the supported range")))
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-fdefae897a84")))
             .transpose()?,
         occurred_to: (payload.occurred_to_unix_seconds != 0)
             .then(|| Timestamp::from_second(payload.occurred_to_unix_seconds)
                 .map(jiff_sqlx::Timestamp::from)
-                .map_err(|_| Status::invalid_argument("occurred_to_unix_seconds is outside the supported range")))
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f8053ae5fa9a")))
             .transpose()?,
     })
 }

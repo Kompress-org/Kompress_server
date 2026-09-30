@@ -40,7 +40,7 @@ async fn require_source_access(
 impl FinancialReportsService {
     async fn authorize<T>(&self, request: &Request<T>, profile: &str) -> Result<String, Status> {
         if profile.trim().is_empty() {
-            return Err(Status::invalid_argument("profile_name is required"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64a87b5c1606"));
         }
         let role = rbac::role_of(&self.db_pool, request).await?;
         rbac::authorize_journal_for_role(&role, profile, rbac::action::READ)?;
@@ -62,7 +62,7 @@ impl FinancialReportsService {
                )"#,
         ).bind(id).bind(profile).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if !exists {
-            return Err(Status::permission_denied("The source account catalogue is no longer accessible"));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-289a253ce037"));
         }
         rbac::authorize_catalogue_read_on(&mut **tx, role, id).await
     }
@@ -129,7 +129,7 @@ impl FinancialReports for FinancialReportsService {
         let selection = ActivitySelection::parse(request.get_ref())?;
         let body = request.get_ref();
         if matches!(selection, ActivitySelection::IncludeOpen) {
-            return Err(Status::failed_precondition("Reports including open journals are preview-only; select posted journals to finalize"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-390bfe799186"));
         }
         let role = self.authorize(&request, &body.profile_name).await?;
         let actor = rbac::claims(&request)?.sub;
@@ -174,7 +174,7 @@ impl FinancialReports for FinancialReportsService {
     ) -> Result<Response<SavedFinancialReport>, Status> {
         let body = request.get_ref();
         if body.report_id <= 0 {
-            return Err(Status::invalid_argument("report_id must be positive"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2134afc1949d"));
         }
         let role = self.authorize(&request, &body.profile_name).await?;
         let mut tx = self.begin(true).await?;
@@ -184,7 +184,7 @@ impl FinancialReports for FinancialReportsService {
                FROM financial_report_snapshots report JOIN schemas profile ON profile.id = report.schema_id
                WHERE profile.name = $1 AND report.id = $2"#,
         ).bind(&body.profile_name).bind(body.report_id).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Saved financial report was not found in this profile"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d16da4bdc5ea"))?;
         self.authorize_catalogue(
             &mut tx,
             &role,
@@ -247,9 +247,7 @@ impl FinancialReports for FinancialReportsService {
     ) -> Result<Response<ListFinancialReportsResponse>, Status> {
         let body = request.get_ref();
         if body.before_id < 0 || body.limit > 100 {
-            return Err(Status::invalid_argument(
-                "before_id must be nonnegative and limit must not exceed 100",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c613d1884e3f"));
         }
         let limit = if body.limit == 0 { 25 } else { body.limit };
         let role = self.authorize(&request, &body.profile_name).await?;

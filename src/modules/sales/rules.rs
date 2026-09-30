@@ -8,9 +8,7 @@ use tonic::Status;
 fn text(value: &Value) -> Result<&str, Status> {
     match value.kind.as_ref() {
         Some(Kind::StringValue(value)) => Ok(value),
-        _ => Err(Status::invalid_argument(
-            "Sales state must be a canonical text value",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ec4da3fcc6d9")),
     }
 }
 
@@ -20,7 +18,7 @@ pub(super) fn parent_id(value: &Value) -> Result<i64, Status> {
         Some(Kind::StructValue(value)) => value
             .fields
             .get("id")
-            .ok_or_else(|| Status::invalid_argument("Sales link identity is required"))
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-56b7ecd80236"))
             .and_then(parent_id),
         Some(Kind::NumberValue(value))
             if value.is_finite()
@@ -30,9 +28,7 @@ pub(super) fn parent_id(value: &Value) -> Result<i64, Status> {
         {
             Ok(*value as i64)
         }
-        _ => Err(Status::invalid_argument(
-            "Sales line requires a document link",
-        )),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c")),
     }
 }
 
@@ -66,12 +62,10 @@ pub(super) async fn guard(
         if context.mutation == RowMutation::Insert {
             let state =
                 model::state(text(supplied.ok_or_else(|| {
-                    Status::invalid_argument("Sales state is required")
+                    crate::i18n::status(tonic::Code::InvalidArgument, "server-4ce506371e54")
                 })?)?)?;
             if state != SaleState::Draft {
-                return Err(Status::failed_precondition(
-                    "Create Sales documents as drafts",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-da030b8e32f5"));
             }
             return Ok(());
         }
@@ -91,16 +85,14 @@ pub(super) async fn guard(
         let from = model::state(
             current
                 .as_deref()
-                .ok_or_else(|| Status::failed_precondition("Sales document has no state"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b86b1a21520c"))?,
         )?;
         model::validate_state(kind, from)?;
         if context.mutation == RowMutation::Delete {
             return if from == SaleState::Draft {
                 Ok(())
             } else {
-                Err(Status::failed_precondition(
-                    "Only draft Sales documents can be deleted",
-                ))
+                Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9fb9d1640def"))
             };
         }
         let to = supplied
@@ -109,13 +101,11 @@ pub(super) async fn guard(
             .unwrap_or(from);
         model::transition(kind, from, to)?;
         if !configured && to != from {
-            return Err(Status::failed_precondition("Complete the Sales customer and total setup before changing document state"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2b13cef25abc"));
         }
         let other_fields = changes.is_some_and(|row| row.keys().any(|key| key != &state_column));
         if (from != SaleState::Draft || to != from) && other_fields {
-            return Err(Status::failed_precondition(
-                "Save draft changes separately; agreed Sales data is locked",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bfa7fe33634d"));
         }
         return Ok(());
     }
@@ -153,15 +143,13 @@ pub(super) async fn guard(
         .map_err(crate::error::internal)?;
         parents.insert(
             previous
-                .ok_or_else(|| Status::failed_precondition("Sales line has no parent document"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-a67d661d57e4"))?,
         );
     }
     if let Some(value) = context.changes.and_then(|row| row.get(&link)) {
         parents.insert(parent_id(value)?);
     } else if context.mutation == RowMutation::Insert {
-        return Err(Status::invalid_argument(
-            "Sales line requires a document link",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6fdafa400b0c"));
     }
     let source = storage::ordinary(&mut *tx, context.table.schema_id, document_table).await?;
     for parent in parents {
@@ -178,11 +166,9 @@ pub(super) async fn guard(
         .map_err(crate::error::internal)?;
         let value = value
             .flatten()
-            .ok_or_else(|| Status::failed_precondition("Sales parent document is unavailable"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c239c844aa1"))?;
         if model::state(&value)? != SaleState::Draft {
-            return Err(Status::failed_precondition(
-                "Sales lines can change only while their document is a draft",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f8bb169a952"));
         }
     }
     Ok(())

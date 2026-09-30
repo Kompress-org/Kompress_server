@@ -103,7 +103,7 @@ pub(crate) async fn authorize_table_action<T>(
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
     Ok(claims.sub)
 }
 
@@ -151,10 +151,10 @@ pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) ->
             ))
         })?
         .to_str()
-        .map_err(|_| Status::invalid_argument("Idempotency key must be valid ASCII"))
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-78c3f34d7749"))
         .and_then(|value| {
             Uuid::parse_str(value)
-                .map_err(|_| Status::invalid_argument("Idempotency key must be a valid UUID"))
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-728842f285b3"))
         })?;
 
     let operation_created_at = request
@@ -167,24 +167,18 @@ pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) ->
             ))
         })?
         .to_str()
-        .map_err(|_| Status::invalid_argument("Operation creation time must be valid ASCII"))?
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b78f705e927b"))?
         .parse::<Timestamp>()
         .map_err(|_| {
-            Status::invalid_argument(
-                "Operation creation time must be an RFC 3339 timestamp with an offset",
-            )
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-8e3e97f951a3")
         })?;
 
     let age = now.duration_since(operation_created_at);
     if age > MAX_OPERATION_AGE {
-        return Err(Status::failed_precondition(
-            "Operation is older than the maximum age of 24 hours",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f3280b1a34bd"));
     }
     if age < -MAX_FUTURE_CLOCK_SKEW {
-        return Err(Status::failed_precondition(
-            "Operation creation time is more than one hour in the future",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0085437c4245"));
     }
 
     Ok(idempotency_key)
@@ -206,7 +200,7 @@ pub(crate) async fn load_user_table_preferences(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load user preferences: {}", error)))?
-    .ok_or_else(|| Status::unauthenticated("Authenticated user not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-eef4a543bd2b"))?;
     validate_timezone(&preferences.0).map_err(|error| {
         crate::error::internal(format!(
             "Stored user timezone is invalid: {}",
@@ -263,7 +257,7 @@ impl TablesData for TablesDataService {
             .get_ref()
             .row
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13"))?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -277,10 +271,10 @@ impl TablesData for TablesDataService {
         let request = request.into_inner();
         let row = request
             .row
-            .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4c80be225b13"))?;
         let selection = request
             .conversion_options
-            .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69"))?;
         let options = crate::capabilities::for_profile(&self.db_pool, &row.profile_name).await?
             .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
         let response = crate::tables_data::operations::post_table_data::post_table_data_idempotent_with_options_for_timezone(
@@ -304,7 +298,7 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
             .sub;
         let import_id = crate::tables_data::import::begin(
             &self.db_pool,
@@ -324,7 +318,7 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let profile_name =
@@ -361,16 +355,14 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let (profile_name, tables, committed_rows) =
             crate::tables_data::import::staged_tables_for_actor(&self.db_pool, import_id, actor_id)
                 .await?;
         if tables.is_empty() && committed_rows.is_none() {
-            return Err(Status::failed_precondition(
-                "Import contains no staged rows",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2a721fbefb6f"));
         }
         for table_name in &tables {
             authorize_table_action(
@@ -403,7 +395,7 @@ impl TablesData for TablesDataService {
         let actor_id = request
             .extensions()
             .get::<Claims>()
-            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
             .sub;
         let import_id = parse_import_id(&request.get_ref().import_id)?;
         let success = crate::tables_data::import::abort(&self.db_pool, import_id, actor_id).await?;
@@ -444,7 +436,7 @@ impl TablesData for TablesDataService {
             .get_ref()
             .update
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b"))?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -457,10 +449,10 @@ impl TablesData for TablesDataService {
         let request = request.into_inner();
         let update = request
             .update
-            .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f474cd7e646b"))?;
         let selection = request
             .conversion_options
-            .ok_or_else(|| Status::invalid_argument("conversion_options is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-626549e9da69"))?;
         let options = crate::capabilities::for_profile(&self.db_pool, &update.profile_name).await?
             .row_options(&crate::capabilities::RowOptionsRequest::Accounting(selection))?;
         let response = crate::tables_data::operations::put_table_data::put_table_data_with_confirmation_for_timezone(
@@ -486,7 +478,7 @@ impl TablesData for TablesDataService {
             .get_ref()
             .update
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd"))?;
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -499,7 +491,7 @@ impl TablesData for TablesDataService {
         let request = request.into_inner();
         let update = request
             .update
-            .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b1aac18444bd"))?;
         let response = put_table_data_confirmed_for_actor_timezone(
             &self.db_pool,
             update,
@@ -649,7 +641,7 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, rbac::guard::claims(&request)?.sub).await?;
         common::proto::komp_ac::tables_data::RowNavigationMode::try_from(request.get_ref().navigation_mode)
-            .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-c9f3fe2bed27"))?;
         crate::catalog::shared::table_resolution::require_data_scope(
             &self.db_pool, &request.get_ref().profile_name,
         ).await?;
@@ -740,7 +732,7 @@ impl TablesData for TablesDataService {
 }
 
 fn parse_import_id(value: &str) -> Result<Uuid, Status> {
-    Uuid::parse_str(value).map_err(|_| Status::invalid_argument("Import id must be a valid UUID"))
+    Uuid::parse_str(value).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-73baedf5d9b6"))
 }
 
 #[cfg(test)]

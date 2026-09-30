@@ -49,9 +49,7 @@ impl ReportingServiceImpl {
                 if !strict {
                     continue;
                 }
-                return Err(Status::failed_precondition(
-                    "Publish each dataset before publishing a dashboard that uses it",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2dc026ead7ee"));
             }
             let selected_version = dashboard.dataset_versions.iter()
                 .find(|reference| reference.dataset_id == id)
@@ -65,9 +63,7 @@ impl ReportingServiceImpl {
             let Some(report_definition::Content::Dataset(dataset)) = version.definition.0.content
             else {
                 if !strict { continue; }
-                return Err(Status::failed_precondition(
-                    "A dashboard dataset reference points to a dashboard",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-987fcde3e328"));
             };
             snapshots.push(ReportDatasetSnapshot {
                 dataset_id: id.into(),
@@ -147,7 +143,7 @@ impl ReportingServiceImpl {
     ) -> Result<ReportAsset, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let mode: ReportReadMode =
             enum_value(request.mode, "report read mode").map_err(Status::invalid_argument)?;
         let asset = store::load(&self.pool, &reference).await?;
@@ -190,7 +186,7 @@ impl ReportingServiceImpl {
                 )
             }
             ReportReadMode::Unspecified => {
-                Err(Status::invalid_argument("A report read mode is required"))
+                Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e87ee2dc48d"))
             }
         }
     }
@@ -202,10 +198,10 @@ impl ReportingServiceImpl {
     ) -> Result<ReportAsset, Status> {
         let mut reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let definition = request
             .definition
-            .ok_or_else(|| Status::invalid_argument("A definition is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2ae644f095a6"))?;
         reporting::validate_draft(&definition).map_err(Status::invalid_argument)?;
         let kind = reporting::asset_kind(&definition).map_err(Status::invalid_argument)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
@@ -248,14 +244,12 @@ impl ReportingServiceImpl {
     ) -> Result<ReportAsset, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let original = store::load(&self.pool, &reference).await?;
         actor.require_edit(&original)?;
         store::check_revision(&original, request.expected_revision)?;
         if original.archived {
-            return Err(Status::failed_precondition(
-                "Restore this asset before publishing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8a7ecb3ec888"));
         }
         reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
         parameters::validate_defaults(&original.draft, actor.today)?;
@@ -275,13 +269,11 @@ impl ReportingServiceImpl {
         actor.require_manage()?;
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let original = store::load(&self.pool, &reference).await?;
         store::check_revision(&original, request.expected_revision)?;
         if original.archived {
-            return Err(Status::failed_precondition(
-                "Restore this asset before publishing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8a7ecb3ec888"));
         }
         reporting::validate_definition(&original.draft).map_err(Status::invalid_argument)?;
         parameters::validate_defaults(&original.draft, actor.today)?;
@@ -296,7 +288,7 @@ impl ReportingServiceImpl {
         let next_version = asset
             .published_version
             .checked_add(1)
-            .ok_or_else(|| Status::resource_exhausted("Report version limit reached"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::ResourceExhausted, "server-8005f570c34e"))?;
         sqlx::query("INSERT INTO analytics_report_versions (asset_id, version, definition, datasets, created_by) VALUES ($1, $2, $3, $4, $5)")
             .bind(asset.id).bind(next_version).bind(&asset.draft).bind(Json(snapshots)).bind(actor.id)
             .execute(&mut *tx).await.map_err(store::database_error)?;
@@ -353,7 +345,7 @@ impl ReportingServiceImpl {
     ) -> Result<ReportAsset, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
         let version = store::version(&self.pool, &asset, request.version).await?;
@@ -381,7 +373,7 @@ impl ReportingServiceImpl {
         request: DeleteReportAssetRequest,
     ) -> Result<ReportMutationResult, Status> {
         let reference = request.asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let asset = store::load(&self.pool, &reference).await?;
         actor.require_edit(&asset)?;
         let deleted = sqlx::query(
@@ -401,7 +393,7 @@ impl ReportingServiceImpl {
     ) -> Result<ReportAsset, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         actor.require_edit(&store::load(&self.pool, &reference).await?)?;
         let schema_id = store::profile_id(&self.pool, &reference.profile_name).await?;
         let changed = sqlx::query(
@@ -431,8 +423,6 @@ impl ReportingServiceImpl {
         _definition: &ReportDefinition,
         _snapshots: &[ReportDatasetSnapshot],
     ) -> Result<(), Status> {
-        Err(Status::unimplemented(
-            "Publishing analytics reports requires the datafusion feature",
-        ))
+        Err(crate::i18n::status(tonic::Code::Unimplemented, "server-ce8cde581e13"))
     }
 }

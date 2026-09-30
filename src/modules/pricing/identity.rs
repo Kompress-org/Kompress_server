@@ -20,7 +20,7 @@ pub(super) async fn canonical(
         .ok()
         .and_then(|value| CompanySource::try_from(value).ok())
         .filter(|source| directory.allows(*source))
-        .ok_or_else(|| Status::data_loss("Company selection has an invalid provider"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-2cecf8170908"))?;
     let source_id = records::text(&company, "source_id")?;
     let target_name = if source == CompanySource::Manual {
         directory.manual_table()
@@ -33,7 +33,7 @@ pub(super) async fn canonical(
     if source == CompanySource::Manual {
         let row_id = source_id
             .parse::<i64>()
-            .map_err(|_| Status::data_loss("Manual company identity is invalid"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-5aea7c966a1b"))?;
         return RecordIdentity::new(target.table_definition_id, row_id);
     }
     let storage = table_source::load(&mut *connection, target.table_definition_id).await?;
@@ -47,7 +47,7 @@ pub(super) async fn canonical(
         .fetch_optional(connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::data_loss("Saved company provider identity is unavailable"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-7bb435de28e6"))?;
     RecordIdentity::new(
         target.table_definition_id,
         row.try_get("id").map_err(crate::error::internal)?,

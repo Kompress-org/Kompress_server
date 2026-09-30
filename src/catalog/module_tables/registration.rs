@@ -37,9 +37,7 @@ pub async fn register(
     let selected = crate::capabilities::for_profile_on(&mut **tx, profile_name).await?;
     let owner = crate::capabilities::runtime::TableOwner::try_from(owner_module)?;
     if !selected.permits_table_owner(owner) {
-        return Err(Status::failed_precondition(
-            "The table's module is not enabled",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-47842b38d83c"));
     }
     register_storage(tx, owner_module, schema_id, profile_name, spec).await
 }
@@ -60,7 +58,7 @@ pub(crate) async fn register_global_exposed(
     if spec.storage.catalog_managed()
         || !matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
     {
-        return Err(Status::invalid_argument("Global library tables must be read-only and unscoped"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cb1797c9568f"));
     }
     register_storage(tx, owner, schema_id, profile, &spec).await
 }
@@ -81,15 +79,13 @@ async fn register_storage(
         .await
         .map_err(crate::error::internal)?;
     if owner != profile_name {
-        return Err(Status::invalid_argument(
-            "Catalog owner does not match the profile",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c99d5cdbd41"));
     }
     if spec.storage.catalog_managed()
         && spec.storage.schema != profile_name
         && matches!(&spec.storage.row_scope, super::table_spec::RowScope::All)
     {
-        return Err(Status::invalid_argument("Catalog-managed shared storage requires a profile ownership column"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e424714b21af"));
     }
     super::storage_contract::provision_lifecycle(&mut **tx, spec).await?;
     super::storage_contract::validate(&mut **tx, spec).await?;
@@ -187,9 +183,7 @@ async fn register_storage(
         .bind(profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME)
         .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if collision {
-        return Err(Status::already_exists(
-            "Declared table conflicts with a visible table",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-d57c662e2218"));
     }
     let table_id = if let Some(existing) = existing {
         let previous: Option<String> = existing
@@ -199,9 +193,7 @@ async fn register_storage(
             .try_get("deleted")
             .map_err(crate::error::internal)?;
         if previous.is_none() || (previous.as_deref() != Some(owner_module) && !deleted) {
-            return Err(Status::already_exists(
-                "The declared table name belongs to another table",
-            ));
+            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-1f205b365877"));
         }
         let id: i64 = existing.try_get("id").map_err(crate::error::internal)?;
         if previous.as_deref() != Some(owner_module) {
@@ -366,9 +358,7 @@ async fn validate_column_changes(
          OR EXISTS (SELECT 1 FROM table_definition_link_projections WHERE source_column_id = ANY($2))",
     ).bind(table_id).bind(&changed).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if depended_on {
-        return Err(Status::failed_precondition(
-            "Declared columns cannot be removed or retyped while scripts or projections depend on them",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8731f2becd38"));
     }
     Ok(())
 }
@@ -409,9 +399,7 @@ pub(crate) async fn validate_deactivation(
              OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
         ).bind(id).bind(&ids).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_rows || linked {
-            return Err(Status::failed_precondition(
-                "Module tables still contain rows, history, or incoming links",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1ba8150efb19"));
         }
     }
     Ok(())

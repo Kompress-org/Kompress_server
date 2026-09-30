@@ -44,7 +44,7 @@ impl CompaniesService {
             let recent = self
                 .recent
                 .lock()
-                .map_err(|_| Status::internal("Company cache unavailable"))?;
+                .map_err(|_| crate::i18n::status(tonic::Code::Internal, "server-87bf7b6968b3"))?;
             if let Some((_, record)) = recent
                 .iter()
                 .find(|(time, record)| record.key == *key && time.elapsed() < Duration::from_secs(120))
@@ -55,15 +55,15 @@ impl CompaniesService {
         let _permit = self
             .requests
             .try_acquire()
-            .map_err(|_| Status::resource_exhausted("Company lookup is busy; retry shortly"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::ResourceExhausted, "server-4e34b4dc6267"))?;
         let record = self.registry.detail(key).await.map_err(|error| {
             tracing::warn!("Company registry detail lookup failed: {error}");
-            Status::unavailable("Company registry is unavailable; retry shortly")
+            crate::i18n::status(tonic::Code::Unavailable, "server-4c1f36d79936")
         })?;
         let mut recent = self
             .recent
             .lock()
-            .map_err(|_| Status::internal("Company cache unavailable"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::Internal, "server-87bf7b6968b3"))?;
         recent.retain(|(_, previous)| previous.key != *key);
         while recent.len() >= 16 {
             recent.pop_front();
@@ -108,7 +108,7 @@ impl Companies for CompaniesService {
             .ok()
             .filter(|mode| *mode != RegistryLookup::Unspecified)
             .ok_or_else(|| {
-                Status::invalid_argument("Choose saved-only or fallback registry lookup")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-b2104944ee7c")
             })?;
         let query = common::company_registry::validate_query(&input.query)
             .map_err(Status::invalid_argument)?;
@@ -183,10 +183,10 @@ impl Companies for CompaniesService {
     ) -> Result<Response<SelectCompanyResponse>, Status> {
         let input = request.get_ref();
         let directory = CompanyDirectory::parse(input.directory).map_err(Status::invalid_argument)?;
-        let key = input.key.as_ref().ok_or_else(|| Status::invalid_argument("A company selection is required"))?;
+        let key = input.key.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8f7eac5cbfe8"))?;
         let source = validate_key(key).map_err(Status::invalid_argument)?;
         if !directory.allows(source) {
-            return Err(Status::invalid_argument("Company source does not belong to this directory"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-15759205f153"));
         }
         rbac::authorize(
             &self.pool,
@@ -222,8 +222,8 @@ impl Companies for CompaniesService {
             let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT name, COALESCE(registration_number, '') AS registration_number, country_code,
                     COALESCE(address, '') AS address FROM {}
                 WHERE id = $1 AND schema_id = $2 AND deleted = FALSE FOR SHARE", directory.manual_table())))
-                .bind(key.id.parse::<i64>().map_err(|_| Status::invalid_argument("Invalid manual company ID"))?).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
-                .ok_or_else(|| Status::not_found("Manual company is unavailable"))?;
+                .bind(key.id.parse::<i64>().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-986a41607fba"))?).bind(schema_id).fetch_optional(&mut *tx).await.map_err(db)?
+                .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-6b6e54318c85"))?;
             details(&row)?
         };
         if input.preview.as_ref() != Some(&company) {

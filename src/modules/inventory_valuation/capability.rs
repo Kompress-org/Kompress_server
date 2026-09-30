@@ -59,9 +59,7 @@ impl Capability for InventoryValuationCapability {
         context: ModuleContext<'_>,
     ) -> Result<(), Status> {
         if context.global {
-            return Err(Status::invalid_argument(
-                "Enable inventory valuation in an individual profile",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-909337e9acdb"));
         }
         Ok(())
     }
@@ -103,9 +101,7 @@ impl Capability for InventoryValuationCapability {
         .await
         .map_err(crate::error::internal)?;
         if history {
-            return Err(Status::failed_precondition(
-                "The profile contains retained inventory history and cannot be deleted",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-63925819a832"));
         }
         for name in [
             tables::ACCOUNTING_RULE_REVISIONS,

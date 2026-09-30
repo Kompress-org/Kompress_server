@@ -36,7 +36,7 @@ pub async fn reset_identity(pool: &PgPool, expected: Uuid) -> Result<Uuid, Statu
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let changed = sqlx::query("UPDATE server_identity SET instance_id = $1 WHERE singleton AND instance_id = $2")
         .bind(next).bind(expected).execute(&mut *tx).await.map_err(crate::error::internal)?;
-    if changed.rows_affected() != 1 { return Err(Status::failed_precondition("Server identity does not match; no changes made")); }
+    if changed.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-24f73b4fbeea")); }
     sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $1)")
         .bind(super::sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;

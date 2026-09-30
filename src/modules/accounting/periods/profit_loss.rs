@@ -31,7 +31,7 @@ pub(crate) async fn guard_mutation(tx: &mut Transaction<'_, Postgres>, table_id:
         super::lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
         let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL AND status = 'closed')")
             .bind(schema).fetch_one(&mut **tx).await.map_err(db)?;
-        if closed { return Err(Status::failed_precondition("Reopen the financial year before changing the profit/loss transfer account")); }
+        if closed { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d637d7fec23f")); }
     }
     Ok(())
 }
@@ -43,7 +43,7 @@ async fn catalogue_accounts(tx: &mut Transaction<'_, Postgres>, profile: &str) -
     let class = match columns.as_slice() {
         [column] => format!("source.{}", quote(column)),
         [] => "NULL::text".to_string(),
-        _ => return Err(Status::failed_precondition("Account catalogue must have one authoritative account_statement_class column")),
+        _ => return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-57758c48675f")),
     };
     let tracking = resolve_account_tracking_relation(&mut **tx, profile).await?;
     let rows: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -52,7 +52,7 @@ async fn catalogue_accounts(tx: &mut Transaction<'_, Postgres>, profile: &str) -
     ))).fetch_all(&mut **tx).await.map_err(db)?;
     let mut accounts = BTreeMap::new();
     for (id, class) in rows {
-        if accounts.insert(id, class).is_some() { return Err(Status::failed_precondition("Account catalogue contains duplicate account references")); }
+        if accounts.insert(id, class).is_some() { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c38099d4d8b7")); }
     }
     Ok(accounts)
 }
@@ -64,7 +64,7 @@ async fn configured_account(tx: &mut Transaction<'_, Postgres>, profile: &str) -
     match accounts.as_slice() {
         [] => Ok(None),
         [account] => Ok(Some(*account)),
-        _ => Err(Status::failed_precondition("Configure exactly one profit/loss transfer rule per profile")),
+        _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c5727d47b5f5")),
     }
 }
 
@@ -72,7 +72,7 @@ fn validate_destination(accounts: &BTreeMap<i64, Option<String>>, destination: i
     match accounts.get(&destination) {
         Some(None) => Ok(()),
         Some(Some(class)) if class.is_empty() || class == "P" => Ok(()),
-        _ => Err(Status::failed_precondition("The result account must be an active account in this profile's catalogue, unclassified or classified P; it cannot be an N/V source account")),
+        _ => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-269f8ec73186")),
     }
 }
 
@@ -82,7 +82,7 @@ async fn validate_destination_currency(tx: &mut Transaction<'_, Postgres>, profi
         "SELECT EXISTS (SELECT 1 FROM {} account JOIN schemas profile ON profile.id = account.schema_id WHERE account.id = $1 AND account.denomination_currency = profile.accounting_currency)",
         tracking.table(),
     ))).bind(destination).fetch_one(&mut **tx).await.map_err(db)?;
-    if !valid { return Err(Status::failed_precondition("The profit/loss result account must use the profile's bookkeeping currency")); }
+    if !valid { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2937bce1badd")); }
     Ok(())
 }
 
@@ -100,7 +100,7 @@ pub(crate) async fn validate_configuration(tx: &mut Transaction<'_, Postgres>, p
 
 pub(crate) async fn ensure_account_not_configured(tx: &mut Transaction<'_, Postgres>, profile: &str, account: i64) -> Result<(), Status> {
     if configured_account(tx, profile).await? == Some(account) {
-        return Err(Status::failed_precondition("This account is the configured profit/loss transfer destination"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1f8dd3849ce2"));
     }
     Ok(())
 }
@@ -111,7 +111,7 @@ fn direct_balances(balances: &[super::CalculatedAccountBalance]) -> Result<BTree
         let path = &balance.account_segments;
         if path.len() > 1 {
             let parent = direct.get_mut(&path[..path.len() - 1]).ok_or_else(|| crate::error::internal("Missing balance ancestor"))?;
-            *parent = parent.checked_sub(*balance.closing.amount()).ok_or_else(|| Status::out_of_range("Account balance overflow"))?;
+            *parent = parent.checked_sub(*balance.closing.amount()).ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-5aa1756abe7e"))?;
         }
     }
     Ok(direct)
@@ -125,7 +125,7 @@ pub(crate) async fn post_close(
         .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
     if active { return Ok(()); }
     let destination = configured_account(tx, relations.profile_name()).await?
-        .ok_or_else(|| Status::failed_precondition("Select a result account in profit_loss_transfer_rules before closing the financial year"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1e82c01b2b7a"))?;
     let accounts = catalogue_accounts(tx, relations.profile_name()).await?;
     validate_destination(&accounts, destination)?;
     validate_destination_currency(tx, relations.profile_name(), destination).await?;
@@ -216,7 +216,7 @@ async fn post_transfer(tx: &mut Transaction<'_, Postgres>, relations: &Accountin
         });
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
-        ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| Status::out_of_range("Too many transfer lines"))?)
+        ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
             .bind(account).bind(side).bind(amount).bind(&description)
             .bind(original.map(|(currency, _)| currency)).bind(original.map(|(_, amount)| amount))
             .bind(original.map(|_| run)).bind(original.map(|_| evidence_table))
@@ -236,7 +236,7 @@ async fn post_transfer(tx: &mut Transaction<'_, Postgres>, relations: &Accountin
 pub(crate) async fn ensure_not_generated(tx: &mut Transaction<'_, Postgres>, schema: i64, journal: i64) -> Result<(), Status> {
     let generated: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_profit_loss_transfer_runs WHERE schema_id = $1 AND (journal_id = $2 OR reversal_journal_id = $2))")
         .bind(schema).bind(journal).fetch_one(&mut **tx).await.map_err(db)?;
-    if generated { return Err(Status::failed_precondition("Generated profit/loss journals are managed by annual closing and reopening")); }
+    if generated { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f9265a35eab2")); }
     Ok(())
 }
 

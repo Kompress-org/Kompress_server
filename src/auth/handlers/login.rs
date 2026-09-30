@@ -62,12 +62,12 @@ pub async fn login(
         )
         .await;
         tracing::error!(identifier, "ambiguous username/email login identifier");
-        return Err(Status::unauthenticated("Invalid credentials"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
     }
 
     let Some(user) = users.pop() else {
         audit::failed(pool, AuthEvent::LoginFailed, refused("No such username or email")).await;
-        return Err(Status::unauthenticated("Invalid credentials"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
     };
 
     let password_matches = match user.password_hash.as_deref() {
@@ -89,14 +89,14 @@ pub async fn login(
             refused("Wrong password").subject_user(user.id, user.username.as_str()),
         )
         .await;
-        return Err(Status::unauthenticated("Invalid credentials"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-7ec371a97f3b"));
     }
 
     let mut tx = pool.begin().await.map_err(crate::error::internal)?;
     let current: (i32, Option<String>) = sqlx::query_as("SELECT token_epoch, password_hash FROM users WHERE id = $1 FOR UPDATE")
         .bind(user.id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
     if current != (user.token_epoch, user.password_hash.clone()) {
-        return Err(Status::unauthenticated("Account changed; sign in again"));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-47aac78f78ca"));
     }
     if let Some(second_factor) = crate::auth::totp::begin_login_on(&mut tx, user.id, user.token_epoch, request.client.clone(), None).await? {
         tx.commit().await.map_err(crate::error::internal)?;

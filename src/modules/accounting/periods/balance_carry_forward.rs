@@ -233,7 +233,7 @@ pub async fn map_opening_balance_account(
     super::closing::ensure_openings_mutable(&mut tx, target.id).await?;
     ensure_target_is_mutable(&target)?;
     let source_period_id = target.previous_period_id.ok_or_else(|| {
-        Status::failed_precondition("Target period has no configured previous period")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-f9ac254b6e64")
     })?;
     let source = load_period_context(&mut tx, source_period_id).await?;
     if source.currency != target.currency {
@@ -265,9 +265,7 @@ pub async fn map_opening_balance_account(
     .map_err(internal_mapping_read)?;
     if let Some((existing_source, _)) = existing_target {
         if existing_source != source_segments {
-            return Err(Status::already_exists(
-                "Target account is already linked to another source account",
-            ));
+            return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-9152890fc272"));
         }
         tx.commit().await.map_err(internal_commit)?;
         return load_mapping(db_pool, target.id, &target_segments).await;
@@ -283,9 +281,7 @@ pub async fn map_opening_balance_account(
     .await
     .map_err(internal_mapping_read)?;
     if existing_source.is_some() {
-        return Err(Status::already_exists(
-            "Source account is already linked to another target account",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-2227020f196c"));
     }
     let existing_mappings = sqlx::query_as::<_, (Vec<String>, Vec<String>)>(
         r#"SELECT source_account_segments, target_account_segments
@@ -300,17 +296,13 @@ pub async fn map_opening_balance_account(
         .iter()
         .any(|(existing_source, _)| paths_overlap(existing_source, &source_segments))
     {
-        return Err(Status::already_exists(
-            "Source account overlaps an already linked parent or child account",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-70aafc92bb52"));
     }
     if existing_mappings
         .iter()
         .any(|(_, existing_target)| paths_overlap(existing_target, &target_segments))
     {
-        return Err(Status::already_exists(
-            "Target account overlaps an already linked parent or child account",
-        ));
+        return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-e3c670144ae9"));
     }
 
     sqlx::query(
@@ -403,9 +395,7 @@ pub async fn generate_accounting_transfer(
     validate_period_id(request.target_period_id)?;
     crate::modules::accounting::require_enabled_anywhere(db_pool).await?;
     if request.profile_name.is_empty() || request.table_name.is_empty() {
-        return Err(Status::invalid_argument(
-            "profile_name and table_name are required",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-350fff861178"));
     }
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
@@ -454,7 +444,7 @@ pub async fn generate_accounting_transfer(
         )));
     }
     if source.currency != target.currency {
-        return Err(Status::failed_precondition("Carry-forward cannot convert the source book currency"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-959f2c5253b0"));
     }
     let mut rows = load_transfer_rows(&mut tx, &source).await?;
     for row in &mut rows {
@@ -471,7 +461,7 @@ pub async fn generate_accounting_transfer(
     Ok(GenerateAccountingTransferResponse {
         table_definition_id: definition.table_definition_id,
         generated_row_count: i64::try_from(rows.len())
-            .map_err(|_| Status::out_of_range("Too many accounting transfer rows"))?,
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-756c95e609c5"))?,
     })
 }
 
@@ -726,7 +716,7 @@ async fn insert_transfer_rows(
             })?;
         validate_transfer_money(row)?;
         if row.target_period_id != target_period_id {
-            return Err(Status::invalid_argument("Opening balance scripts must preserve the target financial year"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e09eadf13595"));
         }
         let inserted_id =
             sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_sql.clone()))
@@ -800,7 +790,7 @@ fn validate_transfer_money(row: &TransferRow) -> Result<(), Status> {
         match (money, currency) {
             (None, None) => {}
             (Some(money), Some(currency)) if money.currency().iso_alpha_code == currency => {}
-            _ => return Err(Status::invalid_argument("Transfer money and currency metadata must agree")),
+            _ => return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3193b62917c5")),
         }
     }
     Ok(())
@@ -867,7 +857,7 @@ fn apply_transfer_script_output(
     match target_column {
         TRANSFER_TARGET_PERIOD_COLUMN => {
             row.target_period_id = output.parse().map_err(|_| {
-                Status::invalid_argument("target_period_id script must return an integer")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-7de44377ccdf")
             })?;
         }
         TRANSFER_TARGET_ACCOUNT_COLUMN => {
@@ -880,7 +870,7 @@ fn apply_transfer_script_output(
         }
         TRANSFER_TARGET_BOOK_CURRENCY_COLUMN => {
             require_iso_currency_code(output).map_err(Status::invalid_argument)?;
-            if output != row.target_book_currency { return Err(Status::invalid_argument("A transfer currency cannot relabel existing money")); }
+            if output != row.target_book_currency { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-66199f3446a6")); }
             row.target_book_currency = output.to_string();
         }
         TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN => {
@@ -888,7 +878,7 @@ fn apply_transfer_script_output(
                 None
             } else {
                 Some(money_from_decimal(parse_decimal_exact(output).map_err(Status::invalid_argument)?,
-                    row.target_denomination_currency.as_deref().ok_or_else(|| Status::invalid_argument("Denomination amount requires a currency"))?)
+                    row.target_denomination_currency.as_deref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-97a490ff7790"))?)
                     .map_err(Status::invalid_argument)?)
             };
         }
@@ -898,7 +888,7 @@ fn apply_transfer_script_output(
             } else {
                 require_iso_currency_code(output).map_err(Status::invalid_argument)?;
                 if row.target_denomination_quantity.is_some() && row.target_denomination_currency.as_deref() != Some(output) {
-                    return Err(Status::invalid_argument("A transfer currency cannot relabel existing money"));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-66199f3446a6"));
                 }
                 Some(output.to_string())
             };
@@ -1812,7 +1802,7 @@ async fn load_mapping(
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     let target = load_period_context(&mut tx, target_period_id).await?;
     let source_period_id = target.previous_period_id.ok_or_else(|| {
-        Status::failed_precondition("Target period has no configured previous period")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-f9ac254b6e64")
     })?;
     let source = load_period_context(&mut tx, source_period_id).await?;
     let row = sqlx::query(
@@ -1826,7 +1816,7 @@ async fn load_mapping(
     .fetch_optional(&mut *tx)
     .await
     .map_err(internal_mapping_read)?
-    .ok_or_else(|| Status::not_found("Opening balance account mapping was not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-886f6c75555d"))?;
     let source_segments: Vec<String> = row.try_get("source_account_segments").map_err(row_error)?;
     let stored_target_segments: Vec<String> =
         row.try_get("target_account_segments").map_err(row_error)?;
@@ -1975,11 +1965,11 @@ pub(crate) async fn guard_transfer_write<O>(
     let periods = sqlx::query_as::<_, (i64, PeriodStatus)>("SELECT id, status FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
         .bind(context.table.schema_id).fetch_all(&mut **tx).await.map_err(row_error)?;
     let [(period_id, status)] = periods.as_slice() else {
-        return Err(Status::failed_precondition("Configure exactly one accounting period for this profile before changing opening balances"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-352c871e6c45"));
     };
     super::closing::ensure_openings_mutable(tx, *period_id).await?;
     if *status != PeriodStatus::Open {
-        return Err(Status::failed_precondition("This profile is closed; reopen it before changing opening balance records"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c332d86ede12"));
     }
     if phase == RowPhase::AfterWrite && context.mutation != RowMutation::Delete {
         let target = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
@@ -1987,7 +1977,7 @@ pub(crate) async fn guard_transfer_write<O>(
         )))
         .bind(context.record_id).fetch_one(&mut **tx).await.map_err(row_error)?;
         if target != Some(*period_id) {
-            return Err(Status::invalid_argument("Opening balance records must target the accounting period of their own profile"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c0398a96a94"));
         }
     }
     Ok(())
@@ -2021,7 +2011,7 @@ async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, t
     )))
     .bind(target.start.to_sqlx()).fetch_one(&mut **tx).await.map_err(row_error)?;
     if exists {
-        return Err(Status::failed_precondition("This first profile already has historical opening postings. Review those Records before replacing them with opening balance records; the two sources cannot be combined implicitly"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-551cf0a98c03"));
     }
     Ok(())
 }
@@ -2892,7 +2882,7 @@ async fn load_period_context(
     let currency = row
         .try_get::<Option<String>, _>("accounting_currency")
         .map_err(row_error)?
-        .ok_or_else(|| Status::failed_precondition("Profile accounting currency is missing"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-eb7e445f716e"))?;
     require_iso_currency_code(&currency).map_err(crate::error::internal)?;
     let profile_name: String = row.try_get("profile_name").map_err(row_error)?;
     crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile_name, "accounting").await?;
@@ -2967,9 +2957,7 @@ fn validate_period_id(period_id: i64) -> Result<(), Status> {
     if period_id > 0 {
         Ok(())
     } else {
-        Err(Status::invalid_argument(
-            "target_period_id must be positive",
-        ))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-557d463c59d2"))
     }
 }
 

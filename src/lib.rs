@@ -21,6 +21,7 @@ pub mod dump;
 pub mod modules;
 pub mod currency_conversion;
 pub mod error;
+pub(crate) mod i18n;
 pub mod quantity_ledger;
 pub mod reporting;
 pub mod script_support;

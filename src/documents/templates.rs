@@ -53,9 +53,7 @@ pub(crate) async fn require_available(
             .fetch_one(connection)
             .await?;
     if !enabled {
-        return Err(tonic::Status::failed_precondition(
-            "The requested document module is not enabled for any profile",
-        )
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bef1bc6e8385")
         .into());
     }
     Ok(())
@@ -78,15 +76,11 @@ pub(crate) async fn register_on(
 ) -> Result<DocumentTemplateVersionRow> {
     let name = input.template_name.trim();
     if name.is_empty() || name.len() > 512 {
-        return Err(tonic::Status::invalid_argument(
-            "A template name of at most 512 bytes is required",
-        )
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-20a746a01f96")
         .into());
     }
     if input.source_code.is_empty() || input.source_code.len() > 1024 * 1024 {
-        return Err(tonic::Status::invalid_argument(
-            "Template source must contain between 1 byte and 1 MiB",
-        )
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79")
         .into());
     }
     input.format.fields(&input.source_code)?;
@@ -108,7 +102,7 @@ pub(crate) async fn register_on(
     ).bind(name).bind(input.format).fetch_optional(&mut *connection).await?;
     let template_id = match existing {
         Some((id, input_table)) => {
-            if input_table != table { return Err(tonic::Status::failed_precondition("Template already uses a different input table").into()); }
+            if input_table != table { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2d6acc5b3943").into()); }
             id
         }
         None => sqlx::query_scalar::<_, i64>(
@@ -133,7 +127,7 @@ pub(crate) async fn register_on(
         .map(|row| row.1)
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| tonic::Status::out_of_range("Too many template versions"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-feb008e4324e"))?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO document_template_versions (template_id, version, source_code, source_sha256, renderer_version, created_by) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
     ).bind(template_id).bind(version).bind(input.source_code).bind(hash).bind(input.renderer_version).bind(input.created_by)
@@ -171,9 +165,7 @@ pub async fn get_document_template_version(
         .as_ref()
         .is_some_and(|version| version.format != context.format)
     {
-        return Err(tonic::Status::failed_precondition(
-            "Template format does not match the profile's document module",
-        )
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5")
         .into());
     }
     tx.commit().await?;

@@ -122,10 +122,10 @@ pub async fn id_at_position(
         return super::direct_navigation::at_position(db_pool, &source, position).await;
     }
     if position == 0 {
-        return Err(Status::invalid_argument("Position must be at least 1"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3519b9f4b88f"));
     }
     let position = i64::try_from(position)
-        .map_err(|_| Status::out_of_range("Position exceeds the supported range"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-c340124bf4a1"))?;
     let block = sqlx::query(
         r#"WITH block_counts AS (
                SELECT block_number, SUM(visible_count)::BIGINT AS visible_count
@@ -153,7 +153,7 @@ pub async fn id_at_position(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Position out of bounds"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
     let block_number: i64 = block
         .try_get("block_number")
         .map_err(|error| crate::error::internal(format!("Invalid navigation block: {error}")))?;
@@ -169,10 +169,10 @@ pub async fn id_at_position(
     }
     let block_start = block_number
         .checked_mul(NAVIGATION_BLOCK_SIZE)
-        .ok_or_else(|| Status::out_of_range("Navigation block exceeds the supported id range"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
     let block_end = block_start
         .checked_add(NAVIGATION_BLOCK_SIZE)
-        .ok_or_else(|| Status::out_of_range("Navigation block exceeds the supported id range"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-0bb16a57592d"))?;
     let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT id FROM {qualified_table}
            WHERE deleted = FALSE AND id >= $1 AND id < $2
@@ -202,7 +202,7 @@ pub async fn position_of_id(
         return super::direct_navigation::position(db_pool, &source, id).await;
     }
     if id < 0 {
-        return Err(Status::invalid_argument("Record id cannot be negative"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-acc8e63d05d5"));
     }
     let block_number = id / NAVIGATION_BLOCK_SIZE;
     let block_start = block_number * NAVIGATION_BLOCK_SIZE;
@@ -237,7 +237,7 @@ pub async fn position_of_id(
     .await
     .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
     if local_rank == 0 {
-        return Err(Status::not_found("Record is not visible"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-b83a481cc78c"));
     }
     Ok((
         u64::try_from(preceding + local_rank)

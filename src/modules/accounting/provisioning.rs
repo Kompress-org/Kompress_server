@@ -28,13 +28,13 @@ pub async fn provision_journal_system_table(
     let stored = sqlx::query_as::<_, (String, Option<String>)>(
         "SELECT name, accounting_currency FROM schemas WHERE id = $1 FOR UPDATE",
     ).bind(schema_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Accounting profile not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-3f399f97392c"))?;
     if stored.0 != profile_name {
-        return Err(Status::invalid_argument("Accounting profile does not match its schema"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b83fc67b8b24"));
     }
     let currency = require_accounting_currency(accounting_currency.or(stored.1.as_deref()), profile_name)?;
     if stored.1.as_ref().is_some_and(|stored| stored != &currency) {
-        return Err(Status::failed_precondition("Profile accounting currency cannot change"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d7b24c6abe33"));
     }
     if stored.1.is_none() {
         sqlx::query("UPDATE schemas SET accounting_currency = $2 WHERE id = $1")

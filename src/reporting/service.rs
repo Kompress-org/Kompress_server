@@ -111,9 +111,7 @@ impl ReportingService for ReportingServiceImpl {
         #[cfg(not(feature = "datafusion"))]
         {
             let _ = actor;
-            Err(Status::unimplemented(
-                "Executing analytics reports requires the datafusion feature",
-            ))
+            Err(crate::i18n::status(tonic::Code::Unimplemented, "server-dadcbf636b02"))
         }
     }
 

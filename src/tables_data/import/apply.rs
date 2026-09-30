@@ -80,7 +80,7 @@ async fn commit_attempt(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?
-    .ok_or_else(|| Status::not_found("Import session not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     if status == super::ImportStatus::Committed {
         transaction.commit().await.map_err(|error| {
             crate::error::internal(format!("Failed to finish committed import lookup: {error}"))
@@ -148,9 +148,7 @@ async fn commit_attempt(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged rows: {error}")))?;
     if staged.is_empty() {
-        return Err(Status::failed_precondition(
-            "Import contains no staged rows",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2a721fbefb6f"));
     }
 
     let authorized_tables = authorized_tables
@@ -168,14 +166,10 @@ async fn commit_attempt(
         // Authorization happened before the long-running transaction. This exact-set check
         // prevents a concurrently staged table from crossing that boundary.
         if !authorized_tables.contains(table_name.as_str()) {
-            return Err(Status::permission_denied(
-                "Import changed while it was being authorized; retry the import",
-            ));
+            return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-101e60aa27f4"));
         }
         if !staged_table_names.contains(&table_name) {
-            return Err(Status::failed_precondition(
-                "Import table definition snapshot is missing; prepare the import again",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-597bf11b82ea"));
         }
         let decoded = super::decode_row(&payload)?;
         rows.push((table_name, decoded));
@@ -242,7 +236,7 @@ async fn apply_rows_in_transaction(
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
         let account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::try_from(row.account_match)
-            .map_err(|_| import_row_failure(Status::invalid_argument("Invalid account matching mode"), row_index))?;
+            .map_err(|_| import_row_failure(crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"), row_index))?;
         let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
         let response = insert_table_data_row_in_transaction(
             pool,

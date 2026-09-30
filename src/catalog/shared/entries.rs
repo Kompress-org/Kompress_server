@@ -91,7 +91,7 @@ pub(crate) async fn reserve_catalog_entry(
         if error.as_database_error().is_some_and(|database_error| {
             database_error.constraint() == Some("idx_table_definitions_schema_table")
         }) {
-            return Status::already_exists("Table already exists in this profile");
+            return crate::i18n::status(tonic::Code::AlreadyExists, "server-f6d23c125538");
         }
         crate::error::internal(format!("Database error: {error}"))
     })?;

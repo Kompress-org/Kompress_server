@@ -64,11 +64,11 @@ pub(super) async fn insert(
     result: &ConversionResult,
 ) -> Result<ConversionRecord, Status> {
     let (table_definition_id, conversions) = source(&mut **tx, &request.profile_name, CONVERSIONS)
-        .await?.ok_or_else(|| Status::failed_precondition("Conversion storage is not registered"))?;
+        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-72018ff7d239"))?;
     let (_, metadata) = source(&mut **tx, &request.profile_name, METADATA)
-        .await?.ok_or_else(|| Status::failed_precondition("Conversion metadata is not registered"))?;
+        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542"))?;
     if conversions.schema_id != schema_id || metadata.schema_id != schema_id {
-        return Err(Status::invalid_argument("Conversion profile does not match its schema"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-646446b89250"));
     }
     let details = &result.details;
     let usage = serde_json::to_value(&context.target).map_err(json_error)?;

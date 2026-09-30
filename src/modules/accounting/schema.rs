@@ -150,9 +150,7 @@ pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), 
             .iter()
             .any(|column| column.field_type.eq_ignore_ascii_case("account_currency"))
     {
-        return Err(Status::invalid_argument(
-            "ACCOUNT automatically creates its currency column; use a generated alias to rename it instead of declaring another account_currency column",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a1295c9e266f"));
     }
     Ok(())
 }
@@ -170,9 +168,7 @@ pub(crate) fn expand_column(
     let mut expanded = Vec::new();
     if field_type == ACCOUNTING_FIELD_TYPE {
         if source_name != ACCOUNTING_FIELD_TYPE {
-            return Err(Status::invalid_argument(
-                "The ACCOUNTING definition row must be named 'accounting'",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b4f815b7807e"));
         }
         for (generated_name, companion_type, rounding) in [
             (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
@@ -225,9 +221,7 @@ pub(crate) fn expand_column(
     }
     if field_type == ACCOUNTING_TRANSFER_FIELD_TYPE {
         if source_name != ACCOUNTING_TRANSFER_FIELD_TYPE {
-            return Err(Status::invalid_argument(
-                "The ACCOUNTING_TRANSFER definition row must be named 'accounting_transfer'",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c898f81ba69"));
         }
         for (name, companion_type) in [
             (TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_SOURCE_PERIOD_TYPE),

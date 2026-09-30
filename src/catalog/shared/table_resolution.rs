@@ -36,7 +36,7 @@ pub async fn resolve_visible_table(
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Table resolution failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     Ok(ResolvedTable {
         schema_id: row.try_get("schema_id").map_err(row_error)?,
@@ -55,7 +55,7 @@ pub async fn require_data_scope(executor: impl PgExecutor<'_>, profile_name: &st
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Profile not found"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))
 }
 
 fn row_error(error: sqlx::Error) -> Status {

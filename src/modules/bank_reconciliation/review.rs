@@ -15,10 +15,10 @@ fn state(entry: &api::Entry, kind: api::SourceKind) -> Result<api::EntryState, S
         api::SourceKind::Invoice => entry.invoice_state,
         api::SourceKind::Ledger => entry.ledger_state,
         api::SourceKind::Unspecified => {
-            return Err(Status::invalid_argument("Missing source kind"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7e0fa6cac499"));
         }
     };
-    api::EntryState::try_from(value).map_err(|_| Status::data_loss("Invalid transaction state"))
+    api::EntryState::try_from(value).map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-f78e1bd6a4a7"))
 }
 
 fn allocation(candidate: &api::Candidate, amount: Decimal) -> api::Allocation {
@@ -164,7 +164,7 @@ fn groups(
                                     Some(&record.reference) == allocation.record.as_ref()
                                 })
                                 .ok_or_else(|| {
-                                    Status::data_loss("Linked invoice missing from source snapshot")
+                                    crate::i18n::status(tonic::Code::DataLoss, "server-c5df3e614d96")
                                 })?;
                             Ok(api::Candidate {
                                 record: Some(record.reference.clone()),
@@ -250,17 +250,15 @@ pub(super) async fn resolve(
     input: api::ResolveTransactionRequest,
 ) -> Result<api::TransactionResolution, Status> {
     let operation = Uuid::parse_str(&input.operation_id)
-        .map_err(|_| Status::invalid_argument("A UUID operation identifier is required"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-ecaa17fc4dd7"))?;
     if input.groups.is_empty() || input.groups.len() > 3 {
-        return Err(Status::invalid_argument("Choose the records to confirm"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c577bdf183d7"));
     }
     let mut seen = HashSet::new();
     for group in &input.groups {
         let kind = model::kind(group.kind)?;
         if !seen.insert(kind) {
-            return Err(Status::invalid_argument(
-                "Resolve each source kind only once",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-659ee030d8b8"));
         }
     }
     storage::lock(connection, schema).await?;
@@ -338,9 +336,9 @@ pub(super) async fn account(
     input: api::ReviewAccountRequest,
 ) -> Result<api::AccountReview, Status> {
     let mode = api::ReviewMode::try_from(input.mode)
-        .map_err(|_| Status::invalid_argument("Unknown review mode"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-6c5bf8d37f81"))?;
     if mode == api::ReviewMode::Unspecified {
-        return Err(Status::invalid_argument("Choose a review mode"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6aae57f0c267"));
     }
     storage::lock(connection, schema).await?;
     let binding = storage::binding(connection, schema, &input.binding_id).await?;
@@ -431,7 +429,7 @@ pub(super) async fn account(
             let entry = item
                 .entry
                 .as_mut()
-                .ok_or_else(|| Status::data_loss("Missing bank transaction"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a3e87dcb9dcf"))?;
             let resolved = resolve(
                 connection,
                 schema,
@@ -468,7 +466,7 @@ pub(super) async fn account(
                 &binding,
                 item.entry
                     .as_ref()
-                    .ok_or_else(|| Status::data_loss("Missing bank transaction"))?,
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-a3e87dcb9dcf"))?,
                 &item.matches,
             )?;
         }
@@ -492,7 +490,7 @@ pub(super) async fn account(
         result.state = api::ReviewState::Setup as i32;
         result.issues.push(model::issue(
             api::IssueKind::IncompleteCoverage,
-            "Configure a dated ledger source and an opening balance covering these statements",
+            crate::i18n::text("server-9694ab837a25"),
             true,
         ));
     } else {

@@ -77,7 +77,7 @@ pub(crate) async fn for_schema_on(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load schema modules: {error}")))?
-    .ok_or_else(|| Status::not_found("Profile not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-999930725d06"))?;
     registry().selected(&ids)
 }
 
@@ -126,7 +126,7 @@ pub(crate) async fn for_table_on(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load table modules: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     registry().selected(&ids)
 }
 

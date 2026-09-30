@@ -130,7 +130,7 @@ pub(crate) async fn resolve_account_input(
     data: &mut crate::catalog::shared::row_data::PhysicalRow<Value>,
 ) -> Result<(), Status> {
     if account_match == ImportAccountMatch::Id && !binding.is_some_and(AccountBinding::is_reference) {
-        return Err(Status::invalid_argument("Account ID matching requires an account reference column"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
     }
     let Some(binding) = binding else {
         return Ok(());

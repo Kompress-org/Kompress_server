@@ -15,9 +15,7 @@ pub(crate) fn validate_table_name(name: &str) -> Result<(), Status> {
     if PROFILE_TABLES.contains(&common::alias::canonical_table_name(name).as_str())
         || ["document_archive", "document_templates", "document_template_versions"]
             .contains(&common::alias::canonical_table_name(name).as_str()) {
-        return Err(Status::invalid_argument(
-            "Table name is reserved for document storage",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dcef11d4bb50"));
     }
     Ok(())
 }
@@ -28,9 +26,7 @@ pub(crate) async fn activate(
     format: DocumentFormat,
 ) -> Result<(), Status> {
     if context.global {
-        return Err(Status::invalid_argument(
-            "Document modules are profile-only",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6ecbe945beaf"));
     }
     format.require_on(&mut **tx, context.profile_name).await?;
     Ok(())
@@ -50,9 +46,7 @@ pub(crate) async fn validate_deactivation(
         .await
         .map_err(crate::error::internal)?;
         if has_rows {
-            return Err(Status::failed_precondition(
-                "Documents cannot be disabled while the profile has applied templates, bindings, or document history",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2412ee846c21"));
         }
     }
     let archived: bool =
@@ -62,9 +56,7 @@ pub(crate) async fn validate_deactivation(
             .await
             .map_err(crate::error::internal)?;
     if archived {
-        return Err(Status::failed_precondition(
-            "Documents cannot be disabled while the profile has finalized documents",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c0caf808d93b"));
     }
     Ok(())
 }

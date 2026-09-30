@@ -66,7 +66,7 @@ impl Sales for SalesService {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let input = request.into_inner();
-        let binding = input.binding.ok_or_else(|| Status::invalid_argument("Sales binding is required"))?;
+        let binding = input.binding.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f0bdc15e2b40"))?;
         let table = model::id(&binding.table_id)?;
         let _schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db_pool).await;
         let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
@@ -101,7 +101,7 @@ impl Sales for SalesService {
             let result = sqlx::query(storage::sql(&input.profile_name,
                 "DELETE FROM {sales}sales_bindings WHERE table_id = $1 AND revision = $2"))
                 .bind(table).bind(model::id(&input.expected_revision)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
-            if result.rows_affected() != 1 { return Err(Status::aborted("Sales binding changed; reload setup")); }
+            if result.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::Aborted, "server-9b50eedc6bbc")); }
             _schema_change.commit(tx).await.map_err(crate::error::internal)?;
         }
         Ok(Response::new(self.setup(&input.profile_name, &role).await?))

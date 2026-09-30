@@ -45,7 +45,7 @@ pub(super) async fn resolve(
     .map_err(|error| {
         crate::error::internal(format!("Failed to resolve ACCOUNTING columns: {error}"))
     })?
-    .ok_or_else(|| Status::failed_precondition("Table does not define ACCOUNTING column roles"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b7919d1516ed"))?;
     match role {
         "name" => Ok(columns.0),
         "tax_point_date" => Ok(columns.1),

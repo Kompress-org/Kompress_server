@@ -28,17 +28,13 @@ impl SearchAdminService {
         if cfg!(feature = "tantivy") {
             Ok(())
         } else {
-            Err(Status::failed_precondition(
-                "Full-text search indexing is disabled on this server",
-            ))
+            Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f4cb2bdbe2d0"))
         }
     }
 
     fn require_search_profile(profile_name: &str) -> Result<(), Status> {
         if profile_name == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
-            Err(Status::invalid_argument(
-                "Global tables must be reindexed through a concrete profile",
-            ))
+            Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7583626fa26e"))
         } else {
             Ok(())
         }
@@ -71,7 +67,7 @@ impl SearchAdmin for SearchAdminService {
         let mut request = request.into_inner();
         Self::require_search_profile(&request.profile_name)?;
         if request.row_ids.is_empty() {
-            return Err(Status::invalid_argument("row_ids must not be empty"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3eb3c1eb4cbe"));
         }
         if request.row_ids.len() > MAX_REINDEX_CHUNK_ROWS {
             return Err(Status::invalid_argument(format!(
@@ -79,7 +75,7 @@ impl SearchAdmin for SearchAdminService {
             )));
         }
         if request.row_ids.iter().any(|row_id| *row_id <= 0) {
-            return Err(Status::invalid_argument("row_ids must all be positive"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-084ba0e2aab0"));
         }
         request.row_ids.sort_unstable();
         request.row_ids.dedup();

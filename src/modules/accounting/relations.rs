@@ -214,7 +214,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
-    .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-441d755b675f"))?;
     crate::capabilities::runtime::selection::require_enabled_on(&mut **tx, &profile.1, "accounting").await?;
     Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }

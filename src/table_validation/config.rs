@@ -71,9 +71,7 @@ pub fn apply_field_validation_patch(
             "required" => current.required = patch.required,
             "locked" => current.locked = patch.locked,
             "data_key" | "dataKey" => {
-                return Err(Status::invalid_argument(
-                    "Field validation update mask cannot change data_key",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-774f49d5d32c"));
             }
             _ => {
                 return Err(Status::invalid_argument(format!(
@@ -173,7 +171,7 @@ pub(crate) async fn validate_and_normalize_stored_field_validation(
     let exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2)",
     ).bind(table_id).bind(physical).fetch_one(connection).await.map_err(crate::error::internal)?;
-    if !exists { return Err(Status::invalid_argument("Validation references an unknown physical column")); }
+    if !exists { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c95d1633f233")); }
     validation.data_key = physical.to_owned();
     normalize_field_validation(&mut validation);
     validate_field_validation(&validation)?;
@@ -316,7 +314,7 @@ fn proto_limits_to_core(limits: &pb::CharacterLimits) -> Result<CoreCharacterLim
 
     core = core.with_count_mode(
         match CountMode::try_from(limits.count_mode)
-            .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-98f94a89f6ac"))?
         {
             CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
             CountMode::Bytes => CoreCountMode::Bytes,
@@ -346,10 +344,10 @@ fn proto_pattern_to_core(pattern: &pb::PatternRules) -> Result<PatternSettings, 
     for rule in &pattern.rules {
         filters.push(PositionFilterSettings {
             positions: proto_position_to_core(rule.position.as_ref().ok_or_else(|| {
-                Status::invalid_argument("Pattern rule is missing position definition")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-8ef7d73e212f")
             })?)?,
             filter: proto_constraint_to_core(rule.constraint.as_ref().ok_or_else(|| {
-                Status::invalid_argument("Pattern rule is missing character constraint")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-b428a25027d8")
             })?)?,
         });
     }
@@ -379,12 +377,10 @@ fn core_pattern_to_proto(pattern: PatternSettings) -> Result<pb::PatternRules, S
 fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRange, Status> {
     Ok(
         match PatternPositionKind::try_from(position.kind)
-            .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-75ac8137e818"))?
         {
             PatternPositionKind::Unspecified => {
-                return Err(Status::invalid_argument(
-                    "Pattern position kind must be specified",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd7830cbf9fc"));
             }
             PatternPositionKind::PatternPositionSingle => {
                 PositionRange::Single(position.single as usize)
@@ -446,12 +442,10 @@ fn proto_constraint_to_core(
     constraint: &pb::CharacterConstraint,
 ) -> Result<CharacterFilterSettings, Status> {
     Ok(match CharacterConstraintKind::try_from(constraint.kind)
-        .map_err(|_| Status::invalid_argument("Character constraint kind is invalid"))?
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
     {
         CharacterConstraintKind::Unspecified => {
-            return Err(Status::invalid_argument(
-                "Character constraint kind must be specified",
-            ))
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-047db7d5db74"))
         }
         CharacterConstraintKind::CharacterConstraintAlphabetic => CharacterFilterSettings::Alphabetic,
         CharacterConstraintKind::CharacterConstraintNumeric => CharacterFilterSettings::Numeric,
@@ -460,9 +454,7 @@ fn proto_constraint_to_core(
         }
         CharacterConstraintKind::CharacterConstraintExact => CharacterFilterSettings::Exact(
             single_character(constraint.exact.as_deref().unwrap_or_default()).ok_or_else(|| {
-                Status::invalid_argument(
-                    "Character constraint exact must contain exactly one character",
-                )
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-49a5d44dc135")
             })?,
         ),
         CharacterConstraintKind::CharacterConstraintOneOf => CharacterFilterSettings::OneOf(
@@ -471,9 +463,7 @@ fn proto_constraint_to_core(
                 .iter()
                 .map(|value| {
                     single_character(value).ok_or_else(|| {
-                        Status::invalid_argument(
-                            "Character constraint oneOf values must each contain exactly one character",
-                        )
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-0270c002f7a0")
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?,
@@ -529,14 +519,14 @@ fn core_constraint_to_proto(
 
 fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status> {
     let input_char = single_character(&mask.input_char).ok_or_else(|| {
-        Status::invalid_argument("Display mask input_char must contain exactly one character")
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890")
     })?;
 
     let storage_mode = mask
         .storage_mode
         .map(MaskStorageMode::try_from)
         .transpose()
-        .map_err(|_| Status::invalid_argument("Display mask storage_mode is invalid"))?
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b0553d42a280"))?
         .unwrap_or(MaskStorageMode::Raw);
     let core_storage_mode = match storage_mode {
         MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
@@ -547,9 +537,7 @@ fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status>
 
     if let Some(template_char) = mask.template_char.as_deref() {
         core = core.with_template(single_character(template_char).ok_or_else(|| {
-            Status::invalid_argument(
-                "Display mask template_char must contain exactly one character",
-            )
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-0d5ddbbfdf60")
         })?);
     }
 
@@ -637,9 +625,7 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
 /// Structural validation of the canonical field-validation document.
 fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status> {
     if validation.data_key.trim().is_empty() {
-        return Err(Status::invalid_argument(
-            "FieldValidation.dataKey cannot be empty",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f1aa9a7d6318"));
     }
 
     if let Some(limits) = &validation.limits {
@@ -665,21 +651,17 @@ fn validate_character_limits(
     limits: &common::proto::komp_ac::table_validation::CharacterLimits,
 ) -> Result<(), Status> {
     if limits.max > 0 && limits.min > limits.max {
-        return Err(Status::invalid_argument(
-            "Character limits min cannot be greater than max",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cb0b2c388718"));
     }
 
     if let Some(warn_at) = limits.warn_at {
         if limits.max > 0 && warn_at > limits.max {
-            return Err(Status::invalid_argument(
-                "Character limits warnAt cannot be greater than max",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6e643ce11870"));
         }
     }
 
     let count_mode = CountMode::try_from(limits.count_mode)
-        .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-98f94a89f6ac"))?;
     if count_mode == CountMode::Unspecified {
         return Ok(());
     }
@@ -691,17 +673,15 @@ fn validate_pattern_rules(
     pattern: &common::proto::komp_ac::table_validation::PatternRules,
 ) -> Result<(), Status> {
     if pattern.rules.is_empty() {
-        return Err(Status::invalid_argument(
-            "Pattern rules must contain at least one rule",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea0a91b4dcc3"));
     }
 
     for rule in &pattern.rules {
         validate_pattern_position(rule.position.as_ref().ok_or_else(|| {
-            Status::invalid_argument("Pattern rule is missing position definition")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-8ef7d73e212f")
         })?)?;
         validate_character_constraint(rule.constraint.as_ref().ok_or_else(|| {
-            Status::invalid_argument("Pattern rule is missing character constraint")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-b428a25027d8")
         })?)?;
     }
 
@@ -712,26 +692,20 @@ fn validate_pattern_position(
     position: &common::proto::komp_ac::table_validation::PatternPosition,
 ) -> Result<(), Status> {
     match PatternPositionKind::try_from(position.kind)
-        .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-75ac8137e818"))?
     {
-        PatternPositionKind::Unspecified => Err(Status::invalid_argument(
-            "Pattern position kind must be specified",
-        )),
+        PatternPositionKind::Unspecified => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-cd7830cbf9fc")),
         PatternPositionKind::PatternPositionSingle => Ok(()),
         PatternPositionKind::PatternPositionRange => {
             if position.start > position.end {
-                return Err(Status::invalid_argument(
-                    "Pattern range start cannot be greater than end",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8cca913feaaf"));
             }
             Ok(())
         }
         PatternPositionKind::PatternPositionFrom => Ok(()),
         PatternPositionKind::PatternPositionMultiple => {
             if position.positions.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Pattern multiple positions cannot be empty",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a79eb9272866"));
             }
             Ok(())
         }
@@ -742,11 +716,9 @@ fn validate_character_constraint(
     constraint: &common::proto::komp_ac::table_validation::CharacterConstraint,
 ) -> Result<(), Status> {
     match CharacterConstraintKind::try_from(constraint.kind)
-        .map_err(|_| Status::invalid_argument("Character constraint kind is invalid"))?
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-0d4e926db2e8"))?
     {
-        CharacterConstraintKind::Unspecified => Err(Status::invalid_argument(
-            "Character constraint kind must be specified",
-        )),
+        CharacterConstraintKind::Unspecified => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-047db7d5db74")),
         CharacterConstraintKind::CharacterConstraintAlphabetic
         | CharacterConstraintKind::CharacterConstraintNumeric
         | CharacterConstraintKind::CharacterConstraintAlphanumeric => Ok(()),
@@ -756,9 +728,7 @@ fn validate_character_constraint(
         ),
         CharacterConstraintKind::CharacterConstraintOneOf => {
             if constraint.one_of.is_empty() {
-                return Err(Status::invalid_argument(
-                    "Character constraint oneOf must contain at least one value",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-eed59e619d80"));
             }
 
             for value in &constraint.one_of {
@@ -772,13 +742,11 @@ fn validate_character_constraint(
         }
         CharacterConstraintKind::CharacterConstraintRegex => {
             let pattern = constraint.regex.as_deref().ok_or_else(|| {
-                Status::invalid_argument("Character constraint regex must provide a regex pattern")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-2ea8559bd586")
             })?;
 
             if pattern.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "Character constraint regex cannot be empty",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-676f32936a01"));
             }
 
             Regex::new(pattern).map_err(|e| {
@@ -794,13 +762,11 @@ fn validate_mask(
     mask: &common::proto::komp_ac::table_validation::DisplayMask,
 ) -> Result<(), Status> {
     let input_char = single_character(&mask.input_char).ok_or_else(|| {
-        Status::invalid_argument("Display mask input_char must contain exactly one character")
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-e5cd41afe890")
     })?;
 
     if !mask.pattern.contains(input_char) {
-        return Err(Status::invalid_argument(
-            "Display mask pattern must contain the input_char placeholder",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-470ad25b96ed"));
     }
 
     if let Some(template_char) = mask.template_char.as_deref() {
@@ -812,7 +778,7 @@ fn validate_mask(
 
     if let Some(storage_mode) = mask.storage_mode {
         MaskStorageMode::try_from(storage_mode)
-            .map_err(|_| Status::invalid_argument("Display mask storage_mode is invalid"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b0553d42a280"))?;
     }
 
     Ok(())
@@ -822,9 +788,7 @@ fn validate_allowed_values(
     allowed_values: &common::proto::komp_ac::table_validation::AllowedValues,
 ) -> Result<(), Status> {
     if allowed_values.values.is_empty() {
-        return Err(Status::invalid_argument(
-            "AllowedValues must contain at least one value",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c74240b1e16e"));
     }
 
     Ok(())
@@ -875,7 +839,7 @@ async fn load_table_column_names(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
-    .ok_or_else(|| Status::not_found("Table definition not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-93b52574669c"))?;
 
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
         .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;

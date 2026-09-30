@@ -67,7 +67,7 @@ pub(crate) async fn reconcile_script_effects(
 
     for (effect_index, effect) in effects.iter().enumerate() {
         let effect_index = i32::try_from(effect_index)
-            .map_err(|_| Status::invalid_argument("Too many Boolean ledger effects"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-7858c2ab0c5c"))?;
         let target = resolve_target(
             tx,
             profile_name,
@@ -239,11 +239,9 @@ async fn resolve_target(
             ))
         })?
         .parse::<i64>()
-        .map_err(|_| Status::failed_precondition("Boolean ledger foreign key is invalid"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-28e8d267c235"))?;
     if row_id <= 0 {
-        return Err(Status::failed_precondition(
-            "Boolean ledger foreign key must reference a row",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-70f17703b09d"));
     }
     resolve_target_metadata(
         tx,
@@ -296,7 +294,7 @@ async fn resolve_target_metadata(
     .map_err(|error| {
         crate::error::internal(format!("Failed to resolve Boolean ledger target: {error}"))
     })?
-    .ok_or_else(|| Status::failed_precondition("Boolean ledger target no longer exists"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-e99dd9dcc79f"))?;
     let table_name: String = row.try_get("table_name").map_err(internal_row_error)?;
     let display_name: String = row.try_get("display_name").map_err(internal_row_error)?;
     let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
@@ -306,7 +304,7 @@ async fn resolve_target_metadata(
     let column = columns
         .iter()
         .find(|column| column.name == display_name)
-        .ok_or_else(|| Status::failed_precondition("Boolean ledger column no longer exists"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-01e034aceffa"))?;
     if column.quantity_ledger
         || !column.field_type.eq_ignore_ascii_case("boolean")
         || !crate::table_definition::models::has_boolean_ledger(column)
@@ -317,14 +315,12 @@ async fn resolve_target_metadata(
         )));
     }
     let operator = BooleanLedgerOperator::try_from(column.boolean_ledger)
-        .map_err(|_| Status::failed_precondition("Boolean ledger operator is invalid"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fbb968e0c986"))?;
     if !matches!(
         operator,
         BooleanLedgerOperator::Any | BooleanLedgerOperator::All
     ) {
-        return Err(Status::failed_precondition(
-            "Boolean ledger operator must be ANY or ALL",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d39034e3a091"));
     }
     let target = BooleanTarget {
         table_definition_id,
@@ -354,11 +350,9 @@ async fn lock_target(
         .map_err(|error| {
             crate::error::internal(format!("Failed to lock Boolean ledger target: {error}"))
         })?
-        .ok_or_else(|| Status::failed_precondition("Boolean ledger target row does not exist"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-004ca52f9455"))?;
     if deleted {
-        return Err(Status::failed_precondition(
-            "Boolean ledger target row is deleted",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-dd2d3bc144df"));
     }
     crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
         tx, target.table_definition_id, target.row_id, version,
@@ -374,9 +368,7 @@ async fn project_target(
         BooleanLedgerOperator::Any => "BOOL_OR(value)",
         BooleanLedgerOperator::All => "BOOL_AND(value)",
         BooleanLedgerOperator::Unspecified => {
-            return Err(Status::failed_precondition(
-                "Boolean ledger operator is missing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ade02c1e7823"));
         }
     };
     let sql = format!(

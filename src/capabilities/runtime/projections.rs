@@ -94,7 +94,7 @@ impl CapabilityRegistry {
         for entry in &self.entries {
             if let Some(next) = entry.search_text_column(&canonical) {
                 if column.is_some_and(|current| current != next) {
-                    return Err(Status::failed_precondition("Capabilities assigned conflicting search text columns"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-22ebe5246752"));
                 }
                 column = Some(next);
             }

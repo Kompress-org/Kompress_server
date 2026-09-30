@@ -8,12 +8,12 @@ pub struct SshAuthService(pub Arc<SshAuth>);
 impl Rpc for SshAuthService {
     async fn begin_login(&self, mut request: Request<BeginLoginRequest>) -> Result<Response<Challenge>, Status> {
         rate_limit::check_login(&request)?;
-        let purpose = Purpose::try_from(request.get_ref().purpose).map_err(|_| Status::invalid_argument("Invalid SSH operation"))?;
+        let purpose = Purpose::try_from(request.get_ref().purpose).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-02c7c18ad770"))?;
         if purpose == Purpose::Verify {
             authenticate(&self.0.pool, &mut request).await?;
             return Ok(Response::new(self.0.begin_verification(request).await?));
         }
-        if purpose != Purpose::Login { return Err(Status::invalid_argument("Select SSH login or session verification")); }
+        if purpose != Purpose::Login { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c86aefda95e3")); }
         Ok(Response::new(self.0.begin_login(request.into_inner()).await?))
     }
     async fn begin_registration(&self, mut request: Request<BeginRegistrationRequest>) -> Result<Response<Challenge>, Status> {

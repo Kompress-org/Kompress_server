@@ -16,20 +16,16 @@ pub async fn list_conversion_evidence(
 ) -> Result<ListConversionEvidenceResponse, Status> {
     crate::capabilities::runtime::selection::require_enabled(db_pool, &request.profile_name, "exchange_rates").await?;
     if request.record_id <= 0 {
-        return Err(Status::invalid_argument(
-            "record_id must be greater than zero",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-62deb0301e6e"));
     }
     if request.column_name.trim().is_empty() {
-        return Err(Status::invalid_argument("column_name is required"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f2dddd061a2a"));
     }
     if request
         .before_evidence_id
         .is_some_and(|evidence_id| evidence_id <= 0)
     {
-        return Err(Status::invalid_argument(
-            "before_evidence_id must be greater than zero",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e1b3a05491cc"));
     }
     let limit = match request.limit {
         0 => DEFAULT_EVIDENCE_LIMIT,
@@ -54,7 +50,7 @@ pub async fn list_conversion_evidence(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
 
     let physical_column_name = crate::table_validation::repo::resolve_column_alias(
         db_pool,
@@ -63,12 +59,12 @@ pub async fn list_conversion_evidence(
     )
     .await
     .map_err(|error| crate::error::internal(format!("Column mapping failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Column not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-78845169dedc"))?;
     let Some((_, conversions)) = super::storage::source(db_pool, &request.profile_name, super::storage::CONVERSIONS).await? else {
         return Ok(ListConversionEvidenceResponse::default());
     };
     let (_, metadata) = super::storage::source(db_pool, &request.profile_name, super::storage::METADATA)
-        .await?.ok_or_else(|| Status::failed_precondition("Conversion metadata is not registered"))?;
+        .await?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-073f1d742542"))?;
     let conversions = conversions.read_sql();
     let metadata = metadata.read_sql();
     let predicate = r#"metadata.usage::JSONB ->> 'kind' = 'record'

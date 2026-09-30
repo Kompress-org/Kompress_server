@@ -43,13 +43,13 @@ pub(super) async fn load(
             .map_err(crate::error::internal)?;
         let source: Option<SourceEvidence> =
             serde_json::from_value(snapshot.get("source").cloned().ok_or_else(|| {
-                Status::data_loss("Inventory movement has no retained source evidence")
+                crate::i18n::status(tonic::Code::DataLoss, "server-7479649697cc")
             })?)
-            .map_err(|_| Status::data_loss("Invalid inventory source evidence"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-d578baf37d53"))?;
         let reason = snapshot
             .get("reason")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| Status::data_loss("Inventory movement has no retained reason"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-05da19d2a161"))?
             .to_owned();
         saved.insert(
             EventId(id),
@@ -63,11 +63,11 @@ pub(super) async fn load(
             Some(value) => value,
             None => {
                 let (drafts, operation, reason) = prepared
-                    .ok_or_else(|| Status::data_loss("Inventory movement evidence is missing"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230"))?;
                 let draft = drafts
                     .iter()
                     .find(|draft| draft.event.id == event.id)
-                    .ok_or_else(|| Status::data_loss("Inventory movement evidence is missing"))?;
+                    .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-746e4e9b8230"))?;
                 (
                     draft.source.clone(),
                     operation,
@@ -120,7 +120,7 @@ async fn record(
         .fetch_optional(&mut **tx)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::data_loss("Inventory source is unavailable in this profile"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-92d1c3609afe"))?;
         tables.insert(
             id,
             api::TableReference {

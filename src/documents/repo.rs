@@ -101,10 +101,10 @@ pub(crate) struct ProfileContext {
 pub(crate) async fn profile_context(tx: &mut Transaction<'_, Postgres>, name: &str) -> Result<ProfileContext> {
     let name = crate::table_definition::operations::post_table_definition::validate_user_profile(name)?;
     let selected = crate::capabilities::for_profile_on(&mut **tx, &name).await?;
-    let format = selected.document_format()?.ok_or_else(|| Status::failed_precondition("No document module is enabled for this profile"))?;
+    let format = selected.document_format()?.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d2d30028c9fb"))?;
     let id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&name).fetch_optional(&mut **tx).await?
-        .ok_or_else(|| Status::not_found("Document profile was not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-5fc2b18cb67e"))?;
     Ok(ProfileContext { schema_id: id, profile_name: name, format })
 }
 
@@ -112,23 +112,23 @@ pub async fn generate_document(db: &PgPool, input: GeneratedDocumentInput) -> Re
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     if input.source_records.len() > 4096 || serde_json::to_vec(&input.source_records)?.len() > 4 * 1024 * 1024 {
-        return Err(Status::invalid_argument("A document may reference at most 4096 source records using at most 4 MiB").into());
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6b84561c0fdc").into());
     }
-    let primary = input.source_records.first().ok_or_else(|| Status::invalid_argument("At least one source record is required"))?;
-    if input.expected_template_version_id <= 0 { return Err(Status::invalid_argument("An expected template version is required").into()); }
+    let primary = input.source_records.first().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b76d2a8f96ea"))?;
+    if input.expected_template_version_id <= 0 { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-18a8417bf4b0").into()); }
     let selected: Option<(i64, i64)> = sqlx::query_as(
         "SELECT applied_template_version_id, root_table_definition_id FROM enabled_document_templates WHERE schema_id = $2 AND lower(btrim(template_name)) = lower(btrim($1)) FOR SHARE",
     ).bind(input.template_name.trim()).bind(context.schema_id).fetch_optional(&mut *tx).await?;
-    let (version_id, root_id) = selected.ok_or_else(|| Status::failed_precondition("Template is not enabled for this profile"))?;
+    let (version_id, root_id) = selected.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-5ae78ac553a4"))?;
     if version_id != input.expected_template_version_id {
-        return Err(Status::failed_precondition("The applied template version changed; reload it before saving").into());
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-974d13f37c62").into());
     }
     let belongs: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND schema_id = $2 AND (id = $3 OR root_table_definition_id = $3) AND deleted = FALSE)",
     ).bind(primary.table_def_id).bind(context.schema_id).bind(root_id).fetch_one(&mut *tx).await?;
-    if !belongs { return Err(Status::invalid_argument("Primary source must belong to the profile's applied template table family").into()); }
+    if !belongs { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64b0e1557af2").into()); }
     validate_sources(&mut tx, &context, &input.source_records).await?;
-    let template = templates::get_on(&mut tx, version_id).await?.ok_or_else(|| Status::not_found("Template version not found"))?;
+    let template = templates::get_on(&mut tx, version_id).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_format(&context, &template)?;
     validate_data(&template, &input.data)?;
     let run_id: i64 = sqlx::query_scalar("INSERT INTO document_runs (created_by, schema_id) VALUES ($1, $2) RETURNING id")
@@ -142,12 +142,12 @@ pub async fn save_snapshot_version(db: &PgPool, input: DocumentDataSnapshotInput
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     lock_draft(&mut tx, &context, input.document_run_id).await?;
-    let previous = snapshot_on(&mut tx, &context, input.document_run_id, None).await?.ok_or_else(|| Status::not_found("Document not found"))?;
+    let previous = snapshot_on(&mut tx, &context, input.document_run_id, None).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&previous, input.expected_version_number)?;
-    let template = templates::get_on(&mut tx, previous.template_version_id).await?.ok_or_else(|| Status::not_found("Template version not found"))?;
+    let template = templates::get_on(&mut tx, previous.template_version_id).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_format(&context, &template)?;
     validate_data(&template, &input.data)?;
-    let next = previous.version_number.checked_add(1).ok_or_else(|| Status::out_of_range("Too many document versions"))?;
+    let next = previous.version_number.checked_add(1).ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-dfca77b4076d"))?;
     let snapshot = insert_snapshot(&mut tx, &context, input.document_run_id, next, template.id, &previous.source_records, &input.data, DocumentDataChangeKind::UserAdjustment, input.changed_by).await?;
     tx.commit().await?;
     Ok(snapshot)
@@ -157,31 +157,31 @@ async fn lock_draft(tx: &mut Transaction<'_, Postgres>, context: &ProfileContext
     let row: Option<(Option<i64>,)> = sqlx::query_as("SELECT archive_id FROM document_runs WHERE id = $1 AND schema_id = $2 FOR UPDATE")
         .bind(run).bind(context.schema_id).fetch_optional(&mut **tx).await?;
     match row {
-        None => Err(Status::not_found("Document not found").into()),
-        Some((Some(_),)) => Err(Status::failed_precondition("Finalized documents cannot be changed or finalized again").into()),
+        None => Err(crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde").into()),
+        Some((Some(_),)) => Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2c06c3a6c5f8").into()),
         Some((None,)) => Ok(()),
     }
 }
 
 fn require_version(snapshot: &DocumentDataSnapshotRow, expected: i32) -> Result<()> {
     if expected <= 0 || snapshot.version_number != expected {
-        return Err(Status::failed_precondition("The document changed; reload the latest version before continuing").into());
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eaf7a715ee6a").into());
     }
     Ok(())
 }
 
 fn ensure_format(context: &ProfileContext, template: &DocumentTemplateVersionRow) -> Result<()> {
-    if context.format != template.format { return Err(Status::failed_precondition("Template format does not match the profile's document module").into()); }
+    if context.format != template.format { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-009b753047c5").into()); }
     Ok(())
 }
 
 pub async fn render_text_document(db: &PgPool, profile: &str, run: i64, expected: i32) -> Result<(String, String)> {
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
-    if context.format != DocumentFormat::PlainText { return Err(Status::failed_precondition("This profile does not use plain-text documents").into()); }
-    let snapshot = snapshot_on(&mut tx, &context, run, None).await?.ok_or_else(|| Status::not_found("Document not found"))?;
+    if context.format != DocumentFormat::PlainText { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f10d8f9861e6").into()); }
+    let snapshot = snapshot_on(&mut tx, &context, run, None).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&snapshot, expected)?;
-    let template = templates::get_on(&mut tx, snapshot.template_version_id).await?.ok_or_else(|| Status::not_found("Template not found"))?;
+    let template = templates::get_on(&mut tx, snapshot.template_version_id).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-d35ccdf171cb"))?;
     ensure_format(&context, &template)?;
     let output = crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?;
     tx.commit().await?;
@@ -192,23 +192,23 @@ pub async fn finalize_document(db: &PgPool, input: FinalizeDocumentInput) -> Res
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, &input.profile_name).await?;
     lock_draft(&mut tx, &context, input.document_run_id).await?;
-    let snapshot = snapshot_on(&mut tx, &context, input.document_run_id, None).await?.ok_or_else(|| Status::not_found("Document not found"))?;
+    let snapshot = snapshot_on(&mut tx, &context, input.document_run_id, None).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-2717993aecde"))?;
     require_version(&snapshot, input.expected_version_number)?;
-    let template = templates::get_on(&mut tx, snapshot.template_version_id).await?.ok_or_else(|| Status::not_found("Template version not found"))?;
+    let template = templates::get_on(&mut tx, snapshot.template_version_id).await?.ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-138a80aa6486"))?;
     ensure_format(&context, &template)?;
     let output = match context.format {
         DocumentFormat::PlainText => {
             if !input.rendered_output.is_empty() || !input.renderer_version.is_empty() {
-                return Err(Status::invalid_argument("Plain-text documents are rendered by the server; do not supply rendered output").into());
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9610f6fca09e").into());
             }
             crate::modules::documents_text::template::render(&template.source_code, &snapshot.data)?.into_bytes()
         }
         DocumentFormat::Typst => {
             if input.renderer_version != template.renderer_version {
-                return Err(Status::failed_precondition("Use the pinned Typst compiler version to finalize this document").into());
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b743e2e42990").into());
             }
             if !input.rendered_output.starts_with(b"%PDF-") || input.rendered_output.len() > 32 * 1024 * 1024 {
-                return Err(Status::invalid_argument("Typst finalization requires PDF output of at most 32 MiB").into());
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ca51195c613f").into());
             }
             input.rendered_output
         }
@@ -265,7 +265,7 @@ pub async fn get_latest_snapshot_for_run(db: &PgPool, profile: &str, run: i64) -
 }
 
 pub async fn get_snapshot_version_for_run(db: &PgPool, profile: &str, run: i64, version: Option<i32>) -> Result<Option<DocumentDataSnapshotRow>> {
-    if run <= 0 || version.is_some_and(|version| version <= 0) { return Err(Status::invalid_argument("Document and version IDs must be positive").into()); }
+    if run <= 0 || version.is_some_and(|version| version <= 0) { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-22104cfc3a60").into()); }
     let mut tx = db.begin().await?;
     let context = profile_context(&mut tx, profile).await?;
     let snapshot = snapshot_on(&mut tx, &context, run, version).await?;
@@ -329,7 +329,7 @@ async fn validate_sources(tx: &mut Transaction<'_, Postgres>, context: &ProfileC
     let mut seen = std::collections::HashSet::new();
     for source in sources {
         if source.table_def_id <= 0 || source.record_id <= 0 || !seen.insert((source.table_def_id, source.record_id)) {
-            return Err(Status::invalid_argument("Source records must have positive IDs and must not contain duplicates").into());
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-57d4f5dfa7bf").into());
         }
         let owner: Option<(String, String)> = sqlx::query_as(
             r#"SELECT profile.name, definition.table_name FROM table_definitions definition
@@ -339,18 +339,18 @@ async fn validate_sources(tx: &mut Transaction<'_, Postgres>, context: &ProfileC
                  AND definition.deleted = FALSE FOR SHARE OF definition"#,
         ).bind(source.table_def_id).bind(&source.table_name).bind(&source.profile_name).bind(context.schema_id)
             .fetch_optional(&mut **tx).await?;
-        owner.ok_or_else(|| Status::invalid_argument("Document sources must belong to the document profile or a shared table"))?;
+        owner.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a62a418b41b5"))?;
         let qualified = crate::catalog::shared::table_source::load(&mut **tx, source.table_def_id).await?.read_sql();
         let exists = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT id FROM {qualified} source_row WHERE id = $1 AND deleted = FALSE FOR SHARE")))
             .bind(source.record_id).fetch_optional(&mut **tx).await?.is_some();
-        if !exists { return Err(Status::invalid_argument("A document source record does not exist").into()); }
+        if !exists { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-46ac361f49a7").into()); }
     }
     Ok(())
 }
 
 fn validate_data(template: &DocumentTemplateVersionRow, data: &Value) -> Result<()> {
     if !data.is_object() || serde_json::to_vec(data)?.len() > 16 * 1024 * 1024 {
-        return Err(Status::invalid_argument("Document data must be an object of at most 16 MiB").into());
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bf86e89e03df").into());
     }
     for path in template.format.fields(&template.source_code)? { validate_field(data, &path)?; }
     if template.format == DocumentFormat::PlainText {
@@ -394,7 +394,7 @@ pub(crate) async fn store_template_binding(
     binding: ResolvedTemplateBinding<'_>,
 ) -> Result<(), Status> {
     if binding.source_table_id.is_some() != binding.source_column_id.is_some() {
-        return Err(Status::invalid_argument("Document binding has an incomplete source"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e4136314fb1f"));
     }
     let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<super::format::AccountingBindingRole>)>(
         "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",

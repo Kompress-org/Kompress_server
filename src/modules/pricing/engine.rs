@@ -14,9 +14,7 @@ pub(super) fn select_list(
     default_list: Option<i64>,
 ) -> Result<Option<i64>, Status> {
     if default_list.is_some_and(|id| id <= 0) {
-        return Err(Status::invalid_argument(
-            "Default price list must have a positive ID",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6cf7b99d44c7"));
     }
     if let Some(customer) = customer {
         RecordIdentity::new(customer.table_id, customer.row_id)?;
@@ -24,17 +22,13 @@ pub(super) fn select_list(
     let mut matched = None;
     for assignment in assignments {
         if assignment.id <= 0 || assignment.list_id <= 0 {
-            return Err(Status::invalid_argument(
-                "Customer assignments require positive IDs",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e9196090ce20"));
         }
         RecordIdentity::new(assignment.customer.table_id, assignment.customer.row_id)?;
         assignment.validity.validate()?;
         if Some(assignment.customer) == customer && assignment.validity.contains(date) {
             if matched.is_some() {
-                return Err(Status::failed_precondition(
-                    "More than one price list assignment applies to this customer and date",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1aa53b717b36"));
             }
             matched = Some(assignment.list_id);
         }
@@ -44,18 +38,14 @@ pub(super) fn select_list(
 
 pub(super) fn validate_revision(list: &PriceListRevision) -> Result<(), Status> {
     if list.list_id <= 0 || list.revision <= 0 {
-        return Err(Status::invalid_argument(
-            "Price lists require a positive ID and revision",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6acb05ee6c65"));
     }
     require_iso_currency_code(&list.currency).map_err(Status::invalid_argument)?;
     list.validity.validate()?;
     let mut ids = HashSet::new();
     for entry in &list.entries {
         if entry.id <= 0 || !ids.insert(entry.id) {
-            return Err(Status::invalid_argument(
-                "Price entries require distinct positive IDs",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-64e69f48be12"));
         }
         RecordIdentity::new(entry.item.table_id, entry.item.row_id)?;
         if let Some(customer) = entry.customer {
@@ -63,22 +53,16 @@ pub(super) fn validate_revision(list: &PriceListRevision) -> Result<(), Status> 
         }
         entry.validity.validate()?;
         if entry.minimum_quantity <= Decimal::ZERO {
-            return Err(Status::invalid_argument(
-                "Minimum quantity must be greater than zero",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a550baf78167"));
         }
         if *entry.unit_price.amount() < Decimal::ZERO {
-            return Err(Status::invalid_argument("Unit price cannot be negative"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4ae54e7a0828"));
         }
         if entry.unit_price.currency().iso_alpha_code != list.currency {
-            return Err(Status::invalid_argument(
-                "Entry currency must match the price list currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ac0245101d88"));
         }
         if entry.validity.intersection(list.validity).is_none() {
-            return Err(Status::invalid_argument(
-                "Price entry dates do not intersect the price list dates",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-74e44b3b7192"));
         }
     }
     let mut ordered: Vec<_> = list.entries.iter().collect();
@@ -169,41 +153,33 @@ pub(super) fn accept(
 ) -> Result<AcceptedPrice, Status> {
     require_iso_currency_code(currency).map_err(Status::invalid_argument)?;
     if suggestion.is_none() && policy.missing == MissingPricePolicy::RequireMatch {
-        return Err(Status::failed_precondition(
-            "A matching published price is required",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a54f59cafa6e"));
     }
     if suggestion.is_some_and(|money| money.currency().iso_alpha_code != currency) {
-        return Err(Status::invalid_argument(
-            "Suggested price must be converted to the sale currency before acceptance",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8d16e938d7c6"));
     }
     let (origin, money, reason) = match acceptance {
         Acceptance::Suggested => (
             PriceOrigin::Rule,
             suggestion.ok_or_else(|| {
-                Status::failed_precondition("No matching price; enter an agreed price")
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-89a811e09644")
             })?,
             None,
         ),
         Acceptance::Manual { unit_price, reason } | Acceptance::Retain { unit_price, reason } => {
             if policy.manual == ManualPricePolicy::Forbidden {
-                return Err(Status::permission_denied(
-                    "This pricing policy does not allow a manual price",
-                ));
+                return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-382e38088665"));
             }
             let reason = reason.trim();
             if policy.require_manual_reason && reason.is_empty() {
-                return Err(Status::invalid_argument("Explain the agreed price"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-99f5ba82fc1c"));
             }
             if reason.len() > 2048
                 || reason
                     .chars()
                     .any(|c| c.is_control() && c != '\n' && c != '\t')
             {
-                return Err(Status::invalid_argument(
-                    "Price reason must contain at most 2048 bytes of printable text",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2373ccf8585d"));
             }
             let origin = match acceptance {
                 Acceptance::Retain { .. } => PriceOrigin::Retained,
@@ -217,22 +193,16 @@ pub(super) fn accept(
         }
     };
     if money.currency().iso_alpha_code != currency {
-        return Err(Status::invalid_argument(
-            "Accepted price currency must match the sale currency",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f1632b918670"));
     }
     if *money.amount() < Decimal::ZERO {
-        return Err(Status::invalid_argument(
-            "Accepted unit price cannot be negative",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-847cd9add2fc"));
     }
     let unit_price = MoneyCalculation::from(money)
         .finish(policy.rounding)
         .map_err(Status::invalid_argument)?;
     if origin != PriceOrigin::Rule && unit_price.amount() != money.amount() {
-        return Err(Status::invalid_argument(
-            "Agreed price does not match the configured rounding; review the rounded amount",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-85e2f0807376"));
     }
     Ok(AcceptedPrice {
         origin,

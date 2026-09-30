@@ -11,7 +11,7 @@ pub async fn set_timezone(
     let user_id = request
         .extensions()
         .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?
+        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?
         .sub;
     let timezone = request.into_inner().timezone;
     validate_timezone(&timezone)?;
@@ -24,7 +24,7 @@ pub async fn set_timezone(
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to save timezone: {}", error)))?
-    .ok_or_else(|| Status::not_found("User not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-4a1793e9900c"))?;
 
     Ok(Response::new(UserPreferences { timezone }))
 }

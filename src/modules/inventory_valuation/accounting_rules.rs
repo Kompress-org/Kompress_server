@@ -32,7 +32,7 @@ impl Rule {
     ) -> Result<Self, Status> {
         let row = sqlx::query("SELECT effect, binding_id, asset_account_id, offset_account_id, recognition_trigger FROM inventory_accounting_rules WHERE schema_id = $1 AND id = $2 AND deleted = FALSE")
             .bind(schema_id).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::failed_precondition("Inventory accounting rule no longer exists; refresh configuration"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-625f7faf522c"))?;
         Ok(Self {
             id,
             effect: EffectKind::parse(
@@ -76,7 +76,7 @@ impl Rule {
         settings: &Settings,
     ) -> Result<(), Status> {
         if self.asset <= 0 || self.offset <= 0 || self.asset == self.offset {
-            return Err(Status::invalid_argument("Choose distinct inventory asset and offset accounts"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-16dcd2471c05"));
         }
         for account in [self.asset, self.offset] {
             validate_account(tx, settings.schema_id, account, &settings.currency).await?;
@@ -85,9 +85,7 @@ impl Rule {
             let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND id = $2 AND deleted = FALSE)")
                 .bind(settings.schema_id).bind(binding).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
             if !exists {
-                return Err(Status::invalid_argument(
-                    "Accounting rule binding does not belong to this inventory profile",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-867a28685cbe"));
             }
         }
         Ok(())
@@ -106,14 +104,12 @@ pub(super) async fn row(
     }
     let id = context
         .record_id
-        .ok_or_else(|| Status::internal("Inventory accounting rule has no row identity"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-209b935c3975"))?;
     let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1 AND rule_id = $2)")
         .bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if context.mutation == RowMutation::Delete {
         if used {
-            return Err(Status::failed_precondition(
-                "Inventory accounting history retains this rule; disable it for new events instead of deleting it",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7d233cad9159"));
         }
         return Ok(());
     }
@@ -121,7 +117,7 @@ pub(super) async fn row(
         return Ok(());
     }
     let actor = context.actor_id.ok_or_else(|| {
-        Status::unauthenticated("Inventory accounting configuration requires an actor")
+        crate::i18n::status(tonic::Code::Unauthenticated, "server-e0104d5128ea")
     })?;
     let settings = Settings::load(&mut **tx, schema_id).await?;
     let rule = Rule::load(&mut **tx, schema_id, id).await?;
@@ -135,9 +131,7 @@ pub(super) async fn row(
     .await
     .map_err(crate::error::internal)?;
     if name.trim().is_empty() || name.len() > 2048 || name.chars().any(char::is_control) {
-        return Err(Status::invalid_argument(
-            "Enter a printable inventory accounting rule name of at most 2048 bytes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3bb207b629b2"));
     }
     if enabled
         && Rule::select(&mut **tx, schema_id, rule.effect, rule.binding_id)
@@ -145,18 +139,14 @@ pub(super) async fn row(
             .id
             != id
     {
-        return Err(Status::failed_precondition(
-            "Another inventory accounting rule owns this effect and workflow",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-243ebcf5ae9e"));
     }
     let fingerprint = rule.fingerprint()?;
     if used {
         let previous: Option<String> = sqlx::query_scalar("SELECT fingerprint FROM inventory_accounting_rule_revisions WHERE schema_id = $1 AND rule_id = $2 ORDER BY id DESC LIMIT 1")
             .bind(schema_id).bind(id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if previous.as_deref() != Some(fingerprint.as_str()) {
-            return Err(Status::failed_precondition(
-                "Accepted accounting mappings are retained by inventory history; create a new rule for future events",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-565042d729c6"));
         }
     }
     sqlx::query("INSERT INTO inventory_accounting_rule_revisions (schema_id, rule_id, source_revision, fingerprint, snapshot, accepted_by) VALUES ($1, $2, $3, $4, $5, $6)")

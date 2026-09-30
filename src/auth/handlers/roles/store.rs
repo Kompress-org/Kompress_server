@@ -58,9 +58,7 @@ pub(crate) fn validate_role_name(name: &str) -> Result<&str, Status> {
                 || character == '-'
         })
     {
-        return Err(Status::invalid_argument(
-            "Role name must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1345c9db68f8"));
     }
 
     Ok(name)

@@ -52,14 +52,10 @@ impl Inputs {
 
     fn require_supported(&self) -> Result<(), Status> {
         if self.format_version != FORMAT_VERSION {
-            return Err(Status::failed_precondition(
-                "Unsupported inventory snapshot format",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-876553dd95b6"));
         }
         if self.calculation_policy_version != CALCULATION_POLICY_VERSION {
-            return Err(Status::failed_precondition(
-                "This inventory calculation requires its recorded calculation-policy implementation",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-816e0f624bbb"));
         }
         Ok(())
     }
@@ -77,9 +73,7 @@ impl Inputs {
     pub fn at(&self, cutoff: EffectiveTime) -> Result<ReplayResult, Status> {
         self.require_supported()?;
         if !self.pool.cutover.same_precision(cutoff) || cutoff < self.pool.cutover {
-            return Err(Status::invalid_argument(
-                "Historical cutoff must use the pool's temporal precision and be on or after inventory cutover",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-84474142f316"));
         }
         let events = self
             .events
@@ -148,24 +142,16 @@ impl Snapshot {
             Status::data_loss(format!("Invalid retained inventory result: {error}"))
         })?;
         if inputs.format_version != FORMAT_VERSION {
-            return Err(Status::failed_precondition(
-                "Unsupported inventory snapshot format",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-876553dd95b6"));
         }
         if evidence.format_version != FORMAT_VERSION {
-            return Err(Status::failed_precondition(
-                "Unsupported inventory result format",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-22cde77c4811"));
         }
         if fingerprint(&inputs.canonical_value()?)? != evidence.input_fingerprint {
-            return Err(Status::data_loss(
-                "Retained inventory input fingerprint does not match",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-33fbc35452eb"));
         }
         if fingerprint(&evidence.projection)? != evidence.projection_fingerprint {
-            return Err(Status::data_loss(
-                "Retained inventory result fingerprint does not match",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-66a5daf706b9"));
         }
         Ok(Self { inputs, evidence })
     }
@@ -173,9 +159,7 @@ impl Snapshot {
     pub fn verify(&self) -> Result<ReplayResult, Status> {
         let result = self.inputs.evaluate()?;
         if projection(&result) != self.evidence.projection {
-            return Err(Status::data_loss(
-                "Retained inventory result does not match its recorded inputs and policy",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-1c3beecb4e28"));
         }
         Ok(result)
     }

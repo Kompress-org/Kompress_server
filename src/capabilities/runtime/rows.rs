@@ -24,7 +24,7 @@ impl CapabilityRegistry {
     pub(crate) fn row_options(&self, request: &super::RowOptionsRequest) -> Result<super::RowOptions, Status> {
         self.validate()?;
         if !self.contains(request.module_id()) {
-            return Err(Status::failed_precondition("The module required by these row options is not enabled"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-4115d9f2b131"));
         }
         Ok(request.prepare())
     }

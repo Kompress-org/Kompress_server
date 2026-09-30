@@ -31,13 +31,11 @@ pub(super) async fn publish(
     .fetch_optional(&mut **tx)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Price list not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-40d2937e2fca"))?;
     let publication: String = row.try_get("publication").map_err(crate::error::internal)?;
     let list_name: String = row.try_get("name").map_err(crate::error::internal)?;
     if Publication::parse(&publication)? != Publication::Published {
-        return Err(Status::failed_precondition(
-            "Publish the price list before capturing its revision",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-604dcfc5ca93"));
     }
     let source = PriceSource::load(
         &mut **tx,
@@ -55,7 +53,7 @@ pub(super) async fn publish(
     .map_err(crate::error::internal)?;
     let revision = previous
         .checked_add(1)
-        .ok_or_else(|| Status::out_of_range("Price list revision limit reached"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-38f07c3d93de"))?;
     let prices = PriceListRevision {
         list_id,
         revision,
@@ -68,9 +66,7 @@ pub(super) async fn publish(
         entries: source.entries(&mut **tx, list_id).await?,
     };
     if prices.entries.is_empty() {
-        return Err(Status::failed_precondition(
-            "Add at least one price entry before publishing",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-34c369b7e720"));
     }
     let (snapshot, fingerprint) = RevisionSnapshot::capture(&prices)?.encode()?;
     let id = sqlx::query_scalar::<_, i64>(
@@ -135,9 +131,7 @@ pub(super) async fn effective(
             || prices.currency != currency
             || !prices.validity.contains(date)
         {
-            return Err(Status::data_loss(
-                "Published price list metadata does not match its snapshot",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-45edc40ca99a"));
         }
         Ok(PublishedRevision {
             id: row.try_get("id").map_err(crate::error::internal)?,

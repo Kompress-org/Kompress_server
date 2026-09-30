@@ -48,7 +48,7 @@ pub(crate) enum RevaluationPolicy {
 impl RevaluationPolicy {
     fn parse(value: &str) -> Result<Self, Status> {
         Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
-            .map_err(|_| Status::invalid_argument("Automatic revaluation policy must be official or saved_custom"))
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-69f7f97db84f"))
     }
 }
 
@@ -64,7 +64,7 @@ pub(crate) enum RevaluationPeriod {
 impl RevaluationPeriod {
     fn parse(value: &str) -> Result<Self, Status> {
         Self::deserialize(serde::de::value::StrDeserializer::<serde::de::value::Error>::new(value))
-            .map_err(|_| Status::invalid_argument("Revaluation period must be year or period"))
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-80ae0fac1811"))
     }
 }
 
@@ -145,9 +145,7 @@ pub(crate) async fn input_currency(
         Some(Kind::StringValue(value)) if value.is_empty() => fallback.to_string(),
         Some(Kind::StringValue(value)) => value.clone(),
         _ => {
-            return Err(Status::invalid_argument(
-                "Account currency must be an ISO currency code",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-21a7d0868413"));
         }
     };
     let currency = crate::column_types::money::normalize_currency_code(&currency)?;
@@ -183,9 +181,7 @@ pub(crate) async fn guard_config_creation(
         .await
         .map_err(db)?;
         if closed {
-            return Err(Status::failed_precondition(
-                "Reopen closed periods before configuring another revalued account",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-494175a2096f"));
         }
     }
     Ok(())
@@ -213,7 +209,7 @@ pub(crate) async fn ensure_account_not_configured(
         rules,
     ))).bind(account_id).fetch_one(&mut **tx).await.map_err(db)?;
     if referenced {
-        return Err(Status::failed_precondition("This account is referenced by a currency revaluation decision"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-881a71abea08"));
     }
     Ok(())
 }
@@ -234,14 +230,14 @@ async fn guard_rules_mutation(tx: &mut Transaction<'_, Postgres>, schema_id: i64
     let closed = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE schema_id = $1 AND status = 'closed')")
         .bind(schema_id).fetch_one(&mut **tx).await.map_err(db)?;
     if closed {
-        return Err(Status::failed_precondition("Reopen closed periods before changing currency revaluation decisions"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e733145f3c7f"));
     }
     Ok(())
 }
 
 pub(crate) async fn guard_rule_delete(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<(), Status> {
     if rules_table_schema(tx, table_id).await?.is_some() {
-        return Err(Status::failed_precondition("A currency revaluation decision cannot be deleted; change its mode to Manual or Not applicable instead"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-418d623d8d33"));
     }
     Ok(())
 }
@@ -256,7 +252,7 @@ pub(crate) async fn guard_config_edit(
         guard_rules_mutation(tx, schema_id).await?;
         let previous_account = previous.get("account").map(String::as_str).unwrap_or_default();
         if next.get("account").is_some_and(|value| config_link(value).as_deref() != Some(previous_account)) {
-            return Err(Status::failed_precondition("The account on a currency revaluation decision cannot be changed"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c31213e87e4f"));
         }
         let old = previous.get("adjustment_account").map(String::as_str).unwrap_or_default();
         let changes_mapping = next.get("adjustment_account").is_some_and(|value| config_link(value).as_deref() != Some(old))
@@ -294,9 +290,7 @@ pub(crate) async fn guard_config_edit(
     .await
     .map_err(db)?
     .ok_or_else(|| {
-        Status::invalid_argument(
-            "Account currency and revaluation fields belong in the ACCOUNT catalogue",
-        )
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f")
     })?;
     super::lifecycle::lock_schema_periods_exclusive(tx, schema_id).await?;
     super::lifecycle::ensure_profile_unapproved(tx, schema_id, "reconfigured").await?;
@@ -308,9 +302,7 @@ pub(crate) async fn guard_config_edit(
     .await
     .map_err(db)?;
     if closed {
-        return Err(Status::failed_precondition(
-            "Reopen the profile's closed periods before changing revaluation settings",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-7a30fe778bcf"));
     }
     if let Some(column) = columns.get("account_revaluation_adjustment") {
         let old = previous.get(column).map(String::as_str).unwrap_or_default();
@@ -382,9 +374,7 @@ async fn ensure_adjustment_empty(
         }
     }
     if !balance.is_zero() {
-        return Err(Status::failed_precondition(
-            "The previous valuation adjustment account must have a zero balance before its mapping is removed or changed",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-6f7bb97c3d0d"));
     }
     Ok(())
 }
@@ -433,9 +423,7 @@ pub(crate) async fn guard_config_removal(
     .await?;
     let currency = crate::modules::accounting::relations::accounting_currency(tx, &relations).await?;
     if closed || !load_rules(tx, &relations, &currency, false).await?.is_empty() {
-        return Err(Status::failed_precondition(
-            "Reopen closed periods and clear revaluation rules before removing their configuration fields",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-98795cc635e2"));
     }
     Ok(())
 }
@@ -461,9 +449,7 @@ pub(crate) async fn validate_catalogue(
     .map_err(db)?;
     let Some(schema_id) = schema_id else {
         if !config_columns(tx, table_id).await?.is_empty() {
-            return Err(Status::invalid_argument(
-                "Account currency and revaluation fields belong in the ACCOUNT catalogue",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-aa2931a9da2f"));
         }
         return Ok(());
     };
@@ -493,7 +479,7 @@ pub(crate) async fn validate_catalogue(
             let value = settings.get(column).and_then(serde_json::Value::as_str).unwrap_or_default();
             if kind == "account_currency" {
                 if !value.is_empty() && value != currency {
-                    return Err(Status::failed_precondition("Account currency does not match its stored denomination"));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f26ac57e8377"));
                 }
             }
         }
@@ -541,7 +527,7 @@ async fn load_rules(
     for row in rows {
         let id: i64 = row.try_get("account_id").map_err(db)?;
         if !seen.insert(id) {
-            return Err(Status::invalid_argument("An account can have only one currency revaluation decision"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0fda8e3228d4"));
         }
         let currency: String = row.try_get("denomination_currency").map_err(db)?;
         let settings: serde_json::Value = row.try_get("settings").map_err(db)?;
@@ -589,17 +575,13 @@ async fn load_rules(
         };
         validate_rule(&rule, book_currency)?;
         if !adjustment_accounts.insert(rule.adjustment_account.clone()) {
-            return Err(Status::invalid_argument(
-                "Each revalued account needs its own valuation adjustment account",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fdc899ec88cf"));
         }
         if paths
             .values()
             .any(|path| path.len() > segments.len() && path.starts_with(segments))
         {
-            return Err(Status::invalid_argument(
-                "Revaluation must be configured on a leaf account",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8533f804ef51"));
         }
         for account in [
             &rule.adjustment_account,
@@ -613,9 +595,7 @@ async fn load_rules(
                 candidate.len() > path.segments().len()
                     && candidate.starts_with(path.segments())
             }) {
-                return Err(Status::invalid_argument(
-                    "Revaluation posting accounts must be leaf accounts",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-df4eea0243e8"));
             }
         }
         if !rule.rate_source.is_empty() {
@@ -633,9 +613,7 @@ async fn load_rules(
         if adjustment_accounts.contains(&rule.gain_account)
             || adjustment_accounts.contains(&rule.loss_account)
         {
-            return Err(Status::invalid_argument(
-                "Valuation accounts cannot also be exchange gain or loss accounts",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-80e153981311"));
         }
     }
     Ok(rules)
@@ -646,32 +624,26 @@ fn validate_mode(mode: &str, reason: &str) -> Result<RevaluationMode, Status> {
         "manual" => Ok(RevaluationMode::Manual),
         "automatic" => Ok(RevaluationMode::Automatic),
         "not_applicable" if !reason.trim().is_empty() => Ok(RevaluationMode::NotApplicable),
-        "not_applicable" => Err(Status::invalid_argument("Not applicable requires a reason")),
-        _ => Err(Status::invalid_argument("Choose Manual, Automatic, or Not applicable")),
+        "not_applicable" => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4486813d063a")),
+        _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d53c47a697d7")),
     }
 }
 
 fn validate_rule(rule: &Rule, book_currency: &str) -> Result<(), Status> {
     if rule.currency == book_currency {
-        return Err(Status::invalid_argument(
-            "Revaluation is only available for foreign-currency accounts",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ffe8fef4501f"));
     }
     if rule.adjustment_account.is_empty()
         || rule.gain_account.is_empty()
         || rule.loss_account.is_empty()
     {
-        return Err(Status::invalid_argument(
-            "Revaluation requires adjustment, gain and loss accounts",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dc6bfc6994e3"));
     }
     if rule.adjustment_account == rule.gain_account
         || rule.adjustment_account == rule.loss_account
         || rule.gain_account == rule.loss_account
     {
-        return Err(Status::invalid_argument(
-            "Revaluation adjustment, gain and loss accounts must be distinct",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7f59e19680bf"));
     }
     Ok(())
 }
@@ -814,7 +786,7 @@ pub(crate) async fn preview(pool: &sqlx::PgPool, period_id: i64) -> Result<Strin
         .fetch_optional(&mut *tx)
         .await
         .map_err(db)?
-        .ok_or_else(|| Status::not_found("Accounting period was not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))?;
     let status: PeriodStatus = row.try_get("status").map_err(db)?;
     if status == PeriodStatus::Closed {
         let evidence = sqlx::query_scalar::<_, serde_json::Value>("SELECT evidence FROM accounting_revaluation_runs WHERE period_id = $1 AND reversed_at IS NULL")
@@ -1010,7 +982,7 @@ async fn post_adjustments(
     let mut ids = Vec::new();
     for (index, (account, side, amount, description)) in lines.into_iter().enumerate() {
         let line_number = i32::try_from(index + 1)
-            .map_err(|_| Status::out_of_range("Too many revaluation lines"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-00ac059b461d"))?;
         let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description) VALUES ({profile_id}, $1, $2, $3, $4, $5, $6) RETURNING id",
             relations.journal_lines_storage(),
@@ -1066,9 +1038,7 @@ pub(crate) async fn ensure_not_generated(
     .await
     .map_err(db)?;
     if generated {
-        return Err(Status::failed_precondition(
-            "Generated revaluation journals are managed by period closing and reopening",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-cb87708067ff"));
     }
     Ok(())
 }

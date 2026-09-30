@@ -43,9 +43,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         TableIdentifierKind::UserTable,
     )?;
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument(
-            "Expected table-definition row version must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -86,7 +84,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
-    .ok_or_else(|| Status::invalid_argument("Column does not belong to the selected table"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-34d7f8032b81"))?;
     let field_type: String = column
         .try_get("field_type")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
@@ -105,9 +103,7 @@ pub(crate) async fn execute_set_column_option_aliases(
         config,
     )?
     .ok_or_else(|| {
-        Status::failed_precondition(
-            "Option aliases are supported only for columns with allowed values",
-        )
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-0280a03725e5")
     })?;
     let old_override_rows = sqlx::query(
         r#"SELECT canonical_value, display_alias

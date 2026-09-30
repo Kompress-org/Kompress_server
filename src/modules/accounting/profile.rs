@@ -80,9 +80,7 @@ pub(super) async fn copy(
             }
             let count = copied_posting_count(tx, context.source_table_ids).await?;
             if count > 1 {
-                return Err(Status::failed_precondition(
-                    "The selected tables contain more than one ACCOUNTING definition",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9e44a1459687"));
             }
             if count == 1 {
                 let target_has_posting = sqlx::query_scalar::<_, bool>(
@@ -105,9 +103,7 @@ pub(super) async fn copy(
                     ))
                 })?;
                 if target_has_posting {
-                    return Err(Status::already_exists(
-                        "The target profile already contains an ACCOUNTING definition",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-ebb5105c864d"));
                 }
             }
         }
@@ -212,7 +208,7 @@ pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, sc
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect accounting module usage: {error}")))?;
     if has_data {
-        return Err(Status::failed_precondition("Accounting cannot be disabled while the profile contains accounting configuration or history"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a09f6d7821d4"));
     }
     Ok(())
 }
@@ -245,9 +241,7 @@ pub(super) async fn delete(
         crate::error::internal(format!("Accounting-approval lookup failed: {error}"))
     })?;
     if has_journal_corrections || has_accounting_periods || has_profile_approval {
-        return Err(Status::failed_precondition(
-            "The profile cannot be deleted because it contains document, import, posted-record, or accounting data",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
     }
     sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
         .bind(schema_id)

@@ -20,9 +20,7 @@ pub fn validate_phone_country(value: &str) -> Result<country::Id, Status> {
             .chars()
             .all(|character| character.is_ascii_uppercase())
     {
-        return Err(Status::invalid_argument(
-            "Phone country must be a canonical two-letter uppercase ISO country code such as SK",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6531691caacf"));
     }
     value
         .parse::<country::Id>()
@@ -75,9 +73,7 @@ pub fn normalize_phone_number(
         )));
     }
     if number.extension().is_some() {
-        return Err(Status::invalid_argument(
-            "Put the extension in the separate phone extension field",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c896d73a2640"));
     }
 
     Ok(NormalizedPhoneNumber {
@@ -103,14 +99,10 @@ pub fn validate_phone_extension(value: &str) -> Result<(), Status> {
         return Ok(());
     }
     if value.len() > 20 {
-        return Err(Status::invalid_argument(
-            "Phone extension cannot exceed 20 digits",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-766258dcce17"));
     }
     if !value.chars().all(|character| character.is_ascii_digit()) {
-        return Err(Status::invalid_argument(
-            "Phone extension must contain digits only",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d0cacf1d8448"));
     }
     Ok(())
 }

@@ -24,9 +24,7 @@ pub fn fields(source: &str) -> Result<Vec<String>, Status> {
         &mut std::collections::HashSet::new(),
     );
     if fields.is_empty() {
-        return Err(Status::invalid_argument(
-            "A text template must reference at least one field",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b02ebb159f22"));
     }
     Ok(fields)
 }
@@ -34,7 +32,7 @@ pub fn fields(source: &str) -> Result<Vec<String>, Status> {
 pub fn render(source: &str, data: &Value) -> Result<String, Status> {
     let nodes = parse(source)?;
     if !data.is_object() {
-        return Err(Status::invalid_argument("Document data must be an object"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c30f064b81f6"));
     }
     let mut output = String::new();
     let mut remaining = MAX_RENDER_STEPS;
@@ -44,9 +42,7 @@ pub fn render(source: &str, data: &Value) -> Result<String, Status> {
 
 fn parse(source: &str) -> Result<Vec<Node>, Status> {
     if source.len() > MAX_TEMPLATE_BYTES {
-        return Err(Status::invalid_argument(
-            "Text template exceeds the 1 MiB limit",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b293434de924"));
     }
     let mut cursor = 0;
     parse_nodes(source, &mut cursor, None, 0)
@@ -59,9 +55,7 @@ fn parse_nodes(
     depth: usize,
 ) -> Result<Vec<Node>, Status> {
     if depth > MAX_DEPTH {
-        return Err(Status::invalid_argument(
-            "Text template collections are nested too deeply",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-09bc1fcc917c"));
     }
     let mut nodes = Vec::new();
     while *cursor < source.len() {
@@ -77,14 +71,12 @@ fn parse_nodes(
         let end = source[start + 2..]
             .find("}}")
             .map(|offset| start + 2 + offset)
-            .ok_or_else(|| Status::invalid_argument("Unclosed text template placeholder"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-21e8c5a2f931"))?;
         let tag = source[start + 2..end].trim();
         *cursor = end + 2;
         if let Some(path) = tag.strip_prefix('/') {
             if section != Some(path.trim()) {
-                return Err(Status::invalid_argument(
-                    "Text template collection closing tag does not match its opening tag",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e545554e19b"));
             }
             return Ok(nodes);
         }
@@ -102,18 +94,14 @@ fn parse_nodes(
         }
     }
     if section.is_some() {
-        return Err(Status::invalid_argument(
-            "Unclosed text template collection",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-dfa1195c5d9e"));
     }
     Ok(nodes)
 }
 
 fn validate_path(path: &str) -> Result<(), Status> {
     if path.contains('[') || path.contains(']') {
-        return Err(Status::invalid_argument(
-            "Use a collection section to iterate an array",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ada782405d57"));
     }
     common::typst_contract::collection_paths(path)
         .map(|_| ())
@@ -157,9 +145,7 @@ fn resolve<'a>(data: &'a Value, path: &str) -> Result<&'a Value, Status> {
 
 fn append(output: &mut String, text: &str) -> Result<(), Status> {
     if text.len() > MAX_OUTPUT_BYTES.saturating_sub(output.len()) {
-        return Err(Status::resource_exhausted(
-            "Rendered text exceeds the 16 MiB limit",
-        ));
+        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-c9be6d2f36fc"));
     }
     output.push_str(text);
     Ok(())
@@ -174,7 +160,7 @@ fn render_nodes(
     for node in nodes {
         *remaining = remaining
             .checked_sub(1)
-            .ok_or_else(|| Status::resource_exhausted("Text rendering exceeded its work limit"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::ResourceExhausted, "server-cebeb3a4bcd3"))?;
         match node {
             Node::Text(text) => append(output, text)?,
             Node::Field(path) => match resolve(data, path)? {
@@ -193,7 +179,7 @@ fn render_nodes(
                 })?;
                 for item in items {
                     *remaining = remaining.checked_sub(1).ok_or_else(|| {
-                        Status::resource_exhausted("Text rendering exceeded its work limit")
+                        crate::i18n::status(tonic::Code::ResourceExhausted, "server-cebeb3a4bcd3")
                     })?;
                     render_nodes(children, item, output, remaining)?;
                 }

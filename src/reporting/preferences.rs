@@ -11,20 +11,16 @@ fn validate_view(
     view: &ReportPersonalView,
 ) -> Result<(), Status> {
     let Some(report_definition::Content::Dashboard(dashboard)) = &definition.content else {
-        return Err(Status::invalid_argument(
-            "Personal views require a dashboard",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-bf9173ae37d9"));
     };
     if view.title.trim().is_empty() || view.title.len() > 200 {
-        return Err(Status::invalid_argument(
-            "View title must contain 1–200 bytes",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e37738d97c17"));
     }
     let size = serde_json::to_vec(view)
         .map_err(|error| crate::error::internal(error.to_string()))?
         .len();
     if size > 64 * 1024 {
-        return Err(Status::invalid_argument("Personal view exceeds 64 KiB"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5a2a5a6cffb1"));
     }
     let mut panels = HashSet::new();
     for panel in &view.panels {
@@ -36,9 +32,7 @@ fn validate_view(
             || !(1..=12).contains(&panel.width)
             || !(160..=1200).contains(&panel.height)
         {
-            return Err(Status::invalid_argument(
-                "Invalid or duplicate panel preference",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-27623b0e2d85"));
         }
     }
     let declarations: Vec<_> = dashboard
@@ -79,16 +73,14 @@ impl ReportingServiceImpl {
     ) -> Result<ReportPersonalView, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let mut view = request
             .view
-            .ok_or_else(|| Status::invalid_argument("A personal view is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-6788c88e00a7"))?;
         let asset = store::load(&self.pool, &reference).await?;
         let published = self.published_report(actor, &reference.profile_name, &asset).await?;
         if view.report_version != asset.published_version as u64 {
-            return Err(Status::failed_precondition(
-                "Refresh the report before saving a personal view",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3661a241bd78"));
         }
         validate_view(actor, &published.definition, &view)?;
         let expected = store::revision(view.revision)?;
@@ -114,9 +106,7 @@ impl ReportingServiceImpl {
                 "SELECT count(*) FROM analytics_report_personal_views WHERE asset_id = $1 AND user_id = $2",
             ).bind(asset.id).bind(actor.id).fetch_one(&mut *tx).await.map_err(store::database_error)?;
             if count >= 50 {
-                return Err(Status::resource_exhausted(
-                    "A dashboard supports up to 50 personal views per user",
-                ));
+                return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-1b895f2a0613"));
             }
             sqlx::query(
                 "INSERT INTO analytics_report_personal_views (id, asset_id, user_id, definition, revision)
@@ -144,7 +134,7 @@ impl ReportingServiceImpl {
     ) -> Result<ReportMutationResult, Status> {
         let reference = request
             .asset
-            .ok_or_else(|| Status::invalid_argument("An asset reference is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7ea4f22928f8"))?;
         let asset = store::load(&self.pool, &reference).await?;
         self.published_report(actor, &reference.profile_name, &asset).await?;
         let mut tx = self.pool.begin().await.map_err(store::database_error)?;

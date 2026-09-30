@@ -81,16 +81,14 @@ async fn validate(
         let statement = preview
             .statement
             .as_ref()
-            .ok_or_else(|| Status::data_loss("Missing staged statement"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-907f04da2873"))?;
         if statement.iban != binding.iban || statement.currency != binding.currency {
-            return Err(Status::invalid_argument(
-                "Statement belongs to another bank account or currency",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-19ccf335814a"));
         }
         if !statement_refs.insert(statement.bank_reference.clone()) {
             preview.issues.push(model::issue(
                 api::IssueKind::DuplicateStatement,
-                "File repeats a statement identifier",
+                crate::i18n::text("server-748be65fd9c5"),
                 true,
             ));
         }
@@ -99,7 +97,7 @@ async fn validate(
         if existing {
             preview.issues.push(model::issue(
                 api::IssueKind::DuplicateStatement,
-                "Statement identifier was already imported",
+                crate::i18n::text("server-3685aac8589b"),
                 true,
             ));
         }
@@ -109,7 +107,7 @@ async fn validate(
             .iter()
             .any(|(from, to)| from <= &statement.to_date && to >= &statement.from_date);
         if overlap || staged_overlap {
-            preview.issues.push(model::issue(api::IssueKind::Overlap, "Period overlaps an imported statement; identical bank references will share their transaction", false));
+            preview.issues.push(model::issue(api::IssueKind::Overlap, crate::i18n::text("server-367325437cc3"), false));
         }
         periods.push((statement.from_date.clone(), statement.to_date.clone()));
         let mut within_statement = std::collections::HashSet::new();
@@ -119,7 +117,7 @@ async fn validate(
                 if !within_statement.insert(entry.bank_reference.clone()) {
                     preview.issues.push(model::issue(
                         api::IssueKind::ReferenceConflict,
-                        "Statement repeats a transaction bank reference",
+                        crate::i18n::text("server-12fb146f1141"),
                         true,
                     ));
                 }
@@ -130,7 +128,7 @@ async fn validate(
                             record_id: record_id.clone(),
                             ..model::issue(
                                 api::IssueKind::ReferenceConflict,
-                                "Bank reference identifies a different transaction",
+                                crate::i18n::text("server-0d0a5d6f75a0"),
                                 true,
                             )
                         });
@@ -140,7 +138,7 @@ async fn validate(
                 }
             } else if let Some(record_id) = weak.get(&weak_fingerprint(entry)) {
                 preview.issues.push(api::Issue { entry_id: ordinal.to_string(), record_id: record_id.clone(), ..model::issue(api::IssueKind::PossibleDuplicate,
-                    "Transaction has no stable bank reference and resembles an imported transaction", true) });
+                    crate::i18n::text("server-24d5e4491f4d"), true) });
             } else if let Some((reference, index)) = staged_weak.get(&weak_fingerprint(entry)) {
                 preview.issues.push(api::Issue {
                     entry_id: ordinal.to_string(),
@@ -148,7 +146,7 @@ async fn validate(
                     duplicate_entry_index: *index,
                     ..model::issue(
                         api::IssueKind::PossibleDuplicate,
-                        "Transaction resembles one in an earlier statement in this file",
+                        crate::i18n::text("server-6819efcaf02e"),
                         true,
                     )
                 });
@@ -171,21 +169,21 @@ pub(super) async fn preview(
     input: api::PreviewImportRequest,
 ) -> Result<api::ImportPreview, Status> {
     if api::ImportFormat::try_from(input.format) != Ok(api::ImportFormat::Camt053) {
-        return Err(Status::invalid_argument("Choose camt.053 XML"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-82cb91361bab"));
     }
     if input.filename.trim().is_empty()
         || input.filename.len() > 255
         || input.filename.chars().any(char::is_control)
     {
-        return Err(Status::invalid_argument("Invalid statement filename"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-97906f365630"));
     }
     let mut statements = camt::parse(&input.contents)?;
     let binding_id = if input.binding_id.is_empty() {
         let statement = statements.first().and_then(|preview| preview.statement.as_ref())
-            .ok_or_else(|| Status::invalid_argument("No bank account found in this file"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-b2e2a02d5a83"))?;
         let id: Option<i64> = sqlx::query_scalar("SELECT id FROM bank_bindings WHERE schema_id = $1 AND iban = $2 AND currency = $3")
             .bind(schema).bind(&statement.iban).bind(&statement.currency).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
-        id.ok_or_else(|| Status::failed_precondition("Set up this statement's bank account before importing"))?.to_string()
+        id.ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-fd47dfaed516"))?.to_string()
     } else { input.binding_id.clone() };
     let binding = storage::binding(connection, schema, &binding_id).await?;
     bindings::authorize(connection, schema, role, &binding).await?;
@@ -206,7 +204,7 @@ pub(super) async fn preview(
                 existing_import_id: old.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
                 issues: vec![model::issue(
                     api::IssueKind::DuplicateFile,
-                    "This original file has already been imported",
+                    crate::i18n::text("server-048e7acf43d4"),
                     true,
                 )],
                 ..Default::default()
@@ -256,11 +254,11 @@ pub(super) async fn commit(
     decisions: &[api::DuplicateDecision],
 ) -> Result<api::ImportResult, Status> {
     let token =
-        Uuid::parse_str(token).map_err(|_| Status::invalid_argument("Invalid import token"))?;
+        Uuid::parse_str(token).map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-3d631ee5969f"))?;
     storage::lock(connection, schema).await?;
     let row = sqlx::query("SELECT id, binding_id, binding_revision, committed, preview FROM bank_imports WHERE schema_id = $1 AND token = $2 AND actor = $3 FOR UPDATE")
         .bind(schema).bind(token).bind(actor).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Import preview not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-47f459b19305"))?;
     let id: i64 = row.try_get("id").map_err(crate::error::internal)?;
     let binding_id: i64 = row.try_get("binding_id").map_err(crate::error::internal)?;
     let binding = storage::binding(connection, schema, &binding_id.to_string()).await?;
@@ -287,9 +285,7 @@ pub(super) async fn commit(
         .map_err(crate::error::internal)?
         != model::id(&binding.revision)?
     {
-        return Err(Status::failed_precondition(
-            "Binding changed after preview; preview the original file again",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ad05d1d1cb01"));
     }
     let mut preview: api::ImportPreview = storage::decode(
         &row.try_get::<Vec<u8>, _>("preview")
@@ -302,7 +298,7 @@ pub(super) async fn commit(
         let reference = &preview
             .statement
             .as_ref()
-            .ok_or_else(|| Status::data_loss("Missing staged statement"))?
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-907f04da2873"))?
             .bank_reference;
         statement_order.insert(reference.clone(), position);
         for (index, entry) in preview.entries.iter().enumerate() {
@@ -315,14 +311,12 @@ pub(super) async fn commit(
     let mut resolved = HashMap::new();
     for decision in decisions {
         let choice = api::DuplicateChoice::try_from(decision.choice)
-            .map_err(|_| Status::invalid_argument("Unknown duplicate decision"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-de88fb1674eb"))?;
         if choice == api::DuplicateChoice::Unspecified
             || decision.reason.trim().is_empty()
             || decision.reason.len() > 2000
         {
-            return Err(Status::invalid_argument(
-                "Choose how to resolve the possible duplicate and provide a reason",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f5664c664b7c"));
         }
         let statement = preview
             .statements
@@ -333,13 +327,13 @@ pub(super) async fn commit(
                 })
             })
             .ok_or_else(|| {
-                Status::invalid_argument("Duplicate decision references an unknown statement")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-7ba0626d2cba")
             })?;
         let entry = statement
             .entries
             .get(decision.entry_index as usize)
             .ok_or_else(|| {
-                Status::invalid_argument("Duplicate decision references an unknown transaction")
+                crate::i18n::status(tonic::Code::InvalidArgument, "server-d27f99656377")
             })?;
         let mut found = false;
         for issue in &mut statement.issues {
@@ -351,16 +345,12 @@ pub(super) async fn commit(
             }
         }
         if !found {
-            return Err(Status::failed_precondition(
-                "Possible duplicates changed; preview the file again",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b709021e5173"));
         }
         let existing = if choice == api::DuplicateChoice::Existing {
             if !decision.existing_statement_reference.is_empty() {
                 if !decision.existing_entry_id.is_empty() {
-                    return Err(Status::invalid_argument(
-                        "Choose either a stored or a staged duplicate target",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c1f15b45e986"));
                 }
                 let (position, fingerprint) = staged_candidates
                     .get(&(
@@ -368,17 +358,15 @@ pub(super) async fn commit(
                         decision.existing_entry_index,
                     ))
                     .ok_or_else(|| {
-                        Status::invalid_argument("Staged duplicate target is missing")
+                        crate::i18n::status(tonic::Code::InvalidArgument, "server-f9414fbfcbc6")
                     })?;
                 if *position
                     >= *statement_order
                         .get(&decision.statement_reference)
-                        .ok_or_else(|| Status::data_loss("Missing statement position"))?
+                        .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-181c25f351b9"))?
                     || fingerprint != &weak_fingerprint(entry)
                 {
-                    return Err(Status::invalid_argument(
-                        "Staged duplicate must refer to an equivalent transaction in an earlier statement",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ddd96b35b3b9"));
                 }
                 DuplicateTarget::Staged(
                     decision.existing_statement_reference.clone(),
@@ -391,9 +379,7 @@ pub(super) async fn commit(
                     || weak_fingerprint(&existing) != weak_fingerprint(entry)
                     || decision.existing_entry_index != 0
                 {
-                    return Err(Status::invalid_argument(
-                        "Selected transaction does not match this possible duplicate",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ecef807eb89f"));
                 }
                 DuplicateTarget::Stored(model::id(&decision.existing_entry_id)?)
             }
@@ -402,9 +388,7 @@ pub(super) async fn commit(
                 || !decision.existing_statement_reference.is_empty()
                 || decision.existing_entry_index != 0
             {
-                return Err(Status::invalid_argument(
-                    "Separate transactions cannot reference an existing transaction",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a10d027eac8b"));
             }
             DuplicateTarget::Separate
         };
@@ -415,9 +399,7 @@ pub(super) async fn commit(
             )
             .is_some()
         {
-            return Err(Status::invalid_argument(
-                "Resolve each transaction only once",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-186cc8e3a41c"));
         }
     }
     if preview
@@ -425,9 +407,7 @@ pub(super) async fn commit(
         .iter()
         .any(|statement| statement.issues.iter().any(|issue| issue.blocking))
     {
-        return Err(Status::failed_precondition(
-            "Import has unresolved conflicts; refresh the preview",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-95ef477f2d3c"));
     }
     let imported_at = storage::timestamp(connection).await?;
     let mut ids = Vec::new();
@@ -436,7 +416,7 @@ pub(super) async fn commit(
         let mut statement = preview
             .statement
             .take()
-            .ok_or_else(|| Status::data_loss("Missing staged statement"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::DataLoss, "server-907f04da2873"))?;
         statement.import_id = id.to_string();
         statement.imported_at = imported_at.clone();
         let statement_id: i64 = sqlx::query_scalar("INSERT INTO bank_statements (schema_id, binding_id, import_id, bank_reference, from_date, to_date, statement, issues)
@@ -464,7 +444,7 @@ pub(super) async fn commit(
                     *inserted_entries
                         .get(&(reference.clone(), *index))
                         .ok_or_else(|| {
-                            Status::data_loss("Staged duplicate target was not imported")
+                            crate::i18n::status(tonic::Code::DataLoss, "server-15d6c88d8ea2")
                         })?,
                 ),
                 Some(DuplicateTarget::Separate) | None => by_reference,
@@ -476,9 +456,7 @@ pub(super) async fn commit(
                     .bind(schema).bind(binding_id).bind(bank_reference).bind(fingerprint(&entry)).bind(entry.encode_to_vec()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?
             };
             if !selected_entries.insert(entry_id) {
-                return Err(Status::invalid_argument(
-                    "Two entries in one statement cannot use the same bank transaction",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1771f18441ee"));
             }
             inserted_entries.insert((statement.bank_reference.clone(), ordinal as u32), entry_id);
             sqlx::query("INSERT INTO bank_statement_entries (statement_id, entry_id, ordinal) VALUES ($1, $2, $3)")

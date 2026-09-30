@@ -65,16 +65,14 @@ pub(crate) async fn validate(
            AND stored_index.indnkeyatts = 1 AND stored_index.indkey[0] = column_meta.attnum AND stored_index.indpred IS NULL)",
     ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !unique_id {
-        return Err(Status::failed_precondition(
-            "Registered storage requires a unique BIGINT id",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e9694b7f3df"));
     }
     if spec.storage.catalog_managed() {
         let writable: bool = sqlx::query_scalar(
             "SELECT relkind IN ('r', 'p') FROM pg_class WHERE oid = to_regclass($1)",
         ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !writable {
-            return Err(Status::failed_precondition("Catalog-managed storage must be a writable table"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0d432a0791c2"));
         }
         let generated_id: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM pg_attribute column_meta
@@ -83,7 +81,7 @@ pub(crate) async fn validate(
                AND (column_meta.attidentity <> '' OR stored_default.oid IS NOT NULL))",
         ).bind(&relation).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if !generated_id {
-            return Err(Status::failed_precondition("Catalog-managed storage requires a generated id"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9337324afca5"));
         }
         let mut supplied = spec.storage.columns.iter().map(|column| column.physical_name.clone()).collect::<Vec<_>>();
         supplied.extend(spec.storage.links.iter().map(|link| link.version_column.clone()));
@@ -95,7 +93,7 @@ pub(crate) async fn validate(
              AND attname = ANY($2) AND (attgenerated <> '' OR attidentity <> ''))",
         ).bind(&relation).bind(&supplied).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if generated {
-            return Err(Status::failed_precondition("Catalog-managed input, ownership, and link-version columns cannot be generated storage columns"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d0f8bf01d7e1"));
         }
         supplied.extend(["deleted", "row_revision", "version", "created_at"].map(str::to_string));
         let missing: Option<String> = sqlx::query_scalar(
@@ -126,7 +124,7 @@ pub(crate) async fn validate(
         let optional_link = columns.iter().any(|column| column.name == link.column && !column.required);
         let required_version = columns.iter().any(|column| column.name == link.version_column && column.required);
         if optional_link && required_version {
-            return Err(Status::failed_precondition("An optional catalog link requires a nullable version column"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c8d203d7f551"));
         }
     }
     if let RowScope::Profile { column } = &spec.storage.row_scope {
@@ -155,9 +153,7 @@ pub(crate) async fn validate(
         .await
         .map_err(crate::error::internal)?;
         if !tracked {
-            return Err(Status::failed_precondition(
-                "Tracked navigation requires its storage trigger",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e0c08a807355"));
         }
     }
     Ok(())
@@ -184,9 +180,7 @@ pub(crate) async fn validate_navigation(
     .await
     .map_err(crate::error::internal)?;
     if !tracked {
-        return Err(Status::failed_precondition(
-            "Navigation trigger belongs to a different catalog table",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-61a286b236aa"));
     }
     Ok(())
 }

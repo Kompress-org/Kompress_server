@@ -13,9 +13,7 @@ pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status
     let error = error.as_database_error()?;
     (error.code().as_deref() == Some("23505") && error.constraint() == Some(ACTIVE_RATE_INDEX))
         .then(|| {
-            Status::already_exists(
-                "An active custom quote already exists for that date and currency pair",
-            )
+            crate::i18n::status(tonic::Code::AlreadyExists, "server-e3852181b606")
         })
 }
 
@@ -75,7 +73,7 @@ fn required_string<'a>(data: &'a PhysicalRow<Value>, names: &ColumnNames, field:
 }
 fn validate_date(value: &str) -> Result<(), Status> {
     crate::column_types::temporal::parse_civil_date(value, "Date").map(|_| ()).map_err(|_| {
-        Status::invalid_argument("rate_date must be a valid date in YYYY-MM-DD format")
+        crate::i18n::status(tonic::Code::InvalidArgument, "server-9d0407511b22")
     })
 }
 fn validate_currency(value: &str, field: &str) -> Result<(), Status> {

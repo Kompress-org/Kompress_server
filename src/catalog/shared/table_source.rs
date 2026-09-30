@@ -24,7 +24,7 @@ pub async fn load(executor: impl PgExecutor<'_>, table_id: i64) -> Result<TableS
     .fetch_optional(executor)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     from_metadata(
         row.try_get("schema_id").map_err(crate::error::internal)?,
         row.try_get("schema_name").map_err(crate::error::internal)?,

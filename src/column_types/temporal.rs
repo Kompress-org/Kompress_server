@@ -147,7 +147,7 @@ impl TemporalType {
 
 pub fn validate_timezone(timezone: &str) -> Result<TimeZone, Status> {
     if timezone.trim().is_empty() {
-        return Err(Status::invalid_argument("Timezone cannot be empty"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-349356f3e49b"));
     }
 
     TimeZone::get(timezone)
@@ -251,7 +251,7 @@ fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
     })?;
     require_configured_precision(i64::from(duration.subsec_nanos()), precision, "Duration")?;
     let microseconds = i64::try_from(duration.as_micros())
-        .map_err(|_| Status::invalid_argument("Duration is outside PostgreSQL INTERVAL range"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-8582820774c8"))?;
 
     Ok(PgInterval {
         months: 0,
@@ -274,21 +274,19 @@ fn parse_period(value: &str) -> Result<PgInterval, Status> {
         || period.get_microseconds() != 0
         || period.get_nanoseconds() != 0
     {
-        return Err(Status::invalid_argument(
-            "Period accepts only calendar units: years, months, weeks, and days",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-82899ace992d"));
     }
 
     let months = i64::from(period.get_years())
         .checked_mul(12)
         .and_then(|years| years.checked_add(i64::from(period.get_months())))
         .and_then(|months| i32::try_from(months).ok())
-        .ok_or_else(|| Status::invalid_argument("Period month component is too large"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4afc07d3c7a6"))?;
     let days = i64::from(period.get_weeks())
         .checked_mul(7)
         .and_then(|weeks| weeks.checked_add(i64::from(period.get_days())))
         .and_then(|days| i32::try_from(days).ok())
-        .ok_or_else(|| Status::invalid_argument("Period day component is too large"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-09e3860a44a8"))?;
 
     Ok(PgInterval {
         months,
@@ -303,7 +301,7 @@ pub fn parse_for_sqlx(
     user_timezone: &str,
 ) -> Result<SqlxTemporalValue, Status> {
     if value.is_empty() {
-        return Err(Status::invalid_argument("Temporal value cannot be empty"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea4c3a83987d"));
     }
 
     let precision = temporal_type.precision();

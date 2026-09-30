@@ -83,9 +83,7 @@ impl TableValidationService for TableValidationSvc {
         let mut fields_out = Vec::new();
         for r in rules {
             let alias = r.display_name.ok_or_else(|| {
-                Status::failed_precondition(
-                    "A stored validation column has no public alias mapping",
-                )
+                crate::i18n::status(tonic::Code::FailedPrecondition, "server-f195468051d5")
             })?;
             match deserialize_field_validation(alias.clone(), r.config) {
                 Ok(mut fv) => {
@@ -119,7 +117,7 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpdateFieldValidationResponse>, Status> {
         rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
-        let update_mask = req.update_mask.as_ref().ok_or_else(|| Status::invalid_argument("Field validation update_mask is required"))?;
+        let update_mask = req.update_mask.as_ref().ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-6863a00ac56b"))?;
 
         let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(&self.db).await;
         let mut tx = self.db.begin().await.map_err(crate::error::internal)?;
@@ -201,7 +199,7 @@ impl TableValidationService for TableValidationSvc {
                 ),
             }))
         } else {
-            Err(Status::invalid_argument("No validation provided"))
+            Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72efeb0344f9"))
         }
     }
 
@@ -223,18 +221,14 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
-            return Err(Status::failed_precondition(
-                "Table validation contains locked fields and cannot be replaced",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bb262b9cdf82"));
         }
 
         let mut seen = HashSet::new();
         let mut keys = Vec::with_capacity(req.fields.len());
         for field in &req.fields {
             if field.data_key.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "Each field in ReplaceTableValidation must provide dataKey",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4e525c030d3f"));
             }
 
             if !seen.insert(common::alias::canonical_alias(&field.data_key)) {
@@ -309,11 +303,11 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
         let rule = req
             .rule
-            .ok_or_else(|| Status::invalid_argument("No validation rule provided"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-23e7c0a28103"))?;
         let name = normalize_name(&rule.name, "Validation rule name")?;
         let validation = rule
             .validation
-            .ok_or_else(|| Status::invalid_argument("Validation rule must provide validation"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-17f3375b1b65"))?;
         let validation = validate_and_normalize_reusable_validation(validation)?;
         let json_value = serialize_field_validation(&validation)?;
 
@@ -381,7 +375,7 @@ impl TableValidationService for TableValidationSvc {
         let req = req.into_inner();
         let set = req
             .set
-            .ok_or_else(|| Status::invalid_argument("No validation set provided"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-844430312a69"))?;
         let name = normalize_name(&set.name, "Validation set name")?;
         let items = normalize_set_items(set.rule_items)?;
 
@@ -470,7 +464,7 @@ impl TableValidationService for TableValidationSvc {
         let set = repo::get_validation_set(&mut *tx, &set_name)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to fetch validation set: {e:#}")))?
-            .ok_or_else(|| Status::not_found("Validation set not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b6808e1a7e77"))?;
 
         let validation = merge_reusable_validations(
             &req.data_key,
@@ -575,9 +569,7 @@ fn normalize_set_items(
     rule_items: Vec<ValidationSetRuleItem>,
 ) -> Result<Vec<ValidationSetItemDraft>, Status> {
     if rule_items.is_empty() {
-        return Err(Status::invalid_argument(
-            "Validation set must contain at least one item",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6d3e7c5b80ed"));
     }
 
     let mut items = Vec::with_capacity(rule_items.len());
@@ -587,7 +579,7 @@ fn normalize_set_items(
     for item in rule_items {
         let source = item
             .source
-            .ok_or_else(|| Status::invalid_argument("Validation set item must provide source"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-f1732b8ea09d"))?;
 
         match source {
             ValidationSetRuleItemSource::GlobalRuleName(rule_name) => {
@@ -602,9 +594,7 @@ fn normalize_set_items(
             }
             ValidationSetRuleItemSource::GlobalRuleId(rule_id) => {
                 if rule_id <= 0 {
-                    return Err(Status::invalid_argument(
-                        "Validation rule id must be greater than zero",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-49f9a2937b7d"));
                 }
                 if !seen_global_ids.insert(rule_id) {
                     return Err(Status::invalid_argument(format!(

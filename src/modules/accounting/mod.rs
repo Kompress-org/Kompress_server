@@ -62,7 +62,7 @@ pub(super) async fn require_enabled_anywhere(pool: &sqlx::PgPool) -> Result<(), 
         "SELECT EXISTS (SELECT 1 FROM profile_modules WHERE module_id = 'accounting')",
     ).fetch_one(pool).await.map_err(crate::error::internal)?;
     if !enabled {
-        return Err(tonic::Status::failed_precondition("Accounting module is not enabled"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d8dcc4e0848a"));
     }
     Ok(())
 }

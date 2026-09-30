@@ -43,7 +43,7 @@ fn validate_tables(configuration: &Configuration, tables: &[TableContract]) -> R
                     && common::alias::canonical_table_name(&table.name)
                         == common::alias::canonical_table_name(&column.table.name)
             })
-            .ok_or_else(|| Status::invalid_argument("Pricing table dependency is missing"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-d9ff0d0297d7"))?;
         if !table.columns.iter().any(|candidate| {
             common::alias::canonical_alias(&candidate.display_name)
                 == common::alias::canonical_alias(&column.alias)

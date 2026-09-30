@@ -25,7 +25,7 @@ fn encode_row(row: &common::proto::komp_ac::tables_data::TableDataImportRow) -> 
 fn decode_row(payload: &[u8]) -> Result<common::proto::komp_ac::tables_data::TableDataImportRow, tonic::Status> {
     use prost::Message;
     let payload = payload.strip_prefix(PHYSICAL_ROW_FORMAT).ok_or_else(|| {
-        tonic::Status::failed_precondition("Import uses an unsupported column-name format; restart the import")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-3029fcc6a724")
     })?;
     common::proto::komp_ac::tables_data::TableDataImportRow::decode(payload).map_err(|error| {
         crate::error::internal(format!("Stored import row could not be decoded: {error}"))

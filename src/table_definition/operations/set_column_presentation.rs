@@ -43,15 +43,11 @@ pub(crate) async fn set_column_presentation_for_actor(
 ) -> Result<SetColumnPresentationResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument(
-            "Profile name is reserved and cannot be used",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d00d91ff597c"));
     }
     let table_name = validate_table_identifier(&request.table_name, TableIdentifierKind::UserTable)?;
     if request.expected_row_version < 1 {
-        return Err(Status::invalid_argument(
-            "Expected table-definition row version must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4329f0cb8921"));
     }
 
     let schema_change = crate::catalog::shared::read_plan_cache::begin_schema_change(db_pool).await;
@@ -102,7 +98,7 @@ pub(crate) async fn execute_set_column_presentation(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     if table.row_revision != expected_row_version {
         return Err(Status::failed_precondition(format!(
             "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
@@ -133,9 +129,7 @@ pub(crate) async fn execute_set_column_presentation(
     .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
 
     if requested.len() != rows.len() {
-        return Err(Status::invalid_argument(
-            "Column presentation must contain every table column exactly once",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-fc573b193dca"));
     }
 
     let stored_by_id = rows
@@ -207,7 +201,7 @@ pub(crate) async fn execute_set_column_presentation(
 
     for (index, column) in normalized.iter().enumerate() {
         let ordinal = i32::try_from(index + 1)
-            .map_err(|_| Status::invalid_argument("Too many columns to order"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-202d1fa010be"))?;
         sqlx::query(
             "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3 WHERE id = $4",
         )

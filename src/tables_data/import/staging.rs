@@ -59,7 +59,7 @@ pub(crate) async fn profile_for_actor(
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
-    .ok_or_else(|| Status::not_found("Import session not found"))
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))
 }
 
 pub(crate) async fn stage(
@@ -71,9 +71,7 @@ pub(crate) async fn stage(
     rows: Vec<TableDataImportRow>,
 ) -> Result<(i64, i64), Status> {
     if rows.is_empty() {
-        return Err(Status::invalid_argument(
-            "Import chunk requires at least one row",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2344271c165d"));
     }
     if rows.len() > MAX_STAGE_ROWS {
         return Err(Status::invalid_argument(format!(
@@ -81,13 +79,11 @@ pub(crate) async fn stage(
         )));
     }
     if expected_table_revision <= 0 {
-        return Err(Status::invalid_argument(
-            "Expected import-contract revision must be positive",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ea12b4dd2f14"));
     }
 
     let staged_rows = i64::try_from(rows.len())
-        .map_err(|_| Status::invalid_argument("Import chunk is too large"))?;
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-408b7410ec67"))?;
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start staging transaction: {error}"))
     })?;
@@ -101,10 +97,10 @@ pub(crate) async fn stage(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?;
     let Some((status, profile_name)) = session else {
-        return Err(Status::not_found("Import session not found"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"));
     };
     if status != ImportStatus::Staging {
-        return Err(Status::not_found("Import session not found"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"));
     }
 
     let resolved = crate::catalog::shared::table_resolution::resolve_visible_table(
@@ -120,7 +116,7 @@ pub(crate) async fn stage(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
-    .ok_or_else(|| Status::failed_precondition("Import table definition changed; prepare the import again"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-d9f084f222b7"))?;
     if expected_table_revision != current_revision {
         return Err(revision_changed(
             &resolved.table_name,
@@ -173,11 +169,11 @@ pub(crate) async fn stage(
     ).await?;
     let rows = rows.into_iter().map(|mut row| {
         let account_match = common::proto::komp_ac::tables_data::ImportAccountMatch::try_from(row.account_match)
-            .map_err(|_| Status::invalid_argument("Invalid account matching mode"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"))?;
         if account_match == common::proto::komp_ac::tables_data::ImportAccountMatch::Id
             && !account_binding.as_ref().is_some_and(|binding| binding.is_reference())
         {
-            return Err(Status::invalid_argument("Account ID matching requires an account reference column"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9ebd4c8e4744"));
         }
         row.data = crate::catalog::shared::row_data::PhysicalRow::from_public(row.data, &column_names, &["deleted"])?.into_inner();
         let display_columns = row.link_display_columns.into_iter().map(|name| (name, ())).collect();
@@ -185,7 +181,7 @@ pub(crate) async fn stage(
             display_columns, &column_names, &[],
         )?.into_inner().into_keys().collect();
         if account_binding.as_ref().is_some_and(|binding| row.link_display_columns.iter().any(|name| name == binding.physical_name())) {
-            return Err(Status::invalid_argument("Account references must use account matching, not link display matching"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5803dcd12c40"));
         }
         Ok(row)
     }).collect::<Result<Vec<_>, Status>>()?;
@@ -238,7 +234,7 @@ pub(crate) async fn staged_tables_for_actor(
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load import session: {error}")))?
-    .ok_or_else(|| Status::not_found("Import session not found"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-8336a818d8a7"))?;
     if status == ImportStatus::Committed {
         return Ok((profile_name, Vec::new(), inserted_rows));
     }

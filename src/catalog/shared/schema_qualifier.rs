@@ -63,7 +63,7 @@ where
          ORDER BY definition.is_global ASC LIMIT 1",
     ).bind(profile_name).bind(common::alias::canonical_table_name(table_name))
         .fetch_optional(executor).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Table not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b654319287ec"))?;
     Ok(super::table_source::from_metadata(
         row.try_get("schema_id").map_err(crate::error::internal)?,
         row.try_get("schema_name").map_err(crate::error::internal)?,

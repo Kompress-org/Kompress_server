@@ -18,13 +18,13 @@ pub async fn configure_closing_period(pool: &PgPool, request: ConfigureClosingPe
     let mut tx = pool.begin().await.map_err(db)?;
     let schema_id: i64 = sqlx::query_scalar("SELECT schema_id FROM accounting_periods WHERE id = $1 AND financial_year_id IS NULL")
         .bind(request.financial_year_id).fetch_optional(&mut *tx).await.map_err(db)?
-        .ok_or_else(|| Status::not_found("Financial year was not found"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-ce31e1ba898a"))?;
     lifecycle::lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     lifecycle::ensure_profile_unapproved(&mut tx, schema_id, "configured").await?;
     let annual = lifecycle::load_period(&mut *tx, request.financial_year_id).await?;
     crate::capabilities::runtime::selection::require_enabled_on(&mut *tx, &annual.profile_name, "accounting").await?;
     if annual.status != i32::from(common::proto::komp_ac::accounting::AccountingPeriodStatus::Open) {
-        return Err(Status::failed_precondition("Reopen the financial year before configuring internal periods"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8e3f96211f9b"));
     }
     let year_start = lifecycle::parse_accounting_date(&annual.period_start, "period_start")?;
     let year_end = lifecycle::parse_accounting_date(&annual.period_end, "period_end")?;
@@ -38,10 +38,10 @@ pub async fn configure_closing_period(pool: &PgPool, request: ConfigureClosingPe
         "SELECT EXISTS (SELECT 1 FROM general_ledger WHERE schema_id = $1 AND accounting_period_id = $2)",
     ).bind(schema_id).bind(annual.id).fetch_one(&mut *tx).await.map_err(db)?;
     if has_parent_journals {
-        return Err(Status::failed_precondition("Configure internal periods before posting journals to the overall profile period"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2792eb8a4d0a"));
     }
     let expected_start = match existing.last() {
-        Some((_, _, end, _)) => end.to_jiff().tomorrow().map_err(|_| Status::invalid_argument("No date follows the last internal period"))?,
+        Some((_, _, end, _)) => end.to_jiff().tomorrow().map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-2a47f040c792"))?,
         None => year_start,
     };
     validate_range(start, end, expected_start, year_end)?;
@@ -82,7 +82,7 @@ pub async fn list_closing_periods(pool: &PgPool, year_id: i64) -> Result<ListAcc
 pub(super) async fn require_annual(tx: &mut Transaction<'_, Postgres>, period_id: i64) -> Result<(), Status> {
     let annual: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE id = $1 AND financial_year_id IS NULL)")
         .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
-    if !annual { return Err(Status::invalid_argument("Opening transfers and profile operations require a financial-year period")); }
+    if !annual { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-282b9cf069cb")); }
     Ok(())
 }
 
@@ -91,14 +91,14 @@ pub(super) async fn opening_period_id(tx: &mut Transaction<'_, Postgres>, period
         "SELECT CASE WHEN child.period_start = parent.period_start THEN parent.id ELSE child.id END
          FROM accounting_periods child LEFT JOIN accounting_periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
     ).bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?
-        .ok_or_else(|| Status::not_found("Accounting period was not found"))
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b7cd3a1f6a68"))
 }
 
 pub(super) async fn ensure_openings_mutable(tx: &mut Transaction<'_, Postgres>, year_id: i64) -> Result<(), Status> {
     require_annual(tx, year_id).await?;
     let closed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE financial_year_id = $1 AND status = 'closed')")
         .bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
-    if closed { return Err(Status::failed_precondition("Reopen closed internal periods before changing the financial year's opening balances")); }
+    if closed { return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9f281e3a8cd3")); }
     Ok(())
 }
 
@@ -109,7 +109,7 @@ pub(super) async fn ensure_final_period(tx: &mut Transaction<'_, Postgres>, year
     let (schema_id, year_end) = sqlx::query_as::<_, (i64, jiff_sqlx::Date)>("SELECT schema_id, period_end FROM accounting_periods WHERE id = $1")
         .bind(year_id).fetch_one(&mut **tx).await.map_err(db)?;
     if last_end.to_jiff() < year_end.to_jiff() {
-        insert(tx, schema_id, year_id, last_end.to_jiff().tomorrow().map_err(|_| Status::out_of_range("Invalid final period date"))?, year_end.to_jiff(), Some(*last_id), "partial").await?;
+        insert(tx, schema_id, year_id, last_end.to_jiff().tomorrow().map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-1f772e4d3efd"))?, year_end.to_jiff(), Some(*last_id), "partial").await?;
     }
     Ok(())
 }
@@ -139,7 +139,7 @@ pub(super) async fn ensure_reopen_allowed(tx: &mut Transaction<'_, Postgres>, pe
         "SELECT parent.status FROM accounting_periods child JOIN accounting_periods parent ON parent.id = child.financial_year_id WHERE child.id = $1",
     ).bind(period_id).fetch_optional(&mut **tx).await.map_err(db)?;
     if parent == Some(PeriodStatus::Closed) {
-        return Err(Status::failed_precondition("Reopen the financial year before reopening an internal period"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-e00f4a9a99a5"));
     }
     Ok(())
 }

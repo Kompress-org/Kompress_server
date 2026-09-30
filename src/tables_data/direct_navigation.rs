@@ -37,11 +37,11 @@ pub(crate) async fn at_position(
     let offset = position
         .checked_sub(1)
         .and_then(|value| i64::try_from(value).ok())
-        .ok_or_else(|| Status::invalid_argument("Position must be positive and fit in BIGINT"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-960666cdcb7a"))?;
     let (id, total) = sqlx::query_as::<_, (i64, i64)>(sqlx::AssertSqlSafe(format!(
         "SELECT id, COUNT(*) OVER () FROM {source} visible_rows WHERE deleted = FALSE ORDER BY id OFFSET $1 LIMIT 1",
     ))).bind(offset).fetch_optional(pool).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Position out of bounds"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-a86e65ccba36"))?;
     Ok((id, count(total)?))
 }
 
@@ -56,6 +56,6 @@ pub(crate) async fn position(pool: &PgPool, source: &str, id: i64) -> Result<(u6
     .fetch_optional(pool)
     .await
     .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Record is not visible"))?;
+    .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-b83a481cc78c"))?;
     Ok((count(position)?, count(total)?))
 }

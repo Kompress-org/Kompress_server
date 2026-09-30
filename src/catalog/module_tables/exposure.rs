@@ -251,7 +251,7 @@ impl ExposedTable {
         let mut aliased = std::collections::HashSet::new();
         for (physical, display) in &self.aliases {
             if !aliased.insert(physical) {
-                return Err(Status::invalid_argument("A storage column has more than one alias declaration"));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c47ad602ea9"));
             }
             let column = defaults.iter_mut().find(|column| &column.physical_name == physical)
                 .ok_or_else(|| Status::invalid_argument(format!("Alias target '{physical}' is not an exposed physical column")))?;

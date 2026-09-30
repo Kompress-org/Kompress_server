@@ -45,7 +45,7 @@ fn column(columns: &[Column], id: &str) -> Result<Column, Status> {
         .find(|column| column.id == id)
         .cloned()
         .ok_or_else(|| {
-            Status::invalid_argument("Mapped column does not belong to the selected table")
+            crate::i18n::status(tonic::Code::InvalidArgument, "server-4121340d133a")
         })
 }
 
@@ -80,15 +80,11 @@ async fn table(
     let id = model::id(id)?;
     let table = table_source::load(&mut *connection, id).await?;
     if table.schema_id != schema {
-        return Err(Status::permission_denied(
-            "Bank sources must belong to the same company",
-        ));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-ce28ba98e464"));
     }
     // Business bindings use ordinary managed tables; module-private ledgers require a declared export.
     if table.storage.is_some() {
-        return Err(Status::invalid_argument(
-            "Select an existing business table as a bank source",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d41b4d6dffb9"));
     }
     rbac::authorize_catalogue_read_on(&mut *connection, role, id).await?;
     Ok(table)
@@ -141,20 +137,14 @@ pub(super) async fn source(
         (Some(credit), api::Flow::DebitCredit) => {
             require_type(credit, &["money", "numeric"])?;
             if credit.id == source.amount.id || credit.currency != source.amount.currency {
-                return Err(Status::invalid_argument(
-                    "Debit and credit require distinct columns with the same currency metadata",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f8497c2c5cc2"));
             }
         }
         (None, api::Flow::DebitCredit) => {
-            return Err(Status::invalid_argument(
-                "Map the credit column for debit/credit amounts",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-8cf29716d412"));
         }
         (Some(_), _) => {
-            return Err(Status::invalid_argument(
-                "A credit column requires debit/credit amount mapping",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e361b423b213"));
         }
         _ => {}
     }
@@ -167,9 +157,7 @@ pub(super) async fn source(
     if source.currency.is_none()
         && source.amount.currency.as_deref() != Some(binding.currency.as_str())
     {
-        return Err(Status::invalid_argument(
-            "Map a currency column or choose a money column denominated in the bank account currency",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-487229237ddf"));
     }
     if let Some(account) = &source.account {
         if account.linked != Some(model::id(&binding.account_table_id)?) {
@@ -177,9 +165,7 @@ pub(super) async fn source(
                 self::columns(connection, model::id(&binding.account_table_id)?).await?;
             let linked = column(&account_columns, &binding.account_link_column_id)?;
             if linked.linked.is_none() || linked.linked != account.linked {
-                return Err(Status::invalid_argument(
-                    "Source account link must target the bank account table or the configured linked ledger account",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5741d19c09e3"));
             }
             let account_table =
                 table_source::load(&mut *connection, model::id(&binding.account_table_id)?).await?;
@@ -192,9 +178,7 @@ pub(super) async fn source(
             source.account_value = model::id(text(&row, &linked)?)?.to_string();
         }
     } else if source.kind != api::SourceKind::Invoice {
-        return Err(Status::invalid_argument(
-            "Payment and ledger sources require a bank-account link",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b3843be09a5e"));
     }
     Ok(source)
 }
@@ -206,12 +190,10 @@ pub(super) async fn validate(
     binding: &mut api::Binding,
 ) -> Result<Vec<i64>, Status> {
     if binding.name.trim().is_empty() || binding.name.len() > 200 {
-        return Err(Status::invalid_argument(
-            "Give the binding a name of at most 200 characters",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d47f0ffc227f"));
     }
     if !matches!(api::Bank::try_from(binding.bank), Ok(bank) if bank != api::Bank::Unspecified) {
-        return Err(Status::invalid_argument("Select a bank"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-60873cd259c1"));
     }
     let account_table = table(connection, schema, role, &binding.account_table_id).await?;
     let columns = columns(connection, model::id(&binding.account_table_id)?).await?;
@@ -235,17 +217,13 @@ pub(super) async fn validate(
     model::date(&binding.ledger_start_date)?;
     model::decimal(&binding.ledger_opening_balance)?;
     if binding.sources.is_empty() || binding.sources.len() > 32 {
-        return Err(Status::invalid_argument(
-            "Configure between 1 and 32 payment, invoice, or ledger sources",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-69714da7f7ef"));
     }
     let mut ids = vec![iban.id, currency.id];
     if !binding.account_link_column_id.is_empty() {
         let linked = column(&columns, &binding.account_link_column_id)?;
         if linked.linked.is_none() {
-            return Err(Status::invalid_argument(
-                "Linked ledger account must be a link column",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-475b6b333a73"));
         }
         model::id(text(&row, &linked)?)?;
         ids.push(linked.id);
@@ -254,9 +232,7 @@ pub(super) async fn validate(
     for mapping in &binding.sources {
         let source = source(connection, schema, role, binding, mapping).await?;
         if !seen.insert((source.kind, source.table_id)) {
-            return Err(Status::invalid_argument(
-                "A source table may only be mapped once for each matching kind",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8dbdff634e7"));
         }
         ids.extend([source.amount.id, source.date.id]);
         ids.extend(
@@ -286,9 +262,7 @@ pub(super) async fn authorize(
     let mut current = binding.clone();
     validate(connection, schema, role, &mut current).await?;
     if current.iban != binding.iban || current.currency != binding.currency {
-        return Err(Status::failed_precondition(
-            "Bank-account identity changed; review the binding",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ff31575a98ef"));
     }
     Ok(())
 }
@@ -324,9 +298,7 @@ pub(super) async fn save(
     } else {
         let old = storage::binding(connection, schema, &binding.id).await?;
         if old.revision != binding.revision {
-            return Err(Status::failed_precondition(
-                "Binding changed; reload before saving",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8991192d1d66"));
         }
         let has_history: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM bank_imports WHERE schema_id = $1 AND binding_id = $2)",
@@ -342,9 +314,7 @@ pub(super) async fn save(
                 || old.account_table_id != binding.account_table_id
                 || old.account_row_id != binding.account_row_id)
         {
-            return Err(Status::failed_precondition(
-                "An account with statement history cannot be replaced; create another binding",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-a8941359d0e1"));
         }
         let revision: i64 = sqlx::query_scalar("UPDATE bank_bindings SET name = $3, iban = $4, currency = $5, binding = $6, revision = revision + 1 WHERE schema_id = $1 AND id = $2 RETURNING revision")
             .bind(schema).bind(model::id(&binding.id)?).bind(&binding.name).bind(&binding.iban).bind(&binding.currency).bind(binding.encode_to_vec())
@@ -395,7 +365,7 @@ pub(super) async fn read_record(
         .await
         .map_err(crate::error::internal)?;
     if rows.is_empty() {
-        return Err(Status::not_found("Source record is missing or deleted"));
+        return Err(crate::i18n::status(tonic::Code::NotFound, "server-3e7e31878638"));
     }
     let fields = rows
         .iter()
@@ -448,15 +418,11 @@ pub(super) fn record(
         .as_ref()
         .is_some_and(|fixed| !fixed.is_empty() && fixed != currency)
     {
-        return Err(Status::failed_precondition(
-            "Currency column cannot relabel a fixed-currency money amount",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-90b69d660c14"));
     }
     if let Some(account) = &source.account {
         if text(row, account)? != source.account_value {
-            return Err(Status::failed_precondition(
-                "Record belongs to another bank account",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1e7503b77869"));
         }
     }
     let amount = if source.flow == api::Flow::DebitCredit {
@@ -472,12 +438,10 @@ pub(super) fn record(
             source
                 .credit
                 .as_ref()
-                .ok_or_else(|| Status::failed_precondition("Missing credit column"))?,
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2523913722ff"))?,
         )?;
         if debit < Decimal::ZERO || credit < Decimal::ZERO {
-            return Err(Status::failed_precondition(
-                "Debit and credit amounts must be nonnegative",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f83eb8a5e5ea"));
         }
         model::subtract(debit, credit)?
     } else {
@@ -531,9 +495,7 @@ pub(super) async fn records(
         .await
         .map_err(crate::error::internal)?;
     if rows.len() > 100_000 {
-        return Err(Status::resource_exhausted(
-            "Source exceeds 100000 records; narrow the configured source",
-        ));
+        return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-d79e83021be9"));
     }
     rows.iter()
         .map(|row| {

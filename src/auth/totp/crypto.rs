@@ -18,17 +18,13 @@ pub fn random<const N: usize>() -> Result<[u8; N], Status> {
 
 pub fn encryption_key() -> Result<aead::LessSafeKey, Status> {
     let value = std::env::var("ERP_TOTP_ENCRYPTION_KEY").map_err(|_| {
-        Status::failed_precondition(
-            "The server must configure ERP_TOTP_ENCRYPTION_KEY before authenticator setup",
-        )
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-94e4b572955b")
     })?;
     let bytes = HEXLOWER.decode(value.as_bytes()).map_err(|_| {
-        Status::failed_precondition(
-            "ERP_TOTP_ENCRYPTION_KEY must contain 64 lowercase hexadecimal characters",
-        )
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-5e03d08dfba7")
     })?;
     let key = aead::UnboundKey::new(&aead::AES_256_GCM, &bytes).map_err(|_| {
-        Status::failed_precondition("ERP_TOTP_ENCRYPTION_KEY must contain 32 random bytes")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-3c2b1bd9dd90")
     })?;
     Ok(aead::LessSafeKey::new(key))
 }
@@ -90,9 +86,7 @@ pub fn token() -> Result<String, Status> {
 }
 pub fn token_hash(value: &str) -> Result<Vec<u8>, Status> {
     if value.len() != 64 || HEXLOWER.decode(value.as_bytes()).is_err() {
-        return Err(Status::unauthenticated(
-            "Verification expired or invalid; sign in again",
-        ));
+        return Err(crate::i18n::status(tonic::Code::Unauthenticated, "server-cbd9b8edf3d7"));
     }
     Ok(Sha256::digest(value.as_bytes()).to_vec())
 }

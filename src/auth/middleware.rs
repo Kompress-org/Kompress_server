@@ -160,7 +160,7 @@ async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<VerifiedUser
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Unauthenticated, "server-455685cec4e2"))?;
 
     let session = jwt::validate_session_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
     sessions::ensure_current_role(pool, &session.claims).await?;

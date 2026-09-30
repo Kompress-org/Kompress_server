@@ -61,7 +61,7 @@ impl ProfileBlueprint for RateBlueprint {
             } else { None };
             let accounting = accounting.or_else(|| context.profile_settings.get("accounting_currency").and_then(serde_json::Value::as_str).map(str::to_owned));
             let accounting = super::CurrencyCode::from_stored_code(accounting.as_deref()
-                .ok_or_else(|| Status::failed_precondition("Currency sources require an accounting currency"))?)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-7638d49e15e8"))?)
                 .map_err(|error| Status::invalid_argument(error.to_string()))?;
             accounting_code = accounting.code().to_owned();
             for binding in &source.foreign_currency_sources {

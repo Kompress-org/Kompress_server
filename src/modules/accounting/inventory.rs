@@ -15,16 +15,16 @@ pub(crate) async fn validate_account(
 ) -> Result<(), Status> {
     let relations = super::relations::resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     if super::relations::accounting_currency(tx, &relations).await? != currency {
-        return Err(Status::failed_precondition("Account currency differs from the profile accounting currency"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2da72a660280"));
     }
     let accounts = super::accounts::tracking::resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
     let path: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT full_path FROM {} WHERE schema_id = $1 AND id = $2 AND deleted = FALSE AND denomination_currency = $3", accounts.storage(),
     ))).bind(schema_id).bind(id).bind(currency).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let path = super::accounts::AccountPath::parse(&path.ok_or_else(|| Status::invalid_argument("Account is not available in this profile and currency"))?)
+    let path = super::accounts::AccountPath::parse(&path.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-c7ea194d2f66"))?)
         .map_err(Status::invalid_argument)?;
     if super::accounts::tracking::resolve_account_path_id(tx, &relations, &path, currency).await? != id {
-        return Err(Status::failed_precondition("Account has an ambiguous or inactive source identity"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-c93ade138169"));
     }
     Ok(())
 }

@@ -55,17 +55,13 @@ async fn previous(
             .try_get::<serde_json::Value, _>("evidence")
             .map_err(crate::error::internal)?;
         let evidence: DecisionEvidence = serde_json::from_value(json)
-            .map_err(|_| Status::data_loss("Saved pricing evidence is invalid"))?;
+            .map_err(|_| crate::i18n::status(tonic::Code::DataLoss, "server-b49476265562"))?;
         if evidence.quote.version != 1 {
-            return Err(Status::data_loss(
-                "Saved pricing evidence version is unsupported",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-d0924fe202d6"));
         }
         let currency: String = row.try_get("currency").map_err(crate::error::internal)?;
         if evidence.quote.input.currency != currency {
-            return Err(Status::data_loss(
-                "Saved pricing evidence currency is inconsistent",
-            ));
+            return Err(crate::i18n::status(tonic::Code::DataLoss, "server-2588fddff0c5"));
         }
         Ok(PreviousDecision {
             id: row.try_get("id").map_err(crate::error::internal)?,
@@ -98,9 +94,7 @@ pub(super) async fn row(
             .iter()
             .any(|choice| !binding_ids.contains(&choice.binding_id))
         {
-            return Err(Status::failed_precondition(
-                "A pricing choice no longer belongs to an enabled binding on this table; refresh pricing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-11758ffa86f4"));
         }
     }
     if binding_ids.is_empty() {
@@ -112,7 +106,7 @@ pub(super) async fn row(
     }
     let record_id = context
         .record_id
-        .ok_or_else(|| Status::internal("Saved sale identity is missing"))?;
+        .ok_or_else(|| crate::i18n::status(tonic::Code::Internal, "server-07980e0c0375"))?;
     let saved = records::read(&mut **tx, table, record_id, None).await?;
     for binding_id in binding_ids {
         let binding = Binding::load(&mut **tx, schema, binding_id).await?;
@@ -129,25 +123,21 @@ pub(super) async fn row(
             .unwrap_or_default();
         if amount.is_empty() {
             if previous.is_some() || choice.is_some() {
-                return Err(Status::failed_precondition(
-                    "An accepted price cannot be cleared; enter and accept a price",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-86aeb982c87e"));
             }
             continue;
         }
         let input = match evaluation::input(&mut **tx, &binding, &saved).await? {
             InputState::Ready(input) => input,
             InputState::Incomplete { .. } => {
-                return Err(Status::failed_precondition(
-                    "Complete the item, quantity and pricing date before accepting a price",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-28d129fb2cb9"));
             }
         };
         let currency = binding
             .price
             .currency
             .as_deref()
-            .ok_or_else(|| Status::failed_precondition("Sale price currency is missing"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-391b57fd0f11"))?;
         let money = money_from_strings(currency.to_owned(), amount.to_owned())
             .map_err(Status::invalid_argument)?;
         if let Some(previous) = &previous {
@@ -157,9 +147,7 @@ pub(super) async fn row(
                 continue;
             }
             if choice.is_none() && !same_inputs {
-                return Err(Status::failed_precondition(
-                    "Pricing inputs changed; explicitly keep the agreed price or accept a new price",
-                ));
+                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b592d73d902c"));
             }
         }
         let quote = evaluation::quote(
@@ -177,7 +165,7 @@ pub(super) async fn row(
         };
         if let Some(fingerprint) = choice.and_then(|choice| choice.choice.expected_fingerprint()) {
             if fingerprint != quote.evidence.fingerprint()? {
-                return Err(Status::aborted("Pricing changed since the suggestion was shown; refresh and review the price"));
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-634b8702f1ed"));
             }
         }
         let acceptance = match choice.map(|choice| &choice.choice) {
@@ -188,12 +176,10 @@ pub(super) async fn row(
             },
             Some(PriceChoice::Keep { reason, .. }) => {
                 let previous = previous.as_ref().ok_or_else(|| {
-                    Status::failed_precondition("There is no previously accepted price to keep")
+                    crate::i18n::status(tonic::Code::FailedPrecondition, "server-1f278524106d")
                 })?;
                 if previous.accepted != money {
-                    return Err(Status::failed_precondition(
-                        "Keep agreed price requires the saved amount and currency; accept a manual price to change it",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-8de92751448a"));
                 }
                 Acceptance::Retain {
                     unit_price: money,
@@ -207,12 +193,10 @@ pub(super) async fn row(
         };
         let accepted = engine::accept(binding.policy, suggestion, acceptance, currency)?;
         if accepted.unit_price != money {
-            return Err(Status::failed_precondition(
-                "The saved unit price differs from the accepted suggestion; refresh pricing",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-ed72d73c23a3"));
         }
         let actor = context.actor_id.ok_or_else(|| {
-            Status::unauthenticated("Accepting a price requires an authenticated actor")
+            crate::i18n::status(tonic::Code::Unauthenticated, "server-c50c4a302dbe")
         })?;
         let conversion = if let Some(request) = &quote.conversion_request {
             let target = if accepted.origin == PriceOrigin::Rule {
@@ -241,9 +225,7 @@ pub(super) async fn row(
                 || quote.evidence.conversion.as_ref()
                     != Some(&ConversionEvidence::capture(&receipt.conversion))
             {
-                return Err(Status::aborted(
-                    "Currency conversion changed during price acceptance; refresh pricing",
-                ));
+                return Err(crate::i18n::status(tonic::Code::Aborted, "server-c2b4a9356574"));
             }
             Some(ConversionReference {
                 table_id: receipt.table_definition_id,

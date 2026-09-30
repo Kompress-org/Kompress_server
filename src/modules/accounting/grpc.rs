@@ -55,7 +55,7 @@ async fn authorize_journal<T>(
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
     Ok(claims.sub)
 }
 
@@ -69,7 +69,7 @@ async fn authorize_accounting_setup<T>(
     let claims = request
         .extensions()
         .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+        .ok_or(crate::i18n::status(tonic::Code::Unauthenticated, "server-3cef941d4635"))?;
     Ok(claims.sub)
 }
 

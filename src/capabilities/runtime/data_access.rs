@@ -46,30 +46,24 @@ pub(crate) fn parse_updates(
                 .iter()
                 .find(|module| module.id() == update.requesting_module)
                 .copied()
-                .ok_or_else(|| Status::invalid_argument("Unknown module requesting data access"))?;
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-7e40dcf6e81f"))?;
             let export = exports.resolve(update.export_id.as_ref()
-                .ok_or_else(|| Status::invalid_argument("Module data export identity is required"))?)?.id();
+                .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-8ae4f58819b1"))?)?.id();
             if !exports.requested_by(requester.id(), export) {
-                return Err(Status::invalid_argument(
-                    "Module has not declared this data request",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9120bec11888"));
             }
             if !seen.insert((requester.id(), export)) {
-                return Err(Status::invalid_argument(
-                    "Duplicate module data access decision",
-                ));
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d52d7b012a7c"));
             }
             let decision = ModuleDataAccessDecision::try_from(update.decision)
-                .map_err(|_| Status::invalid_argument("Unknown module data access decision"))?;
+                .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-4b5cdd8fd551"))?;
             match decision {
                 ModuleDataAccessDecision::Allow => {
                     selected.require_modules(&[requester.id(), export.provider()])?
                 }
                 ModuleDataAccessDecision::Revoke => {}
                 ModuleDataAccessDecision::Unspecified => {
-                    return Err(Status::invalid_argument(
-                        "Module data access decision is required",
-                    ));
+                    return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e8a64b08efc5"));
                 }
             }
             Ok(AccessUpdate { requester, export_id: export, decision })
@@ -163,7 +157,7 @@ pub(crate) async fn require_on(
     let selected = super::selection::for_profile_on(connection, profile_name).await?;
     selected.require_modules(&[requester.id(), export_id.provider()])?;
     if !exports.requested_by(requester.id(), export_id) {
-        return Err(Status::permission_denied("Module has not declared this data request"));
+        return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-9120bec11888"));
     }
     let granted: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM module_data_grants grant_entry JOIN schemas profile ON profile.id = grant_entry.schema_id

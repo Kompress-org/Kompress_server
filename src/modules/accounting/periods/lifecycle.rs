@@ -44,9 +44,7 @@ pub async fn configure_accounting_period(
     .await
     .map_err(period_row_error)?;
     if existing.len() > 1 {
-        return Err(Status::failed_precondition(
-            "This profile has multiple accounting periods. Review its configuration before continuing; periods cannot be merged automatically",
-        ));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-973e39821f8f"));
     }
     let existing_id = existing.first().map(|period| period.0);
     if let Some((id, start, end, previous, kind, status)) = existing.first() {
@@ -68,14 +66,12 @@ pub async fn configure_accounting_period(
         if *status != PeriodStatus::Open || has_dependents || has_journals
             || super::balance_carry_forward::has_transfer_records(&mut tx, relations.schema_id(), *id).await?
         {
-            return Err(Status::failed_precondition(
-                "Accounting dates and predecessor cannot change after this profile has postings, opening balances, a successor, or has been closed",
-            ));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-886d3f0afe50"));
         }
     }
     if let Some(previous_period_id) = request.previous_period_id {
         if previous_period_id <= 0 {
-            return Err(Status::invalid_argument("previous_period_id must be positive when supplied"));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-933bbef64984"));
         }
         let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
             "SELECT schema_id, period_end,
@@ -86,13 +82,13 @@ pub async fn configure_accounting_period(
         .fetch_optional(&mut *tx).await.map_err(period_row_error)?
         .ok_or_else(|| Status::not_found(format!("Previous period {previous_period_id} was not found")))?;
         if previous.0 == relations.schema_id() {
-            return Err(Status::failed_precondition("The previous accounting period must belong to another profile"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3e577a934dd3"));
         }
         if previous.2 {
-            return Err(Status::failed_precondition("The selected previous profile already has a successor"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-0f99ee665655"));
         }
         if previous.1.to_jiff().tomorrow().ok() != Some(period_start) {
-            return Err(Status::failed_precondition("This profile must start on the day after its predecessor ends"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-d3480974b67b"));
         }
     }
     // Existing first-profile opening activity is retained. Other out-of-range
@@ -104,7 +100,7 @@ pub async fn configure_accounting_period(
     .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(request.previous_period_id.is_some())
     .fetch_one(&mut *tx).await.map_err(period_row_error)?;
     if outside {
-        return Err(Status::failed_precondition("Existing journal dates fall outside the requested profile dates; review those records before configuring the profile"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-19aeaa402818"));
     }
     if let Some(id) = existing_id {
         sqlx::query("UPDATE accounting_periods SET period_start = $2, period_end = $3, previous_period_id = $4, period_type = $5, updated_at = CURRENT_TIMESTAMP WHERE id = $1")
@@ -192,7 +188,7 @@ pub(super) async fn close_period_in_transaction(
         let annual_status: PeriodStatus = sqlx::query_scalar("SELECT status FROM accounting_periods WHERE id = $1")
             .bind(year_id).fetch_one(&mut **tx).await.map_err(period_row_error)?;
         if annual_status != PeriodStatus::Open {
-            return Err(Status::failed_precondition("Reopen the financial year before changing an internal closing period"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-daf4179722dd"));
         }
     }
     let status: PeriodStatus = period.try_get("status").map_err(period_row_error)?;
@@ -250,7 +246,7 @@ pub(super) async fn close_period_in_transaction(
         .bind(period_start.to_sqlx()).bind(period_end.to_sqlx()).bind(previous_period_id.is_some())
         .fetch_one(&mut **tx).await.map_err(period_row_error)?;
         if outside {
-            return Err(Status::failed_precondition("This profile contains out-of-range journal dates. Review the source records before closing"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-fa1e9ce80d82"));
         }
     }
 
@@ -305,7 +301,7 @@ pub(super) async fn close_period_in_transaction(
         ).await?;
         let preview = serde_json::to_string(&valuations).map_err(|error| crate::error::internal(error.to_string()))?;
         if (!valuations.is_empty() || !request.revaluation_preview.is_empty()) && request.revaluation_preview != preview {
-            return Err(Status::failed_precondition("Currency revaluation preview is missing or outdated; review the current period balances before closing"));
+            return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-eb2997928e2a"));
         }
         super::revaluation::post_close(
             tx, &relations, request.period_id, period_end, &accounting_currency,
@@ -730,7 +726,7 @@ pub(crate) async fn ensure_accounting_date_mutable(
 
 fn validate_profile_date(date: Date, start: Date, end: Date, status: PeriodStatus) -> Result<(), Status> {
     if status != PeriodStatus::Open {
-        return Err(Status::failed_precondition("This accounting profile is closed for posting; reopen it before changing its records"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9161f3b6c27b"));
     }
     if date < start || date > end {
         return Err(Status::invalid_argument(format!(
@@ -806,7 +802,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     .bind(journal_id).fetch_optional(&mut **tx).await.map_err(period_row_error)?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
     if status != PeriodStatus::Open {
-        return Err(Status::failed_precondition("The journal's accounting period is closed"));
+        return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-bba6fefbd246"));
     }
     ensure_accounting_date_mutable(tx, relations.schema_id(), start.to_jiff()).await?;
     ensure_accounting_date_mutable(tx, relations.schema_id(), end.to_jiff()).await?;
@@ -815,9 +811,7 @@ pub(crate) async fn ensure_journal_period_mutable(
 
 pub(super) fn resolve_period_type(period_type: i32) -> Result<AccountingPeriodType, Status> {
     match AccountingPeriodType::try_from(period_type) {
-        Ok(AccountingPeriodType::Unspecified) | Err(_) => Err(Status::invalid_argument(
-            "period_type is required and must be MONTH, YEAR or PARTIAL",
-        )),
+        Ok(AccountingPeriodType::Unspecified) | Err(_) => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d7452a4d17a0")),
         Ok(known) => Ok(known),
     }
 }
@@ -843,9 +837,7 @@ pub(super) fn period_span_end(
     if period_type == AccountingPeriodType::Partial {
         let period_end = parse_accounting_date(requested_end, "period_end")?;
         if period_end < period_start {
-            return Err(Status::invalid_argument(
-                "period_end must be on or after period_start",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-b58f0fc783d8"));
         }
         return Ok(period_end);
     }
@@ -857,9 +849,7 @@ pub(super) fn period_span_end(
         ));
     }
     if period_start.day() != 1 {
-        return Err(Status::invalid_argument(
-            "period_start must be the first day of a month",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-6bcf5d7c655f"));
     }
     let months: i64 = match period_type {
         AccountingPeriodType::Year => 12,
@@ -868,7 +858,7 @@ pub(super) fn period_span_end(
     period_start
         .checked_add(months.months())
         .and_then(|next_start| next_start.checked_sub(1.day()))
-        .map_err(|_| Status::invalid_argument("period_start is too far in the future"))
+        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-e5c34750cbc3"))
 }
 
 pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Date, Status> {
@@ -893,7 +883,7 @@ fn validate_period_id(period_id: i64) -> Result<(), Status> {
     if period_id > 0 {
         Ok(())
     } else {
-        Err(Status::invalid_argument("period_id must be positive"))
+        Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ad97f158d62c"))
     }
 }
 
@@ -1027,22 +1017,20 @@ fn configure_period_error(error: sqlx::Error) -> Status {
         .and_then(|database_error| database_error.constraint())
         == Some("accounting_periods_no_overlap")
     {
-        Status::failed_precondition(
-            "Accounting period overlaps an existing period for this profile",
-        )
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-909e7aeb7d97")
     } else if matches!(
         error
             .as_database_error()
             .and_then(|database_error| database_error.constraint()),
         Some("accounting_periods_one_root_per_scope") | Some("accounting_periods_one_successor_per_scope")
     ) {
-        Status::failed_precondition("Accounting period chain already has that root or successor")
+        crate::i18n::status(tonic::Code::FailedPrecondition, "server-b777237aba12")
     } else if error
         .as_database_error()
         .and_then(|database_error| database_error.constraint())
         == Some("accounting_periods_previous_period_id_fkey")
     {
-        Status::not_found("previous_period_id was not found")
+        crate::i18n::status(tonic::Code::NotFound, "server-11b4ad829a72")
     } else {
         crate::error::internal(format!("Failed to configure accounting period: {error}"))
     }

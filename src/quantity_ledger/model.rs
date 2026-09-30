@@ -71,12 +71,10 @@ pub struct QuantityLedgerEntry {
 
 pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEntry, Status> {
     if entry.profile_name.is_empty() {
-        return Err(Status::invalid_argument("Profile name cannot be empty"));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3a939a125c00"));
     }
     if entry.name.is_empty() || entry.name != entry.name.trim() {
-        return Err(Status::invalid_argument(
-            "Quantity name must be non-empty and cannot have surrounding whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d8ca2d39e605"));
     }
     if entry.name.chars().count() > MAX_QUANTITY_NAME_LENGTH {
         return Err(Status::invalid_argument(format!(
@@ -85,9 +83,7 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
         )));
     }
     if entry.unit.is_empty() || entry.unit != entry.unit.trim() {
-        return Err(Status::invalid_argument(
-            "Quantity unit must be non-empty and cannot have surrounding whitespace",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-282385142c3b"));
     }
     if entry.unit.chars().count() > MAX_QUANTITY_UNIT_LENGTH {
         return Err(Status::invalid_argument(format!(
@@ -98,16 +94,12 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
 
     let amount = entry.change.amount();
     if amount <= Decimal::ZERO {
-        return Err(Status::invalid_argument(
-            "Quantity change must be greater than zero",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-38d6de93f1b6"));
     }
 
     match entry.quantity_type {
         QuantityType::Integer if !amount.fract().is_zero() => {
-            return Err(Status::invalid_argument(
-                "Integer quantity changes must be whole numbers",
-            ));
+            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-30b823152c90"));
         }
         QuantityType::Money => {
             let currency =

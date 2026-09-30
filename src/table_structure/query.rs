@@ -39,9 +39,7 @@ fn is_valid_identifier(value: &str) -> bool {
 
 fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
     if table_names.is_empty() {
-        return Err(Status::invalid_argument(
-            "At least one table name must be provided",
-        ));
+        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c2ea18da1cfa"));
     }
 
     let mut seen = HashSet::new();

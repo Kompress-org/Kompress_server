@@ -142,7 +142,7 @@ impl BankReconciliation for BankReconciliationService {
             .collect::<Result<_, _>>()?;
         result.support = [api::Bank::Vub, api::Bank::Slsp, api::Bank::Tatra, api::Bank::Csob, api::Bank::Unicredit, api::Bank::Fio, api::Bank::Prima].into_iter().map(|bank| api::BankSupport {
             bank: bank as i32, format: api::ImportFormat::Camt053 as i32, state: api::SupportState::Unverified as i32,
-            description: "Representative exports have not been verified; camt.053.001.02 and .08 parser available".into(),
+            description: crate::i18n::text("server-ec4f1a2a4f1b").into(),
         }).collect();
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(result))
@@ -159,7 +159,7 @@ impl BankReconciliation for BankReconciliationService {
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
         let binding = input
             .binding
-            .ok_or_else(|| Status::invalid_argument("Binding is required"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a2821cd70cb9"))?;
         let binding = bindings::save(&mut tx, schema, &role, actor, binding).await?;
         tx.commit().await.map_err(crate::error::internal)?;
         Ok(Response::new(binding))
@@ -288,7 +288,7 @@ impl BankReconciliation for BankReconciliationService {
         let (mut tx, schema) = self.begin(&input.profile_name).await?;
         let row = sqlx::query("SELECT binding_id, filename, contents, sha256 FROM bank_imports WHERE schema_id = $1 AND id = $2 AND committed = TRUE")
             .bind(schema).bind(model::id(&input.import_id)?).fetch_optional(&mut *tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::not_found("Imported source file not found"))?;
+            .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-073118a11f9e"))?;
         let binding = storage::binding(
             &mut tx,
             schema,
