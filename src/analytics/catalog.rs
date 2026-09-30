@@ -77,7 +77,7 @@ pub async fn load_profile_catalog(
         .fetch_optional(db_pool)
         .await
         .map_err(|error| AnalyticsError::Internal(format!("Profile lookup failed: {}", error)))?
-        .ok_or_else(|| AnalyticsError::NotFound(format!("Profile '{}' not found", profile_name)))?;
+        .ok_or_else(|| AnalyticsError::NotFound(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile_name))])))?;
 
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"

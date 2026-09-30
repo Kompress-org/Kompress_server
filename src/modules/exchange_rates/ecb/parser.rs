@@ -47,16 +47,13 @@ pub fn parse_ecb_csv(
     for (index, result) in reader.deserialize::<CsvObservation>().enumerate() {
         let row_number = index + 2;
         let row = result.map_err(|error| {
-            ExchangeRateError::ProviderData(format!("ECB CSV row {row_number}: {error}"))
+            ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-5e9ea43e296c", &[("v0", format!("{}", row_number)), ("detail1", format!("{}", error))]))
         })?;
         let parsed_row = parse_row(row, row_number, requested_from, requested_through)?;
         if parsed_row.fixture_present {
             let key = (parsed_row.rate_date, parsed_row.source_currency.clone());
             if !seen.insert(key) {
-                return Err(ExchangeRateError::ProviderData(format!(
-                    "ECB CSV contains duplicate observation {} on {}",
-                    parsed_row.source_currency, parsed_row.rate_date
-                )));
+                return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-206f82273436", &[("v0", format!("{}", parsed_row.source_currency)), ("v1", format!("{}", parsed_row.rate_date))])));
             }
             *fixture_counts.entry(parsed_row.rate_date).or_default() += 1;
         }
@@ -67,20 +64,14 @@ pub fn parse_ecb_csv(
 
     let actual_dates = fixture_counts.keys().copied().collect::<HashSet<_>>();
     if let Some(date) = actual_dates.difference(&expected_dates).copied().min() {
-        return Err(ExchangeRateError::ProviderData(format!(
-            "ECB CSV contains unexpected fixture date {date}"
-        )));
+        return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-464d226f1e14", &[("v0", format!("{}", date))])));
     }
     if let Some(date) = expected_dates.difference(&actual_dates).copied().min() {
-        return Err(ExchangeRateError::ProviderData(format!(
-            "ECB CSV is missing the expected fixture for {date}"
-        )));
+        return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-8feffb31b81d", &[("v0", format!("{}", date))])));
     }
     for (date, count) in fixture_counts {
         if count < MINIMUM_FIXTURE_CURRENCIES {
-            return Err(ExchangeRateError::ProviderData(format!(
-                "ECB fixture for {date} contains only {count} currencies; at least {MINIMUM_FIXTURE_CURRENCIES} are required"
-            )));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-a8a3270fe3b0", &[("v0", format!("{}", date)), ("v1", format!("{}", count)), ("v2", format!("{}", MINIMUM_FIXTURE_CURRENCIES))])));
         }
     }
 
@@ -139,17 +130,13 @@ fn parse_row(
         );
     }
     let rate_date = crate::column_types::temporal::parse_civil_date(&row.time_period, "Date").map_err(|_| {
-        ExchangeRateError::ProviderData(format!(
-            "ECB CSV row {row_number}: TIME_PERIOD must use YYYY-MM-DD"
-        ))
+        ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-4e945b614645", &[("v0", format!("{}", row_number))]))
     })?;
     if rate_date < requested_from || rate_date > requested_through {
         return invalid_row(row_number, "observation is outside the requested range");
     }
     if !is_target_business_day(rate_date) && !row.observation_value.is_empty() {
-        return Err(ExchangeRateError::ProviderData(format!(
-            "ECB CSV contains unexpected fixture date {rate_date}"
-        )));
+        return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-464d226f1e14", &[("v0", format!("{}", rate_date))])));
     }
     if row.observation_value.is_empty() {
         return Ok(ParsedCsvRow {
@@ -160,9 +147,7 @@ fn parse_row(
         });
     }
     let units_per_eur = parse_exact_observation_decimal(&row.observation_value).map_err(|_| {
-        ExchangeRateError::ProviderData(format!(
-            "ECB CSV row {row_number}: OBS_VALUE must be an exact decimal"
-        ))
+        ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-4229d4807191", &[("v0", format!("{}", row_number))]))
     })?;
     if units_per_eur <= Decimal::ZERO {
         return invalid_row(row_number, "OBS_VALUE must be greater than zero");
@@ -247,9 +232,7 @@ fn parse_exact_observation_decimal(value: &str) -> Result<Decimal, ()> {
 }
 
 fn invalid_row<T>(row: usize, reason: &str) -> Result<T, ExchangeRateError> {
-    Err(ExchangeRateError::ProviderData(format!(
-        "ECB CSV row {row}: {reason}"
-    )))
+    Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-5e9ea43e296c", &[("v0", format!("{}", row)), ("detail1", format!("{}", reason))])))
 }
 
 #[cfg(test)]

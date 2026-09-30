@@ -49,13 +49,13 @@ pub async fn revoke_user_sessions(
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load target user: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-6985203b7626", &[("v0", format!("{}", username))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-6985203b7626", &[("v0", format!("{}", username))]))?;
     let (target_id, target_role) = target;
 
     // Same ranking rule as a password reset: evicting a user is administering
     // them, and nobody administers their own level or above.
     if !rbac::outranks(&actor_role, &target_role) {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-246ca6e1fa44", &[("v0", format!("{}", actor_role)), ("v1", format!("{}", target_role))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-246ca6e1fa44", &[("v0", format!("{}", actor_role)), ("v1", format!("{}", target_role))]));
     }
 
     sessions::revoke_all_if_role(pool, target_id, &target_role).await?;

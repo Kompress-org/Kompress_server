@@ -120,15 +120,15 @@ pub async fn register(
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
             if db_err.constraint() == Some("users_role_fkey") {
-                return Status::invalid_argument(crate::i18n::text_args("server-template-8d0269cbb5f4", &[("v0", format!("{}", role_to_insert))]));
+                return crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8d0269cbb5f4", &[("v0", format!("{}", role_to_insert))]);
             }
             // Check for specific constraint violations
             if let Some(constraint) = db_err.constraint() {
                 if constraint.contains("users_username_key") {
-                    return Status::already_exists("Username already exists".to_string());
+                    return Status::already_exists(crate::i18n::text("server-extra-fafff666ac86").to_string());
                 }
                 if constraint.contains("users_email_key") {
-                    return Status::already_exists("Email already exists".to_string());
+                    return Status::already_exists(crate::i18n::text("server-extra-81c3408bb445").to_string());
                 }
             }
         }

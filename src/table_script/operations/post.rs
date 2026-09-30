@@ -91,7 +91,7 @@ pub(crate) async fn store_table_script(
     let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_columns.clone())
         .map_err(crate::error::internal)?;
     let expressions = SteelParser::parse(&request.script)
-        .map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-4522195289f1", &[("v0", format!("{}", error))])))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4522195289f1", &[("detail0", format!("{}", error))]))?;
     let parsed_script = crate::steel::decimal_transform::transform(&request.script)
         .map_err(Status::invalid_argument)?;
     validate_script_before_storage(&parsed_script)?;
@@ -108,7 +108,7 @@ pub(crate) async fn store_table_script(
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-5542691eaa4c"))?;
     if crate::table_definition::models::column_semantics(&target_column.field_type, None).read_only {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-294fd4d93c2b", &[("v0", format!("{}", request.target_column))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-294fd4d93c2b", &[("v0", format!("{}", request.target_column))]));
     }
     let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency);
 
@@ -128,7 +128,7 @@ pub(crate) async fn store_table_script(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect projection target: {error}")))?;
     if target_is_projection {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9b6485ad9906", &[("v0", format!("{}", request.target_column))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9b6485ad9906", &[("v0", format!("{}", request.target_column))]));
     }
 
     if policy == ScriptWritePolicy::EditEmptyTarget && table_column_has_data_in_tx(
@@ -139,7 +139,7 @@ pub(crate) async fn store_table_script(
     )
     .await?
     {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3e4de81f7f4b", &[("v0", format!("{}", request.target_column))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3e4de81f7f4b", &[("v0", format!("{}", request.target_column))]));
     }
 
     // Every validation below reads columns and types from the table a script

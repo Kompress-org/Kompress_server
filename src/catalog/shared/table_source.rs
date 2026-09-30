@@ -92,7 +92,7 @@ impl TableSource {
                 _ => true,
             };
             if !valid {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6bd94d961520", &[("v0", format!("{}", column.column_type.postgres_type())), ("v1", format!("{}", names.alias(&column.physical_name)?))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6bd94d961520", &[("v0", format!("{}", column.column_type.postgres_type())), ("v1", format!("{}", names.alias(&column.physical_name)?))]));
             }
         }
         Ok(())

@@ -166,7 +166,7 @@ pub(crate) async fn require_on(
     ).bind(profile_name).bind(requester.id()).bind(export_id.provider()).bind(export_id.name()).bind(i64::from(export_id.version()))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !granted {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-b6fe882c48e3", &[("v0", format!("{}", requester.id())), ("v1", format!("{}", export.description())), ("v2", format!("{}", export_id.provider())), ("v3", format!("{}", profile_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-b6fe882c48e3", &[("v0", format!("{}", requester.id())), ("v1", format!("{}", export.description())), ("v2", format!("{}", export_id.provider())), ("v3", format!("{}", profile_name))]));
     }
     Ok(())
 }

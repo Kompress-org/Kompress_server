@@ -54,7 +54,7 @@ pub fn apply_field_validation_patch(
     let mut seen = HashSet::new();
     for path in paths {
         if !seen.insert(path.as_str()) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6ff3135c60f8", &[("v0", format!("{}", path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6ff3135c60f8", &[("v0", format!("{}", path))]));
         }
         match path.as_str() {
             "limits" => current.limits = patch.limits.clone(),
@@ -72,7 +72,7 @@ pub fn apply_field_validation_patch(
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-774f49d5d32c"));
             }
             _ => {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ed539c36e5b2", &[("v0", format!("{}", path))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ed539c36e5b2", &[("v0", format!("{}", path))]));
             }
         }
     }
@@ -184,7 +184,7 @@ pub async fn validate_field_keys_exist(
 
     for data_key in data_keys {
         if !valid_columns.contains(&data_key) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-464e7c043501", &[("v0", format!("{}", data_key))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-464e7c043501", &[("v0", format!("{}", data_key))]));
         }
     }
 
@@ -216,7 +216,7 @@ pub fn merge_reusable_validations(
         .collect::<Result<Vec<_>, _>>()?;
 
     let merged = ValidationSettings::merge_rules(settings.iter()).map_err(|e| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-b61f90b1fbeb", &[("v0", format!("{}", e))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b61f90b1fbeb", &[("detail0", format!("{}", e))])
     })?;
 
     let validation_data_key = if data_key.trim().is_empty() {
@@ -743,7 +743,7 @@ fn validate_character_constraint(
             }
 
             Regex::new(pattern).map_err(|e| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-b6a63f117709", &[("v0", format!("{}", e))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b6a63f117709", &[("detail0", format!("{}", e))])
             })?;
 
             Ok(())
@@ -815,7 +815,7 @@ async fn validate_data_key_exists(
         return Ok(());
     }
 
-    Err(Status::invalid_argument(crate::i18n::text_args("server-template-464e7c043501", &[("v0", format!("{}", data_key))])))
+    Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-464e7c043501", &[("v0", format!("{}", data_key))]))
 }
 
 async fn load_table_column_names(

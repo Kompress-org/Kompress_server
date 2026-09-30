@@ -244,7 +244,7 @@ impl Record {
             .get(&column.physical)
             .and_then(|value| value.as_ref())
             .ok_or_else(|| {
-                Status::failed_precondition(crate::i18n::text_args("server-template-7fad08d43d6d", &[("v0", format!("{}", column.id)), ("v1", format!("{}", self.dependency.source.row_id))]))
+                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7fad08d43d6d", &[("v0", format!("{}", column.id)), ("v1", format!("{}", self.dependency.source.row_id))])
             })
     }
 
@@ -423,7 +423,7 @@ async fn derive_line(
     let item = identity(&line, &binding.item)?;
     let (pool_id, currency, active): (i64, String, Option<i64>) = sqlx::query_as("SELECT id, currency, active_calculation_id FROM inventory_pools WHERE schema_id = $1 AND item_table_id = $2 AND item_row_id = $3 AND base_unit = $4")
         .bind(binding.schema_id).bind(item.table_id).bind(item.row_id).bind(&binding.units.base).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-9829e133b25a", &[("v0", format!("{}", item.row_id))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-9829e133b25a", &[("v0", format!("{}", item.row_id))]))?;
     let quantity = binding.units.convert(
         parse_decimal_exact(line.value(&binding.quantity)?)
             .map_err(Status::invalid_argument)?,

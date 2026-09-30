@@ -185,17 +185,17 @@ pub async fn import_profile_blueprint(
     crate::reporting::blueprint::lock(&mut tx, &target, &blueprint.reports).await?;
     let plan = plan_in_tx(&mut tx, &target, &blueprint).await?;
     if !plan.can_import {
-        return Err(Status::failed_precondition("Blueprint has destination conflicts; run preflight and resolve them before importing"));
+        return Err(Status::failed_precondition(crate::i18n::text("server-extra-b3b1ed9d7874")));
     }
     if request.expected_plan_sha256.is_empty() || request.expected_plan_sha256 != plan.hash {
-        return Err(Status::failed_precondition("Blueprint import plan changed; review a new preflight before importing"));
+        return Err(Status::failed_precondition(crate::i18n::text("server-extra-cddd5dd58d2d")));
     }
     let stats = apply_blueprint(&mut tx, &target, &blueprint, &plan, actor).await?;
     verify_applied_tables(&mut tx, &target, &blueprint).await?;
     schema_change.commit(tx).await.map_err(internal("Failed to commit blueprint import"))?;
     Ok(ImportProfileBlueprintResponse {
         success: true,
-        message: format!("Imported structure into profile '{target}' without table rows"),
+        message: crate::i18n::text_args("server-final-cecb87d8b517", &[("v0", format!("{}", target))]),
         tables_created: stats.tables_created,
         globals_created: stats.globals_created,
         globals_reused: stats.globals_reused,
@@ -236,10 +236,7 @@ where
 
 impl LegacyBlueprint {
     fn upgrade(mut self) -> Result<Blueprint, Status> {
-        let conflict = |detail: &str| Status::invalid_argument(format!(
-            "Cannot safely migrate blueprint version {}: {detail}. Keep the original file; resolve this field before importing",
-            self.version
-        ));
+        let conflict = |detail: &str| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-16d57fa4e078", &[("v0", format!("{}", self.version)), ("detail1", format!("{}", detail))]);
         let has_documents = self.templates.is_some() || self.enabled_templates.is_some() || self.invoice_bindings.is_some();
         if self.version == 2 && (self.modules.is_none() || self.module_tables.is_none() || has_documents) {
             return Err(conflict("version 2 requires modules and module_tables, with document settings inside profile"));
@@ -288,25 +285,22 @@ impl LegacyBlueprint {
 
 fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     if json.len() > 16 * 1024 * 1024 {
-        return Err(Status::invalid_argument("Blueprint exceeds the 16 MiB limit"));
+        return Err(Status::invalid_argument(crate::i18n::text("server-extra-b13f349f3673")));
     }
     #[derive(Deserialize)]
     struct Header { format: String, version: u32 }
     let header: Header = serde_json::from_str(json)
-        .map_err(|error| Status::invalid_argument(format!("Invalid profile blueprint: {error}")))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-7e2b69d8aa69", &[("detail0", format!("{}", error))]))?;
     if header.format != FORMAT || !(1..=VERSION).contains(&header.version) {
-        return Err(Status::failed_precondition(format!(
-            "Unsupported profile blueprint {} version {}; supported versions are 1 through {}. Keep the original file and use an application that supports its format",
-            header.format, header.version, VERSION
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-f36070edab95", &[("v0", format!("{}", header.format)), ("v1", format!("{}", header.version)), ("v2", format!("{}", VERSION))]));
     }
     let mut blueprint: Blueprint = if header.version < VERSION {
         let legacy: LegacyBlueprint = serde_json::from_str(json)
-            .map_err(|error| Status::invalid_argument(format!("Invalid legacy profile blueprint: {error}")))?;
+            .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-60acabdc08ca", &[("detail0", format!("{}", error))]))?;
         legacy.upgrade()?
     } else {
         serde_json::from_str(json)
-            .map_err(|error| Status::invalid_argument(format!("Invalid profile blueprint: {error}")))?
+            .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-7e2b69d8aa69", &[("detail0", format!("{}", error))]))?
     };
     validate_exact_identifier(&blueprint.source_profile, "Blueprint source profile")?;
     crate::capabilities::registry().normalize_profile_blueprint(&mut blueprint.profile.settings)?;
@@ -323,9 +317,7 @@ fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status
     use crate::catalog::module_tables::processing::{ModuleColumnConfiguration, ModuleTableConfiguration};
     let Some(index) = blueprint.tables.iter().position(|table| !table.global && table.name == "custom_exchange_rates") else { return Ok(()); };
     let table = &blueprint.tables[index];
-    let transition = |field: &str| Status::failed_precondition(format!(
-        "Cannot import custom_exchange_rates. Ask your administrator to update the blueprint’s {field}. Your file is unchanged.",
-    ));
+    let transition = |field: &str| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-eb9dbe3d56b8", &[("v0", format!("{}", field))]);
     if blueprint.module_tables.iter().any(|table| table.table == "custom_exchange_rates") { return Err(transition("duplicate declaration")); }
     if table.root_table.is_some() { return Err(transition("root_table")); }
     if table.default_currency.is_some() { return Err(transition("default_currency")); }
@@ -387,7 +379,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     for table in &blueprint.module_tables {
         let owner = crate::capabilities::runtime::TableOwner::try_from(table.module.as_str())?;
         if !selected.permits_table_owner(owner) || !module_tables.insert((&table.module, &table.table)) {
-            return Err(Status::invalid_argument("Module table must have a selected owner and occur only once"));
+            return Err(Status::invalid_argument(crate::i18n::text("server-extra-c71f14bf7d53")));
         }
         table.validate()?;
     }
@@ -396,12 +388,12 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     for table in &blueprint.tables {
         validate_table_identifier(&table.name, TableIdentifierKind::Reference { label: "Blueprint table name" })?;
         if !identities.insert((table.global, common::alias::canonical_table_name(&table.name))) {
-            return Err(Status::invalid_argument(format!("Blueprint contains duplicate table '{}'", table.name)));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-62a64350ce0d", &[("v0", format!("{}", table.name))]));
         }
         let stored: Vec<ColumnDefinition> = serde_json::from_value(table.columns_json.clone())
-            .map_err(|error| Status::invalid_argument(format!("Invalid stored columns for '{}': {error}", table.name)))?;
+            .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-1b8e65edbaf9", &[("v0", format!("{}", table.name)), ("detail1", format!("{}", error))]))?;
         if stored.len() != table.columns.len() {
-            return Err(Status::invalid_argument(format!("Blueprint column metadata for '{}' is incomplete", table.name)));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-ffcfbe0c1147", &[("v0", format!("{}", table.name))]));
         }
         let mut ordinals = HashSet::new();
         let mut physical_names = HashSet::new();
@@ -410,25 +402,25 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             validate_physical_identifier(&column.physical_name, "Blueprint physical column")?;
             validate_column_alias(&column.display_name)?;
             map_field_type(&column.field_type)?;
-            if column.ordinal != i32::try_from(index + 1).map_err(|_| Status::invalid_argument("Blueprint has too many columns"))?
+            if column.ordinal != i32::try_from(index + 1).map_err(|_| Status::invalid_argument(crate::i18n::text("server-extra-dfebc42c43c2")))?
                 || stored[index].name != column.display_name
                 || !stored[index].field_type.eq_ignore_ascii_case(&column.field_type)
                 || stored[index].rounding != column.rounding as i32
                 || stored[index].currency != column.currency.clone().unwrap_or_default()
                 || stored[index].quantity_ledger != column.quantity_ledger
                 || stored[index].boolean_ledger != column.boolean_ledger {
-                return Err(Status::invalid_argument(format!("Blueprint table '{}' has inconsistent stored and physical column metadata", table.name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-f1989f40551c", &[("v0", format!("{}", table.name))]));
             }
             crate::table_definition::models::validate_ledger_configuration(&stored[index])?;
             if !ordinals.insert(column.ordinal) || !physical_names.insert(column.physical_name.clone())
                 || !display_names.insert(common::alias::canonical_alias(&column.display_name)) {
-                return Err(Status::invalid_argument(format!("Blueprint table '{}' contains duplicate column metadata", table.name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-bc9748510a2e", &[("v0", format!("{}", table.name))]));
             }
             if let Some(parent) = &column.generated_from_physical_column {
                 validate_physical_identifier(parent, "Blueprint generated-column parent")?;
             }
             if column.generated_from_physical_column.is_some() != column.generated_role.is_some() {
-                return Err(Status::invalid_argument(format!("Blueprint generated column '{}.{}' has incomplete provenance", table.name, column.physical_name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-16c5ffe6e211", &[("v0", format!("{}", table.name)), ("v1", format!("{}", column.physical_name))]));
             }
             let mut option_values = HashSet::new();
             let mut option_aliases = HashSet::new();
@@ -436,7 +428,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 if alias.canonical_value.trim().is_empty() || alias.display_alias.trim().is_empty()
                     || !option_values.insert(alias.canonical_value.clone())
                     || !option_aliases.insert(common::alias::canonical_alias(&alias.display_alias)) {
-                    return Err(Status::invalid_argument(format!("Blueprint column '{}.{}' contains invalid or duplicate option aliases", table.name, column.display_name)));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-73aaf223edda", &[("v0", format!("{}", table.name)), ("v1", format!("{}", column.display_name))]));
                 }
             }
         }
@@ -446,7 +438,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         let column_names = table.columns.iter().map(|column| column.physical_name.as_str()).collect::<HashSet<_>>();
         for column in &table.columns {
             if column.generated_from_physical_column.as_ref().is_some_and(|parent| !column_names.contains(parent.as_str())) {
-                return Err(Status::invalid_argument(format!("Blueprint generated column '{}.{}' has a missing parent", table.name, column.physical_name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-68d6108397cf", &[("v0", format!("{}", table.name)), ("v1", format!("{}", column.physical_name))]));
             }
         }
         let display_names = table.columns.iter().map(|column| column.display_name.as_str()).collect::<HashSet<_>>();
@@ -454,20 +446,20 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
         for display_name in &table.row_display_columns {
             if !row_display.insert(display_name) || !display_names.contains(display_name.as_str())
                 || table.columns.iter().any(|column| column.display_name == *display_name && column.hidden_from_forms) {
-                return Err(Status::invalid_argument(format!("Blueprint table '{}' has an invalid row-display column '{}'", table.name, display_name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-8a50ee2fc8e1", &[("v0", format!("{}", table.name)), ("v1", format!("{}", display_name))]));
             }
         }
         let indexes: Vec<String> = serde_json::from_value(table.indexes_json.clone())
-            .map_err(|error| Status::invalid_argument(format!("Invalid indexes for '{}': {error}", table.name)))?;
+            .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-ee72e1030460", &[("v0", format!("{}", table.name)), ("detail1", format!("{}", error))]))?;
         if indexes.iter().any(|index| !display_names.contains(index.as_str())) {
-            return Err(Status::invalid_argument(format!("Blueprint table '{}' indexes a missing column", table.name)));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-1df6aade8415", &[("v0", format!("{}", table.name))]));
         }
         let mut link_columns = HashSet::new();
         for link in &table.links {
             validate_physical_identifier(&link.physical_column, "Blueprint link column")?;
             validate_table_identifier(&link.target_table, TableIdentifierKind::Reference { label: "Blueprint linked table" })?;
             if !column_names.contains(link.physical_column.as_str()) || !link_columns.insert(link.physical_column.as_str()) {
-                return Err(Status::invalid_argument(format!("Blueprint link on '{}' references missing column '{}'", table.name, link.physical_column)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-67f36446a249", &[("v0", format!("{}", table.name)), ("v1", format!("{}", link.physical_column))]));
             }
         }
         let mut projection_outputs = HashSet::new();
@@ -477,22 +469,22 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
             validate_physical_identifier(&projection.source_physical_column, "Blueprint projection source")?;
             if !column_names.contains(projection.output_physical_column.as_str())
                 || !table.links.iter().any(|link| link.physical_column == projection.link_physical_column) {
-                return Err(Status::invalid_argument(format!("Blueprint projection on '{}' has unresolved local columns", table.name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-40479ad8e538", &[("v0", format!("{}", table.name))]));
             }
             if !projection_outputs.insert(projection.output_physical_column.as_str()) {
-                return Err(Status::invalid_argument(format!("Blueprint table '{}' projects into a column more than once", table.name)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-5f3beb2c6e45", &[("v0", format!("{}", table.name))]));
             }
         }
         for validation in &table.validations {
             validate_physical_identifier(&validation.data_key, "Blueprint validation column")?;
             if !column_names.contains(validation.data_key.as_str()) {
-                return Err(Status::invalid_argument(format!("Blueprint validation on '{}' references missing column '{}'", table.name, validation.data_key)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-73f931da61c9", &[("v0", format!("{}", table.name)), ("v1", format!("{}", validation.data_key))]));
             }
         }
         let mut script_targets = HashSet::new();
         for script in &table.scripts {
             if !column_names.contains(script.target_column.as_str()) || !script_targets.insert(script.target_column.as_str()) {
-                return Err(Status::invalid_argument(format!("Blueprint script on '{}' has an invalid or duplicate target column '{}'", table.name, script.target_column)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-fbf046de987f", &[("v0", format!("{}", table.name)), ("v1", format!("{}", script.target_column))]));
             }
         }
         crate::capabilities::registry().validate_table_blueprint(table)?;
@@ -503,18 +495,18 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
     for table in &blueprint.tables {
         if let Some(root) = &table.root_table {
             if !identities.contains(&(table.global, common::alias::canonical_table_name(root))) {
-                return Err(Status::invalid_argument(format!("Blueprint table '{}' has missing family root '{}'", table.name, root)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-8e868005d36f", &[("v0", format!("{}", table.name)), ("v1", format!("{}", root))]));
             }
         }
         for link in &table.links {
             let target_key = (link.target_global, common::alias::canonical_table_name(&link.target_table));
             if let Some(target) = blueprint.tables.iter().find(|candidate| (candidate.global, common::alias::canonical_table_name(&candidate.name)) == target_key) {
                 if table.global && !target.global {
-                    return Err(Status::invalid_argument(format!("Global table '{}' cannot depend on profile table '{}'", table.name, target.name)));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-31f547c2764e", &[("v0", format!("{}", table.name)), ("v1", format!("{}", target.name))]));
                 }
                 for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
                     if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
-                        return Err(Status::invalid_argument(format!("Blueprint projection on '{}' references missing source column '{}.{}'", table.name, target.name, projection.source_physical_column)));
+                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-28dd8f47f34d", &[("v0", format!("{}", table.name)), ("v1", format!("{}", target.name)), ("v2", format!("{}", projection.source_physical_column))]));
                     }
                 }
             } else if !table.global && !link.target_global && blueprint.module_tables.iter().any(|target| {
@@ -523,11 +515,11 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
                 let target = blueprint.module_tables.iter().find(|target| common::alias::canonical_table_name(&target.table) == target_key.1).expect("module target exists");
                 for projection in table.projections.iter().filter(|projection| projection.link_physical_column == link.physical_column) {
                     if !target.columns.iter().any(|column| column.physical_name == projection.source_physical_column) {
-                        return Err(Status::invalid_argument("Module projection references an unknown source column"));
+                        return Err(Status::invalid_argument(crate::i18n::text("server-extra-1723ab05af08")));
                     }
                 }
             } else if table.global || !is_provisioned_profile_system_table(link.target_global, &link.target_table) {
-                return Err(Status::invalid_argument(format!("Blueprint link on '{}' has missing target '{}'", table.name, link.target_table)));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-ca56fc175d47", &[("v0", format!("{}", table.name)), ("v1", format!("{}", link.target_table))]));
             }
         }
     }
@@ -538,7 +530,7 @@ fn validate_contract(blueprint: &Blueprint) -> Result<(), Status> {
 
 fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
     if value.is_empty() || value.len() > 63 || !value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') {
-        return Err(Status::invalid_argument(format!("{kind} '{value}' is not a safe PostgreSQL identifier")));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7d0b2b63e80c", &[("v0", format!("{}", kind)), ("v1", format!("{}", value))]));
     }
     Ok(())
 }
@@ -561,10 +553,7 @@ fn validate_blueprint_script_paths(blueprint: &Blueprint) -> Result<(), Status> 
                         &common::alias::canonical_table_name(&table.name),
                         &common::alias::canonical_table_name(&dependency.name_in_script),
                         &common::alias::canonical_table_name(&via_table), &links,
-                    ).map_err(|error| Status::invalid_argument(format!(
-                        "Blueprint script on '{}.{}' requires its complete related-table FK path: {error}",
-                        table.name, script.target_column,
-                    )))?;
+                    ).map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-f9c444d1d453", &[("v0", format!("{}", table.name)), ("v1", format!("{}", script.target_column)), ("detail2", format!("{}", error))]))?;
                 }
             }
         }
@@ -578,7 +567,7 @@ async fn build_blueprint(
     selected_names: &[String],
 ) -> Result<Blueprint, Status> {
     let schema_id = get_schema_id(tx, profile_name).await?
-        .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' was not found")))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-extra-e21753aa2e06", &[("v0", format!("{}", profile_name))]))?;
     let source_tables = load_source_tables(tx, schema_id).await?;
     let initially_selected = select_source_tables(source_tables.clone(), selected_names)?;
     let all_local = source_tables.into_iter().map(|table| (table.id, table)).collect::<HashMap<_, _>>();
@@ -626,9 +615,7 @@ async fn build_blueprint(
                             } else {
                                 find_local_table(tx, schema_id, &hop.to_table).await?
                             }
-                                .ok_or_else(|| Status::failed_precondition(format!(
-                                    "Cannot export table '{source_name}': related script path table '{}' is missing", hop.to_table
-                                )))?;
+                                .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-e09f3eb22489", &[("v0", format!("{}", source_name)), ("v1", format!("{}", hop.to_table))]))?;
                             dependencies.push((id, "related script path".to_string()));
                         }
                     }
@@ -650,9 +637,7 @@ async fn build_blueprint(
             .await
             .map_err(internal("Failed to inspect blueprint dependency"))?;
             let Some((target_name, target_kind, target_schema)) = target_metadata else {
-                return Err(Status::failed_precondition(format!(
-                    "Cannot export table '{source_name}': its {dependency_kind} references missing table definition {target_id}. Repair or remove the stale dependency before exporting"
-                )));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-e5a802d367c2", &[("v0", format!("{}", source_name)), ("v1", format!("{}", dependency_kind)), ("v2", format!("{}", target_id))]));
             };
             if target_kind == ManagedTableKind::System
                 && target_schema == profile_name
@@ -661,10 +646,7 @@ async fn build_blueprint(
                 continue;
             }
             if target_kind != ManagedTableKind::Dynamic {
-                return Err(Status::failed_precondition(format!(
-                    "Cannot export table '{source_name}': its {dependency_kind} references {} table '{target_schema}.{target_name}'. Portable profile exports currently support dependencies on dynamic tables only",
-                    target_kind.as_str()
-                )));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-e6373eb30201", &[("v0", format!("{}", source_name)), ("v1", format!("{}", dependency_kind)), ("v2", format!("{}", target_kind.as_str())), ("v3", format!("{}", target_schema)), ("v4", format!("{}", target_name))]));
             }
             let target = load_source_table_by_id(tx, target_id).await?;
             if target_schema == profile_name {
@@ -681,12 +663,7 @@ async fn build_blueprint(
                     }
                 }
             } else {
-                return Err(Status::failed_precondition(format!(
-                    "Table '{}' depends on unsupported table '{}.{}' outside its profile and global scope",
-                    source_name,
-                    target_schema,
-                    target.table_name
-                )));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-79fedffbca12", &[("v0", format!("{}", source_name)), ("v1", format!("{}", target_schema)), ("v2", format!("{}", target.table_name))]));
             }
         }
     }
@@ -768,7 +745,7 @@ async fn load_source_table_by_id(tx: &mut Transaction<'_, Postgres>, id: i64) ->
     .fetch_optional(&mut **tx)
     .await
     .map_err(internal("Failed to load blueprint table"))?
-    .ok_or_else(|| Status::failed_precondition(format!("Dependency table definition {id} is missing or is not dynamic")))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-f56ef00fd88b", &[("v0", format!("{}", id))]))?;
     Ok(SourceTable {
         id: row.get("id"),
         table_name: row.get("table_name"),
@@ -789,7 +766,7 @@ async fn load_table_contract(
 ) -> Result<TableContract, Status> {
     let table = load_source_table_by_id(tx, id).await?;
     if table.deleted {
-        return Err(Status::failed_precondition(format!("Deleted table '{}' cannot be exported", table.table_name)));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-ad627e9f4680", &[("v0", format!("{}", table.table_name))]));
     }
     let global: bool = sqlx::query_scalar("SELECT is_global FROM table_definitions WHERE id = $1")
         .bind(id).fetch_one(&mut **tx).await.map_err(internal("Failed to read table scope"))?;
@@ -1197,7 +1174,7 @@ async fn apply_blueprint(
                 if table.global { globals_reused += 1; }
                 *id
             }
-            TableImportOperation::Conflict { .. } => return Err(Status::failed_precondition("Cannot execute a conflicting table operation")),
+            TableImportOperation::Conflict { .. } => return Err(Status::failed_precondition(crate::i18n::text("server-extra-08960aa58ac6"))),
         };
         ids.insert((table.global, common::alias::canonical_table_name(&table.name)), id);
     }
@@ -1320,7 +1297,7 @@ async fn verify_applied_tables(
     let configurations = crate::catalog::module_tables::processing::export_configurations(tx, target_schema_id).await?;
     for expected in &blueprint.module_tables {
         if !configurations.contains(expected) {
-            return Err(Status::failed_precondition(format!("Module table '{}' failed final configuration verification", expected.table)));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-0682bbfa9713", &[("v0", format!("{}", expected.table))]));
         }
     }
     for expected in &blueprint.tables {
@@ -1328,16 +1305,12 @@ async fn verify_applied_tables(
             find_global_table(tx, &expected.name).await?
         } else {
             find_local_table(tx, target_schema_id, &expected.name).await?
-        }.ok_or_else(|| Status::failed_precondition(format!("Imported table '{}' is missing during final verification", expected.name)))?;
+        }.ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-7e9de8600512", &[("v0", format!("{}", expected.name))]))?;
         let actual = load_table_contract(tx, actual_id, false).await?;
         let mut expected = expected.clone();
         expected.create = false;
         if actual != expected {
-            return Err(Status::failed_precondition(format!(
-                "Imported table '{}' failed final contract verification: {}",
-                expected.name,
-                contract_difference(&expected, &actual)
-            )));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-473af730449a", &[("v0", format!("{}", expected.name)), ("v1", format!("{}", contract_difference(&expected, &actual)))]));
         }
     }
     Ok(())
@@ -1359,7 +1332,7 @@ async fn ensure_destination_profile(
         RETURNING id",
     ).bind(target).bind(&source.description).bind(source.is_active)
         .fetch_optional(&mut **tx).await.map_err(internal("Failed to create destination profile metadata"))?
-        .ok_or_else(|| Status::failed_precondition("Destination profile was created concurrently; run preflight again"))?.get("id");
+        .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-b9fc838666cc")))?.get("id");
     ensure_physical_schema(tx, target).await?;
     Ok((id, true))
 }
@@ -1448,7 +1421,7 @@ async fn insert_projections(
 ) -> Result<(), Status> {
     for projection in &table.projections {
         let link = table.links.iter().find(|link| link.physical_column == projection.link_physical_column)
-            .ok_or_else(|| Status::invalid_argument(format!("Projection on '{}' has no matching link", table.name)))?;
+            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-3e1d5e7b6295", &[("v0", format!("{}", table.name))]))?;
         let linked_id = table_id(ids, link.target_global, &link.target_table)?;
         let inserted = sqlx::query(
             r#"INSERT INTO table_definition_link_projections (output_column_id, link_column_id, source_column_id)
@@ -1461,7 +1434,7 @@ async fn insert_projections(
             .bind(linked_id).bind(&projection.source_physical_column).execute(&mut **tx).await
             .map_err(internal("Failed to create imported projection"))?;
         if inserted.rows_affected() != 1 {
-            return Err(Status::failed_precondition(format!("Projection on '{}' could not resolve its destination columns", table.name)));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-307e1b154488", &[("v0", format!("{}", table.name))]));
         }
     }
     Ok(())
@@ -1484,7 +1457,7 @@ async fn insert_scripts(
         let column_type: String = sqlx::query_scalar("SELECT field_type FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2")
             .bind(table_id).bind(&script.target_column).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if !column_type.eq_ignore_ascii_case(&script.target_column_type) {
-            return Err(Status::invalid_argument("Imported script target type differs from its column"));
+            return Err(Status::invalid_argument(crate::i18n::text("server-extra-95756254be3b")));
         }
         crate::table_script::operations::post::store_table_script(
             tx,

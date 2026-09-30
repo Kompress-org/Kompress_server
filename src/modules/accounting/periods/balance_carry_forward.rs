@@ -237,7 +237,7 @@ pub async fn map_opening_balance_account(
     })?;
     let source = load_period_context(&mut tx, source_period_id).await?;
     if source.currency != target.currency {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c3a60a15ca82", &[("v0", format!("{}", source.currency)), ("v1", format!("{}", target.currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c3a60a15ca82", &[("v0", format!("{}", source.currency)), ("v1", format!("{}", target.currency))]));
     }
     let source_denomination =
         account_denomination_currency(&mut tx, &source, &source_segments).await?;
@@ -413,7 +413,7 @@ pub async fn generate_accounting_transfer(
     let source = load_period_context(&mut tx, request.source_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
     if source.status != PeriodStatus::Closed {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-86db1a614ecd", &[("v0", format!("{}", source.id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-86db1a614ecd", &[("v0", format!("{}", source.id))]));
     }
     super::lifecycle::lock_schema_periods_shared(&mut tx, target.schema_id).await?;
     let target = load_period_context(&mut tx, target.id).await?;
@@ -422,10 +422,10 @@ pub async fn generate_accounting_transfer(
     super::closing::ensure_openings_mutable(&mut tx, target.id).await?;
     ensure_target_is_mutable(&target)?;
     if target.previous_period_id != Some(source.id) {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3ae87a6b9d4a", &[("v0", format!("{}", target.id)), ("v1", format!("{}", source.id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3ae87a6b9d4a", &[("v0", format!("{}", target.id)), ("v1", format!("{}", source.id))]));
     }
     if definition.schema_id != target.schema_id {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-e36cdbc5e8db", &[("v0", format!("{}", request.profile_name)), ("v1", format!("{}", request.table_name)), ("v2", format!("{}", definition.profile_name)), ("v3", format!("{}", target.id)), ("v4", format!("{}", target.profile_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e36cdbc5e8db", &[("v0", format!("{}", request.profile_name)), ("v1", format!("{}", request.table_name)), ("v2", format!("{}", definition.profile_name)), ("v3", format!("{}", target.id)), ("v4", format!("{}", target.profile_name))]));
     }
     if source.currency != target.currency {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-959f2c5253b0"));
@@ -486,7 +486,7 @@ async fn load_accounting_transfer_definition(
         ))
     })?
     .ok_or_else(|| {
-        Status::not_found(crate::i18n::text_args("server-template-11f53b0d0352", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", table_name))]))
+        crate::i18n::status_args(tonic::Code::NotFound, "server-template-11f53b0d0352", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", table_name))])
     })
 }
 
@@ -566,7 +566,7 @@ async fn ensure_transfer_not_materialized(
         crate::error::internal(format!("Failed to inspect accounting transfer rows: {error}"))
     })?;
     if exists {
-        Err(Status::already_exists(crate::i18n::text_args("server-template-260620fa8c87", &[("v0", format!("{}", source_period_id)), ("v1", format!("{}", target_period_id)), ("v2", format!("{}", definition.profile_name)), ("v3", format!("{}", definition.table_name))])))
+        Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-260620fa8c87", &[("v0", format!("{}", source_period_id)), ("v1", format!("{}", target_period_id)), ("v2", format!("{}", definition.profile_name)), ("v3", format!("{}", definition.table_name))]))
     } else {
         Ok(())
     }
@@ -598,7 +598,7 @@ async fn insert_transfer_rows(
         .iter()
         .find(|script| is_transfer_source_column(transfer_column_role(definition, &script.target_column).unwrap_or_default()))
     {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0453b78f9ad5", &[("v0", format!("{}", script.target_column))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0453b78f9ad5", &[("v0", format!("{}", script.target_column))]));
     }
 
     let insert_sql = format!(
@@ -664,7 +664,7 @@ async fn insert_transfer_rows(
             )
             .await
             .map_err(|error| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-03b013364b9b", &[("v0", format!("{}", script.target_column)), ("v1", format!("{}", error))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-03b013364b9b", &[("v0", format!("{}", script.target_column)), ("detail1", format!("{}", error))])
             })?;
             let (mut output, effects) = result.into_strings_and_ledger_effects();
             let output = output
@@ -1015,7 +1015,7 @@ async fn account_aggregate_balances_with_completeness(
         };
         let previous = load_period_context(tx, previous_period_id).await?;
         if previous.currency != cursor.currency {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", cursor.currency))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", cursor.currency))]));
         }
         let known_target_paths = known_account_paths(tx, &cursor).await?;
         if let Some(transfer) =
@@ -1186,7 +1186,7 @@ async fn calculate_open_period_denomination_balances(
                     &mapped_sources,
                 );
                 if let Some(((segments, currency), balance)) = uncovered.first() {
-                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-719d955a8af3", &[("v0", format!("{}", period.id)), ("v1", format!("{}", uncovered.len())), ("v2", format!("{:?}", segments)), ("v3", format!("{}", balance.amount().normalize())), ("v4", format!("{}", currency))])));
+                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-719d955a8af3", &[("v0", format!("{}", period.id)), ("v1", format!("{}", uncovered.len())), ("v2", format!("{:?}", segments)), ("v3", format!("{}", balance.amount().normalize())), ("v4", format!("{}", currency))]));
                 }
             }
             for ((source_segments, currency), balance) in previous_balances {
@@ -1352,7 +1352,7 @@ fn ensure_target_denomination(
     paths_to_currencies: &BTreeMap<Vec<String>, String>,
 ) -> Result<(), Status> {
     let target_currency = paths_to_currencies.get(target_segments).ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-b2ba04a65374", &[("v0", format!("{:?}", target_segments))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b2ba04a65374", &[("v0", format!("{:?}", target_segments))])
     })?;
     ensure_matching_denomination_currency(
         target_segments,
@@ -1417,7 +1417,7 @@ async fn load_closed_denomination_balance_rows(
     period: &PeriodContext,
 ) -> Result<Vec<ClosedDenominationBalanceRow>, Status> {
     if !period.denomination_balances_frozen {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-4453e2d8d73e", &[("v0", format!("{}", period.id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4453e2d8d73e", &[("v0", format!("{}", period.id))]));
     }
     let rows = sqlx::query(
         r#"SELECT account_segments, denomination_currency, closing_quantity
@@ -1621,7 +1621,7 @@ async fn calculate_open_period_balances(
                     })
                     .collect::<Vec<_>>();
                 if let Some((segments, balance)) = uncovered.first() {
-                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0c36284a5756", &[("v0", format!("{}", period.id)), ("v1", format!("{}", uncovered.len())), ("v2", format!("{:?}", segments)), ("v3", format!("{}", balance.amount().normalize())), ("v4", format!("{}", period.currency))])));
+                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0c36284a5756", &[("v0", format!("{}", period.id)), ("v1", format!("{}", uncovered.len())), ("v2", format!("{:?}", segments)), ("v3", format!("{}", balance.amount().normalize())), ("v4", format!("{}", period.currency))]));
                 }
             }
             for (source_segments, opening) in previous_direct_balances {
@@ -1640,7 +1640,7 @@ async fn calculate_open_period_balances(
                     let balance = row.balance;
                     let currency = balance.currency().iso_alpha_code;
                     if currency != period.currency {
-                        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-a7d6355f3dfa", &[("v0", format!("{}", period.id)), ("v1", format!("{}", currency)), ("v2", format!("{}", period.currency))])));
+                        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-a7d6355f3dfa", &[("v0", format!("{}", period.id)), ("v1", format!("{}", currency)), ("v2", format!("{}", period.currency))]));
                     }
                     Ok((segments, balance))
                 })
@@ -2016,12 +2016,12 @@ async fn load_materialized_transfer_openings(
         if rows.is_empty() {
             if let Some(source) = source
                 && transfer_source_is_materialized(tx, &definition, source.id).await? {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c39105b53430", &[("v0", format!("{}", source.id)), ("v1", format!("{}", definition.profile_name)), ("v2", format!("{}", definition.table_name)), ("v3", format!("{}", target.id))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c39105b53430", &[("v0", format!("{}", source.id)), ("v1", format!("{}", definition.profile_name)), ("v2", format!("{}", definition.table_name)), ("v3", format!("{}", target.id))]));
             }
             continue;
         }
         if selected.is_some() {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-76fdd4d24d54", &[("v0", format!("{}", target.id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-76fdd4d24d54", &[("v0", format!("{}", target.id))]));
         }
         selected = Some((definition, rows));
     }
@@ -2031,7 +2031,7 @@ async fn load_materialized_transfer_openings(
 
     let expected_rows = if let Some(source) = source {
         if source.status != PeriodStatus::Closed {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7cdf647bd5b8", &[("v0", format!("{}", source.profile_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7cdf647bd5b8", &[("v0", format!("{}", source.profile_name))]));
         }
         load_transfer_rows(tx, source).await?
     } else {
@@ -2065,16 +2065,16 @@ async fn load_materialized_transfer_openings(
             "target_account_segments",
         )?;
         if !known_target_paths.contains(&target_segments) {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-b98664013186", &[("v0", format!("{:?}", target_segments))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b98664013186", &[("v0", format!("{:?}", target_segments))]));
         }
         let target_book = row.target_book_balance.ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-1cf49ce10d21", &[("v0", format!("{:?}", target_segments))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-1cf49ce10d21", &[("v0", format!("{:?}", target_segments))])
         })?;
         let target_book_currency = row.target_book_currency.as_deref().ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-49c6061e246b", &[("v0", format!("{:?}", target_segments))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-49c6061e246b", &[("v0", format!("{:?}", target_segments))])
         })?;
         if target_book_currency != target.currency {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-586e1770181b", &[("v0", format!("{:?}", target_segments)), ("v1", format!("{}", target_book_currency)), ("v2", format!("{}", target.id)), ("v3", format!("{}", target.currency))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-586e1770181b", &[("v0", format!("{:?}", target_segments)), ("v1", format!("{}", target_book_currency)), ("v2", format!("{}", target.id)), ("v3", format!("{}", target.currency))]));
         }
         add_money_balance(&mut direct_book, &target_segments, target_book)?;
         book_total = add_money(book_total, target_book).map_err(crate::error::internal)?;
@@ -2108,7 +2108,7 @@ async fn load_materialized_transfer_openings(
             }
             (None, None) => {}
             _ => {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-47a2b0dfc9bc", &[("v0", format!("{:?}", target_segments))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-47a2b0dfc9bc", &[("v0", format!("{:?}", target_segments))]));
             }
         }
 
@@ -2163,7 +2163,7 @@ async fn load_materialized_transfer_openings(
                 .is_some_and(|quantity| !quantity.is_zero())
                 && row.target_denomination_quantity.is_none()
             {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-662857409b72", &[("v0", format!("{:?}", source_segments))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-662857409b72", &[("v0", format!("{:?}", source_segments))]));
             }
         } else if row.source_denomination_quantity.is_some()
             || row.source_denomination_currency.is_some()
@@ -2180,16 +2180,16 @@ async fn load_materialized_transfer_openings(
             .find(|segments| !seen_sources.contains(*segments))
             .cloned()
             .unwrap_or_default();
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6c74e365d17d", &[("v0", format!("{:?}", missing))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6c74e365d17d", &[("v0", format!("{:?}", missing))]));
     }
     if !book_total.is_zero() {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-baa1b27e57f7", &[("v0", format!("{}", book_total.amount().normalize())), ("v1", format!("{}", target.currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-baa1b27e57f7", &[("v0", format!("{}", book_total.amount().normalize())), ("v1", format!("{}", target.currency))]));
     }
     if let Some((currency, total)) = denomination_totals
         .iter()
         .find(|(_, total)| !total.is_zero())
     {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-ba3954f69cee", &[("v0", format!("{}", total.amount().normalize())), ("v1", format!("{}", currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ba3954f69cee", &[("v0", format!("{}", total.amount().normalize())), ("v1", format!("{}", currency))]));
     }
 
     let rolled_book = roll_up_direct_balances(&direct_book)?
@@ -2302,7 +2302,7 @@ async fn load_stored_transfer_rows(
 
 fn parse_transfer_account(value: Option<&str>, field: &str) -> Result<Vec<String>, Status> {
     let value = value.ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-1d2aef67dab8", &[("v0", format!("{}", field))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-1d2aef67dab8", &[("v0", format!("{}", field))])
     })?;
     let segments = serde_json::from_str::<Vec<String>>(value).map_err(|error| {
         crate::error::data_loss(format!(
@@ -2352,7 +2352,7 @@ pub(super) async fn period_opening_balances(
     }
     let previous = load_period_context(tx, previous_period_id).await?;
     if previous.currency != target.currency {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", target.currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", target.currency))]));
     }
     if let Some(transfer) =
         load_materialized_transfer_openings(tx, &target, Some(&previous), known_target_paths).await?
@@ -2386,20 +2386,12 @@ pub(super) async fn period_opening_balances(
     }
     let uncovered = uncovered_direct_balances(&aggregates_by_currency, &mapped_sources)?;
     if let Some((segments, currency, balance)) = uncovered.first() {
-        return Err(Status::failed_precondition(format!(
-            "Period {target_period_id} cannot calculate complete opening balances because predecessor period \
-             {previous_period_id} has {} unmapped nonzero balance(s); first uncovered balance is \
-             {:?} {} {}. List opening-balance accounts and map or close out every uncovered balance",
-            uncovered.len(),
-            segments,
-            balance.amount().normalize(),
-            currency,
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-final-64df07650f3f", &[("v0", format!("{}", target_period_id)), ("v1", format!("{}", previous_period_id)), ("v2", format!("{}", uncovered.len())), ("v3", format!("{:?}", segments)), ("v4", format!("{}", balance.amount().normalize())), ("v5", format!("{}", currency))]));
     }
 
     for (source_segments, target_segments) in &mappings {
         if !known_target_paths.contains(target_segments.as_slice()) {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-b0cca04cca4e", &[("v0", format!("{:?}", target_segments))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b0cca04cca4e", &[("v0", format!("{:?}", target_segments))]));
         }
         let source_denomination =
             account_denomination_currency(tx, &previous, &source_segments).await?;
@@ -2426,7 +2418,7 @@ pub(super) async fn period_opening_balances(
                 continue;
             };
             if !known_target_paths.contains(&target_segments) {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-8ff281dc369e", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{:?}", target_segments))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-8ff281dc369e", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{:?}", target_segments))]));
             }
             carried_direct
                 .entry(currency.clone())
@@ -2494,15 +2486,7 @@ pub(super) async fn period_opening_denomination_balances(
         .collect::<BTreeMap<_, _>>();
     let uncovered = uncovered_denomination_balances(&previous_balances, &mapped_sources);
     if let Some(((segments, currency), balance)) = uncovered.first() {
-        return Err(Status::failed_precondition(format!(
-            "Period {target_period_id} cannot calculate complete opening balances because predecessor period \
-             {previous_period_id} has {} unmapped nonzero denomination balance(s); first \
-             uncovered balance is {:?} {} {}",
-            uncovered.len(),
-            segments,
-            balance.amount().normalize(),
-            currency,
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-final-a3c2a79d9865", &[("v0", format!("{}", target_period_id)), ("v1", format!("{}", previous_period_id)), ("v2", format!("{}", uncovered.len())), ("v3", format!("{:?}", segments)), ("v4", format!("{}", balance.amount().normalize())), ("v5", format!("{}", currency))]));
     }
 
     let mut carried = BTreeMap::<DenominationBalanceKey, IsoMoney>::new();
@@ -2512,7 +2496,7 @@ pub(super) async fn period_opening_denomination_balances(
             continue;
         };
         if !known_target_paths.contains(&target_segments) {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-cec597eafbf1", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{:?}", target_segments))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-cec597eafbf1", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{:?}", target_segments))]));
         }
         ensure_known_target_denomination(tx, &target, &target_segments, &currency).await?;
         add_denomination_balance(
@@ -2711,7 +2695,7 @@ async fn account_denomination_currency(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to locate account currency: {error}")))?
     .ok_or_else(|| {
-        Status::not_found(crate::i18n::text_args("server-template-7894e98db4af", &[("v0", format!("{:?}", segments)), ("v1", format!("{}", relations.profile_name()))]))
+        crate::i18n::status_args(tonic::Code::NotFound, "server-template-7894e98db4af", &[("v0", format!("{:?}", segments)), ("v1", format!("{}", relations.profile_name()))])
     })
 }
 
@@ -2726,7 +2710,7 @@ fn ensure_matching_denomination_currency(
     if source_currency == target_currency {
         return Ok(());
     }
-    Err(Status::failed_precondition(crate::i18n::text_args("server-template-42010a96b7da", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{}", source_currency)), ("v2", format!("{:?}", target_segments)), ("v3", format!("{}", target_currency))])))
+    Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-42010a96b7da", &[("v0", format!("{:?}", source_segments)), ("v1", format!("{}", source_currency)), ("v2", format!("{:?}", target_segments)), ("v3", format!("{}", target_currency))]))
 }
 
 async fn account_id_for_path(
@@ -2745,7 +2729,7 @@ async fn account_id_for_path(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to locate account: {error}")))?
     .ok_or_else(|| {
-        Status::not_found(crate::i18n::text_args("server-template-7894e98db4af", &[("v0", format!("{:?}", segments)), ("v1", format!("{}", relations.profile_name()))]))
+        crate::i18n::status_args(tonic::Code::NotFound, "server-template-7894e98db4af", &[("v0", format!("{:?}", segments)), ("v1", format!("{}", relations.profile_name()))])
     })
 }
 
@@ -2766,7 +2750,7 @@ async fn load_period_context(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-c29b65925082", &[("v0", format!("{}", period_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-c29b65925082", &[("v0", format!("{}", period_id))]))?;
     let currency = row
         .try_get::<Option<String>, _>("accounting_currency")
         .map_err(row_error)?
@@ -2799,7 +2783,7 @@ fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
     if target.status == PeriodStatus::Open {
         Ok(())
     } else {
-        Err(Status::failed_precondition(crate::i18n::text_args("server-template-650c1a31dbc1", &[("v0", format!("{}", target.id))])))
+        Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-650c1a31dbc1", &[("v0", format!("{}", target.id))]))
     }
 }
 
@@ -2819,13 +2803,13 @@ pub(super) async fn lock_opening_balance_mappings(
 fn parsed_segments(account: &str, field: &str) -> Result<Vec<String>, Status> {
     AccountPath::parse(account)
         .map(|path| path.segments().to_vec())
-        .map_err(|error| Status::invalid_argument(format!("Invalid {field}: {error}")))
+        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a20d6afb7c2e", &[("v0", format!("{}", field)), ("detail1", format!("{}", error))]))
 }
 
 fn validated_segments(segments: Vec<String>, field: &str) -> Result<Vec<String>, Status> {
     AccountPath::from_segments(segments)
         .map(|path| path.segments().to_vec())
-        .map_err(|error| Status::invalid_argument(format!("Invalid {field}: {error}")))
+        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a20d6afb7c2e", &[("v0", format!("{}", field)), ("detail1", format!("{}", error))]))
 }
 
 fn external_account(segments: Vec<String>) -> Result<String, Status> {

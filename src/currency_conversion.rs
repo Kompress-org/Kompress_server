@@ -147,7 +147,7 @@ async fn quote_with_provider(
     provider: &impl CurrencyConversion,
 ) -> Result<ConversionResult, Status> {
     if request.options.as_ref().is_some_and(|options| options.module_id != module_id) {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6dbee4dab302", &[("v0", format!("{}", module_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6dbee4dab302", &[("v0", format!("{}", module_id))]));
     }
     let quote = provider.quote(connection, request).await?;
     if quote.converted.currency() != request.target_currency {

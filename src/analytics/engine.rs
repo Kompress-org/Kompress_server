@@ -273,7 +273,7 @@ impl AnalyticsEngine {
         date_filter: Option<&ViewDateFilter>,
     ) -> Result<SessionContext, AnalyticsError> {
         if date_filter.is_some_and(|filter| !tables.iter().any(|table| table.table_name == filter.table)) {
-            return Err(AnalyticsError::FailedPrecondition("View period source table is not available".into()));
+            return Err(AnalyticsError::FailedPrecondition(crate::i18n::text("server-final-57f7d1a9131b").into()));
         }
         let target_partitions = std::thread::available_parallelism()
             .map(usize::from)
@@ -299,10 +299,7 @@ impl AnalyticsEngine {
                 ))
                 .await
                 .map_err(|error| {
-                    AnalyticsError::FailedPrecondition(format!(
-                        "Could not expose analytics table '{}': {}",
-                        table.table_name, error
-                    ))
+                    AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-f7d409391616", &[("v0", format!("{}", table.table_name)), ("detail1", format!("{}", error))]))
                 })?;
             let provider = Arc::new(super::postgres_provider::PostgresProvider(provider));
             let view = alias_view(&context, provider, table)?;
@@ -343,10 +340,10 @@ fn date_filtered_view(
     use datafusion::arrow::datatypes::DataType;
     let schema = provider.schema();
     let field = schema.field_with_name(&filter.column).map_err(|_| {
-        AnalyticsError::FailedPrecondition("View period date column is not available".into())
+        AnalyticsError::FailedPrecondition(crate::i18n::text("server-final-5bbf18c776cc").into())
     })?;
     if !matches!(field.data_type(), DataType::Date32 | DataType::Date64) {
-        return Err(AnalyticsError::FailedPrecondition("View period requires a Date source column".into()));
+        return Err(AnalyticsError::FailedPrecondition(crate::i18n::text("server-73ccd58fcdd7").into()));
     }
     let column = datafusion::logical_expr::cast(
         datafusion::logical_expr::Expr::Column(datafusion::common::Column::from_name(&filter.column)), DataType::Date32,
@@ -377,10 +374,7 @@ fn alias_view(
     }
     for column in &table.columns {
         if !provider_names.contains(column.physical_name.as_str()) {
-            return Err(AnalyticsError::FailedPrecondition(format!(
-                "Analytics metadata for '{}.{}' points to a missing stored column",
-                table.table_name, column.display_name
-            )));
+            return Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-9fba4cc6cad0", &[("v0", format!("{}", table.table_name)), ("v1", format!("{}", column.display_name))])));
         }
         ensure_unique_public_name(&mut public_names, &table.table_name, &column.display_name)?;
         let mut stored = col(&column.physical_name);
@@ -438,32 +432,26 @@ fn ensure_unique_public_name(
     if public_names.insert(column_name.to_string()) {
         Ok(())
     } else {
-        Err(AnalyticsError::FailedPrecondition(format!(
-            "Analytics table '{}' exposes duplicate public column name '{}'",
-            table_name, column_name
-        )))
+        Err(AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-76be0c518406", &[("v0", format!("{}", table_name)), ("v1", format!("{}", column_name))])))
     }
 }
 
 pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
     if sql.trim().is_empty() {
         return Err(AnalyticsError::InvalidArgument(
-            "SQL query cannot be empty".to_string(),
+            crate::i18n::text("server-final-517a07a36683").to_string(),
         ));
     }
     if sql.len() > MAX_SQL_BYTES {
-        return Err(AnalyticsError::InvalidArgument(format!(
-            "SQL query exceeds the {} byte limit",
-            MAX_SQL_BYTES
-        )));
+        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-da45f15d8929", &[("v0", format!("{}", MAX_SQL_BYTES))])));
     }
 
     let dialect = PostgreSqlDialect {};
     let mut statements = DFParser::parse_sql_with_dialect(sql, &dialect)
-        .map_err(|error| AnalyticsError::InvalidArgument(format!("Invalid SQL: {}", error)))?;
+        .map_err(|error| AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-09071c90f2b1", &[("detail0", format!("{}", error))])))?;
     if statements.len() != 1 {
         return Err(AnalyticsError::InvalidArgument(
-            "Exactly one analytics query is required".to_string(),
+            crate::i18n::text("server-final-5ebfa585db47").to_string(),
         ));
     }
     let query = match statements.pop_front() {
@@ -511,7 +499,7 @@ impl Visitor for ReadOnlyQueryVisitor {
 
 fn read_only_query_error() -> AnalyticsError {
     AnalyticsError::PermissionDenied(
-        "Analytics SQL is read-only; only SELECT queries are allowed".to_string(),
+        crate::i18n::text("server-final-ad9e9233d6fa").to_string(),
     )
 }
 
@@ -521,20 +509,17 @@ fn normalize_max_rows(requested: u32) -> Result<usize, AnalyticsError> {
     }
     let requested = requested as usize;
     if requested > MAX_ROWS {
-        return Err(AnalyticsError::InvalidArgument(format!(
-            "max_rows cannot exceed {}",
-            MAX_ROWS
-        )));
+        return Err(AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-324b04c16256", &[("v0", format!("{}", MAX_ROWS))])));
     }
     Ok(requested)
 }
 
 fn map_catalog_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
-    AnalyticsError::FailedPrecondition(format!("Analytics catalog error: {}", error))
+    AnalyticsError::FailedPrecondition(crate::i18n::text_args("server-final-5070656cbb2a", &[("detail0", format!("{}", error))]))
 }
 
 fn map_query_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
-    AnalyticsError::InvalidArgument(format!("Analytics query failed: {}", error))
+    AnalyticsError::InvalidArgument(crate::i18n::text_args("server-final-c9050b510748", &[("detail0", format!("{}", error))]))
 }
 
 #[cfg(test)]

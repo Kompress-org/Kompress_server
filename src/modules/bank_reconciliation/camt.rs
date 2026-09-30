@@ -54,14 +54,14 @@ impl Node {
 }
 
 fn invalid(message: impl Into<String>) -> Status {
-    Status::invalid_argument(crate::i18n::text_args("server-template-970c310ce9f3", &[("v0", format!("{}", message.into()))]))
+    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-970c310ce9f3", &[("detail0", format!("{}", message.into()))])
 }
 
 fn xml(contents: &[u8]) -> Result<Node, Status> {
     if contents.is_empty() || contents.len() > MAX_FILE_BYTES {
-        return Err(invalid("File must be between 1 byte and 8 MiB"));
+        return Err(invalid(crate::i18n::text("server-extra-62cc51d41bca").as_str()));
     }
-    let input = std::str::from_utf8(contents).map_err(|_| invalid("Use a UTF-8 XML export"))?;
+    let input = std::str::from_utf8(contents).map_err(|_| invalid(crate::i18n::text("server-extra-cc0fa65a8848").as_str()))?;
     let mut reader = NsReader::from_str(input);
     let mut stack: Vec<Node> = Vec::new();
     let mut root = None;
@@ -74,34 +74,34 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
         match event {
             Event::Start(ref tag) | Event::Empty(ref tag) => {
                 let ResolveResult::Bound(ns) = resolved else {
-                    return Err(invalid("Every element must use the camt namespace"));
+                    return Err(invalid(crate::i18n::text("server-extra-c62a488193fd").as_str()));
                 };
                 let ns =
-                    std::str::from_utf8(ns.as_ref()).map_err(|_| invalid("Invalid namespace"))?;
+                    std::str::from_utf8(ns.as_ref()).map_err(|_| invalid(crate::i18n::text("server-extra-f40b916ce7ea").as_str()))?;
                 if namespace.is_empty() {
                     if !NAMESPACES.contains(&ns) {
                         return Err(invalid(
-                            "Supported versions are camt.053.001.02 and camt.053.001.08",
+                            crate::i18n::text("server-extra-07201b174a4b").as_str(),
                         ));
                     }
                     namespace = ns.into();
                 }
                 if ns != namespace {
-                    return Err(invalid("Mixed element namespaces are not supported"));
+                    return Err(invalid(crate::i18n::text("server-extra-7fb1d378b78d").as_str()));
                 }
                 count += 1;
                 if stack.len() >= 64 || count > 200_000 {
-                    return Err(invalid("XML nesting or element limit exceeded"));
+                    return Err(invalid(crate::i18n::text("server-extra-d9e6eb8fe144").as_str()));
                 }
                 let mut node = Node {
                     name: String::from_utf8(tag.local_name().as_ref().to_vec())
-                        .map_err(|_| invalid("Invalid tag"))?,
+                        .map_err(|_| invalid(crate::i18n::text("server-extra-0a511f089778").as_str()))?,
                     ..Default::default()
                 };
                 for attribute in tag.attributes() {
                     let attribute = attribute.map_err(|error| invalid(error.to_string()))?;
                     let key = std::str::from_utf8(attribute.key.as_ref())
-                        .map_err(|_| invalid("Invalid attribute"))?;
+                        .map_err(|_| invalid(crate::i18n::text("server-extra-3a31cd8a4371").as_str()))?;
                     let value = attribute
                         .unescape_value()
                         .map_err(|error| invalid(error.to_string()))?;
@@ -116,7 +116,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
             Event::End(_) => {
                 let node = stack
                     .pop()
-                    .ok_or_else(|| invalid("Unexpected closing element"))?;
+                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-d97016cb42d0").as_str()))?;
                 append(&mut stack, &mut root, node)?;
             }
             Event::Text(text) => {
@@ -126,13 +126,13 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                 if let Some(node) = stack.last_mut() {
                     node.text.push_str(&value);
                 } else if !value.trim().is_empty() {
-                    return Err(invalid("Text outside document"));
+                    return Err(invalid(crate::i18n::text("server-extra-59a300c83420").as_str()));
                 }
             }
             Event::CData(text) => {
                 let node = stack
                     .last_mut()
-                    .ok_or_else(|| invalid("CDATA outside document"))?;
+                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-b1ab4dec2e36").as_str()))?;
                 node.text.push_str(
                     &text
                         .xml_content()
@@ -142,7 +142,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
             Event::GeneralRef(reference) => {
                 let node = stack
                     .last_mut()
-                    .ok_or_else(|| invalid("Entity outside document"))?;
+                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-cb6b09289709").as_str()))?;
                 if let Some(ch) = reference
                     .resolve_char_ref()
                     .map_err(|error| invalid(error.to_string()))?
@@ -158,13 +158,13 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                         "gt" => ">",
                         "apos" => "'",
                         "quot" => "\"",
-                        _ => return Err(invalid("External and custom entities are not allowed")),
+                        _ => return Err(invalid(crate::i18n::text("server-extra-1b4cd00f9206").as_str())),
                     });
                 }
             }
             Event::DocType(_) => {
                 return Err(invalid(
-                    "Document types and external entities are not allowed",
+                    crate::i18n::text("server-extra-60e4b9e320a3").as_str(),
                 ));
             }
             Event::Decl(decl) => {
@@ -173,7 +173,7 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                         .map_err(|error| invalid(error.to_string()))?
                         .eq_ignore_ascii_case(b"UTF-8")
                     {
-                        return Err(invalid("Use UTF-8 encoding"));
+                        return Err(invalid(crate::i18n::text("server-extra-807ae9a35b53").as_str()));
                     }
                 }
             }
@@ -182,11 +182,11 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
         }
     }
     if !stack.is_empty() {
-        return Err(invalid("Unclosed document"));
+        return Err(invalid(crate::i18n::text("server-extra-1744a8885cbf").as_str()));
     }
-    let root = root.ok_or_else(|| invalid("Missing document"))?;
+    let root = root.ok_or_else(|| invalid(crate::i18n::text("server-extra-00fab9544c99").as_str()))?;
     if root.name != "Document" {
-        return Err(invalid("Expected Document root"));
+        return Err(invalid(crate::i18n::text("server-extra-54869ae55930").as_str()));
     }
     Ok(root)
 }
@@ -195,19 +195,19 @@ fn append(stack: &mut [Node], root: &mut Option<Node>, node: Node) -> Result<(),
     if let Some(parent) = stack.last_mut() {
         parent.children.push(node);
     } else if root.replace(node).is_some() {
-        return Err(invalid("Multiple document roots"));
+        return Err(invalid(crate::i18n::text("server-extra-ac74cbe71939").as_str()));
     }
     Ok(())
 }
 
 fn amount(node: &Node, currency: &str) -> Result<Decimal, Status> {
     if node.attributes.get("Ccy").map(String::as_str) != Some(currency) {
-        return Err(invalid("Amount currency differs from account currency"));
+        return Err(invalid(crate::i18n::text("server-extra-336bd04466be").as_str()));
     }
     let value = model::decimal(node.text.trim())?;
     if value < Decimal::ZERO {
         return Err(invalid(
-            "Amounts must be nonnegative; use CdtDbtInd for direction",
+            crate::i18n::text("server-extra-72e14a84cdbb").as_str(),
         ));
     }
     Ok(value)
@@ -217,7 +217,7 @@ fn direction(node: &Node, amount: Decimal) -> Result<Decimal, Status> {
     match node.required("CdtDbtInd")? {
         "CRDT" => Ok(amount),
         "DBIT" => Ok(-amount),
-        _ => Err(invalid("Unknown credit/debit indicator")),
+        _ => Err(invalid(crate::i18n::text("server-extra-d06c6cb4d109").as_str())),
     }
 }
 
@@ -226,11 +226,11 @@ fn calendar(node: &Node, path: &str) -> Result<String, Status> {
     let value = if date.is_empty() {
         let timestamp = node.required(&format!("{path}/DtTm"))?;
         if timestamp.len() <= 10 || timestamp.as_bytes()[10] != b'T' {
-            return Err(invalid("Invalid date/time"));
+            return Err(invalid(crate::i18n::text("server-extra-d16643d91b47").as_str()));
         }
         timestamp
             .get(..10)
-            .ok_or_else(|| invalid("Invalid date/time"))?
+            .ok_or_else(|| invalid(crate::i18n::text("server-extra-d16643d91b47").as_str()))?
     } else {
         date
     };
@@ -245,12 +245,12 @@ fn balance(statement: &Node, code: &str, currency: &str) -> Result<(Decimal, Str
         .next()
         .ok_or_else(|| invalid(crate::i18n::text_args("server-template-dd912317e8d6", &[("v0", format!("{}", code))])))?;
     if balances.next().is_some() {
-        return Err(invalid(format!("Multiple {code} balances")));
+        return Err(invalid(crate::i18n::text_args("server-extra-2b3addce010a", &[("v0", format!("{}", code))])));
     }
     let value = amount(
         balance
             .at("Amt")
-            .ok_or_else(|| invalid("Missing balance amount"))?,
+            .ok_or_else(|| invalid(crate::i18n::text("server-extra-fdcbdddf4da6").as_str()))?,
         currency,
     )?;
     Ok((direction(balance, value)?, calendar(balance, "Dt")?))
@@ -275,23 +275,23 @@ fn reference(node: &Node) -> String {
 fn datetime(value: &str) -> Result<jiff::civil::DateTime, Status> {
     let suffix = value
         .get(19..)
-        .ok_or_else(|| invalid("Invalid statement date/time"))?;
+        .ok_or_else(|| invalid(crate::i18n::text("server-extra-f143fd23a008").as_str()))?;
     let zone = suffix.find(['Z', '+', '-']).map(|index| index + 19);
     if zone.is_some() && value.parse::<jiff::Timestamp>().is_err() {
-        return Err(invalid("Invalid statement date/time suffix"));
+        return Err(invalid(crate::i18n::text("server-extra-e9da2b76dcaf").as_str()));
     }
     value
         .get(..zone.unwrap_or(value.len()))
-        .ok_or_else(|| invalid("Invalid statement date/time"))?
+        .ok_or_else(|| invalid(crate::i18n::text("server-extra-f143fd23a008").as_str()))?
         .parse::<jiff::civil::DateTime>()
-        .map_err(|_| invalid("Invalid statement date/time"))
+        .map_err(|_| invalid(crate::i18n::text("server-extra-f143fd23a008").as_str()))
 }
 
 fn period_dates(from: &str, to: &str) -> Result<(String, String, bool), Status> {
     let from = datetime(from)?;
     let to = datetime(to)?;
     if to < from {
-        return Err(invalid("Statement period is reversed"));
+        return Err(invalid(crate::i18n::text("server-extra-ae251d33770a").as_str()));
     }
     let midnight = |value: jiff::civil::DateTime| {
         value.hour() == 0
@@ -305,7 +305,7 @@ fn period_dates(from: &str, to: &str) -> Result<(String, String, bool), Status> 
     let end = if whole_days && midnight(to) {
         to.date()
             .yesterday()
-            .map_err(|_| invalid("Invalid period boundary"))?
+            .map_err(|_| invalid(crate::i18n::text("server-extra-b0f0d66d27ed").as_str()))?
     } else {
         to.date()
     };
@@ -316,11 +316,11 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
     let root = xml(contents)?;
     let message = root
         .at("BkToCstmrStmt")
-        .ok_or_else(|| invalid("Expected BkToCstmrStmt"))?;
+        .ok_or_else(|| invalid(crate::i18n::text("server-extra-c8c7eba3ce9b").as_str()))?;
     let mut result = Vec::new();
     for statement in message.children("Stmt") {
         if result.len() >= 100 {
-            return Err(invalid("At most 100 statements per file"));
+            return Err(invalid(crate::i18n::text("server-extra-3700e2f09f81").as_str()));
         }
         let iban = model::iban(statement.required("Acct/Id/IBAN")?)?;
         let currency = statement.required("Acct/Ccy")?;
@@ -349,7 +349,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             (opening_date, closing_date)
         };
         if from_date > to_date {
-            return Err(invalid("Statement period is reversed"));
+            return Err(invalid(crate::i18n::text("server-extra-ae251d33770a").as_str()));
         }
         let mut entries = Vec::new();
         for entry in statement.children("Ntry") {
@@ -359,20 +359,20 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 entry.text("Sts/Cd")
             };
             if status != "BOOK" {
-                return Err(invalid("Only booked entries are supported"));
+                return Err(invalid(crate::i18n::text("server-extra-00b9f88394b5").as_str()));
             }
             let entry_amount = direction(
                 entry,
                 amount(
                     entry
                         .at("Amt")
-                        .ok_or_else(|| invalid("Missing entry amount"))?,
+                        .ok_or_else(|| invalid(crate::i18n::text("server-extra-0e9909c6d855").as_str()))?,
                     currency,
                 )?,
             )?;
             let booking_date = calendar(entry, "BookgDt")?;
             if booking_date < from_date || booking_date > to_date {
-                return Err(invalid("Booking date lies outside the statement period"));
+                return Err(invalid(crate::i18n::text("server-extra-4cc5f4e1d1ec").as_str()));
             }
             let value_date = if entry.at("ValDt").is_some() {
                 calendar(entry, "ValDt")?
@@ -393,14 +393,14 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 let value = if items.len() == 1 {
                     entry_amount
                 } else {
-                    let detail = detail.ok_or_else(|| invalid("Missing batch transaction"))?;
+                    let detail = detail.ok_or_else(|| invalid(crate::i18n::text("server-extra-e5d07d6c5ef7").as_str()))?;
                     let value = amount(
                         detail
                             .at("AmtDtls/TxAmt/Amt")
                             .or_else(|| detail.at("Amt"))
                             .ok_or_else(|| {
                                 invalid(
-                                    "Batch detail requires an account-currency transaction amount",
+                                    crate::i18n::text("server-extra-6da2509ab617").as_str(),
                                 )
                             })?,
                         currency,
@@ -464,7 +464,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     reversal: match entry.text("RvslInd") {
                         "" | "false" | "0" => false,
                         "true" | "1" => true,
-                        _ => return Err(invalid("Invalid reversal indicator")),
+                        _ => return Err(invalid(crate::i18n::text("server-extra-0582a03abc0d").as_str())),
                     },
                     bank_transaction_code: [
                         entry.text("BkTxCd/Domn/Cd"),
@@ -484,12 +484,12 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
             )? != entry_amount
             {
                 return Err(invalid(
-                    "Batch transaction amounts do not equal the booked entry",
+                    crate::i18n::text("server-extra-42ca4c23f0dd").as_str(),
                 ));
             }
             entries.extend(normalized);
             if entries.len() > 20_000 {
-                return Err(invalid("At most 20000 transactions per statement"));
+                return Err(invalid(crate::i18n::text("server-extra-ac7167ba3bec").as_str()));
             }
         }
         let total = model::sum(
@@ -500,7 +500,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
         )?;
         if model::sum([opening, total])? != closing {
             return Err(invalid(
-                "Opening balance plus booked entries does not equal closing balance",
+                crate::i18n::text("server-extra-3a2f20be1521").as_str(),
             ));
         }
         result.push(api::PreviewStatement {
@@ -520,7 +520,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
         });
     }
     if result.is_empty() {
-        return Err(invalid("No statements found"));
+        return Err(invalid(crate::i18n::text("server-extra-69dfe18b1be4").as_str()));
     }
     Ok(result)
 }

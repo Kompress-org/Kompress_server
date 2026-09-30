@@ -335,7 +335,7 @@ async fn prospective_directory(path: &Path) -> Result<PathBuf, String> {
                 missing.push(ancestor.file_name().ok_or("Invalid backup folder")?);
                 ancestor = ancestor.parent().ok_or("Invalid backup folder")?;
             }
-            Err(error) => return Err(crate::i18n::text_args("server-template-8baeccab4cc7", &[("v0", format!("{}", error))])),
+            Err(error) => return Err(crate::i18n::text_args("server-template-8baeccab4cc7", &[("detail0", format!("{}", error))])),
         }
     }
 }

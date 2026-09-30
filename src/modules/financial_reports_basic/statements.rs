@@ -181,7 +181,7 @@ pub(super) fn calculate(
         .iter()
         .any(|amount| !amount.is_zero());
         if active && class.is_none() {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-82994fc18903", &[("v0", format!("{}", account))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-82994fc18903", &[("v0", format!("{}", account))]));
         }
         if let Some(metadata) = metadata {
             crate::column_types::money::require_iso_currency_code(&metadata.denomination_currency)

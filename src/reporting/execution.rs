@@ -122,7 +122,7 @@ fn check_schema(
             .iter()
             .find(|column| &column.key == field.name())
             .ok_or_else(|| {
-                Status::failed_precondition(crate::i18n::text_args("server-template-ff70b776b7cd", &[("v0", format!("{}", field.name()))]))
+                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ff70b776b7cd", &[("v0", format!("{}", field.name()))])
             })?;
         let kind: ReportDataType =
             enum_value(column.data_type, "column type").map_err(Status::failed_precondition)?;
@@ -147,7 +147,7 @@ fn check_schema(
             ReportDataType::Unspecified => false,
         };
         if !valid {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-06fd2844bbea", &[("v0", format!("{}", column.key))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-06fd2844bbea", &[("v0", format!("{}", column.key))]));
         }
     }
     Ok(())
@@ -506,7 +506,7 @@ impl ReportingServiceImpl {
                 .iter()
                 .any(|value| !matches!(value, Scalar::Null) && !choices.contains(value))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b698b8191644", &[("v0", format!("{}", parameter.label))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b698b8191644", &[("v0", format!("{}", parameter.label))]));
             }
         }
         Ok(())

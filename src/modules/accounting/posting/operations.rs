@@ -98,7 +98,7 @@ async fn post_source(
     )
     .map_err(|error| crate::error::internal(format!("Invalid table accounting definition: {error}")))?;
     let currency = definition.debit_currency.as_deref().ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-06891ffa2bfb", &[("v0", format!("{}", table_name))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-06891ffa2bfb", &[("v0", format!("{}", table_name))])
     })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let (journal_name, tax_point_date, account_id, posting) = load_source_posting(
@@ -258,7 +258,7 @@ async fn load_source_posting(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0bbc41a123e2"));
     }
     if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-90a8559794f5", &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-90a8559794f5", &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))]));
     }
     let tax_point_date = row
         .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
@@ -280,7 +280,7 @@ async fn load_source_posting(
         })?
         .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-a1fda2dbe788"))?;
     if account_denomination_currency != currency {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-4b4d82dcb8c8", &[("v0", format!("{}", account_id)), ("v1", format!("{}", account_denomination_currency)), ("v2", format!("{}", currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b4d82dcb8c8", &[("v0", format!("{}", account_id)), ("v1", format!("{}", account_denomination_currency)), ("v2", format!("{}", currency))]));
     }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = read_optional_money(&row, "debit", currency)?;
@@ -367,13 +367,13 @@ async fn resolve_mutable_journal(
         .try_get::<bool, _>("closed")
         .map_err(|error| crate::error::internal(format!("Failed to read journal state: {error}")))?
     {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-61a81038d31b", &[("v0", format!("{}", journal_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-61a81038d31b", &[("v0", format!("{}", journal_name))]));
     }
     let stored_currency: String = journal
         .try_get("currency")
         .map_err(|error| crate::error::internal(format!("Failed to read journal currency: {error}")))?;
     if stored_currency != accounting_currency {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-5332dc03fd8e", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_currency)), ("v2", format!("{}", accounting_currency))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-5332dc03fd8e", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_currency)), ("v2", format!("{}", accounting_currency))]));
     }
     let stored_period_id = ensure_journal_period_mutable(tx, relations, journal_id).await?;
     if stored_period_id != period_id {
@@ -383,7 +383,7 @@ async fn resolve_mutable_journal(
         )))
         .bind(journal_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if has_lines {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-700ae0aa16d3", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_period_id)), ("v2", format!("{}", tax_point_date)), ("v3", format!("{}", period_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-700ae0aa16d3", &[("v0", format!("{}", journal_name)), ("v1", format!("{}", stored_period_id)), ("v2", format!("{}", tax_point_date)), ("v3", format!("{}", period_id))]));
         }
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE {} SET accounting_period_id = $2 WHERE id = $1 AND schema_id = $3", relations.general_ledger_storage()

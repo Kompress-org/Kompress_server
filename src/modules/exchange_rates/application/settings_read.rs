@@ -32,9 +32,7 @@ pub(crate) async fn resolve_profile_source(
         .map(str::to_string)
         .or_else(|| default_source.clone())
         .ok_or_else(|| {
-            ExchangeRateError::InvalidRateSelection(format!(
-                "Currency {foreign_currency} has no configured default source in profile '{profile_name}'"
-            ))
+            ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-21ae72020b78", &[("v0", format!("{}", foreign_currency)), ("v1", format!("{}", profile_name))]))
         })?;
     let enabled = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (SELECT 1 FROM profile_foreign_currency_sources
@@ -46,19 +44,13 @@ pub(crate) async fn resolve_profile_source(
     .fetch_one(&mut *connection)
     .await?;
     if !enabled {
-        return Err(ExchangeRateError::InvalidRateSelection(format!(
-            "Source '{chosen}' is not enabled for {foreign_currency} in profile '{profile_name}'"
-        )));
+        return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-d311cf6f0729", &[("v0", format!("{}", chosen)), ("v1", format!("{}", foreign_currency)), ("v2", format!("{}", profile_name))])));
     }
     let provider = super::source(&chosen).ok_or_else(|| {
-        ExchangeRateError::InvalidConfiguration(format!(
-            "profile source '{chosen}' is not compiled into this server"
-        ))
+        ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-2125b29ea6b5", &[("v0", format!("{}", chosen))]))
     })?;
     if !provider.supports_pair(accounting_currency, foreign_currency) {
-        return Err(ExchangeRateError::InvalidConfiguration(format!(
-            "source '{chosen}' does not support direct {accounting_currency}/{foreign_currency} quotes"
-        )));
+        return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-412fc6913c13", &[("v0", format!("{}", chosen)), ("v1", format!("{}", accounting_currency)), ("v2", format!("{}", foreign_currency))])));
     }
     Ok((
         chosen.clone(),
@@ -80,7 +72,7 @@ pub async fn require_enabled_currency(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
     let accounting = CurrencyCode::from_stored_code(&accounting_text)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     if accounting == currency {
@@ -103,7 +95,7 @@ pub async fn require_enabled_currency(
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
         if !complete {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2b6efad87c0f", &[("v0", format!("{}", currency)), ("v1", format!("{}", source_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2b6efad87c0f", &[("v0", format!("{}", currency)), ("v1", format!("{}", source_id))]));
         }
     }
     Ok(())
@@ -200,7 +192,7 @@ pub async fn get_profile_settings(
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?
     .flatten()
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
     let enabled_source_ids = sqlx::query_scalar::<_, String>(
         r#"SELECT source_id FROM profile_enabled_rate_sources enabled
            JOIN schemas profile ON profile.id = enabled.schema_id

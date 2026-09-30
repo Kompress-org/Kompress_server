@@ -115,7 +115,7 @@ async fn commit_attempt(
             &table_name,
         )
         .await
-        .map_err(|_| Status::failed_precondition(crate::i18n::text_args("server-template-e1c8b2142798", &[("v0", format!("{}", table_name))])))?;
+        .map_err(|_| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
         let current_revision = sqlx::query_scalar::<_, i64>(
             "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
         )
@@ -123,7 +123,7 @@ async fn commit_attempt(
         .fetch_optional(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
-        .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-e1c8b2142798", &[("v0", format!("{}", table_name))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-e1c8b2142798", &[("v0", format!("{}", table_name))]))?;
         if resolved.table_definition_id != expected_table_id || current_revision != expected_revision {
             return Err(super::staging::revision_changed(
                 &table_name,

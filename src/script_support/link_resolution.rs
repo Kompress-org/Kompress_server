@@ -57,19 +57,12 @@ impl From<LinkResolutionError> for tonic::Status {
             LinkResolutionError::NotLinked {
                 name_in_script,
                 source_table,
-            } => tonic::Status::invalid_argument(format!(
-                "'{name_in_script}' is neither a link on '{source_table}' nor '{source_table}' itself. \
-                 Add a link in the table definition to reach it."
-            )),
+            } => crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-66a7e14a7775", &[("v0", format!("{}", name_in_script)), ("v1", format!("{}", source_table)), ("v2", format!("{}", source_table))]),
             LinkResolutionError::TableNamedInsteadOfLink {
                 name_in_script,
                 source_table,
                 aliases,
-            } => tonic::Status::invalid_argument(format!(
-                "'{name_in_script}' is a table '{source_table}' links to, not a link on it. \
-                 Name the link to follow: {}.",
-                aliases.join(", ")
-            )),
+            } => crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-2c50abd9fcad", &[("v0", format!("{}", name_in_script)), ("v1", format!("{}", source_table)), ("v2", format!("{}", aliases.join(", ")))]),
             LinkResolutionError::Database(error) => {
                 crate::error::internal(format!("Failed to resolve script links: {error}"))
             }

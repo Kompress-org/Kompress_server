@@ -37,7 +37,7 @@ async fn resolve_data_key(
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup failed: {e:#}")))?
         .ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-afd1de5bf1f0", &[("v0", format!("{}", alias))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-afd1de5bf1f0", &[("v0", format!("{}", alias))])
         })
 }
 
@@ -139,7 +139,7 @@ impl TableValidationService for TableValidationSvc {
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
             {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))]));
             }
 
             let required_selected = update_mask.paths.iter().any(|path| path == "required");
@@ -187,10 +187,7 @@ impl TableValidationService for TableValidationSvc {
 
             Ok(Response::new(UpdateFieldValidationResponse {
                 success: true,
-                message: format!(
-                    "Validation rules updated for {}.{} column {}",
-                    req.profile_name, req.table_name, req.data_key
-                ),
+                message: crate::i18n::text_args("server-final-0194fa678dcb", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name)), ("v2", format!("{}", req.data_key))]),
             }))
         } else {
             Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-72efeb0344f9"))
@@ -226,7 +223,7 @@ impl TableValidationService for TableValidationSvc {
             }
 
             if !seen.insert(common::alias::canonical_alias(&field.data_key)) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-804d67241f72", &[("v0", format!("{}", field.data_key))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-804d67241f72", &[("v0", format!("{}", field.data_key))]));
             }
 
             keys.push(field.data_key.clone());
@@ -279,10 +276,7 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(ReplaceTableValidationResponse {
             success: true,
-            message: format!(
-                "Validation rules replaced for {}.{}",
-                req.profile_name, req.table_name
-            ),
+            message: crate::i18n::text_args("server-final-9787aadd4c49", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name))]),
         }))
     }
 
@@ -308,7 +302,7 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(UpsertValidationRuleResponse {
             success: true,
-            message: format!("Validation rule '{}' saved", name),
+            message: crate::i18n::text_args("server-final-c23550f06e81", &[("v0", format!("{}", name))]),
         }))
     }
 
@@ -381,7 +375,7 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(UpsertValidationSetResponse {
             success: true,
-            message: format!("Validation set '{}' saved", name),
+            message: crate::i18n::text_args("server-final-57cdf3108715", &[("v0", format!("{}", name))]),
         }))
     }
 
@@ -446,7 +440,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|e| crate::error::internal(format!("DB error: {e:#}")))?
         {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-23ce83ff88a8", &[("v0", format!("{}", req.data_key))]));
         }
 
         let set = repo::get_validation_set(&mut *tx, &set_name)
@@ -484,10 +478,7 @@ impl TableValidationService for TableValidationSvc {
         schema_change.commit(tx).await.map_err(crate::error::internal)?;
         Ok(Response::new(ApplyValidationSetResponse {
             success: true,
-            message: format!(
-                "Validation set '{}' applied to {}.{} column {}",
-                set_name, req.profile_name, req.table_name, req.data_key
-            ),
+            message: crate::i18n::text_args("server-final-aabdf5634827", &[("v0", format!("{}", set_name)), ("v1", format!("{}", req.profile_name)), ("v2", format!("{}", req.table_name)), ("v3", format!("{}", req.data_key))]),
             validation: Some(public_validation),
         }))
     }
@@ -533,10 +524,7 @@ impl TableValidationService for TableValidationSvc {
 
         Ok(Response::new(LockFieldValidationResponse {
             success: true,
-            message: format!(
-                "Validation locked for {}.{} column {}",
-                req.profile_name, req.table_name, req.data_key
-            ),
+            message: crate::i18n::text_args("server-final-b4e1aedda45c", &[("v0", format!("{}", req.profile_name)), ("v1", format!("{}", req.table_name)), ("v2", format!("{}", req.data_key))]),
         }))
     }
 }
@@ -544,7 +532,7 @@ impl TableValidationService for TableValidationSvc {
 fn normalize_name(value: &str, label: &str) -> Result<String, Status> {
     let name = value.trim().to_string();
     if name.is_empty() {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-771394918cac", &[("v0", format!("{}", label))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-771394918cac", &[("v0", format!("{}", label))]));
     }
 
     Ok(name)
@@ -570,7 +558,7 @@ fn normalize_set_items(
             ValidationSetRuleItemSource::GlobalRuleName(rule_name) => {
                 let rule_name = normalize_name(&rule_name, "Validation rule name")?;
                 if !seen_global_names.insert(rule_name.clone()) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0a2b63a4f258", &[("v0", format!("{}", rule_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0a2b63a4f258", &[("v0", format!("{}", rule_name))]));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleName(rule_name));
             }
@@ -579,7 +567,7 @@ fn normalize_set_items(
                     return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-49f9a2937b7d"));
                 }
                 if !seen_global_ids.insert(rule_id) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2ff69ae2740a", &[("v0", format!("{}", rule_id))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2ff69ae2740a", &[("v0", format!("{}", rule_id))]));
                 }
                 items.push(ValidationSetItemDraft::GlobalRuleId(rule_id));
             }
@@ -671,11 +659,11 @@ fn resolve_set_item_validations(
                 .get(rule_name)
                 .cloned()
                 .ok_or_else(|| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-7c1c45fca341", &[("v0", format!("{}", rule_name))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7c1c45fca341", &[("v0", format!("{}", rule_name))])
                 }),
             ValidationSetItemDraft::GlobalRuleId(rule_id) => {
                 available_rules.by_id.get(rule_id).cloned().ok_or_else(|| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-66daa595d5f5", &[("v0", format!("{}", rule_id))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-66daa595d5f5", &[("v0", format!("{}", rule_id))])
                 })
             }
             ValidationSetItemDraft::InlineRule { validation, .. } => Ok(validation.clone()),

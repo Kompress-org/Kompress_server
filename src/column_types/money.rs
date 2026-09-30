@@ -74,9 +74,9 @@ pub(crate) fn validate_money_input(
             None | Some(Kind::NullValue(_)) => {}
             Some(Kind::StringValue(value)) if value.is_empty() => {}
             Some(Kind::StringValue(value)) => {
-                parse_decimal_exact(value).map_err(|_| Status::invalid_argument(crate::i18n::text_args("server-template-3e28119d088b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", value))])))?;
+                parse_decimal_exact(value).map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3e28119d088b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", value))]))?;
             }
-            _ => return Err(Status::invalid_argument(crate::i18n::text_args("server-template-696d4792dd1f", &[("v0", format!("{}", column.display_name))]))),
+            _ => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-696d4792dd1f", &[("v0", format!("{}", column.display_name))])),
         }
     }
     Ok(())

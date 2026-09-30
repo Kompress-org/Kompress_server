@@ -49,14 +49,14 @@ pub fn resolve_exchange_rate_selection(
         ));
     };
     let date_rule = ExchangeRateDateRule::try_from(selection.date_rule)
-        .map_err(|_| invalid("date_rule is invalid"))?;
+        .map_err(|_| invalid(crate::i18n::text("server-extra-e027ca293d94").as_str()))?;
     let source_kind =
-        ExchangeRateSource::try_from(selection.source).map_err(|_| invalid("source is invalid"))?;
+        ExchangeRateSource::try_from(selection.source).map_err(|_| invalid(crate::i18n::text("server-extra-ad1d9bd7f5ef").as_str()))?;
     if date_rule == ExchangeRateDateRule::Unspecified {
-        return Err(invalid("date_rule is required"));
+        return Err(invalid(crate::i18n::text("server-extra-6bd1b42d4912").as_str()));
     }
     if source_kind == ExchangeRateSource::Unspecified {
-        return Err(invalid("source is required"));
+        return Err(invalid(crate::i18n::text("server-extra-a0c008b65cdf").as_str()));
     }
     let reason = selection.reason.trim().to_string();
     if reason.chars().count() > MAX_SELECTION_REASON_LENGTH {
@@ -80,7 +80,7 @@ pub fn resolve_exchange_rate_selection(
                     .any(|character| character.is_ascii_uppercase())
             {
                 Err(invalid(
-                    "rate_source_id must be a lowercase source identifier",
+                    crate::i18n::text("server-extra-d4b297d63cfe").as_str(),
                 ))
             } else {
                 Ok(value.to_string())
@@ -105,7 +105,7 @@ pub fn resolve_exchange_rate_selection(
             DirectConversionContext::SpecificPublicationDate {
                 basis_date,
                 publication_date: specific
-                    .ok_or_else(|| invalid("specific_rate_date is required"))?,
+                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-5761f26aee56").as_str()))?,
             }
         }
         ExchangeRateDateRule::Unspecified => unreachable!(),
@@ -118,7 +118,7 @@ pub fn resolve_exchange_rate_selection(
                 ..
             } = context
             else {
-                return Err(invalid("a manual rate requires SPECIFIC_PUBLICATION_DATE"));
+                return Err(invalid(crate::i18n::text("server-extra-e0c37899d445").as_str()));
             };
             context = DirectConversionContext::ManualRate {
                 basis_date,
@@ -127,18 +127,18 @@ pub fn resolve_exchange_rate_selection(
             let value = selection
                 .manual_foreign_units
                 .as_deref()
-                .ok_or_else(|| invalid("manual_foreign_units is required for a manual rate"))?;
+                .ok_or_else(|| invalid(crate::i18n::text("server-extra-ffdbee04990b").as_str()))?;
             let value = parse_decimal_exact(value)
-                .map_err(|_| invalid("manual_foreign_units must be an exact decimal"))?;
+                .map_err(|_| invalid(crate::i18n::text("server-extra-9f18b4f5bfb9").as_str()))?;
             if value <= Decimal::ZERO {
-                return Err(invalid("manual_foreign_units must be greater than zero"));
+                return Err(invalid(crate::i18n::text("server-extra-7a44e30f34d9").as_str()));
             }
             Some(value)
         }
         ExchangeRateSource::Official | ExchangeRateSource::SavedCustom => {
             if selection.manual_foreign_units.is_some() {
                 return Err(invalid(
-                    "manual_foreign_units is allowed only for a manual rate",
+                    crate::i18n::text("server-extra-267c0adedc6b").as_str(),
                 ));
             }
             None
@@ -161,15 +161,15 @@ fn invalid(message: &str) -> ExchangeRateError {
 fn parse_date(value: &str) -> Result<Date, ExchangeRateError> {
     if value != value.trim() {
         return Err(invalid(
-            "specific_rate_date cannot contain surrounding whitespace",
+            crate::i18n::text("server-extra-39a84bb8c8a9").as_str(),
         ));
     }
-    crate::column_types::temporal::parse_civil_date(value, "Date").map_err(|_| invalid("specific_rate_date must use YYYY-MM-DD"))
+    crate::column_types::temporal::parse_civil_date(value, "Date").map_err(|_| invalid(crate::i18n::text("server-5f50cd5b06fb").as_str()))
 }
 fn reject_date(value: Option<Date>) -> Result<(), ExchangeRateError> {
     if value.is_some() {
         Err(invalid(
-            "specific_rate_date is allowed only with SPECIFIC_PUBLICATION_DATE",
+            crate::i18n::text("server-extra-5b9d5aad88a3").as_str(),
         ))
     } else {
         Ok(())

@@ -76,12 +76,19 @@ pub(crate) fn panic_detail(payload: &(dyn std::any::Any + Send)) -> &str {
     }
 }
 
-fn recorded_status(code: Code, label: &str, detail: String) -> Status {
+fn recorded_status(code: Code, _label: &str, detail: String) -> Status {
     let error_id = Uuid::new_v4();
     tracing::error!(%error_id, error = %detail, "request failed internally");
     crate::diagnostics::record_internal_error(error_id, detail.clone());
-    let message = format!("{label} (reference: {error_id})");
-    let mut status = Status::new(code, message);
+    let key = match code {
+        Code::Aborted => "server-error-conflict-reference",
+        Code::DataLoss => "server-error-data-reference",
+        Code::Unavailable => "server-error-unavailable-reference",
+        Code::DeadlineExceeded => "server-error-timeout-reference",
+        Code::Unknown => "server-error-unknown-reference",
+        _ => "server-error-internal-reference",
+    };
+    let mut status = crate::i18n::status_args(code, key, &[("reference", error_id.to_string())]);
     status.set_source(std::sync::Arc::new(InternalErrorDetail(detail)));
     status
 }

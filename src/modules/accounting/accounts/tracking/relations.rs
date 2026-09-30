@@ -66,7 +66,7 @@ where
     .await
     .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-51e6b847ab69", &[("v0", format!("{}", profile_name))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-51e6b847ab69", &[("v0", format!("{}", profile_name))])
     })?;
     Ok(AccountTrackingRelation::new(schema_id, profile_name, control_schema))
 }

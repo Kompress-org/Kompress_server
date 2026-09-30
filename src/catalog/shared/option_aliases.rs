@@ -117,7 +117,7 @@ pub(crate) fn resolve_public_output_alias(
         .iter()
         .find(|(value, _)| value.as_str() == input)
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", alias))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", alias))]));
     }
     Ok(input.to_string())
 }
@@ -282,7 +282,7 @@ pub(crate) async fn resolve_option_alias_inputs(
         if let Some(canonical_value) = canonical_input
             && let Some(current_alias) = overrides.get(&(column.clone(), canonical_value.clone()))
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", current_alias))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d532c642638f", &[("v0", format!("{}", input)), ("v1", format!("{}", column)), ("v2", format!("{}", current_alias))]));
         }
     }
     Ok(())

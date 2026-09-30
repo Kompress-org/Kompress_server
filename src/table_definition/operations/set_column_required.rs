@@ -90,7 +90,7 @@ pub(crate) async fn execute_set_column_required(
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnRequired)?;
     if table.row_revision != request.expected_row_version {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
     }
 
     let column = sqlx::query_as::<_, RequiredColumn>(
@@ -106,7 +106,7 @@ pub(crate) async fn execute_set_column_required(
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-d6a164bfcda3", &[("v0", format!("{}", request.column_id)), ("v1", format!("{}", table_name))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6a164bfcda3", &[("v0", format!("{}", request.column_id)), ("v1", format!("{}", table_name))])
     })?;
 
     let validation_rule = sqlx::query_as::<_, ValidationRule>(

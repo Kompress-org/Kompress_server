@@ -136,7 +136,7 @@ impl Capability for ExchangeRatesCapability {
     ) -> Result<(), Status> {
         let Some(definition) = state else { return Ok(()); };
         if phase == crate::capabilities::contracts::DefinitionPhase::ProfileCreated && !context.global {
-            let settings = definition.settings.as_ref().ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-a42b46944d87", &[("v0", format!("{}", context.profile_name))])))?;
+            let settings = definition.settings.as_ref().ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a42b46944d87", &[("v0", format!("{}", context.profile_name))]))?;
             super::settings::insert_initial_currencies(tx, context.schema_id, settings).await?;
         }
         Ok(())

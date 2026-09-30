@@ -170,7 +170,7 @@ async fn post_journal_changes(
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-1e23f1bd773e"));
             }
             if journal_currency != accounting_currency {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-99b23fc070ec", &[("v0", format!("{}", journal_id)), ("v1", format!("{}", journal_currency)), ("v2", format!("{}", accounting_currency))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-99b23fc070ec", &[("v0", format!("{}", journal_id)), ("v1", format!("{}", journal_currency)), ("v2", format!("{}", accounting_currency))]));
             }
             let posting_currency = if currency.is_empty() {
                 accounting_currency.clone()
@@ -305,7 +305,7 @@ pub(crate) async fn close_journal_in_transaction(
     .map_err(|error| {
         crate::error::internal(format!("Failed to load journal close state: {}", error))
     })?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", request.journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", request.journal_id))]))?;
     let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
@@ -321,7 +321,7 @@ pub(crate) async fn close_journal_in_transaction(
             crate::error::internal(format!("Failed to verify journal balance: {error}"))
         })?;
         if !balanced {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6a871d66df86", &[("v0", format!("{}", request.journal_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6a871d66df86", &[("v0", format!("{}", request.journal_id))]));
         }
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -391,7 +391,7 @@ pub(crate) async fn reopen_journal_in_transaction(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal state: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", request.journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", request.journal_id))]))?;
 
     if closed {
         ensure_journal_period_mutable(tx, &relations, request.journal_id).await?;
@@ -678,7 +678,7 @@ pub async fn soft_delete_journal_line(
     .await
     .map_err(|error| journal_mutation_error("soft-delete journal line", error))?;
     if deleted_line.is_none() {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-6a9be19c1f4d", &[("v0", format!("{}", request.journal_line_id)), ("v1", format!("{}", request.journal_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-6a9be19c1f4d", &[("v0", format!("{}", request.journal_line_id)), ("v1", format!("{}", request.journal_id))]));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
     crate::modules::accounting::accounts::tracking::record_removed_journal_lines(
@@ -723,31 +723,28 @@ pub async fn correct_journal(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-de1d359d3ed8"));
     }
     if corrections.len() > MAX_JOURNAL_CORRECTIONS {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8b43f977a57d", &[("v0", format!("{}", MAX_JOURNAL_CORRECTIONS))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8b43f977a57d", &[("v0", format!("{}", MAX_JOURNAL_CORRECTIONS))]));
     }
 
     let mut original_line_ids = HashSet::with_capacity(corrections.len());
     let mut validated = Vec::with_capacity(corrections.len());
     for (index, correction) in corrections.into_iter().enumerate() {
         if correction.journal_line_id <= 0 {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-99a39f2ee296", &[("v0", format!("{}", index + 1))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-99a39f2ee296", &[("v0", format!("{}", index + 1))]));
         }
         if !original_line_ids.insert(correction.journal_line_id) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-77f500c1ec5e", &[("v0", format!("{}", correction.journal_line_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-77f500c1ec5e", &[("v0", format!("{}", correction.journal_line_id))]));
         }
         let correction_reason = correction.correction_reason.trim().to_string();
         if correction_reason.is_empty() {
-            return Err(Status::invalid_argument(format!(
-                "Correction {} requires a reason",
-                index + 1
-            )));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-b63fc239c746", &[("v0", format!("{}", index + 1))]));
         }
         if correction_reason.chars().count() > MAX_CORRECTION_REASON_LENGTH {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-51a6ec63f273", &[("v0", format!("{}", index + 1)), ("v1", format!("{}", MAX_CORRECTION_REASON_LENGTH))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-51a6ec63f273", &[("v0", format!("{}", index + 1)), ("v1", format!("{}", MAX_CORRECTION_REASON_LENGTH))]));
         }
         require_iso_currency_code(&correction.currency).map_err(Status::invalid_argument)?;
         let replacement_input = correction.replacement.ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-21a9459bdaeb", &[("v0", format!("{}", index + 1))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-21a9459bdaeb", &[("v0", format!("{}", index + 1))])
         })?;
         let conversion_options = replacement_input.conversion_options.clone();
         let replacement =
@@ -775,7 +772,7 @@ pub async fn correct_journal(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]))?;
     let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
     let period_id = ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
     if resolve_accounting_period(&mut tx, relations.schema_id(), correction_date).await? != period_id {
@@ -817,14 +814,14 @@ pub async fn correct_journal(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
         .ok_or_else(|| {
-            Status::not_found(crate::i18n::text_args("server-template-a7bfd143e459", &[("v0", format!("{}", original_line_id)), ("v1", format!("{}", journal_id))]))
+            crate::i18n::status_args(tonic::Code::NotFound, "server-template-a7bfd143e459", &[("v0", format!("{}", original_line_id)), ("v1", format!("{}", journal_id))])
         })?;
         if original
             .try_get::<Option<i64>, _>("source_table_definition_id")
             .map_err(row_error)?
             .is_some()
         {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-9fdb4fea3375", &[("v0", format!("{}", original_line_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-9fdb4fea3375", &[("v0", format!("{}", original_line_id))]));
         }
     }
 
@@ -1025,7 +1022,7 @@ pub async fn soft_delete_source_lines(
         let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
         ensure_journal_period_mutable(tx, &relations, journal_id).await?;
         if was_closed {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-591cdb409f97", &[("v0", format!("{}", journal_id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-591cdb409f97", &[("v0", format!("{}", journal_id))]));
         }
     }
 
@@ -1101,7 +1098,7 @@ pub(crate) async fn refresh_journal_totals(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("load journal currency", error))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]))?;
     let currency_definition =
         require_iso_currency_code(&currency).map_err(crate::error::internal)?;
     let mut total_debit = crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, currency_definition);
@@ -1145,14 +1142,14 @@ pub(crate) async fn refresh_journal_totals(
     .await
     .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
     if updated.rows_affected() != 1 {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]));
     }
     Ok(())
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {
     if description.chars().count() > MAX_JOURNAL_DESCRIPTION_LENGTH {
-        Err(Status::invalid_argument(crate::i18n::text_args("server-template-85fcaf0e7d9d", &[("v0", format!("{}", MAX_JOURNAL_DESCRIPTION_LENGTH))])))
+        Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-85fcaf0e7d9d", &[("v0", format!("{}", MAX_JOURNAL_DESCRIPTION_LENGTH))]))
     } else {
         Ok(())
     }
@@ -1163,7 +1160,7 @@ fn validate_journal_name(journal_name: &str) -> Result<String, Status> {
     if journal_name.is_empty() {
         Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-58499f9e8286"))
     } else if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
-        Err(Status::invalid_argument(crate::i18n::text_args("server-template-52bd692a29a7", &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))])))
+        Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-52bd692a29a7", &[("v0", format!("{}", MAX_JOURNAL_NAME_LENGTH))]))
     } else {
         Ok(journal_name.to_string())
     }
@@ -1193,22 +1190,22 @@ fn validate_journal_line_input(
     line_number: usize,
 ) -> Result<PostingLine, Status> {
     let side = JournalSide::try_from(input.side).map_err(|_| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-517b74a09b12", &[("v0", format!("{}", line_number))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-517b74a09b12", &[("v0", format!("{}", line_number))])
     })?;
     let money = money_from_strings(currency.to_string(), input.amount).map_err(|error| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("v1", format!("{}", error))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("detail1", format!("{}", error))])
     })?;
     let account = AccountPath::parse(&input.account).map_err(|error| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("v1", format!("{}", error))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("detail1", format!("{}", error))])
     })?;
     let line = match side {
         JournalSide::Debit => PostingLine::debit(account, money, input.description),
         JournalSide::Credit => PostingLine::credit(account, money, input.description),
         JournalSide::Unspecified => {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c593788a3e84", &[("v0", format!("{}", line_number))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c593788a3e84", &[("v0", format!("{}", line_number))]));
         }
     };
-    line.map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("v1", format!("{}", error))])))
+    line.map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cea61ad1f326", &[("v0", format!("{}", line_number)), ("detail1", format!("{}", error))]))
 }
 
 fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
@@ -1236,10 +1233,10 @@ async fn lock_mutable_journal(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock journal: {}", error)))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]))?;
     let closed: bool = row.try_get("closed").map_err(row_error)?;
     if closed {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-518d8a691276", &[("v0", format!("{}", journal_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-518d8a691276", &[("v0", format!("{}", journal_id))]));
     }
     row.try_get("currency").map_err(row_error)
 }
@@ -1286,7 +1283,7 @@ async fn load_journal(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal: {}", error)))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-afc9a7b5fb7e", &[("v0", format!("{}", journal_id))]))?;
     let currency: String = header.try_get("currency").map_err(row_error)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
 
@@ -1414,7 +1411,7 @@ fn validate_page_size(page_size: i32) -> Result<i32, Status> {
     match page_size {
         0 => Ok(DEFAULT_JOURNAL_PAGE_SIZE),
         1..=MAX_JOURNAL_PAGE_SIZE => Ok(page_size),
-        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-57279fdad48e", &[("v0", format!("{}", MAX_JOURNAL_PAGE_SIZE))]))),
+        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-57279fdad48e", &[("v0", format!("{}", MAX_JOURNAL_PAGE_SIZE))])),
     }
 }
 
@@ -1657,7 +1654,7 @@ fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
         .and_then(|database_error| database_error.constraint())
         == Some("general_ledger_name_unique")
     {
-        Status::already_exists(crate::i18n::text_args("server-template-22cba8e5ea62", &[("v0", format!("{}", journal_name))]))
+        crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-22cba8e5ea62", &[("v0", format!("{}", journal_name))])
     } else {
         crate::error::internal(format!("Failed to create journal: {}", error))
     }

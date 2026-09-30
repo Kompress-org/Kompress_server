@@ -37,12 +37,12 @@ pub(super) async fn load_role(pool: &PgPool, name: &str) -> Result<StoredRole, S
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-1786647a53e2", &[("v0", format!("{}", name))])))
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-1786647a53e2", &[("v0", format!("{}", name))]))
 }
 
 pub(crate) fn validate_role_name(name: &str) -> Result<&str, Status> {
     if name.is_empty() || name.len() > MAX_ROLE_NAME_LENGTH {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9dfb3ca63e92", &[("v0", format!("{}", MAX_ROLE_NAME_LENGTH))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9dfb3ca63e92", &[("v0", format!("{}", MAX_ROLE_NAME_LENGTH))]));
     }
 
     let mut characters = name.chars();

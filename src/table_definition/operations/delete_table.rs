@@ -139,9 +139,6 @@ pub async fn delete_table(
 
     Ok(DeleteTableResponse {
         success: true,
-        message: format!(
-            "Table '{}' and its definition were successfully removed",
-            table_name
-        ),
+        message: crate::i18n::text_args("server-final-f705641f5a88", &[("v0", format!("{}", table_name))]),
     })
 }

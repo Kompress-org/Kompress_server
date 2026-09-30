@@ -24,7 +24,7 @@ pub fn validate_phone_country(value: &str) -> Result<country::Id, Status> {
     }
     value
         .parse::<country::Id>()
-        .map_err(|_| Status::invalid_argument(crate::i18n::text_args("server-template-5a6c5ab25d19", &[("v0", format!("{}", value))])))
+        .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5a6c5ab25d19", &[("v0", format!("{}", value))]))
 }
 
 pub fn normalize_phone_number(
@@ -47,16 +47,16 @@ pub fn normalize_phone_number(
                 .first()
                 .filter(|minimum| national_length < **minimum)
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d992a9f8c01c", &[("v0", format!("{}", country.as_deref().unwrap_or("its country"))), ("v1", format!("{}", minimum))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d992a9f8c01c", &[("v0", format!("{}", country.as_deref().unwrap_or("its country"))), ("v1", format!("{}", minimum))]));
             }
             if let Some(maximum) = lengths.last().filter(|maximum| national_length > **maximum) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a607c1da6c15", &[("v0", format!("{}", country.as_deref().unwrap_or("its country"))), ("v1", format!("{}", maximum))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a607c1da6c15", &[("v0", format!("{}", country.as_deref().unwrap_or("its country"))), ("v1", format!("{}", maximum))]));
             }
             if !lengths.is_empty() && !lengths.contains(&national_length) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-744ddcb9f87a", &[("v0", format!("{}", country.as_deref().unwrap_or("its country")))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-744ddcb9f87a", &[("v0", format!("{}", country.as_deref().unwrap_or("its country")))]));
             }
         }
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fb72e74269fd", &[("v0", format!("{}", country.as_deref().unwrap_or("its country")))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fb72e74269fd", &[("v0", format!("{}", country.as_deref().unwrap_or("its country")))]));
     }
     if number.extension().is_some() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c896d73a2640"));
@@ -123,7 +123,7 @@ pub fn enrich_phone_values(
                     }
                     Some(Kind::NullValue(_)) | None => {}
                     _ => {
-                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a0b2d872d749", &[("v0", format!("{}", key))])));
+                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a0b2d872d749", &[("v0", format!("{}", key))]));
                     }
                 }
             }
@@ -152,7 +152,7 @@ pub fn enrich_phone_values(
             if require_phone_with_extension
                 && data.get(&extension_name).is_some_and(nonempty_string_value)
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d43afb4ad3fe", &[("v0", format!("{}", extension_name)), ("v1", format!("{}", phone_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d43afb4ad3fe", &[("v0", format!("{}", extension_name)), ("v1", format!("{}", phone_name))]));
             }
             continue;
         };
@@ -160,7 +160,7 @@ pub fn enrich_phone_values(
         match phone_value.kind {
             Some(Kind::StringValue(value)) if !value.is_empty() => {
                 let phone = normalize_phone_number(&value, default_country).map_err(|error| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-4a3b0755d25c", &[("v0", format!("{}", phone_name)), ("v1", format!("{}", error.message()))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4a3b0755d25c", &[("v0", format!("{}", phone_name)), ("v1", format!("{}", error.message()))])
                 })?;
                 data.insert(phone_name.clone(), string_value(phone.e164));
                 data.insert(companion(companion_role::TYPE)?, string_value(phone.number_type));
@@ -174,7 +174,7 @@ pub fn enrich_phone_values(
             }
             Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
                 if data.get(&extension_name).is_some_and(nonempty_string_value) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-cf6efe7d3c88", &[("v0", format!("{}", extension_name)), ("v1", format!("{}", phone_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cf6efe7d3c88", &[("v0", format!("{}", extension_name)), ("v1", format!("{}", phone_name))]));
                 }
                 data.insert(phone_name.clone(), null_value());
                 data.insert(extension_name, null_value());
@@ -183,7 +183,7 @@ pub fn enrich_phone_values(
                 data.insert(companion(companion_role::CALLING_CODE)?, null_value());
             }
             _ => {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0f08ee45238f", &[("v0", format!("{}", phone_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0f08ee45238f", &[("v0", format!("{}", phone_name))]));
             }
         }
     }

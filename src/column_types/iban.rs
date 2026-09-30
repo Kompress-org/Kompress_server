@@ -22,7 +22,7 @@ pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
         .collect::<String>();
     let iban = compact
         .parse::<Iban>()
-        .map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-a325201f891b", &[("v0", format!("{}", error))])))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a325201f891b", &[("detail0", format!("{}", error))]))?;
 
     Ok(NormalizedIban {
         electronic: iban.electronic_str().to_string(),
@@ -75,7 +75,7 @@ pub fn enrich_iban_values(
         match value.kind {
             Some(Kind::StringValue(iban)) if !iban.is_empty() => {
                 let normalized = normalize_iban(&iban).map_err(|error| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-aa055213d17a", &[("v0", format!("{}", column_name)), ("v1", format!("{}", error.message()))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-aa055213d17a", &[("v0", format!("{}", column_name)), ("v1", format!("{}", error.message()))])
                 })?;
                 data.insert(column_name.clone(), string_value(normalized.electronic));
                 data.insert(
@@ -100,7 +100,7 @@ pub fn enrich_iban_values(
                 clear_companion_values(data, companions, column_name);
             }
             _ => {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8dc6fc21e0c1", &[("v0", format!("{}", column_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8dc6fc21e0c1", &[("v0", format!("{}", column_name))]));
             }
         }
     }

@@ -10,10 +10,7 @@ fn require_accounting_currency(
     profile_name: &str,
 ) -> Result<String, Status> {
     let accounting_currency = accounting_currency.ok_or_else(|| {
-        Status::invalid_argument(format!(
-            "Profile '{profile_name}' must state the currency its books are kept in before \
-             accounting can be provisioned"
-        ))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-5bcbea016b23", &[("v0", format!("{}", profile_name))])
     })?;
     let accounting_currency = normalize_currency_code(accounting_currency)?;
     Ok(accounting_currency)

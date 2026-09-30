@@ -46,11 +46,11 @@ fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
 
     for table_name in table_names {
         if !is_valid_identifier(table_name) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bb0af3b23979", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bb0af3b23979", &[("v0", format!("{}", table_name))]));
         }
 
         if !seen.insert(common::alias::canonical_table_name(table_name)) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f77ce87afe79", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f77ce87afe79", &[("v0", format!("{}", table_name))]));
         }
     }
 
@@ -101,7 +101,7 @@ pub async fn get_table_structure(
         .collect::<Vec<_>>();
 
     if !missing_tables.is_empty() {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-7f3f3c7acbcf", &[("v0", format!("{}", missing_tables.join(", "))), ("v1", format!("{}", profile_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-7f3f3c7acbcf", &[("v0", format!("{}", missing_tables.join(", "))), ("v1", format!("{}", profile_name))]));
     }
     let table_names = requested_canonical_names
         .iter()
@@ -392,7 +392,7 @@ pub async fn get_table_structure(
             Some(display_name) => display_name,
             None if is_system_column(&db_col.column_name) => db_col.column_name.clone(),
             None => {
-                return Err(Status::failed_precondition(crate::i18n::text_args("server-template-224291818713", &[("v0", format!("{}", table_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-224291818713", &[("v0", format!("{}", table_name))]));
             }
         };
         let behavior = behavior_by_table

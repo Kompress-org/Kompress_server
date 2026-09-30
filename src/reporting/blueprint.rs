@@ -111,7 +111,7 @@ pub(crate) async fn export(
                 let Some(report_definition::Content::Dataset(dataset)) =
                     dataset.and_then(|definition| definition.0.content)
                 else {
-                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-58d9d8257503", &[("v0", format!("{}", dashboard.title)), ("v1", format!("{}", key))])));
+                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-58d9d8257503", &[("v0", format!("{}", dashboard.title)), ("v1", format!("{}", key))]));
                 };
                 dashboard.queries.push(ReportQuery {
                     key,

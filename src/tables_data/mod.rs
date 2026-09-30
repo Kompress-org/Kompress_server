@@ -64,7 +64,7 @@ pub(crate) async fn read_source_record(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {} FROM {} WHERE id = $1 AND {}", select.join(", "), source.physical_relation(), source.scope_predicate(),
     ))).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
-        .ok_or_else(|| tonic::Status::not_found(crate::i18n::text_args("server-template-3114a2544995", &[("v0", format!("{}", table)), ("v1", format!("{}", id))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-3114a2544995", &[("v0", format!("{}", table)), ("v1", format!("{}", id))]))?;
     let mut values = std::collections::HashMap::new();
     for (physical, kind) in fields {
         let value = match kind {

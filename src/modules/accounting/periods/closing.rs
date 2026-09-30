@@ -53,7 +53,7 @@ pub async fn configure_closing_period(pool: &PgPool, request: ConfigureClosingPe
 
 fn validate_range(start: Date, end: Date, expected_start: Date, year_end: Date) -> Result<(), Status> {
     if start != expected_start || end < start || end > year_end {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-81e5da1621bd", &[("v0", format!("{}", expected_start)), ("v1", format!("{}", year_end))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-81e5da1621bd", &[("v0", format!("{}", expected_start)), ("v1", format!("{}", year_end))]));
     }
     Ok(())
 }

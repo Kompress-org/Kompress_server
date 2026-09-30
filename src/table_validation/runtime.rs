@@ -74,7 +74,7 @@ pub fn validate_post_input(
         })?;
 
         if validation.required && !request_data.contains_key(field_name) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-63eac22b0b25", &[("v0", format!("{}", validation.data_key))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-63eac22b0b25", &[("v0", format!("{}", validation.data_key))]));
         }
 
         if let Some(value) = request_data.get(field_name) {
@@ -145,11 +145,11 @@ fn validate_field_value(
         let count = count_text(&raw_value, limits.count_mode)?;
 
         if limits.min > 0 && count < limits.min as usize {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f68f607ac40f", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.min))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f68f607ac40f", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.min))]));
         }
 
         if limits.max > 0 && count > limits.max as usize {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-327eda8768b4", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.max))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-327eda8768b4", &[("v0", format!("{}", field_name)), ("v1", format!("{}", limits.max))]));
         }
     }
 
@@ -171,7 +171,7 @@ fn validate_field_value(
         };
 
         if !matches {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bd763efeaab0", &[("v0", format!("{}", field_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bd763efeaab0", &[("v0", format!("{}", field_name))]));
         }
     }
 
@@ -180,12 +180,12 @@ fn validate_field_value(
 
 fn validate_empty_value(field_name: &str, validation: &FieldValidation) -> Result<(), Status> {
     if validation.required {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-63eac22b0b25", &[("v0", format!("{}", field_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-63eac22b0b25", &[("v0", format!("{}", field_name))]));
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
         if !allowed_values.allow_empty {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ed5b348e1899", &[("v0", format!("{}", field_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ed5b348e1899", &[("v0", format!("{}", field_name))]));
         }
     }
 
@@ -255,12 +255,12 @@ fn validate_masked_value(
             .display_mask
             .parse_stored(stored_value)
             .map_err(|error| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-77f0c6c06fdf", &[("v0", format!("{}", field_name)), ("v1", format!("{}", error))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-77f0c6c06fdf", &[("v0", format!("{}", field_name)), ("detail1", format!("{}", error))])
             })?,
     };
 
     if raw_value.chars().count() > compiled_mask.raw_slot_count {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d3a9ecaee1d6", &[("v0", format!("{}", field_name)), ("v1", format!("{}", compiled_mask.raw_slot_count))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d3a9ecaee1d6", &[("v0", format!("{}", field_name)), ("v1", format!("{}", compiled_mask.raw_slot_count))]));
     }
 
     if compiled_mask.storage_mode == CoreMaskStorageMode::Raw
@@ -268,7 +268,7 @@ fn validate_masked_value(
             .chars()
             .find(|ch| compiled_mask.literal_chars.contains(ch))
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6cc9552122f8", &[("v0", format!("{}", field_name)), ("v1", format!("{}", literal))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6cc9552122f8", &[("v0", format!("{}", field_name)), ("v1", format!("{}", literal))]));
     }
 
     Ok(raw_value)
@@ -300,7 +300,7 @@ fn validate_pattern_rules(
             }
 
             if !constraint_accepts(ch, constraint, &mut compiled_regex)? {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-23fffe63afce", &[("v0", format!("{}", field_name)), ("v1", format!("{}", ch)), ("v2", format!("{}", index))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-23fffe63afce", &[("v0", format!("{}", field_name)), ("v1", format!("{}", ch)), ("v2", format!("{}", index))]));
             }
         }
     }

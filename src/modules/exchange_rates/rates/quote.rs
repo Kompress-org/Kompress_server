@@ -27,7 +27,7 @@ impl DirectQuote {
             || foreign_units <= Decimal::ZERO
         {
             return Err(ExchangeRateError::InvalidRateSelection(
-                "a direct quote requires two currencies and positive units".to_string(),
+                crate::i18n::text("server-final-438040ef85d6").to_string(),
             ));
         }
         Ok(Self {

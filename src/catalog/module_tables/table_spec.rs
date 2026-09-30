@@ -70,20 +70,20 @@ impl TableSpec {
                     .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-4680ab41fcdf"))?;
                 let types = crate::column_types::registry::column_type_catalog();
                 let declared = types.iter().find(|kind| kind.describes(logical_type))
-                    .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-7ac23105a48f", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", column.physical_name))])))?;
+                    .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7ac23105a48f", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", column.physical_name))]))?;
                 if declared.compound || declared.creation_only || declared.requires_currency
                     || declared.spelling != crate::column_types::registry::TypeSpelling::Bare
                     || matches!(declared.name, "phone" | "iban")
                     || self.storage.links.iter().any(|link| link.column == column.physical_name)
                 {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0f909710377b", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", column.physical_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0f909710377b", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", column.physical_name))]));
                 }
                 let expected = declared.sql_type()?;
                 let actual = crate::table_definition::models::map_field_type(storage.column_type.field_type())?;
                 if storage.column_type.text_representation()
                     || expected.split('(').next() != actual.split('(').next()
                 {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3ad18f779fbb", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", storage.column_type.postgres_type())), ("v2", format!("{}", column.physical_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3ad18f779fbb", &[("v0", format!("{}", logical_type)), ("v1", format!("{}", storage.column_type.postgres_type())), ("v2", format!("{}", column.physical_name))]));
                 }
             }
             aliases.insert(&column.display_name, &column.physical_name)

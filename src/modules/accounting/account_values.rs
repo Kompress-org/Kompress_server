@@ -138,13 +138,13 @@ fn normalize_statement_class(
                 return Ok(());
             }
             let class = StatementClass::parse(&normalized).ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-7977cf237f4d", &[("v0", format!("{}", column_name))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7977cf237f4d", &[("v0", format!("{}", column_name))])
             })?;
             data.insert(column_name.to_string(), string_value(class.as_str()));
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-ca52d752e39a", &[("v0", format!("{}", column_name))]))),
+        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ca52d752e39a", &[("v0", format!("{}", column_name))])),
     }
 }
 
@@ -163,7 +163,7 @@ fn normalize_group(column_name: &str, data: &mut HashMap<String, Value>) -> Resu
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-c69b65ec54e5", &[("v0", format!("{}", column_name))]))),
+        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c69b65ec54e5", &[("v0", format!("{}", column_name))])),
     }
 }
 
@@ -179,13 +179,13 @@ fn normalize_side(column_name: &str, data: &mut HashMap<String, Value>) -> Resul
                 return Ok(());
             }
             let side = AccountBalanceSide::parse(&normalized).ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-2f19efaea676", &[("v0", format!("{}", column_name))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2f19efaea676", &[("v0", format!("{}", column_name))])
             })?;
             data.insert(column_name.to_string(), string_value(side.as_str()));
             Ok(())
         }
         Kind::NullValue(_) => Ok(()),
-        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-588bc7b1317b", &[("v0", format!("{}", column_name))]))),
+        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-588bc7b1317b", &[("v0", format!("{}", column_name))])),
     }
 }
 

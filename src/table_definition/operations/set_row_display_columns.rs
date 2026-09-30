@@ -47,7 +47,7 @@ pub async fn set_row_display_columns(
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-19b5ae27b1bd"));
         }
         if !seen.insert(column) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ca92b915e26d", &[("v0", format!("{}", column))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ca92b915e26d", &[("v0", format!("{}", column))]));
         }
     }
 
@@ -78,7 +78,7 @@ pub async fn set_row_display_columns(
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::RowDisplayColumns)?;
     if table.row_revision != request.expected_row_version {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
     }
 
     let columns = sqlx::query_as::<_, DisplayColumn>(
@@ -138,10 +138,10 @@ pub(crate) async fn store_row_display_columns(
         }
         let display_name = names.alias(physical)?;
         let column = columns_by_name.get(physical.as_str()).ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-c9041d6bd2c4", &[("v0", format!("{}", display_name))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c9041d6bd2c4", &[("v0", format!("{}", display_name))])
         })?;
         if column.hidden_from_forms {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-b8f339241ca4", &[("v0", format!("{}", display_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b8f339241ca4", &[("v0", format!("{}", display_name))]));
         }
     }
 

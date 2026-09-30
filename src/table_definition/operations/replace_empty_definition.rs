@@ -49,7 +49,7 @@ fn append_group<'a>(
     ordered: &mut Vec<&'a CatalogColumn>,
 ) -> Result<(), Status> {
     if !selected.insert(root.id) {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c2920dfad6f2", &[("v0", format!("{}", root.display_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c2920dfad6f2", &[("v0", format!("{}", root.display_name))]));
     }
     ordered.push(root);
     for child in columns.iter().filter(|column| {
@@ -73,9 +73,9 @@ pub(super) async fn prepare(
         let entry = entry.column.ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-fa79de43694d"))?;
         if let Column::ExistingColumnId(id) = &entry {
             let column = columns.iter().find(|column| column.id == *id)
-                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-04954e93567a", &[("v0", format!("{}", id))])))?;
+                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-04954e93567a", &[("v0", format!("{}", id))]))?;
             if column.generated_from_physical_column.is_some() {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-1947971e5a41", &[("v0", format!("{}", column.display_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1947971e5a41", &[("v0", format!("{}", column.display_name))]));
             }
             append_group(column, &columns, &mut retained, &mut ordered)?;
         }

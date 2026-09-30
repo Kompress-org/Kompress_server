@@ -164,7 +164,7 @@ impl EcbImporter {
             .is_some_and(|length| length > MAX_RESPONSE_BYTES)
         {
             return Err(ExchangeRateError::ProviderData(
-                "ECB response exceeded the maximum accepted payload size".to_string(),
+                crate::i18n::text("server-final-f62311ab8399").to_string(),
             ));
         }
         let mut bytes = Vec::new();
@@ -175,7 +175,7 @@ impl EcbImporter {
         {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES as usize {
                 return Err(ExchangeRateError::ProviderData(
-                    "ECB response exceeded the maximum accepted payload size".to_string(),
+                    crate::i18n::text("server-final-f62311ab8399").to_string(),
                 ));
             }
             bytes.extend_from_slice(&chunk);
@@ -303,12 +303,12 @@ async fn persist_successful_batch_in_transaction(
     };
     let observation_count = i32::try_from(payload.observations.len()).map_err(|_| {
         ExchangeRateError::ProviderData(
-            "ECB observation count does not fit the database representation".to_string(),
+            crate::i18n::text("server-final-a8be288dbec3").to_string(),
         )
     })?;
     let inserted_count = i32::try_from(inserted_observation_count).map_err(|_| {
         ExchangeRateError::ProviderData(
-            "ECB inserted-observation count does not fit the database representation".to_string(),
+            crate::i18n::text("server-final-ffc2bf74c2e2").to_string(),
         )
     })?;
     let stored_inserted_count = sqlx::query_scalar::<_, i64>(
@@ -319,7 +319,7 @@ async fn persist_successful_batch_in_transaction(
     .await?;
     if stored_inserted_count != i64::from(inserted_count) {
         return Err(ExchangeRateError::ProviderData(
-            "ECB inserted observation count does not match persisted observations".to_string(),
+            crate::i18n::text("server-final-f391db7532fe").to_string(),
         ));
     }
     let completion = sqlx::query(
@@ -342,7 +342,7 @@ async fn persist_successful_batch_in_transaction(
     .await?;
     if completion.rows_affected() != 1 {
         return Err(ExchangeRateError::ProviderData(
-            "ECB import batch was not in the running state".to_string(),
+            crate::i18n::text("server-final-9f0f79c84e9f").to_string(),
         ));
     }
 
@@ -404,38 +404,22 @@ fn validate_import_payload(
     }
     if !is_sha256_hex(&payload.source_payload_hash) {
         return Err(ExchangeRateError::ProviderData(
-            "ECB source payload hash must be a lowercase SHA-256 hash".to_string(),
+            crate::i18n::text("server-final-ed6bbc40443c").to_string(),
         ));
     }
     let mut observations = HashSet::new();
     for observation in &payload.observations {
         if observation.rate_date < from || observation.rate_date > through {
-            return Err(ExchangeRateError::ProviderData(format!(
-                "ECB observation {} {} is outside the requested range",
-                observation.rate_date,
-                observation.currency.code()
-            )));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-6e32c8991f55", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
         }
         if observation.units_per_eur <= rust_decimal::Decimal::ZERO {
-            return Err(ExchangeRateError::ProviderData(format!(
-                "ECB observation {} {} must have a positive rate",
-                observation.rate_date,
-                observation.currency.code()
-            )));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-1eaebece3987", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
         }
         if !is_sha256_hex(&observation.observation_hash) {
-            return Err(ExchangeRateError::ProviderData(format!(
-                "ECB observation {} {} has an invalid hash",
-                observation.rate_date,
-                observation.currency.code()
-            )));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-d49b5d8b8beb", &[("v0", format!("{}", observation.rate_date)), ("v1", format!("{}", observation.currency.code()))])));
         }
         if !observations.insert((observation.rate_date, observation.currency)) {
-            return Err(ExchangeRateError::ProviderData(format!(
-                "ECB import contains duplicate observation {} on {}",
-                observation.currency.code(),
-                observation.rate_date
-            )));
+            return Err(ExchangeRateError::ProviderData(crate::i18n::text_args("server-final-30aeb9a128ad", &[("v0", format!("{}", observation.currency.code())), ("v1", format!("{}", observation.rate_date))])));
         }
     }
     Ok(())

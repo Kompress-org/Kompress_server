@@ -41,7 +41,7 @@ pub async fn delete_profile(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
 
     let profile_tables = sqlx::query_as::<_, ProfileTable>(
         r#"SELECT id, table_name, table_kind
@@ -204,7 +204,7 @@ pub async fn delete_profile(
 
     Ok(DeleteProfileResponse {
         success: true,
-        message: format!("Profile '{profile_name}' was successfully removed"),
+        message: crate::i18n::text_args("server-final-151fd50609f7", &[("v0", format!("{}", profile_name))]),
         tables_deleted: profile_tables
             .iter()
             .filter(|table| table.table_kind == ManagedTableKind::Dynamic)
@@ -229,7 +229,7 @@ async fn reject_profile_table_data(
     }
 
     if !tables_with_data.is_empty() {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c37e5a0b4cea", &[("v0", format!("{}", tables_with_data.join(", ")))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c37e5a0b4cea", &[("v0", format!("{}", tables_with_data.join(", ")))]));
     }
 
     Ok(())

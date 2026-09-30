@@ -327,7 +327,7 @@ pub(super) async fn preview(
                 value.to_string()
             }
             _ => {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8569ce0a70b4", &[("v0", format!("{}", names.alias(physical)?))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8569ce0a70b4", &[("v0", format!("{}", names.alias(physical)?))]));
             }
         };
         row.insert(physical.clone(), value);

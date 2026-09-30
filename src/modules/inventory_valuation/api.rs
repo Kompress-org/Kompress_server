@@ -713,7 +713,7 @@ pub(super) async fn refresh(pool: &PgPool, context: &OperationContext<'_>) -> Re
         let pools: Vec<(i64, Option<i64>)> = sqlx::query_as("SELECT id, active_calculation_id FROM inventory_pools WHERE schema_id = $1 ORDER BY id")
             .bind(schema).fetch_all(&mut *attempt).await.map_err(crate::error::internal)?;
         for (pool_id, calculation_id) in pools {
-            let calculation_id = calculation_id.ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-6e3483d463a9", &[("v0", format!("{}", pool_id))])))?;
+            let calculation_id = calculation_id.ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6e3483d463a9", &[("v0", format!("{}", pool_id))]))?;
             let calculation = calculation::load(&mut *attempt, schema, pool_id, calculation_id).await?;
             let result = calculation.snapshot.verify()?;
             for target in quantity_target::load(&mut attempt, schema, pool_id).await? {
@@ -725,7 +725,7 @@ pub(super) async fn refresh(pool: &PgPool, context: &OperationContext<'_>) -> Re
                     let mut targets = quantity_warning_targets(&mut attempt, schema, &target, entry.as_ref().map(|entry| entry.id), &result).await?;
                     targets.dedup();
                     return Err(RefreshFailure {
-                        status: Status::failed_precondition(crate::i18n::text_args("server-template-3c0a4dbebbbd", &[("v0", format!("{}", actual)), ("v1", format!("{}", expected))])),
+                        status: crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3c0a4dbebbbd", &[("v0", format!("{}", actual)), ("v1", format!("{}", expected))]),
                         targets, reason: WarningReason::QuantityMismatch,
                     });
                 }

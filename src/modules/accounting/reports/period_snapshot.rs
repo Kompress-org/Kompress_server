@@ -98,7 +98,7 @@ pub(crate) async fn load_period_snapshot_on(
         crate::error::internal(format!("Failed to load accounting report currency: {error}"))
     })?
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-54e354650759", &[("v0", format!("{}", period_id))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-54e354650759", &[("v0", format!("{}", period_id))])
     })?;
 
     let balances = match status {

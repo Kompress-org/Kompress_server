@@ -14,7 +14,7 @@ fn decode(settings: &BlueprintSettings) -> Result<RateSettings, Status> {
     serde_json::from_value(serde_json::to_value(settings).map_err(|error| {
         crate::error::internal(format!("Failed to encode rate settings: {error}"))
     })?)
-    .map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-3df16302bdbb", &[("v0", format!("{}", error))])))
+    .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3df16302bdbb", &[("detail0", format!("{}", error))]))
 }
 
 impl ProfileBlueprint for RateBlueprint {

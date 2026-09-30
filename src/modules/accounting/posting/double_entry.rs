@@ -34,7 +34,7 @@ impl std::str::FromStr for AccountSide {
         match value {
             "debit" => Ok(Self::Debit),
             "credit" => Ok(Self::Credit),
-            _ => Err(format!("Invalid journal line side '{value}'")),
+            _ => Err(crate::i18n::text_args("server-extra-8b87f14f2bac", &[("v0", format!("{}", value))])),
         }
     }
 }
@@ -71,10 +71,7 @@ impl PostingLine {
         description: String,
     ) -> Result<Self, String> {
         if description.chars().count() > MAX_LINE_DESCRIPTION_LENGTH {
-            return Err(format!(
-                "Posting line description cannot exceed {} characters",
-                MAX_LINE_DESCRIPTION_LENGTH
-            ));
+            return Err(crate::i18n::text_args("server-extra-24235aa16e8f", &[("v0", format!("{}", MAX_LINE_DESCRIPTION_LENGTH))]));
         }
         // A line carries a side plus a signed amount. A negative amount is a
         // contra movement on its own side, not a movement on the opposite side,
@@ -82,11 +79,7 @@ impl PostingLine {
         // a single line is not the unit that has to move value; the posting it
         // belongs to is, and `PostingPlan::validate` enforces that.
         if money.round(money.currency().exponent, Round::HalfUp) != money {
-            return Err(format!(
-                "Posting amount cannot contain more than {} decimal places for {}",
-                money.currency().exponent,
-                money.currency().iso_alpha_code
-            ));
+            return Err(crate::i18n::text_args("server-extra-7cfb6515c258", &[("v0", format!("{}", money.currency().exponent)), ("v1", format!("{}", money.currency().iso_alpha_code))]));
         }
 
         Ok(Self {
@@ -148,11 +141,7 @@ impl PostingPlan {
 
         for line in &self.lines {
             if line.money().currency() != currency {
-                return Err(format!(
-                    "All posting lines must use {}; found {}",
-                    currency.iso_alpha_code,
-                    line.currency_code()
-                ));
+                return Err(crate::i18n::text_args("server-extra-d94aced0d6cc", &[("v0", format!("{}", currency.iso_alpha_code)), ("v1", format!("{}", line.currency_code()))]));
             }
 
             match line.side() {

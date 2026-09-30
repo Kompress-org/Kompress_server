@@ -82,7 +82,7 @@ pub(crate) async fn accounting_currency(
     .map_err(|error| crate::error::internal(format!("Failed to resolve accounting currency: {error}")))?
     .flatten()
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-b7a9b99d2336", &[("v0", format!("{}", relations.profile_name()))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b7a9b99d2336", &[("v0", format!("{}", relations.profile_name()))])
     })
 }
 
@@ -105,7 +105,7 @@ pub(crate) async fn journal_lines_definition_id(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve journal line metadata: {error}")))?
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-4b0ffe877ca5", &[("v0", format!("{}", relations.profile_name()))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", relations.profile_name()))])
     })
 }
 
@@ -134,7 +134,7 @@ pub(super) async fn resolve_accounting_relations(
     .await
     .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))])
     })?;
     Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
 }
@@ -146,7 +146,7 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     find_accounting_relations_in_transaction(tx, profile_name)
         .await?
         .ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-4b0ffe877ca5", &[("v0", format!("{}", profile_name))])
         })
 }
 

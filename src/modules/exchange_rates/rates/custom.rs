@@ -31,9 +31,7 @@ pub(crate) async fn convert_with_custom_rate_on_connection(
 ) -> Result<DirectConversion, ExchangeRateError> {
     let foreign_currency = CurrencyCode::from_iso(original_money.currency());
     let provider = source(source_id).ok_or_else(|| {
-        ExchangeRateError::InvalidRateSelection(format!(
-            "Exchange-rate source '{source_id}' is not registered"
-        ))
+        ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-e5c35f56fff1", &[("v0", format!("{}", source_id))]))
     })?;
     let rate_date = provider.required_rate_date(context)?;
     let custom = custom_rate_on_connection(

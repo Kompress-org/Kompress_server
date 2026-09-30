@@ -284,7 +284,7 @@ async fn require_empty_processing_state(
          OR EXISTS (SELECT 1 FROM table_row_archives WHERE table_definition_id = $1)",
     ).bind(table_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if populated || dependent {
-        return Err(Status::failed_precondition("Catalog storage, links, and projections cannot change while this profile has rows, history, or script dependencies"));
+        return Err(Status::failed_precondition(crate::i18n::text("server-extra-17dcdf081275")));
     }
     Ok(())
 }
@@ -332,7 +332,7 @@ pub(super) fn configure(
     for storage in &spec.storage.columns {
         if saved_columns.iter().any(|column| column.physical_name == storage.physical_name) { continue; }
         let defaults = spec.defaults.columns.iter().find(|column| column.physical_name == storage.physical_name)
-            .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-0aed53c3aa19")))?;
         crate::table_definition::operations::post_table_definition::validate_column_alias(&defaults.display_name)?;
         if names.physical(&defaults.display_name).is_ok() {
             pending.push(defaults);
@@ -357,7 +357,7 @@ pub(super) fn configure(
     }
     let columns = spec.storage.columns.iter().map(|storage| {
         let defaults = spec.defaults.columns.iter().find(|column| column.physical_name == storage.physical_name)
-            .ok_or_else(|| Status::invalid_argument("Storage column has no module defaults"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-0aed53c3aa19")))?;
         let settings = saved_columns.iter().find(|column| column.physical_name == storage.physical_name);
         let display_name = names.alias(&storage.physical_name)?.to_string();
         Ok(ConfiguredColumn {
@@ -370,7 +370,7 @@ pub(super) fn configure(
         if physical == "id" { return Ok(physical.clone()); }
         columns.iter().find(|column| &column.storage.physical_name == physical)
             .map(|column| column.display_name.clone())
-            .ok_or_else(|| Status::failed_precondition("A configured row display column is no longer exposed"))
+            .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-2567ec8e35c9")))
     }).collect::<Result<Vec<_>, Status>>()?;
     Ok(TableConfiguration { columns, row_display_columns })
 }
@@ -421,7 +421,7 @@ pub(super) async fn register(
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let column_id = |name: &str| -> Result<i64, Status> {
         columns.iter().find(|(_, physical)| physical == name).map(|(id, _)| *id)
-            .ok_or_else(|| Status::invalid_argument(format!("Catalog column '{name}' is not exposed")))
+            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-ddff9763dbad", &[("v0", format!("{}", name))]))
     };
     let mut desired_links = spec.storage.links.iter().zip(targets).map(|(link, target)| {
         Ok((column_id(&link.column)?, target.table_id(table_id), link.version_column.clone()))
@@ -437,7 +437,7 @@ pub(super) async fn register(
         let link_id = column_id(&projection.link_column)?;
         let target_id = desired_links.iter().find(|(id, _, _)| *id == link_id)
             .map(|(_, target, _)| *target)
-            .ok_or_else(|| Status::invalid_argument("Projection link is not declared"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-d4ed59eeba8c")))?;
         let source = sqlx::query_as::<_, (i64, String, Option<i64>)>(
             "SELECT column_meta.id, column_meta.field_type, link.linked_table_id
              FROM table_definition_columns column_meta
@@ -445,9 +445,9 @@ pub(super) async fn register(
              WHERE column_meta.table_definition_id = $1 AND column_meta.physical_name = $2",
         ).bind(target_id).bind(&projection.source_column)
             .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-            .ok_or_else(|| Status::invalid_argument("Projection source column is not exposed by the target catalog"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-2c1166c6ce69")))?;
         let output = spec.storage.columns.iter().find(|column| column.physical_name == projection.output_column)
-            .ok_or_else(|| Status::invalid_argument("Projection output is not exposed"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-ae95c2daa4c8")))?;
         let output_target = desired_links.iter().find(|(id, _, _)| *id == output_id).map(|(_, target, _)| *target);
         let source_target = if target_id == table_id {
             desired_links.iter().find(|(id, _, _)| *id == source.0).map(|(_, target, _)| *target)
@@ -456,14 +456,14 @@ pub(super) async fn register(
             || crate::table_definition::models::map_field_type(&source.1)?
                 != crate::table_definition::models::map_field_type(&field_type(spec, output))?
         {
-            return Err(Status::invalid_argument("Projection source and output types or link targets differ"));
+            return Err(Status::invalid_argument(crate::i18n::text("server-extra-e073ad2212c6")));
         }
         let scripted: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM table_scripts WHERE table_definitions_id = $1 AND target_column = $2)",
         ).bind(table_id).bind(&projection.output_column)
             .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
         if scripted {
-            return Err(Status::failed_precondition("A scripted column cannot also be a linked projection"));
+            return Err(Status::failed_precondition(crate::i18n::text("server-extra-137e6ec64187")));
         }
         desired_projections.push((output_id, link_id, source.0));
     }
@@ -543,16 +543,16 @@ impl ModuleTableConfiguration {
         for column in &self.columns {
             crate::catalog::shared::aliasing::validate_visible_alias(&column.alias, "Column alias")?;
             if !physicals.insert(column.physical_name.as_str()) {
-                return Err(Status::invalid_argument("Module column occurs more than once"));
+                return Err(Status::invalid_argument(crate::i18n::text("server-extra-240936c3cfe9")));
             }
             names.insert(&column.alias, &column.physical_name)
-                .map_err(|_| Status::invalid_argument("Module column aliases are ambiguous"))?;
+                .map_err(|_| Status::invalid_argument(crate::i18n::text("server-extra-b18e2d5df08e")))?;
         }
         if self.row_display_override.as_ref().is_some_and(|columns| {
             let mut seen = std::collections::HashSet::new();
             columns.iter().any(|column| !physicals.contains(column.as_str()) || !seen.insert(column))
         }) {
-            return Err(Status::invalid_argument("Module row display references unknown or repeated columns"));
+            return Err(Status::invalid_argument(crate::i18n::text("server-extra-cde43bd3c513")));
         }
         for (keys, label) in [
             (self.validations.iter().map(|item| item.data_key.as_str()).collect::<Vec<_>>(), "validation"),
@@ -560,7 +560,7 @@ impl ModuleTableConfiguration {
         ] {
             let mut seen = std::collections::HashSet::new();
             if keys.iter().any(|key| !physicals.contains(key) || !seen.insert(key)) {
-                return Err(Status::invalid_argument(format!("Module {label} references unknown or repeated columns")));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-050c4a824f5e", &[("v0", format!("{}", label))]));
             }
         }
         Ok(())
@@ -633,14 +633,14 @@ pub(crate) async fn restore_configuration(
          WHERE definition.schema_id = $1 AND definition.table_name = $2 AND binding.owner_module = $3 AND definition.deleted = FALSE FOR UPDATE OF definition",
     ).bind(schema_id).bind(&configuration.table).bind(&configuration.module)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
-        .ok_or_else(|| Status::failed_precondition(format!("Module table '{}' is not provisioned", configuration.table)))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-a3ca8e714704", &[("v0", format!("{}", configuration.table))]))?;
     let columns = sqlx::query_as::<_, (String, i64, String)>(
         "SELECT physical_name, id, field_type FROM table_definition_columns WHERE table_definition_id = $1",
     ).bind(table_id).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     if columns.len() != configuration.columns.len() || configuration.columns.iter().any(|column| {
         !columns.iter().any(|(physical, _, field_type)| physical == &column.physical_name && field_type == &column.field_type)
     }) {
-        return Err(Status::failed_precondition(format!("Module table '{}' has a different column contract", configuration.table)));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-e094c821c2ce", &[("v0", format!("{}", configuration.table))]));
     }
     let ids = columns.into_iter().map(|(physical, id, _)| (physical, id)).collect::<std::collections::HashMap<_, _>>();
     let revision = sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
@@ -685,9 +685,9 @@ pub(crate) async fn restore_configuration(
     }
     for script in &configuration.scripts {
         let column = configuration.columns.iter().find(|column| column.physical_name == script.target_column)
-            .ok_or_else(|| Status::invalid_argument("Module script target is missing"))?;
+            .ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-09008872a05b")))?;
         if !column.field_type.eq_ignore_ascii_case(&script.target_column_type) {
-            return Err(Status::invalid_argument("Module script target type differs from the column"));
+            return Err(Status::invalid_argument(crate::i18n::text("server-extra-44fc6a2ee141")));
         }
         crate::table_script::operations::post::store_table_script(tx, crate::table_script::operations::post::ScriptDefinition {
             table_definition_id: table_id, target_column: script.target_column.clone(), script: script.script.clone(), description: script.description.clone(),

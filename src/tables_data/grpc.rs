@@ -145,7 +145,7 @@ pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) ->
         .metadata()
         .get(IDEMPOTENCY_KEY_HEADER)
         .ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-8fd58f263b0e", &[("v0", format!("{}", IDEMPOTENCY_KEY_HEADER))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8fd58f263b0e", &[("v0", format!("{}", IDEMPOTENCY_KEY_HEADER))])
         })?
         .to_str()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-78c3f34d7749"))
@@ -158,7 +158,7 @@ pub(crate) fn require_post_operation<T>(request: &Request<T>, now: Timestamp) ->
         .metadata()
         .get(OPERATION_CREATED_AT_HEADER)
         .ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-8fd58f263b0e", &[("v0", format!("{}", OPERATION_CREATED_AT_HEADER))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8fd58f263b0e", &[("v0", format!("{}", OPERATION_CREATED_AT_HEADER))])
         })?
         .to_str()
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-b78f705e927b"))?

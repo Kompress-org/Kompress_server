@@ -33,7 +33,7 @@ pub async fn create_custom_exchange_rates_table(
             .fetch_optional(&mut *tx)
             .await
             .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-            .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0193c743366f", &[("v0", format!("{}", profile_name))])))?;
+            .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0193c743366f", &[("v0", format!("{}", profile_name))]))?;
 
     let existing = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",

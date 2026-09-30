@@ -70,7 +70,7 @@ pub fn link_target(field_type: &str) -> Option<String> {
 pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
     let boolean_ledger = BooleanLedgerOperator::try_from(column.boolean_ledger).map_err(|_| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-2e94e74ca35c", &[("v0", format!("{}", column.name))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2e94e74ca35c", &[("v0", format!("{}", column.name))])
     })?;
     let has_boolean_ledger = matches!(
         boolean_ledger,
@@ -78,15 +78,15 @@ pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), St
     );
 
     if column.quantity_ledger && has_boolean_ledger {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7b6810d2be50", &[("v0", format!("{}", column.name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7b6810d2be50", &[("v0", format!("{}", column.name))]));
     }
     if column.quantity_ledger
         && !matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money")
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-95b7688f7437", &[("v0", format!("{}", column.name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-95b7688f7437", &[("v0", format!("{}", column.name))]));
     }
     if has_boolean_ledger && field_type != "boolean" {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f7727d9bd994", &[("v0", format!("{}", column.name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f7727d9bd994", &[("v0", format!("{}", column.name))]));
     }
     Ok(())
 }
@@ -276,7 +276,7 @@ impl GeneratedAliases {
                 .insert(generated_name.to_string(), name)
                 .is_some()
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-ae856d83944b", &[("v0", format!("{}", generated_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ae856d83944b", &[("v0", format!("{}", generated_name))]));
             }
         }
         Ok(Self { by_generated_name })
@@ -300,7 +300,7 @@ impl GeneratedAliases {
     fn reject_unclaimed(&self, claimed: &HashSet<String>) -> Result<(), Status> {
         for generated_name in self.by_generated_name.keys() {
             if !claimed.contains(generated_name) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-659ab5f0a7a1", &[("v0", format!("{}", generated_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-659ab5f0a7a1", &[("v0", format!("{}", generated_name))]));
             }
         }
         Ok(())
@@ -360,7 +360,7 @@ pub(crate) fn expand_generated_columns_with_modules(
             || column_types.iter().any(|spec| !spec.declarable && spec.describes(&column.field_type)))
             && column.linked_value.is_none()
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5f965e72e3bf", &[("v0", format!("{}", column.field_type))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5f965e72e3bf", &[("v0", format!("{}", column.field_type))]));
         }
         let field_type = column.field_type.to_ascii_lowercase();
         let source_name = column.name.clone();
@@ -394,7 +394,7 @@ pub(crate) fn expand_generated_columns_with_modules(
             if requested_names.contains(&canonical_alias(&name))
                 || !generated_names.insert(canonical_alias(&name))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4f552b12e18c", &[("v0", format!("{}", name)), ("v1", format!("{}", field_type.to_ascii_uppercase())), ("v2", format!("{}", source_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4f552b12e18c", &[("v0", format!("{}", name)), ("v1", format!("{}", field_type.to_ascii_uppercase())), ("v2", format!("{}", source_name))]));
             }
             expanded.push(ExpandedColumn {
                 definition: ColumnDefinition {
@@ -431,8 +431,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .unwrap_or(lower_field_type.as_str());
     if possible_temporal_kind == "user_datetime" {
         return Err(Status::invalid_argument(
-            "USER_DATETIME is temporarily disabled; use INSTANT, which resolves local input in \
-             the authenticated user's timezone",
+            crate::i18n::text("server-final-9838648ba36d"),
         ));
     }
     if TemporalKind::parse(possible_temporal_kind).is_ok() {
@@ -448,7 +447,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .iter()
         .find(|(key, _)| *key == lower_field_type.as_str())
         .map(|(_, sql_type)| sql_type.to_string())
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-4fea5ada3abe", &[("v0", format!("{}", field_type))])))
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4fea5ada3abe", &[("v0", format!("{}", field_type))]))
 }
 
 #[cfg(test)]

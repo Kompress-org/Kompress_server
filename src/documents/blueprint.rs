@@ -21,7 +21,7 @@ impl DocumentBlueprint {
             .get(self.0.module_id())
             .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-2c34b174b6c2"))?;
         serde_json::from_value(value.clone()).map_err(|error| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-b3309eb81145", &[("v0", format!("{}", error))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b3309eb81145", &[("detail0", format!("{}", error))])
         })
     }
 }
@@ -279,7 +279,7 @@ fn validate_contract(
             },
         )?;
         if digest(template.source_code.as_bytes()) != template.source_sha256 {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-0204e47e00e7", &[("v0", format!("{}", template.name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0204e47e00e7", &[("v0", format!("{}", template.name))]));
         }
         if template.source_code.is_empty() || template.source_code.len() > 1024 * 1024 {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f7ca67248a79"));
@@ -290,7 +290,7 @@ fn validate_contract(
             common::alias::canonical_table_name(&template.name),
             template.source_sha256.clone(),
         )) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-747eb29bc215", &[("v0", format!("{}", template.name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-747eb29bc215", &[("v0", format!("{}", template.name))]));
         }
         template_fields.insert(
             (
@@ -314,7 +314,7 @@ fn validate_contract(
             || (binding.source_global && binding.source_table.is_none())
             || binding.source_table.is_some() != binding.source_column.is_some()
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b74a38e67fef", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b74a38e67fef", &[("v0", format!("{}", binding.field_path))]));
         }
         let template_key = (
             common::alias::canonical_table_name(&binding.template_name),
@@ -324,12 +324,12 @@ fn validate_contract(
             .get(&template_key)
             .is_some_and(|fields| fields.contains(&binding.field_path))
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fc9543550a0a", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fc9543550a0a", &[("v0", format!("{}", binding.field_path))]));
         }
         if !binding_paths.insert((template_key.clone(), binding.field_path.clone()))
             || !binding_ordinals.insert((template_key.clone(), binding.ordinal))
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-9986537acf4c", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9986537acf4c", &[("v0", format!("{}", binding.field_path))]));
         }
         let table = tables
             .iter()
@@ -339,14 +339,14 @@ fn validate_contract(
                         == common::alias::canonical_table_name(&binding.table)
             })
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-059c4be568cd", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-059c4be568cd", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table))])
             })?;
         if !table
             .columns
             .iter()
             .any(|column| column.physical_name == binding.column)
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-89c93a7a99df", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table)), ("v2", format!("{}", binding.column))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-89c93a7a99df", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", binding.table)), ("v2", format!("{}", binding.column))]));
         }
         if let (Some(source_table), Some(source_column)) =
             (&binding.source_table, &binding.source_column)
@@ -366,14 +366,14 @@ fn validate_contract(
                             == common::alias::canonical_table_name(source_table)
                 })
                 .ok_or_else(|| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-3431531280b0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3431531280b0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table))])
                 })?;
             if !source
                 .columns
                 .iter()
                 .any(|column| column.physical_name == *source_column)
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-783c5df3e1d0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table)), ("v2", format!("{}", source_column))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-783c5df3e1d0", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table)), ("v2", format!("{}", source_column))]));
             }
             if !table.links.iter().any(|link| {
                 link.physical_column == binding.column
@@ -381,7 +381,7 @@ fn validate_contract(
                     && common::alias::canonical_table_name(&link.target_table)
                         == common::alias::canonical_table_name(source_table)
             }) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-343fe01e1317", &[("v0", format!("{}", binding.field_path))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-343fe01e1317", &[("v0", format!("{}", binding.field_path))]));
             }
         }
         if let Some(role) = binding.accounting_role {
@@ -390,7 +390,7 @@ fn validate_contract(
             if expected_column.as_deref() != Some(binding.column.as_str())
                 || binding.source_table.is_some()
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-69acfb9a3634", &[("v0", format!("{}", binding.field_path))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-69acfb9a3634", &[("v0", format!("{}", binding.field_path))]));
             }
         }
     }
@@ -420,10 +420,10 @@ fn validate_contract(
                     && template.source_sha256 == key.1
             })
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-88cede8029ac", &[("v0", format!("{}", enabled.template_name))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-88cede8029ac", &[("v0", format!("{}", enabled.template_name))])
             })?;
         if template.input_table_name != enabled.input_table_name {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-139fbbf17c24", &[("v0", format!("{}", enabled.template_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-139fbbf17c24", &[("v0", format!("{}", enabled.template_name))]));
         }
         let root = tables
             .iter()
@@ -433,17 +433,17 @@ fn validate_contract(
                         == common::alias::canonical_table_name(&enabled.root_table)
             })
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-7995fa69ab18", &[("v0", format!("{}", enabled.template_name)), ("v1", format!("{}", enabled.root_table))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7995fa69ab18", &[("v0", format!("{}", enabled.template_name)), ("v1", format!("{}", enabled.root_table))])
             })?;
         if !root.create
             || root.root_table.is_some()
             || common::alias::canonical_table_name(&root.name)
                 != common::alias::canonical_table_name(&enabled.input_table_name)
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7b14c413eb53", &[("v0", format!("{}", enabled.template_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7b14c413eb53", &[("v0", format!("{}", enabled.template_name))]));
         }
         if !enabled_names.insert(key.clone()) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e971e060b650", &[("v0", format!("{}", enabled.template_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e971e060b650", &[("v0", format!("{}", enabled.template_name))]));
         }
         for binding in blueprint.invoice_bindings.iter().filter(|binding| {
             common::alias::canonical_table_name(&binding.template_name) == key.0
@@ -480,7 +480,7 @@ fn validate_contract(
             .filter_map(|(binding_key, path)| (binding_key == &key).then_some(path))
             .collect::<HashSet<_>>();
         if declared.len() != bound.len() || !declared.iter().all(|path| bound.contains(path)) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-af794fb6a8bb", &[("v0", format!("{}", enabled.template_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-af794fb6a8bb", &[("v0", format!("{}", enabled.template_name))]));
         }
     }
     if binding_paths
@@ -767,7 +767,7 @@ async fn apply_invoice_bindings(
                 }
                 (None, None) => (None, None),
                 _ => {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2ad36f3d502c", &[("v0", format!("{}", binding.field_path))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2ad36f3d502c", &[("v0", format!("{}", binding.field_path))]));
                 }
             };
         repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
@@ -788,7 +788,7 @@ async fn find_column_id(
         "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 AND physical_name = $2",
     ).bind(table_id).bind(physical_name).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to resolve imported column"))?
-        .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))])))
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d7c30389fe8b", &[("v0", format!("{}", physical_name))]))
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -815,14 +815,14 @@ fn validate_physical_identifier(value: &str, kind: &str) -> Result<(), Status> {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7d0b2b63e80c", &[("v0", format!("{}", kind)), ("v1", format!("{}", value))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7d0b2b63e80c", &[("v0", format!("{}", kind)), ("v1", format!("{}", value))]));
     }
     Ok(())
 }
 fn table_id(ids: &BlueprintTableIds, global: bool, name: &str) -> Result<i64, Status> {
     ids.get(&(global, common::alias::canonical_table_name(name)))
         .copied()
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-1e6c49bb64fb", &[("v0", format!("{}", name))])))
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1e6c49bb64fb", &[("v0", format!("{}", name))]))
 }
 
 pub(crate) async fn copy_bindings(
@@ -891,7 +891,7 @@ async fn copied_table_id(
     sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2 AND deleted = FALSE")
         .bind(schema_id).bind(common::alias::canonical_table_name(name)).fetch_optional(&mut **tx).await
         .map_err(internal("Failed to resolve copied document table"))?
-        .ok_or_else(|| Status::failed_precondition(crate::i18n::text_args("server-template-31871f2ef07c", &[("v0", format!("{}", name))])))
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-31871f2ef07c", &[("v0", format!("{}", name))]))
 }
 
 

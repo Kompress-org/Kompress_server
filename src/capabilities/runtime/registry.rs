@@ -19,7 +19,7 @@ impl TryFrom<&str> for TableOwner {
             "core" => Ok(Self::Core),
             _ => registry().entries.into_iter().find(|module| module.id() == value)
                 .map(Self::Module)
-                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-2f57e1314a91", &[("v0", format!("{}", value))]))),
+                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2f57e1314a91", &[("v0", format!("{}", value))])),
         }
     }
 }
@@ -63,7 +63,7 @@ impl CapabilityRegistry {
                 let key = (module.migration_id(), common::alias::canonical_table_name(table.name()));
                 if let Some(previous) = registered.get(&key) {
                     if previous != &table {
-                        return Err(Status::failed_precondition("Providers declare different metadata for the same global library table"));
+                        return Err(Status::failed_precondition(crate::i18n::text("server-extra-045357563a6e")));
                     }
                     continue;
                 }
@@ -101,10 +101,10 @@ impl CapabilityRegistry {
         let mut unique = HashSet::new();
         for id in ids {
             if !unique.insert(id.as_str()) {
-                return Err(Status::invalid_argument(format!("Duplicate module '{id}'")));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-a7e65c3d3b78", &[("v0", format!("{}", id))]));
             }
             if !self.contains(id) {
-                return Err(Status::failed_precondition(format!("Module '{id}' is not installed")));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-37c41bad2c30", &[("v0", format!("{}", id))]));
             }
         }
         let selected = Self::new(self.entries.iter().copied().filter(|entry| unique.contains(entry.id())).collect());
@@ -120,7 +120,7 @@ impl CapabilityRegistry {
             for requested in module.requested_data() {
                 let export = exports.get(*requested)?;
                 if !self.contains(export.id().provider()) {
-                    return Err(Status::failed_precondition(format!("Module '{}' requires '{}' to be enabled", module.id(), export.id().provider())));
+                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-extra-7faf312f4171", &[("v0", format!("{}", module.id())), ("v1", format!("{}", export.id().provider()))]));
                 }
             }
         }
@@ -131,14 +131,14 @@ impl CapabilityRegistry {
         let mut formats = self.entries.iter().filter_map(|entry| entry.document_format());
         let format = formats.next();
         if formats.next().is_some() {
-            return Err(Status::failed_precondition("Select at most one document module per profile"));
+            return Err(Status::failed_precondition(crate::i18n::text("server-extra-2beac877a78c")));
         }
         Ok(format)
     }
 
     fn validate_conversion_selection(&self) -> Result<(), Status> {
         if self.entries.iter().filter(|entry| entry.currency_conversion().is_some()).count() > 1 {
-            return Err(Status::failed_precondition("Select only one currency-conversion module for this scope"));
+            return Err(Status::failed_precondition(crate::i18n::text("server-extra-b0ea5a3168a4")));
         }
         Ok(())
     }
@@ -146,7 +146,7 @@ impl CapabilityRegistry {
     pub(crate) fn currency_conversion(&self) -> Result<(&'static str, super::ModuleConversion), Status> {
         self.validate_conversion_selection()?;
         self.entries.iter().find_map(|entry| entry.currency_conversion().map(|provider| (entry.id(), provider)))
-            .ok_or_else(|| Status::failed_precondition("No currency-conversion module is enabled for this profile"))
+            .ok_or_else(|| Status::failed_precondition(crate::i18n::text("server-extra-2980b3f803f0")))
     }
 
     pub(in crate::capabilities) fn blueprints(&self) -> impl Iterator<Item = super::ModuleBlueprint> + '_ {
@@ -164,25 +164,25 @@ impl CapabilityRegistry {
         for entry in &self.entries {
             if !valid_name(entry.id()) || !ids.insert(entry.id()) {
                 return Err(Status::failed_precondition(
-                    "Invalid or duplicate capability ID",
+                    crate::i18n::text("server-extra-82f0880088a0"),
                 ));
             }
             for table in entry.system_tables() {
                 if !valid_name(table.name) || !system_tables.insert(table.name) {
-                    return Err(Status::failed_precondition("Invalid or duplicate capability system table"));
+                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-157a9378a605")));
                 }
             }
             for role in entry.column_roles() {
                 if !valid_name(role.name) || !column_roles.insert(role.name)
                     || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
-                    return Err(Status::failed_precondition("Invalid or duplicate capability column role"));
+                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-c95b02f65625")));
                 }
             }
             let mut operations = HashSet::new();
             for operation in entry.operations() {
                 if !valid_name(operation) || !operations.insert(operation) {
                     return Err(Status::failed_precondition(
-                        "Invalid or duplicate capability operation",
+                        crate::i18n::text("server-extra-cb3dd7355109"),
                     ));
                 }
             }
@@ -190,7 +190,7 @@ impl CapabilityRegistry {
                 if !valid_name(spec.name) || !types.insert(spec.name)
                     || crate::column_types::registry::CORE_COLUMN_TYPES.iter().any(|core| core.name == spec.name)
                 {
-                    return Err(Status::failed_precondition("Invalid or duplicate capability column type"));
+                    return Err(Status::failed_precondition(crate::i18n::text("server-extra-46dd5126fc75")));
                 }
             }
         }
@@ -200,7 +200,7 @@ impl CapabilityRegistry {
     pub(crate) fn require_modules(&self, ids: &[&str]) -> Result<(), Status> {
         for id in ids {
             if !self.contains(id) {
-                return Err(Status::failed_precondition(format!("Module '{id}' is not enabled for this scope")));
+                return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-73a793f299e9", &[("v0", format!("{}", id))]));
             }
         }
         Ok(())
@@ -215,12 +215,12 @@ impl CapabilityRegistry {
         for entry in &self.entries {
             if entry.id() == capability {
                 if !entry.operations().contains(&operation) {
-                    return Err(Status::not_found("Unknown capability operation"));
+                    return Err(Status::not_found(crate::i18n::text("server-extra-51e20560759a")));
                 }
                 return Ok(entry.id());
             }
         }
-        Err(Status::not_found("Unknown capability"))
+        Err(Status::not_found(crate::i18n::text("server-extra-92285355a122")))
     }
 
     /// Composable inside a larger domain workflow. The caller owns transaction
@@ -240,7 +240,7 @@ impl CapabilityRegistry {
                 return entry.execute(tx, context, operation, input).await;
             }
         }
-        Err(Status::not_found("Unknown capability"))
+        Err(Status::not_found(crate::i18n::text("server-extra-92285355a122")))
     }
 }
 

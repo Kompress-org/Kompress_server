@@ -29,14 +29,10 @@ pub fn validate_grant_rules(
     action: &str,
 ) -> Result<(), Status> {
     if !is_grantable_action(object, action) {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e8512c5c8d73", &[("v0", format!("{:?}", DATA_ACTIONS))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e8512c5c8d73", &[("v0", format!("{:?}", DATA_ACTIONS))]));
     }
     if !is_grantable_object(object) {
-        return Err(Status::invalid_argument(format!(
-            "'{object}' is not a grantable object; expected data:<profile>/<table>, \
-             data:<profile>/*, data:*, journal:<profile>, journal:*, exchange-rates:<profile> \
-             exchange-rates:*, diagnostics:internal-errors or diagnostics:internal-errors/<uuid>"
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-final-8a4483527f07", &[("v0", format!("{}", object))]));
     }
     if is_internal_error_object(object) && target_kind == RoleKind::Structural {
         return Err(crate::i18n::status(tonic::Code::PermissionDenied, "server-81d4b9c569ad"));
@@ -45,7 +41,7 @@ pub fn validate_grant_rules(
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2767e5f83e15"));
     }
     if !outranks(actor, target) {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
     }
     // A structural role may be handed what looks at data, what takes a copy
     // out, and the bulk load that fills a deployment -- but never the bare row
@@ -53,10 +49,7 @@ pub fn validate_grant_rules(
     // plane, and `insert` on its own is not grantable either: it arrives only
     // as the write an `import` grant carries, scoped to that grant's object.
     if target_kind == RoleKind::Structural && !STRUCTURAL_ACTIONS.contains(&action) {
-        return Err(Status::permission_denied(format!(
-            "Role '{target}' designs the system; it may be granted {STRUCTURAL_ACTIONS:?} on row \
-             data and nothing else"
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-final-1f0054b41665", &[("v0", format!("{}", target)), ("v1", format!("{:?}", STRUCTURAL_ACTIONS))]));
     }
     Ok(())
 }

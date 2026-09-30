@@ -21,7 +21,7 @@ pub(super) struct SourceColumn {
 impl SourceColumn {
     pub(super) fn require_link(&self) -> Result<i64, Status> {
         self.target_table.ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-ebd7ed9d6e82", &[("v0", format!("{}", self.alias))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ebd7ed9d6e82", &[("v0", format!("{}", self.alias))])
         })
     }
 
@@ -32,7 +32,7 @@ impl SourceColumn {
         {
             Ok(())
         } else {
-            Err(Status::invalid_argument(crate::i18n::text_args("server-template-1baa03e84500", &[("v0", format!("{}", self.alias)), ("v1", format!("{}", expected.join(" or ")))])))
+            Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1baa03e84500", &[("v0", format!("{}", self.alias)), ("v1", format!("{}", expected.join(" or ")))]))
         }
     }
 }

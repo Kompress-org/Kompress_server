@@ -19,7 +19,7 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => {
-            return Err(crate::i18n::text_args("server-template-048579f47836", &[("v0", format!("{}", config.dump_dir.display())), ("v1", format!("{}", error))]));
+            return Err(crate::i18n::text_args("server-template-048579f47836", &[("v0", format!("{}", config.dump_dir.display())), ("detail1", format!("{}", error))]));
         }
     };
     let mut archives = Vec::new();

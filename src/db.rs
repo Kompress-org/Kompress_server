@@ -258,7 +258,7 @@ where
         Err(std::env::VarError::NotPresent) => {
             default.ok_or_else(|| format!("{name} must be set"))
         }
-        Err(error) => Err(crate::i18n::text_args("server-template-f330554a2b46", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])),
+        Err(error) => Err(crate::i18n::text_args("server-template-f330554a2b46", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))])),
     }
 }
 

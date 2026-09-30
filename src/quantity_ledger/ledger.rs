@@ -62,7 +62,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
             .try_get("unit")
             .map_err(|error| crate::error::internal(format!("Failed to read quantity unit: {error}")))?;
         if previous_type != entry.quantity_type || previous_unit != entry.unit {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7791802b094e", &[("v0", format!("{}", entry.name)), ("v1", format!("{:?}", previous_type)), ("v2", format!("{}", previous_unit))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7791802b094e", &[("v0", format!("{}", entry.name)), ("v1", format!("{:?}", previous_type)), ("v2", format!("{}", previous_unit))]));
         }
         read_quantity_amount(&previous, "balance", previous_type, &previous_unit)?
     } else {
@@ -145,7 +145,7 @@ pub async fn get_current_quantity(
     .fetch_optional(pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load current quantity: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-b59b6fb95861", &[("v0", format!("{}", name))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-b59b6fb95861", &[("v0", format!("{}", name))]))?;
     entry_from_row(relation.profile_name(), &row)
 }
 

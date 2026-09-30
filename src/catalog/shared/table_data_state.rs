@@ -52,7 +52,7 @@ pub fn reject_if_table_has_rows(
     table_name: &str,
 ) -> Result<(), Status> {
     if has_rows {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6e4f2b1016d4", &[("v0", format!("{}", operation)), ("v1", format!("{}", profile_name)), ("v2", format!("{}", table_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6e4f2b1016d4", &[("v0", format!("{}", operation)), ("v1", format!("{}", profile_name)), ("v2", format!("{}", table_name))]));
     }
 
     Ok(())

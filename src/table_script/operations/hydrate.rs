@@ -131,19 +131,19 @@ pub async fn hydrate_script_dependencies(
                 if target_table != request.table_name =>
             {
                 let column = physical_column.clone().ok_or_else(|| {
-                    Status::failed_precondition(crate::i18n::text_args("server-template-8b6f9d4177b9", &[("v0", format!("{}", target_table))]))
+                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-8b6f9d4177b9", &[("v0", format!("{}", target_table))])
                 })?;
                 // Two links to one table read the same column through
                 // different rows, so the link is part of the identity.
                 let link_column = link_column.ok_or_else(|| {
-                    Status::failed_precondition(crate::i18n::text_args("server-template-b81de7f579aa", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))]))
+                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b81de7f579aa", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
                 })?;
                 if seen_columns.insert((link_column.clone(), column.clone())) {
                     let physical_name = physical_name.ok_or_else(|| {
-                        Status::failed_precondition(crate::i18n::text_args("server-template-cdcdd9a658d7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))]))
+                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-cdcdd9a658d7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
                     })?;
                     let field_type = field_type.ok_or_else(|| {
-                        Status::failed_precondition(crate::i18n::text_args("server-template-68cae9cc5cd7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))]))
+                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-68cae9cc5cd7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", column))])
                     })?;
                     requested_columns.push(RequestedColumnDependency {
                         target_table,
@@ -166,7 +166,7 @@ pub async fn hydrate_script_dependencies(
             ) => {
                 let column = match column {
                     Some(_) => Some(physical_column.clone().ok_or_else(|| {
-                        Status::failed_precondition(crate::i18n::text_args("server-template-056f531ca69d", &[("v0", format!("{}", target_table))]))
+                        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-056f531ca69d", &[("v0", format!("{}", target_table))])
                     })?),
                     None => None,
                 };
@@ -256,7 +256,7 @@ async fn hydrate_column_values(
         };
         let row_id = raw_row_id
             .parse::<i64>()
-            .map_err(|_| Status::invalid_argument(format!("Invalid '{}'", foreign_key)))?;
+            .map_err(|_| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-9dadf83d7e18", &[("v0", format!("{}", foreign_key))]))?;
         grouped
             .entry((column.target_table.clone(), row_id))
             .or_default()
@@ -306,14 +306,14 @@ async fn hydrate_column_values(
                 ))
             })?
             .ok_or_else(|| {
-                Status::not_found(crate::i18n::text_args("server-template-38fd602aecef", &[("v0", format!("{}", target_table)), ("v1", format!("{}", row_id))]))
+                crate::i18n::status_args(tonic::Code::NotFound, "server-template-38fd602aecef", &[("v0", format!("{}", target_table)), ("v1", format!("{}", row_id))])
             })?;
 
         for (index, column) in columns.into_iter().enumerate() {
             let value_name = format!("value_{}", index);
             let value = if column.field_type.eq_ignore_ascii_case("money") {
                 let currency = column.currency.as_deref().ok_or_else(|| {
-                    Status::failed_precondition(crate::i18n::text_args("server-template-c2889b96fb8c", &[("v0", format!("{}", column.target_table)), ("v1", format!("{}", column.column))]))
+                    crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c2889b96fb8c", &[("v0", format!("{}", column.target_table)), ("v1", format!("{}", column.column))])
                 })?;
                 crate::column_types::stored_decimal::read_optional(&row, value_name.as_str())
                     .map_err(|error| {

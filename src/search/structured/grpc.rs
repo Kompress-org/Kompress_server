@@ -46,7 +46,7 @@ impl Search2 for Search2Service {
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
             build_search_query(&self.db_pool, &req)
                 .await
-                .map_err(|e| Status::invalid_argument(crate::i18n::text_args("server-template-0f790b3396f1", &[("v0", format!("{}", e))])))?;
+                .map_err(|e| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-0f790b3396f1", &[("detail0", format!("{}", e))]))?;
 
         let rows = execute_query(
             &self.db_pool,

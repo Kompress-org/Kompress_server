@@ -21,15 +21,11 @@ pub fn validate_gtin_values(
             }
             Some(Kind::StringValue(gtin)) if gtin_format.check(gtin) => {}
             Some(Kind::StringValue(_)) => {
-                return Err(Status::invalid_argument(format!(
-                    "Invalid {} for '{}'",
-                    gtin_format.name(),
-                    column_name
-                )));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-f26bec2ed0e5", &[("v0", format!("{}", gtin_format.name())), ("v1", format!("{}", column_name))]));
             }
             Some(Kind::NullValue(_)) | None => {}
             _ => {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a2e3d548a199", &[("v0", format!("{}", column_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a2e3d548a199", &[("v0", format!("{}", column_name))]));
             }
         }
     }

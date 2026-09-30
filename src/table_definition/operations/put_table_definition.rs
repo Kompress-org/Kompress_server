@@ -116,7 +116,7 @@ pub async fn put_table_definition(
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5f04a247f33c"));
         }
         if !seen_remove_ids.insert(*id) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5e5ea5567014", &[("v0", format!("{}", id))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5e5ea5567014", &[("v0", format!("{}", id))]));
         }
     }
 
@@ -177,7 +177,7 @@ async fn execute_put(
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::ReplaceDefinition)?;
     if table.row_revision != expected_row_version {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", expected_row_version)), ("v1", format!("{}", table.row_revision))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", expected_row_version)), ("v1", format!("{}", table.row_revision))]));
     }
 
     let lock_sql = format!(
@@ -299,7 +299,7 @@ async fn rename_table(
     .await
     .map_err(|error| crate::error::internal(format!("Rename conflict lookup failed: {error}")))?;
     if conflict {
-        return Err(Status::already_exists(crate::i18n::text_args("server-template-81201ac1a73c", &[("v0", format!("{}", new_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-81201ac1a73c", &[("v0", format!("{}", new_name))]));
     }
 
     // Indexes are schema-scoped, so leaving their old table prefix behind
@@ -432,7 +432,7 @@ async fn remove_columns(
     let remove_ids = remove_column_ids.iter().copied().collect::<HashSet<_>>();
     for id in &remove_ids {
         if !by_id.contains_key(id) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-d6a164bfcda3", &[("v0", format!("{}", id)), ("v1", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6a164bfcda3", &[("v0", format!("{}", id)), ("v1", format!("{}", table_name))]));
         }
     }
 
@@ -451,7 +451,7 @@ async fn remove_columns(
             ))
         })?;
         if remove_ids.contains(parent_id) != remove_ids.contains(&column.id) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bd9e8dec00e8", &[("v0", format!("{}", column.display_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bd9e8dec00e8", &[("v0", format!("{}", column.display_name))]));
         }
     }
 
@@ -472,7 +472,7 @@ async fn remove_columns(
             && !remove_ids.contains(&projection.output_column_id)
         {
             let column = by_id[&projection.source_column_id];
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7f7908a6c70e", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", column.field_type))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7f7908a6c70e", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", column.field_type))]));
         }
     }
 
@@ -495,7 +495,7 @@ async fn remove_columns(
     if let Some((constraint, physical)) = incoming {
         let column = removed.iter().find(|column| column.physical_name == physical)
             .ok_or_else(|| crate::error::internal("Referenced removal column is missing"))?;
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2b0ca6e64a7b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", constraint)), ("v2", format!("{}", column.field_type))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2b0ca6e64a7b", &[("v0", format!("{}", column.display_name)), ("v1", format!("{}", constraint)), ("v2", format!("{}", column.field_type))]));
     }
     crate::capabilities::registry().remove_columns(
         tx, table.id, &removed.iter().map(|column| column.physical_name.as_str()).collect::<Vec<_>>(),

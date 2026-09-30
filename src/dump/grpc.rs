@@ -228,7 +228,7 @@ impl BackupService for BackupServiceImpl {
             .start_operation(
                 OperationKind::Backup,
                 Self::pgbackrest_job(&config, args),
-                "pgBackRest backup started",
+                &crate::i18n::text("server-backup-start"),
             )
             .await?;
         Ok(Response::new(operation))
@@ -248,7 +248,7 @@ impl BackupService for BackupServiceImpl {
             .start_operation(
                 OperationKind::Check,
                 Self::pgbackrest_job(&config, args),
-                "pgBackRest check started",
+                &crate::i18n::text("server-backup-check-start"),
             )
             .await?;
         Ok(Response::new(operation))
@@ -271,7 +271,7 @@ impl BackupService for BackupServiceImpl {
             .await
             .map_err(|error| crate::error::internal(format!("failed to identify database: {error}")))?;
         if connected != self.state.database.database_name {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7e751cc3ab43", &[("v0", format!("{}", self.state.database.database_name)), ("v1", format!("{}", connected))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7e751cc3ab43", &[("v0", format!("{}", self.state.database.database_name)), ("v1", format!("{}", connected))]));
         }
 
         let operation = self
@@ -280,7 +280,7 @@ impl BackupService for BackupServiceImpl {
                 OperationJob::PgDump {
                     database: self.state.database.clone(),
                 },
-                "pg_dump started",
+                &crate::i18n::text("server-dump-start"),
             )
             .await?;
         Ok(Response::new(operation))
@@ -386,7 +386,7 @@ impl BackupService for BackupServiceImpl {
         let operation = self.start_operation(
             OperationKind::Setup,
             OperationJob::PgBackRestSetup { pool: self.db_pool.clone() },
-            "pgBackRest setup started",
+            &crate::i18n::text("server-backup-setup-start"),
         ).await?;
         Ok(Response::new(operation))
     }
@@ -521,7 +521,7 @@ impl BackupServiceImpl {
         .await?;
         let pool = crate::db::create_pool(&target)
             .await
-            .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", database_name)), ("v1", format!("{}", error))])))?;
+            .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", database_name)), ("detail1", format!("{}", error))]))?;
         let restored = dump::restore(&self.state.dump_config, &target, &pool, &archive).await;
         pool.close().await;
         restored.map_err(Status::failed_precondition)?;
@@ -616,7 +616,7 @@ impl BackupServiceImpl {
                 match outcome {
                     Ok(outcome) if outcome.success => {
                         operation.status = OperationStatus::Succeeded as i32;
-                        operation.message = format!("{noun} succeeded");
+                        operation.message = crate::i18n::text_args("server-operation-succeeded", &[("label", noun.to_string())]);
                         operation.output = outcome.output;
                         // Where the operator can find what the operation wrote.
                         if let Some(artifact) = outcome.artifact {
@@ -626,12 +626,12 @@ impl BackupServiceImpl {
                     }
                     Ok(outcome) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = format!("{noun} failed");
+                        operation.message = crate::i18n::text_args("server-operation-failed", &[("label", noun.to_string())]);
                         operation.output = outcome.output;
                     }
                     Err(error) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = format!("failed to run {noun}");
+                        operation.message = crate::i18n::text_args("server-operation-start-failed", &[("label", noun.to_string())]);
                         operation.output = error.to_string();
                     }
                 }

@@ -18,7 +18,7 @@ pub(super) fn selection_for_request(request: &ConversionRequest) -> Result<Optio
     match &request.purpose {
         ConversionPurpose::Posting => request.options.as_ref().map(|options| {
             let selection = serde_json::from_str(&options.options_json)
-                .map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-ed84b47f03d9", &[("v0", format!("{}", error))])))?;
+                .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-ed84b47f03d9", &[("detail0", format!("{}", error))]))?;
             Selection::from_proto(selection).map(|selection| selection.to_proto())
         }).transpose(),
         ConversionPurpose::ClosingValuation { policy, source_id, reason } => {

@@ -62,7 +62,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     crate::catalog::shared::features::require(&mut **tx, resolved.table_definition_id,
         common::proto::komp_ac::table_definition::CatalogFeature::ColumnOptionAliases).await?;
     if row_version != request.expected_row_version {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", row_version))]));
     }
 
     let column = sqlx::query(
@@ -143,10 +143,10 @@ pub(crate) async fn execute_set_column_option_aliases(
                 value.as_str() == requested_value
             }
         }).cloned()).ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-f981c9637b3b", &[("v0", format!("{}", requested.value))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f981c9637b3b", &[("v0", format!("{}", requested.value))])
         })?;
         if !seen_values.insert(value.clone()) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4a5dc9d64ec9", &[("v0", format!("{}", value))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4a5dc9d64ec9", &[("v0", format!("{}", value))]));
         }
         let alias = crate::catalog::shared::aliasing::validate_visible_alias(
             &requested.alias,
@@ -157,10 +157,10 @@ pub(crate) async fn execute_set_column_option_aliases(
         }
         let canonical = canonical_alias(&alias);
         if canonical_values.contains(&canonical) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-43dcfc824fb5", &[("v0", format!("{}", alias))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-43dcfc824fb5", &[("v0", format!("{}", alias))]));
         }
         if !seen_aliases.insert(canonical) {
-            return Err(Status::already_exists(crate::i18n::text_args("server-template-bd23f0e3bc52", &[("v0", format!("{}", alias))])));
+            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-bd23f0e3bc52", &[("v0", format!("{}", alias))]));
         }
         aliases.push(OptionValueAlias { value, alias });
     }
@@ -227,7 +227,7 @@ pub(crate) async fn execute_set_column_option_aliases(
     .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
     Ok(SetColumnOptionAliasesResponse {
         success: true,
-        message: format!("Updated option aliases for {profile_name}.{table_name}"),
+        message: crate::i18n::text_args("server-final-f1feb5c48516", &[("v0", format!("{}", profile_name)), ("v1", format!("{}", table_name))]),
         column_id: request.column_id,
         aliases: crate::catalog::shared::option_aliases::public_aliases(
             &vocabulary.values,

@@ -47,17 +47,17 @@ fn order_projections(mut pending: Vec<ColumnDefinition>) -> Result<Vec<ColumnDef
 
 fn projection_from_column(mut column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
     let LinkedValueDefinition { link_column, source_column } = column.linked_value.take()
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-28bebcabf429", &[("v0", format!("{}", column.name))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-28bebcabf429", &[("v0", format!("{}", column.name))]))?;
     if !column.field_type.trim().is_empty()
         || column.rounding != MoneyRounding::None as i32
         || column.quantity_ledger
         || !column.currency.trim().is_empty()
         || column.boolean_ledger != 0
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-368b98705f38", &[("v0", format!("{}", column.name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-368b98705f38", &[("v0", format!("{}", column.name))]));
     }
     if link_column.is_empty() || source_column.is_empty() {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-28bebcabf429", &[("v0", format!("{}", column.name))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-28bebcabf429", &[("v0", format!("{}", column.name))]));
     }
     Ok(ProjectionDefinition {
         name: column.name,
@@ -86,7 +86,7 @@ pub(crate) async fn post_table_definition(
     for column in order_projections(projection_columns)? {
         let projection = projection_from_column(column)?;
         if definition.columns.iter().any(|column| column.name == projection.name) {
-            return Err(Status::already_exists(crate::i18n::text_args("server-template-2c11f872b97f", &[("v0", format!("{}", projection.name))])));
+            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-2c11f872b97f", &[("v0", format!("{}", projection.name))]));
         }
         let item = resolve_for_new_table(&mut tx, &definition, projection).await?;
         definition.columns.push(item.column.clone());
@@ -194,9 +194,9 @@ async fn resolve_for_new_table(
         .columns
         .iter()
         .find(|column| canonical_alias(&column.name) == canonical_alias(&projection.link_column))
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))]))?;
     projection.link_column = link.name.clone();
-    let target = link_target(&link.field_type).ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-182d7b9f95ef", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))])))?;
+    let target = link_target(&link.field_type).ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-182d7b9f95ef", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))]))?;
     let profile_name = if request.global {
         crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME
     } else {
@@ -221,7 +221,7 @@ async fn resolve_for_existing_table(
     validate_projection_names(&projection)?;
     projection.link_column = resolve_stored_display_name(tx, source_table_id, &projection.link_column)
         .await?
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))]))?;
     let row = sqlx::query(
         r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
            FROM table_definition_links link
@@ -235,7 +235,7 @@ async fn resolve_for_existing_table(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve projection link: {error}")))?
-    .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d1d827ef261e", &[("v0", format!("{}", projection.name)), ("v1", format!("{}", projection.link_column))]))?;
     resolve_source_column(
         tx,
         projection,
@@ -272,7 +272,7 @@ async fn resolve_target_column(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Projection target lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-fae56fa54aed", &[("v0", format!("{}", target_table))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-fae56fa54aed", &[("v0", format!("{}", target_table))]))?;
     resolve_source_column(
         tx,
         projection,
@@ -296,7 +296,7 @@ async fn resolve_source_column(
         &projection.source_column,
     )
     .await?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0c1e8dabf68c", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0c1e8dabf68c", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))]))?;
     let row = sqlx::query(
         r#"SELECT source.id, source.physical_name, source.field_type,
                   source.rounding, source.currency
@@ -308,10 +308,10 @@ async fn resolve_source_column(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Projection source lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-0c1e8dabf68c", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))])))?;
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-0c1e8dabf68c", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))]))?;
     let field_type: String = row.try_get("field_type").map_err(row_error)?;
     if !is_projection_source_type(&field_type) {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2d01517a1caa", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2d01517a1caa", &[("v0", format!("{}", source_table)), ("v1", format!("{}", projection.source_column))]));
     }
     map_field_type(&field_type)?;
     let rounding = crate::column_types::money::read_rounding(&row, "rounding").map_err(row_error)?;
@@ -503,7 +503,7 @@ async fn backfill_projection(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to validate projection backfill: {error}")))?;
     if unresolved != 0 {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6d2eb50fead3", &[("v0", format!("{}", projection.definition.name)), ("v1", format!("{}", unresolved))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6d2eb50fead3", &[("v0", format!("{}", projection.definition.name)), ("v1", format!("{}", unresolved))]));
     }
     let output_link_version: Option<String> = metadata.try_get("output_link_version").map_err(row_error)?;
     let source_link_version: Option<String> = metadata.try_get("source_link_version").map_err(row_error)?;
@@ -563,7 +563,7 @@ async fn backfill_projection(
             .await
             .map_err(|error| crate::error::internal(format!("Failed to validate linked values: {error}")))?
         {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-0a99174da663", &[("v0", format!("{}", projection.definition.name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-0a99174da663", &[("v0", format!("{}", projection.definition.name))]));
         }
     }
     Ok(())

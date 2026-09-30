@@ -45,10 +45,7 @@ impl DirectRateSource for EcbDirectRateSource {
         request: DirectRateRequest,
     ) -> Result<OfficialRateObservation, ExchangeRateError> {
         if !self.supports_pair(request.accounting_currency, request.foreign_currency) {
-            return Err(ExchangeRateError::InvalidRateSelection(format!(
-                "ECB supports direct conversion from its published currencies into EUR, not {}/{}",
-                request.foreign_currency, request.accounting_currency
-            )));
+            return Err(ExchangeRateError::InvalidRateSelection(crate::i18n::text_args("server-final-346656ed3f5e", &[("v0", format!("{}", request.foreign_currency)), ("v1", format!("{}", request.accounting_currency))])));
         }
         let rate_date = required_publication_date(request.context)?;
         let observation = ecb_observation_on_connection(
@@ -77,7 +74,7 @@ impl DirectRateSource for EcbDirectRateSource {
             || observation.rate_date != required_publication_date(context)?
         {
             return Err(ExchangeRateError::InvalidEvidence(
-                "official ECB evidence does not match its direct-rate request".to_string(),
+                crate::i18n::text("server-final-62a14e9a4987").to_string(),
             ));
         }
         let row = sqlx::query(
@@ -96,7 +93,7 @@ impl DirectRateSource for EcbDirectRateSource {
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| {
-            ExchangeRateError::InvalidEvidence("ECB observation does not exist".to_string())
+            ExchangeRateError::InvalidEvidence(crate::i18n::text("server-final-508c27dc1cdd").to_string())
         })?;
         if row.try_get::<String, _>("source_id")? != observation.source_id
             || row.try_get::<String, _>("accounting_currency")?
@@ -117,7 +114,7 @@ impl DirectRateSource for EcbDirectRateSource {
                 != super::status::ImportBatchStatus::Succeeded
         {
             return Err(ExchangeRateError::InvalidEvidence(
-                "ECB observation does not match immutable storage".to_string(),
+                crate::i18n::text("server-final-2c438ff97f56").to_string(),
             ));
         }
         Ok(())

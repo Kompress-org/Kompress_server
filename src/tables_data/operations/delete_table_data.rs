@@ -97,7 +97,7 @@ async fn delete_table_data_attempt(
         })?;
 
     let Some(previous_row) = previous_row else {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-a01f3bb8d323", &[("v0", format!("{}", request.record_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-a01f3bb8d323", &[("v0", format!("{}", request.record_id))]));
     };
     let current_revision: i64 = previous_row
         .try_get("row_revision")

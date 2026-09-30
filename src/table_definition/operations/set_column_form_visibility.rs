@@ -68,7 +68,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     crate::catalog::shared::features::CatalogFeatures::new(table.table_kind, &source.relation, source.storage.as_ref())
         .require(common::proto::komp_ac::table_definition::CatalogFeature::ColumnFormVisibility)?;
     if table.row_revision != request.expected_row_version {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7354ec7031c8", &[("v0", format!("{}", request.expected_row_version)), ("v1", format!("{}", table.row_revision))]));
     }
 
     let column = sqlx::query(
@@ -82,7 +82,7 @@ pub(crate) async fn execute_set_column_form_visibility(
     .await
     .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
     .ok_or_else(|| {
-        Status::invalid_argument(crate::i18n::text_args("server-template-d6a164bfcda3", &[("v0", format!("{}", request.column_id)), ("v1", format!("{}", table_name))]))
+        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d6a164bfcda3", &[("v0", format!("{}", request.column_id)), ("v1", format!("{}", table_name))])
     })?;
     let display_name: String = column
         .try_get("display_name")
@@ -93,7 +93,7 @@ pub(crate) async fn execute_set_column_form_visibility(
 
     if request.hidden_from_forms {
         if table.row_display_columns.iter().any(|name| name == &display_name) {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-7af2632090d1", &[("v0", format!("{}", display_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7af2632090d1", &[("v0", format!("{}", display_name))]));
         }
         let definitions = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns)
             .map_err(|error| crate::error::internal(format!("Failed to parse table columns: {error}")))?;
@@ -101,7 +101,7 @@ pub(crate) async fn execute_set_column_form_visibility(
             .iter()
             .any(|definition| definition.name == display_name && definition.required)
         {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-bdb7b8623a60", &[("v0", format!("{}", display_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-bdb7b8623a60", &[("v0", format!("{}", display_name))]));
         }
     }
 

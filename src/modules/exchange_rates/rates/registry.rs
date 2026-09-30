@@ -18,10 +18,7 @@ pub fn install_sources(
                 .iter()
                 .any(|registered| registered.id() == candidate.id())
         {
-            return Err(ExchangeRateError::InvalidConfiguration(format!(
-                "exchange-rate source IDs must be non-empty and unique; got '{}'",
-                candidate.id()
-            )));
+            return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-dec04697a3eb", &[("v0", format!("{}", candidate.id()))])));
         }
     }
     let registry = SOURCES.get_or_init(|| RwLock::new(BTreeMap::new()));
@@ -31,10 +28,7 @@ pub fn install_sources(
     for candidate in sources {
         if let Some(registered) = registry.get(candidate.id()) {
             if !std::ptr::eq(*registered, *candidate) {
-                return Err(ExchangeRateError::InvalidConfiguration(format!(
-                    "exchange-rate source '{}' is already registered by another implementation",
-                    candidate.id()
-                )));
+                return Err(ExchangeRateError::InvalidConfiguration(crate::i18n::text_args("server-extra-941961ae70c0", &[("v0", format!("{}", candidate.id()))])));
             }
         } else {
             registry.insert(candidate.id(), *candidate);

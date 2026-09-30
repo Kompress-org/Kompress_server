@@ -539,7 +539,7 @@ pub(super) fn quantity_target(
     column: Option<&api::QuantityColumnTarget>, ledger: &str, quantity_type: i32,
 ) -> Result<super::quantity_target::TargetSpec, Status> {
     if let Some(column) = column {
-        let record = column.record.as_ref().ok_or_else(|| Status::invalid_argument("Choose the stock quantity record"))?;
+        let record = column.record.as_ref().ok_or_else(|| Status::invalid_argument(crate::i18n::text("server-extra-6e953119fd7c")))?;
         return Ok(super::quantity_target::TargetSpec::Column(super::quantity_target::ColumnTarget {
             row: RecordIdentity { table_id: id(&record.table_id)?, row_id: id(&record.row_id)? }, column_id: id(&column.column_id)?,
         }));
@@ -547,7 +547,7 @@ pub(super) fn quantity_target(
     let quantity_type = match api::StockQuantityType::try_from(quantity_type) {
         Ok(api::StockQuantityType::Integer) => crate::quantity_ledger::QuantityType::Integer,
         Ok(api::StockQuantityType::Decimal) => crate::quantity_ledger::QuantityType::Decimal,
-        _ => return Err(Status::invalid_argument("Choose integer or decimal stock quantities")),
+        _ => return Err(Status::invalid_argument(crate::i18n::text("server-extra-4f6485c0acfb"))),
     };
     Ok(super::quantity_target::TargetSpec::Ledger { name: ledger.to_owned(), quantity_type })
 }

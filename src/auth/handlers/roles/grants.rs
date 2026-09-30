@@ -94,7 +94,7 @@ pub async fn revoke_permission(
     let target = validate_role_name(&payload.role)?.to_string();
 
     if !rbac::outranks(&actor, &target) {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
     }
 
     // Keep revocation atomic with removal for the same reason as granting.
@@ -125,7 +125,7 @@ pub async fn revoke_permission(
     .map_err(database_error)?;
 
     if !removed {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-d44e3f4d322b", &[("v0", format!("{}", target)), ("v1", format!("{}", payload.action)), ("v2", format!("{}", payload.object))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-d44e3f4d322b", &[("v0", format!("{}", target)), ("v1", format!("{}", payload.action)), ("v2", format!("{}", payload.object))]));
     }
 
     audit::succeeded(
@@ -167,7 +167,7 @@ pub async fn list_grantable_objects(
     let target_role = load_role(pool, &target).await?;
 
     if !rbac::outranks(&actor, &target) {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-8afd32158894", &[("v0", format!("{}", actor)), ("v1", format!("{}", target))]));
     }
 
     let target_kind =
@@ -348,7 +348,7 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
     .map_err(database_error)?;
 
     if !profile_exists {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-e927b7623722", &[("v0", format!("{}", profile))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-e927b7623722", &[("v0", format!("{}", profile))]));
     }
 
     let Some(table) = rbac::object_table(object) else {
@@ -377,10 +377,7 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
     .map_err(database_error)?;
 
     if !root_exists {
-        return Err(Status::not_found(format!(
-            "'{table}' is not a grantable table in profile '{profile}'; it either does not \
-             exist or belongs to another table's family, in which case grant the family root"
-        )));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-final-4a27ae17bf93", &[("v0", format!("{}", table)), ("v1", format!("{}", profile))]));
     }
 
     Ok(())

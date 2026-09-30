@@ -29,7 +29,7 @@ impl PortableBinding {
     fn business_columns(&self) -> Result<(&str, &str), Status> {
         match (self.customer_column.as_deref(), self.total_column.as_deref()) {
             (Some(customer), Some(total)) if !customer.trim().is_empty() && !total.trim().is_empty() => Ok((customer, total)),
-            _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-7ce563d49a6e", &[("v0", format!("{}", self.table))]))),
+            _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7ce563d49a6e", &[("v0", format!("{}", self.table))])),
         }
     }
 }
@@ -39,7 +39,7 @@ fn decode(settings: &BlueprintSettings) -> Result<Vec<PortableBinding>, Status> 
         .get("sales_bindings")
         .map(|value| {
             serde_json::from_value(value.clone()).map_err(|error| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-4530915b60b8", &[("v0", format!("{}", error))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4530915b60b8", &[("detail0", format!("{}", error))])
             })
         })
         .transpose()?
@@ -224,7 +224,7 @@ impl ProfileBlueprint for SalesBlueprint {
             let table = tables.iter().find(|table| !table.global && common::alias::canonical_table_name(&table.name) == common::alias::canonical_table_name(&binding.table))
                 .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-e15dedebc1d2"))?;
             let find_column = |alias: &str| table.columns.iter().find(|column| common::alias::canonical_alias(&column.display_name) == common::alias::canonical_alias(alias))
-                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-efca4d61b784", &[("v0", format!("{}", binding.table)), ("v1", format!("{}", alias))])));
+                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-efca4d61b784", &[("v0", format!("{}", binding.table)), ("v1", format!("{}", alias))]));
             let customer = find_column(customer)?;
             let total = find_column(total)?;
             if !table.links.iter().any(|link| link.physical_column == customer.physical_name) {
@@ -232,7 +232,7 @@ impl ProfileBlueprint for SalesBlueprint {
             }
             let required = table.validations.iter().find(|validation| validation.data_key == customer.physical_name)
                 .map(|validation| crate::table_validation::config::deserialize_field_validation(customer.display_name.clone(), validation.config.clone()))
-                .transpose().map_err(|error| Status::invalid_argument(crate::i18n::text_args("server-template-16bdc2e52f2b", &[("v0", format!("{}", error))])))?.is_some_and(|validation| validation.required);
+                .transpose().map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-16bdc2e52f2b", &[("detail0", format!("{}", error))]))?.is_some_and(|validation| validation.required);
             if !required { return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0d14baa95caf")); }
             if !total.field_type.eq_ignore_ascii_case("money") {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3410aabf302c"));

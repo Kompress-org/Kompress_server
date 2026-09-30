@@ -409,7 +409,7 @@ impl Replay<'_> {
         }
         if !remaining.is_zero() {
             *self.failure_reason = ReplayFailureReason::InsufficientStock;
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-11842a01df69", &[("v0", format!("{}", self.pool.item.table_id)), ("v1", format!("{}", self.pool.item.row_id)), ("v2", format!("{}", event.order.time)), ("v3", format!("{}", remaining)), ("v4", format!("{}", self.pool.unit))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-11842a01df69", &[("v0", format!("{}", self.pool.item.table_id)), ("v1", format!("{}", self.pool.item.row_id)), ("v2", format!("{}", event.order.time)), ("v3", format!("{}", remaining)), ("v4", format!("{}", self.pool.unit))]));
         }
         if kind == OutgoingKind::Delivery {
             let returnable = allocations
@@ -480,7 +480,7 @@ impl Replay<'_> {
         }
         if !remaining.is_zero() {
             *self.failure_reason = ReplayFailureReason::ExcessReturn;
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-794b08323520", &[("v0", format!("{}", issue.0)), ("v1", format!("{}", remaining)), ("v2", format!("{}", self.pool.unit))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-794b08323520", &[("v0", format!("{}", issue.0)), ("v1", format!("{}", remaining)), ("v2", format!("{}", self.pool.unit))]));
         }
         self.increase(location, quantity)?;
         self.layers.extend(restored);
@@ -613,7 +613,7 @@ impl Replay<'_> {
         let current = self.physical.entry(location).or_default();
         if *current < quantity {
             *self.failure_reason = ReplayFailureReason::InsufficientStock;
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-183490bf9e34", &[("v0", format!("{}", self.pool.item.table_id)), ("v1", format!("{}", self.pool.item.row_id)), ("v2", format!("{}", event.order.time)), ("v3", format!("{:?}", location)), ("v4", format!("{}", subtract(quantity, *current)?)), ("v5", format!("{}", self.pool.unit)), ("v6", format!("{}", event.id.0))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-183490bf9e34", &[("v0", format!("{}", self.pool.item.table_id)), ("v1", format!("{}", self.pool.item.row_id)), ("v2", format!("{}", event.order.time)), ("v3", format!("{:?}", location)), ("v4", format!("{}", subtract(quantity, *current)?)), ("v5", format!("{}", self.pool.unit)), ("v6", format!("{}", event.id.0))]));
         }
         *current = subtract(*current, quantity)?;
         Ok(())

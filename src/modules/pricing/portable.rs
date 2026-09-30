@@ -33,7 +33,7 @@ impl TableRef {
         let resolved =
             table_resolution::resolve_visible_table(connection, profile, &self.name).await?;
         if resolved.is_global != self.global {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-18ef47d771e0", &[("v0", format!("{}", self.name))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-18ef47d771e0", &[("v0", format!("{}", self.name))]));
         }
         Ok(resolved.table_definition_id)
     }
@@ -70,7 +70,7 @@ impl ColumnRef {
             .find(|column| common::alias::canonical_alias(&column.alias) == key)
             .map(|column| column.id)
             .ok_or_else(|| {
-                Status::failed_precondition(crate::i18n::text_args("server-template-08398fdc9626", &[("v0", format!("{}", self.table.name)), ("v1", format!("{}", self.alias))]))
+                crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-08398fdc9626", &[("v0", format!("{}", self.table.name)), ("v1", format!("{}", self.alias))])
             })
     }
 }
@@ -205,7 +205,7 @@ impl Configuration {
                 SourceRole::Price,
             ] {
                 if !source.columns.contains_key(&role) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-557c11586e46", &[("v0", format!("{}", source.name)), ("v1", format!("{}", role.field()))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-557c11586e46", &[("v0", format!("{}", source.name)), ("v1", format!("{}", role.field()))]));
                 }
             }
             for (role, column) in &source.columns {
@@ -278,7 +278,7 @@ impl Configuration {
                 BindingRole::Price,
             ] {
                 if !binding.columns.contains_key(&role) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c9d71c156dd8", &[("v0", format!("{}", binding.name)), ("v1", format!("{}", role.field()))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c9d71c156dd8", &[("v0", format!("{}", binding.name)), ("v1", format!("{}", role.field()))]));
                 }
             }
             for (role, column) in &binding.columns {

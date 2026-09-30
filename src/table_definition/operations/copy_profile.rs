@@ -315,10 +315,7 @@ fn success_message(
     target_profile_name: &str,
     warnings: &[String],
 ) -> String {
-    let mut message = format!(
-        "Copied profile '{}' to '{}' without table data",
-        source_profile_name, target_profile_name
-    );
+    let mut message = crate::i18n::text_args("server-copy-success", &[("source", source_profile_name.to_string()), ("target", target_profile_name.to_string())]);
 
     if !warnings.is_empty() {
         message.push_str(". Warnings: ");
@@ -336,7 +333,7 @@ fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>
     for table_name in table_names {
         let table_name = validate_table_identifier(&table_name, TableIdentifierKind::UserTable)?;
         if !seen.insert(common::alias::canonical_table_name(&table_name)) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-fbe50bed4fe1", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-fbe50bed4fe1", &[("v0", format!("{}", table_name))]));
         }
         validated.push(table_name);
     }
@@ -364,7 +361,7 @@ fn select_source_tables(
 
     for table_name in selected_table_names {
         if !available.contains(&common::alias::canonical_table_name(table_name)) {
-            return Err(Status::not_found(crate::i18n::text_args("server-template-80b5298f21ac", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-80b5298f21ac", &[("v0", format!("{}", table_name))]));
         }
     }
 
@@ -395,12 +392,9 @@ fn select_links(
             }
             if !selected_table_ids.contains(&link.linked_table_id) {
                 if target_existing_tables.contains_key(&common::alias::canonical_table_name(&link.linked_table_name)) {
-                    warnings.push(format!(
-                        "Table '{}' links to existing target table '{}'",
-                        link.source_table_name, link.linked_table_name
-                    ));
+                    warnings.push(crate::i18n::text_args("server-final-badc21b40bff", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))]));
                 } else {
-                    return Err(Status::failed_precondition(crate::i18n::text_args("server-template-c5e244907417", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c5e244907417", &[("v0", format!("{}", link.source_table_name)), ("v1", format!("{}", link.linked_table_name))]));
                 }
             }
             Ok(link)
@@ -507,7 +501,7 @@ fn ensure_selected_tables_do_not_exist(
 ) -> Result<(), Status> {
     for table in source_tables {
         if target_existing_tables.contains_key(&common::alias::canonical_table_name(&table.table_name)) {
-            return Err(Status::already_exists(crate::i18n::text_args("server-template-260c3244910f", &[("v0", format!("{}", table.table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-260c3244910f", &[("v0", format!("{}", table.table_name))]));
         }
     }
 

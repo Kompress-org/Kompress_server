@@ -70,7 +70,7 @@ impl SearchAdmin for SearchAdminService {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3eb3c1eb4cbe"));
         }
         if request.row_ids.len() > MAX_REINDEX_CHUNK_ROWS {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5d760f087d29", &[("v0", format!("{}", MAX_REINDEX_CHUNK_ROWS))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d760f087d29", &[("v0", format!("{}", MAX_REINDEX_CHUNK_ROWS))]));
         }
         if request.row_ids.iter().any(|row_id| *row_id <= 0) {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-084ba0e2aab0"));

@@ -262,21 +262,21 @@ async fn resolve_target(
         .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(tonic::Status::from)?;
     let link = resolved.link.ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-f60bdc4d19c7", &[("v0", format!("{}", effect.target_table))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-f60bdc4d19c7", &[("v0", format!("{}", effect.target_table))])
     })?;
 
     let foreign_key = link.display_name.clone();
     let row_id = row_data
         .get(&link.physical_name)
         .ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-12f3e2794a7a", &[("v0", format!("{}", foreign_key))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-12f3e2794a7a", &[("v0", format!("{}", foreign_key))])
         })?
         .parse::<i64>()
         .map_err(|_| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-7c907eacb149", &[("v0", format!("{}", foreign_key))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-7c907eacb149", &[("v0", format!("{}", foreign_key))])
         })?;
     if row_id <= 0 {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-bd3a72c3c206", &[("v0", format!("{}", foreign_key))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-bd3a72c3c206", &[("v0", format!("{}", foreign_key))]));
     }
 
     let row = sqlx::query(
@@ -300,7 +300,7 @@ async fn resolve_target(
         crate::error::internal(format!("Failed to resolve quantity ledger target: {error}"))
     })?
     .ok_or_else(|| {
-        Status::failed_precondition(crate::i18n::text_args("server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", effect.target_column))]))
+        crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", effect.target_column))])
     })?;
 
     let table_definition_id: i64 = row.try_get("id").map_err(internal_row_error)?;
@@ -320,10 +320,10 @@ async fn resolve_target(
         .iter()
         .find(|column| column.name == column_alias)
         .ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-eb378d83d787", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))])
         })?;
     if !column.quantity_ledger {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-360d355cfa99", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-360d355cfa99", &[("v0", format!("{}", resolved.target_table)), ("v1", format!("{}", column_alias))]));
     }
     let (quantity_type, unit) = quantity_metadata(
         column,
@@ -392,11 +392,11 @@ fn quantity_metadata(
             .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1fe38155b1a7"))?;
         crate::column_types::money::require_iso_currency_code(currency).map_err(Status::failed_precondition)?;
         if effect_currency != Some(currency) {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-3be1318feacb", &[("v0", format!("{}", currency))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3be1318feacb", &[("v0", format!("{}", currency))]));
         }
         return Ok((QuantityType::Money, currency.to_string()));
     }
-    Err(Status::failed_precondition(crate::i18n::text_args("server-template-586fb112ebc2", &[("v0", format!("{}", column.name)), ("v1", format!("{}", column.field_type))])))
+    Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-586fb112ebc2", &[("v0", format!("{}", column.name)), ("v1", format!("{}", column.field_type))]))
 }
 
 async fn lock_target_row(
@@ -419,10 +419,10 @@ async fn lock_target_row(
             ))
         })?
         .ok_or_else(|| {
-            Status::failed_precondition(crate::i18n::text_args("server-template-b819f795e35f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))]))
+            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b819f795e35f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))])
         })?;
     if deleted {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6447830af64f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6447830af64f", &[("v0", format!("{}", target.table_name)), ("v1", format!("{}", target.row_id))]));
     }
     crate::tables_data::operations::row_versioning::require_archive_for_linked_table(
         tx, target.table_definition_id, target.row_id, version,

@@ -137,7 +137,7 @@ fn resolve<'a>(data: &'a Value, path: &str) -> Result<&'a Value, Status> {
             .as_object()
             .and_then(|object| object.get(segment))
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-214d276982fe", &[("v0", format!("{}", path))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-214d276982fe", &[("v0", format!("{}", path))])
             })?;
     }
     Ok(value)
@@ -168,12 +168,12 @@ fn render_nodes(
                 Value::String(text) => append(output, text)?,
                 value @ (Value::Bool(_) | Value::Number(_)) => append(output, &value.to_string())?,
                 _ => {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a3ff710c9e93", &[("v0", format!("{}", path))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a3ff710c9e93", &[("v0", format!("{}", path))]));
                 }
             },
             Node::Collection { path, children } => {
                 let items = resolve(data, path)?.as_array().ok_or_else(|| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-2567fc6a1fab", &[("v0", format!("{}", path))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2567fc6a1fab", &[("v0", format!("{}", path))])
                 })?;
                 for item in items {
                     *remaining = remaining.checked_sub(1).ok_or_else(|| {

@@ -208,13 +208,13 @@ fn validate_admin_bundle(
     for table in tables {
         let collection_path = normalize_collection_path(&table.collection_path)?;
         if !expected_scopes.contains(&collection_path) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f975d462d6c3", &[("v0", format!("{}", table.collection_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f975d462d6c3", &[("v0", format!("{}", table.collection_path))]));
         }
         let definition = table.definition.ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-1343e8f1b537", &[("v0", format!("{}", table.collection_path))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1343e8f1b537", &[("v0", format!("{}", table.collection_path))])
         })?;
         if definition.profile_name != profile_name {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3551ff39f090", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", definition.profile_name)), ("v2", format!("{}", profile_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3551ff39f090", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", definition.profile_name)), ("v2", format!("{}", profile_name))]));
         }
         if definition.global {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f4f37525d3da"));
@@ -223,14 +223,14 @@ fn validate_admin_bundle(
             && canonical_table_name(&definition.table_name)
                 != canonical_table_name(input_table_name)
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-672e57049d75", &[("v0", format!("{}", input_table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-672e57049d75", &[("v0", format!("{}", input_table_name))]));
         }
         crate::capabilities::registry().validate_public_definition(&definition)?;
         if definitions_by_scope
             .insert(collection_path.clone(), definition.clone())
             .is_some()
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-65ae629c292f", &[("v0", format!("{}", table.collection_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-65ae629c292f", &[("v0", format!("{}", table.collection_path))]));
         }
         approved_tables.push(ApprovedTable {
             parent_collection_path: parent_by_scope
@@ -248,19 +248,19 @@ fn validate_admin_bundle(
     let mut table_names = HashSet::new();
     for table in &approved_tables {
         if !table_names.insert(canonical_table_name(&table.table_name)) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c8296470b292", &[("v0", format!("{}", table.table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c8296470b292", &[("v0", format!("{}", table.table_name))]));
         }
         if table.collection_path.is_some() {
             let parent = definitions_by_scope
                 .get(&table.parent_collection_path)
                 .ok_or_else(|| {
-                    Status::invalid_argument(crate::i18n::text_args("server-template-d717bf4b4486", &[("v0", format!("{}", table.parent_collection_path.as_deref().unwrap_or("root")))]))
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-d717bf4b4486", &[("v0", format!("{}", table.parent_collection_path.as_deref().unwrap_or("root")))])
                 })?;
             let expected_link = format!("link({})", parent.table_name);
             if !table.definition.columns.iter().any(|column| {
                 column.field_type.eq_ignore_ascii_case(&expected_link) && column.required
             }) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-a14840c4cbea", &[("v0", format!("{}", table.table_name)), ("v1", format!("{}", parent.table_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a14840c4cbea", &[("v0", format!("{}", table.table_name)), ("v1", format!("{}", parent.table_name))]));
             }
         }
     }
@@ -270,15 +270,15 @@ fn validate_admin_bundle(
     let mut approved_bindings = Vec::with_capacity(bindings.len());
     for (ordinal, binding) in bindings.into_iter().enumerate() {
         if !contract_set.contains(&binding.field_path) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-97a1f09c8489", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-97a1f09c8489", &[("v0", format!("{}", binding.field_path))]));
         }
         if !submitted_paths.insert(binding.field_path.clone()) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-2d11436e17cb", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-2d11436e17cb", &[("v0", format!("{}", binding.field_path))]));
         }
         let collection_path = normalize_collection_path(&binding.collection_path)?;
         let expected_scope = collection_paths(&binding.field_path)?.last().cloned();
         if collection_path != expected_scope {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f4f921757d01", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", expected_scope.as_deref().unwrap_or("root"))), ("v2", format!("{}", binding.collection_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f4f921757d01", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", expected_scope.as_deref().unwrap_or("root"))), ("v2", format!("{}", binding.collection_path))]));
         }
         let definition = definitions_by_scope.get(&collection_path).expect("validated scope");
         let accounting_role = AccountingBindingRole::from_proto(binding.accounting_role)?;
@@ -286,30 +286,30 @@ fn validate_admin_bundle(
         let source_table_name = binding.source_table_name.trim();
         let source_column_name = binding.source_column_name.trim();
         if source_table_name.is_empty() != source_column_name.is_empty() {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-5d8ae59dd8f1", &[("v0", format!("{}", binding.field_path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d8ae59dd8f1", &[("v0", format!("{}", binding.field_path))]));
         }
         match accounting_role {
             Some(role) => {
                 if !column_name.is_empty() {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-31b27070314b", &[("v0", format!("{}", binding.field_path))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-31b27070314b", &[("v0", format!("{}", binding.field_path))]));
                 }
                 if !source_table_name.is_empty() {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-87d27901bbc4", &[("v0", format!("{}", binding.field_path))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-87d27901bbc4", &[("v0", format!("{}", binding.field_path))]));
                 }
                 let role_definition = crate::capabilities::registry().column_role(role.as_str())?;
                 if !definition.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(role_definition.field_type)) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bc882e7feb4e", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", role_definition.field_type.to_ascii_uppercase()))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bc882e7feb4e", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", role_definition.field_type.to_ascii_uppercase()))]));
                 }
             }
             None => {
                 if column_name.is_empty() {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e5ce4b2ae798", &[("v0", format!("{}", binding.field_path))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e5ce4b2ae798", &[("v0", format!("{}", binding.field_path))]));
                 }
                 if !definition.columns.iter().any(|column| {
                     !crate::column_types::registry::column_type_catalog().iter().any(|spec| spec.compound && spec.describes(&column.field_type))
                         && canonical_alias(&column.name) == canonical_alias(column_name)
                 }) {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-7a3d1b996270", &[("v0", format!("{}", column_name)), ("v1", format!("{}", definition.table_name))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-7a3d1b996270", &[("v0", format!("{}", column_name)), ("v1", format!("{}", definition.table_name))]));
                 }
                 if !source_table_name.is_empty() {
                     let expected_link = format!("link({source_table_name})");
@@ -317,7 +317,7 @@ fn validate_admin_bundle(
                         canonical_alias(&column.name) == canonical_alias(column_name)
                     });
                     if !source_link.is_some_and(|column| column.field_type.eq_ignore_ascii_case(&expected_link)) {
-                        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-b46a209a2164", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table_name))])));
+                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b46a209a2164", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", source_table_name))]));
                     }
                 }
             }
@@ -339,7 +339,7 @@ fn validate_admin_bundle(
             .cloned()
             .collect::<Vec<_>>();
         missing.sort();
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-c93f54fb6d7f", &[("v0", format!("{}", missing.join(", ")))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c93f54fb6d7f", &[("v0", format!("{}", missing.join(", ")))]));
     }
     Ok(ApprovedBundle {
         tables: approved_tables,
@@ -353,7 +353,7 @@ fn normalize_collection_path(path: &str) -> Result<Option<String>, Status> {
         return Ok(None);
     }
     if !path.ends_with("[]") || collection_paths(path)?.last().map(String::as_str) != Some(path) {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-1d292343eebd", &[("v0", format!("{}", path))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d292343eebd", &[("v0", format!("{}", path))]));
     }
     Ok(Some(path.to_string()))
 }
@@ -446,7 +446,7 @@ async fn persist_approved_bindings(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| crate::error::internal(format!("Failed to resolve source field '{}.{}': {error}", source_table_name, source_column_name)))?
-                .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-88cb172e1f43", &[("v0", format!("{}", source_table_name)), ("v1", format!("{}", source_column_name))])))?;
+                .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-88cb172e1f43", &[("v0", format!("{}", source_table_name)), ("v1", format!("{}", source_column_name))]))?;
                 (Some(source.0), Some(source.1))
             }
             (None, None) => (None, None),
@@ -498,7 +498,7 @@ async fn load_global_template(
         format: row.5,
     })
     .ok_or_else(|| {
-        Status::not_found(crate::i18n::text_args("server-template-1cabc4c686d0", &[("v0", format!("{}", template_name)), ("v1", format!("{}", template_version_id))]))
+        crate::i18n::status_args(tonic::Code::NotFound, "server-template-1cabc4c686d0", &[("v0", format!("{}", template_name)), ("v1", format!("{}", template_version_id))])
     })
 }
 
@@ -557,10 +557,10 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-11a31deb07e6"));
         }
         if !paths.insert(path.clone()) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-879cdca373b7", &[("v0", format!("{}", path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-879cdca373b7", &[("v0", format!("{}", path))]));
         }
         if path.ends_with("[]") {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-147750973a39", &[("v0", format!("{}", path))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-147750973a39", &[("v0", format!("{}", path))]));
         }
         let collection_paths = collection_paths(&path)?;
         let mut parent_collection_path = None;

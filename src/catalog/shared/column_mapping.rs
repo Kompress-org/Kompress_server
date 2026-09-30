@@ -286,7 +286,7 @@ pub fn dangling_link_status(
         None => return None,
     };
 
-    Some(Status::invalid_argument(crate::i18n::text_args("server-template-f682a4e7518e", &[("v0", format!("{}", alias))])))
+    Some(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f682a4e7518e", &[("v0", format!("{}", alias))]))
 }
 
 #[cfg(test)]

@@ -101,7 +101,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
     if original_currency == accounting_currency {
         if selection.source == ExchangeRateSource::Manual {
             return Err(invalid(
-                "a manual rate cannot be applied to same-currency input",
+                crate::i18n::text("server-extra-37e1299bbf26").as_str(),
             ));
         }
         return Ok(DirectConversion {
@@ -124,7 +124,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
     .await?;
     if source_override && selection.reason.is_empty() {
         return Err(invalid(
-            "selecting a non-default rate source requires a reason",
+            crate::i18n::text("server-extra-8944f4187ee8").as_str(),
         ));
     }
     let mut conversion = match selection.source {
@@ -151,7 +151,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
         }
         ExchangeRateSource::Manual => {
             let provider = source(&source_id)
-                .ok_or_else(|| invalid("profile rate source is not registered"))?;
+                .ok_or_else(|| invalid(crate::i18n::text("server-extra-81e653197759").as_str()))?;
             let rate_date = provider.required_rate_date(selection.context)?;
             let quote = DirectQuote::new(
                 accounting_currency,
@@ -159,7 +159,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 original_currency,
                 selection
                     .manual_foreign_units
-                    .ok_or_else(|| invalid("manual rate is missing"))?,
+                    .ok_or_else(|| invalid(crate::i18n::text("server-extra-0c4f4754b597").as_str()))?,
             )?;
             DirectConversion {
                 original_money,
@@ -171,7 +171,7 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
                 source_id: source_id.clone(),
             }
         }
-        ExchangeRateSource::Unspecified => return Err(invalid("source is required")),
+        ExchangeRateSource::Unspecified => return Err(invalid(crate::i18n::text("server-extra-a0c008b65cdf").as_str())),
     };
     conversion.selection_reason = selection.reason;
     Ok(conversion)

@@ -194,7 +194,7 @@ pub(crate) fn expand_column(
             if requested_names.contains(&canonical_alias(name))
                 || !generated_names.insert(canonical_alias(name))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-34c320955266", &[("v0", format!("{}", name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-34c320955266", &[("v0", format!("{}", name))]));
             }
             // ACCOUNTING records its own relationships in
             // `table_accounting_definitions`, by physical column, so its
@@ -262,12 +262,12 @@ pub(crate) fn expand_column(
             // they are refused an alias for the same reason
             // `set_column_presentation` refuses to rename one.
             if aliases.is_aliased(name) {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e89076312065", &[("v0", format!("{}", name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e89076312065", &[("v0", format!("{}", name))]));
             }
             if requested_names.contains(&canonical_alias(name))
                 || !generated_names.insert(canonical_alias(name))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4c408c5823ca", &[("v0", format!("{}", name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4c408c5823ca", &[("v0", format!("{}", name))]));
             }
             expanded.push(ExpandedColumn::declared(ColumnDefinition {
                 name: name.to_string(),
@@ -289,7 +289,7 @@ pub(crate) fn expand_column(
         if requested_names.contains(&canonical_alias(&name))
             || !generated_names.insert(canonical_alias(&name))
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-8dfc565f2696", &[("v0", format!("{}", name)), ("v1", format!("{}", source_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8dfc565f2696", &[("v0", format!("{}", name)), ("v1", format!("{}", source_name))]));
         }
         expanded.push(ExpandedColumn::declared(column.clone()));
         expanded.push(ExpandedColumn::declared(ColumnDefinition {

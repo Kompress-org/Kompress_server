@@ -200,7 +200,7 @@ pub(crate) fn validate_no_target_column_self_reference(
             Ok(resolved) if resolved.link.is_none()
         );
         if reads_own_row && column == target_column {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-e24bd9257cd1", &[("v0", format!("{}", target_column)), ("v1", format!("{}", resolver.source_table()))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e24bd9257cd1", &[("v0", format!("{}", target_column)), ("v1", format!("{}", resolver.source_table()))]));
         }
     }
 
@@ -215,7 +215,7 @@ pub(crate) async fn validate_math_operations_column_types(
     expressions: &[ExprKind],
 ) -> Result<(), Status> {
     let column_refs = math_column_references(expressions)
-        .map_err(|e| Status::invalid_argument(crate::i18n::text_args("server-template-4522195289f1", &[("v0", format!("{}", e))])))?;
+        .map_err(|e| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4522195289f1", &[("detail0", format!("{}", e))]))?;
     // Columns live on the table a name resolves to, never on the name as
     // written: an alias such as `odberatel` is not the name of any table.
     let column_refs = column_refs
@@ -274,13 +274,13 @@ pub(crate) async fn validate_math_operations_column_types(
                     .iter()
                     .any(|&prohibited| normalized_type.starts_with(prohibited))
                 {
-                    return Err(Status::invalid_argument(crate::i18n::text_args("server-template-642549a3f733", &[("v0", format!("{}", column_name)), ("v1", format!("{}", column_type)), ("v2", format!("{}", table_name)), ("v3", format!("{}", MATH_PROHIBITED_TYPES.join(", ")))])));
+                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-642549a3f733", &[("v0", format!("{}", column_name)), ("v1", format!("{}", column_type)), ("v2", format!("{}", table_name)), ("v3", format!("{}", MATH_PROHIBITED_TYPES.join(", ")))]));
                 }
             } else {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3c6c94f795e7", &[("v0", format!("{}", column_name)), ("v1", format!("{}", table_name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3c6c94f795e7", &[("v0", format!("{}", column_name)), ("v1", format!("{}", table_name))]));
             }
         } else {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6284139cb278", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6284139cb278", &[("v0", format!("{}", table_name))]));
         }
     }
 
@@ -428,7 +428,7 @@ pub(crate) async fn validate_script_column_references(
                 }
             }
         } else {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-f912feac72d6", &[("v0", format!("{}", table_name))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f912feac72d6", &[("v0", format!("{}", table_name))]));
         }
     }
 
@@ -454,7 +454,7 @@ pub(crate) async fn validate_related_aggregates(
             *operation,
             AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max | AggregateOperation::Count | AggregateOperation::CountDistinct | AggregateOperation::Any | AggregateOperation::All
         ) {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-81cc0cd970c1", &[("v0", format!("{}", operation))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-81cc0cd970c1", &[("v0", format!("{}", operation))]));
         }
 
         let (table_id, columns) = sqlx::query_as::<_, (i64, serde_json::Value)>(
@@ -465,7 +465,7 @@ pub(crate) async fn validate_related_aggregates(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?
-        .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-1a0df6ce9207", &[("v0", format!("{}", table))])))?;
+        .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1a0df6ce9207", &[("v0", format!("{}", table))]))?;
         let columns = serde_json::from_value::<Vec<ColumnDefinition>>(physical_validation_columns(&mut *connection, table_id, columns).await?)
             .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
@@ -473,7 +473,7 @@ pub(crate) async fn validate_related_aggregates(
             .find(|definition| definition.name == column.as_str())
             .map(|definition| definition.field_type.to_lowercase())
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-28196db56695", &[("v0", format!("{}", table)), ("v1", format!("{}", column))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-28196db56695", &[("v0", format!("{}", table)), ("v1", format!("{}", column))])
             })?;
 
         if matches!(*operation, AggregateOperation::Sum | AggregateOperation::Min | AggregateOperation::Max)
@@ -481,10 +481,10 @@ pub(crate) async fn validate_related_aggregates(
             && field_type != "money"
             && field_type != "numeric"
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-91887bcf6080", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-91887bcf6080", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))]));
         }
         if matches!(*operation, AggregateOperation::Any | AggregateOperation::All) && field_type != "boolean" {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-03609f36ea4b", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-03609f36ea4b", &[("v0", format!("{}", operation)), ("v1", format!("{}", field_type)), ("v2", format!("{}", table)), ("v3", format!("{}", column))]));
         }
     }
     Ok(())
@@ -802,7 +802,7 @@ pub(crate) async fn validate_ledger_effect_targets(
         // table's row, so the name has to resolve to one.
         let resolved = resolver.resolve_stored(name_in_script).map_err(Status::from)?;
         if resolved.link.is_none() {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-3526bc4e64a4", &[("v0", format!("{}", name_in_script))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3526bc4e64a4", &[("v0", format!("{}", name_in_script))]));
         }
         let target_table = resolved.target_table;
         let columns = sqlx::query_scalar::<_, serde_json::Value>(
@@ -825,7 +825,7 @@ pub(crate) async fn validate_ledger_effect_targets(
             .iter()
             .find(|column| column.name == target_column.as_str())
             .ok_or_else(|| {
-                Status::invalid_argument(crate::i18n::text_args("server-template-b08f7033e7c7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", target_column))]))
+                crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-b08f7033e7c7", &[("v0", format!("{}", target_table)), ("v1", format!("{}", target_column))])
             })?;
         let boolean_effect = *operation == LedgerEffectOperation::Boolean;
         let valid_target = if boolean_effect {
@@ -836,11 +836,11 @@ pub(crate) async fn validate_ledger_effect_targets(
             column.quantity_ledger && !has_boolean_ledger(column)
         };
         if !valid_target {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-91965e146ec1", &[("v0", format!("{}", if boolean_effect {
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-91965e146ec1", &[("v0", format!("{}", if boolean_effect {
                     "Boolean ledger"
                 } else {
                     "Quantity ledger"
-                })), ("v1", format!("{}", target_table)), ("v2", format!("{}", target_column))])));
+                })), ("v1", format!("{}", target_table)), ("v2", format!("{}", target_column))]));
         }
     }
     Ok(())
@@ -877,7 +877,7 @@ pub(crate) async fn validate_money_expression(
                     (!column.currency.is_empty())
                         .then_some(column.currency.clone())
                         .ok_or_else(|| {
-                            Status::failed_precondition(crate::i18n::text_args("server-template-b85e3d81cda2", &[("v0", format!("{}", table)), ("v1", format!("{}", column.name))]))
+                            crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b85e3d81cda2", &[("v0", format!("{}", table)), ("v1", format!("{}", column.name))])
                         })?,
                 ))
             } else if crate::capabilities::registry().decimal_type(&column.field_type) {
@@ -918,7 +918,7 @@ pub(crate) async fn validate_money_expression(
         match result_type {
             ScriptValueType::Money(None) => Ok(()),
             ScriptValueType::Money(Some(currency)) if currency == expected_currency => Ok(()),
-            ScriptValueType::Money(Some(currency)) => Err(Status::invalid_argument(crate::i18n::text_args("server-template-c27753e8cc8e", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", currency))]))),
+            ScriptValueType::Money(Some(currency)) => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c27753e8cc8e", &[("v0", format!("{}", expected_currency)), ("v1", format!("{}", currency))])),
             _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-690affce408e")),
         }
     } else if matches!(result_type, ScriptValueType::Money(_)) {

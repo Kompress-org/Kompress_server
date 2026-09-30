@@ -90,7 +90,7 @@ pub async fn reset_user_password(
 
     let target = find_user_by_username(pool, &payload.username).await?;
     if !rbac::outranks(&actor_role, &target.role) {
-        return Err(Status::permission_denied(crate::i18n::text_args("server-template-519b0f843d89", &[("v0", format!("{}", actor_role)), ("v1", format!("{}", target.role))])));
+        return Err(crate::i18n::status_args(tonic::Code::PermissionDenied, "server-template-519b0f843d89", &[("v0", format!("{}", actor_role)), ("v1", format!("{}", target.role))]));
     }
 
     let password_hash = hash_password(&payload.new_password)
@@ -153,7 +153,7 @@ async fn find_user_by_username(pool: &PgPool, username: &str) -> Result<Password
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found(crate::i18n::text_args("server-template-6985203b7626", &[("v0", format!("{}", username))])))
+    .ok_or_else(|| crate::i18n::status_args(tonic::Code::NotFound, "server-template-6985203b7626", &[("v0", format!("{}", username))]))
 }
 
 fn database_error(error: sqlx::Error) -> Status {

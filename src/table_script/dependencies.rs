@@ -359,10 +359,7 @@ impl From<DependencyError> for Status {
             DependencyError::InvalidTableReference {
                 table_name,
                 script_context,
-            } => Status::not_found(format!(
-                "Table '{}' referenced in script '{}' does not exist",
-                table_name, script_context
-            )),
+            } => crate::i18n::status_args(tonic::Code::NotFound, "server-script-table-missing", &[("table", table_name), ("script", script_context)]),
             DependencyError::ScriptParseError { error } => {
                 Status::invalid_argument(format!("Script parsing failed: {}", error))
             }
@@ -400,10 +397,7 @@ impl DatabaseDependencyExtractor {
             .get(index)
             .and_then(ExprKind::to_string_literal)
             .ok_or_else(|| {
-                format!(
-                    "{} argument {} must be a string literal so its database dependency is static",
-                    function, index
-                )
+                crate::i18n::text_args("server-script-static-argument", &[("function", function.to_string()), ("position", index.to_string())])
             })
     }
 
@@ -531,10 +525,7 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
     fn visit_atom(&mut self, atom: &'a Atom) {
         if let Some(identifier) = atom.ident().map(|identifier| identifier.resolve()) {
             if is_database_function(identifier) {
-                self.set_error(format!(
-                    "{} may only be used as a direct call with string-literal database arguments",
-                    identifier
-                ));
+                self.set_error(crate::i18n::text_args("server-script-direct-call", &[("function", identifier.to_string())]));
             }
         }
     }

@@ -89,10 +89,10 @@ pub(super) fn validate_value(
     let kind: ReportDataType =
         enum_value(parameter.data_type, "parameter data type").map_err(Status::invalid_argument)?;
     if value.kind != kind || value.multiple != parameter.multiple {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-1aa68edebdb4", &[("v0", format!("{}", parameter.label))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1aa68edebdb4", &[("v0", format!("{}", parameter.label))]));
     }
     if value.values.len() > 500 || (!parameter.multiple && value.values.len() > 1) {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6fe6bc972fb4", &[("v0", format!("{}", parameter.label))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6fe6bc972fb4", &[("v0", format!("{}", parameter.label))]));
     }
     if !allow_missing
         && parameter.required
@@ -102,7 +102,7 @@ pub(super) fn validate_value(
                     || matches!(value, Scalar::Text(text) if text.trim().is_empty())
             }))
     {
-        return Err(Status::invalid_argument(crate::i18n::text_args("server-template-386826395381", &[("v0", format!("{}", parameter.label))])));
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-386826395381", &[("v0", format!("{}", parameter.label))]));
     }
     if !parameter.choices.is_empty() {
         let choices = parameter
@@ -123,7 +123,7 @@ pub(super) fn validate_value(
             .iter()
             .any(|value| !matches!(value, Scalar::Null) && !choices.contains(value))
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-6e419eb4d3e4", &[("v0", format!("{}", parameter.label))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-6e419eb4d3e4", &[("v0", format!("{}", parameter.label))]));
         }
     }
     Ok(())
@@ -146,7 +146,7 @@ pub(super) fn resolve(
                 .insert(binding.key.as_str(), &binding.values)
                 .is_some()
         {
-            return Err(Status::invalid_argument(crate::i18n::text_args("server-template-4b3ac8389d01", &[("v0", format!("{}", binding.key))])));
+            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4b3ac8389d01", &[("v0", format!("{}", binding.key))]));
         }
     }
     parameters

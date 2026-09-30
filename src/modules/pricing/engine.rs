@@ -93,7 +93,7 @@ pub(super) fn validate_revision(list: &PriceListRevision) -> Result<(), Status> 
                         .is_some_and(|right_dates| left_dates.overlaps(right_dates))
                 })
         {
-            return Err(Status::failed_precondition(crate::i18n::text_args("server-template-36c9466ebebb", &[("v0", format!("{}", left.id)), ("v1", format!("{}", right.id))])));
+            return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-36c9466ebebb", &[("v0", format!("{}", left.id)), ("v1", format!("{}", right.id))]));
         }
     }
     Ok(())

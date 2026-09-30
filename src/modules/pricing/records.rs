@@ -70,7 +70,7 @@ pub(super) fn id(row: &PhysicalRow<String>, physical: &str) -> Result<i64, Statu
         .ok()
         .filter(|id| *id > 0)
         .ok_or_else(|| {
-            Status::invalid_argument(crate::i18n::text_args("server-template-cee279334ce0", &[("v0", format!("{}", physical))]))
+            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-cee279334ce0", &[("v0", format!("{}", physical))])
         })
 }
 

@@ -52,6 +52,6 @@ pub(super) async fn resolve(
         "account" => Ok(columns.2),
         "debit" => Ok(columns.3),
         "credit" => Ok(columns.4),
-        _ => Err(Status::invalid_argument(crate::i18n::text_args("server-template-a4703463f542", &[("v0", format!("{}", role))]))),
+        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a4703463f542", &[("v0", format!("{}", role))])),
     }
 }

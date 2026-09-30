@@ -34,7 +34,7 @@ impl ColumnNames {
 
     pub fn physical(&self, alias: &str) -> Result<&str, Status> {
         self.physical_by_alias.get(&canonical_alias(alias)).map(String::as_str)
-            .ok_or_else(|| Status::invalid_argument(crate::i18n::text_args("server-template-9d4241e07afd", &[("v0", format!("{}", alias))])))
+            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9d4241e07afd", &[("v0", format!("{}", alias))]))
     }
 
     pub fn alias(&self, physical: &str) -> Result<&str, Status> {
@@ -60,7 +60,7 @@ impl<T> PhysicalRow<T> {
         for (name, value) in data {
             let resolved = names.physical(&name)?;
             if physical.insert(resolved.to_string(), value).is_some() {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-400afd157ef5", &[("v0", format!("{}", name))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-400afd157ef5", &[("v0", format!("{}", name))]));
             }
         }
         Ok(Self(physical))

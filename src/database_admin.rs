@@ -65,7 +65,7 @@ pub async fn create_database(
     .await
     .map_err(crate::error::internal)?;
     if exists {
-        return Err(Status::already_exists(crate::i18n::text_args("server-template-19ad2229f4a4", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::AlreadyExists, "server-template-19ad2229f4a4", &[("v0", format!("{}", name))]));
     }
 
     let statement = format!("CREATE DATABASE \"{name}\"");
@@ -88,23 +88,23 @@ pub async fn run_migrations(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-2e339a969616", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-2e339a969616", &[("v0", format!("{}", name))]));
     }
     let candidate_config = config.for_database(name.to_string());
     let pool = db::create_pool(&candidate_config)
         .await
-        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
     let before = inspect_database(&pool, name.to_string(), name == config.database_name).await?;
     if !before.application_database
         && before.applied_migrations == 0
         && database_has_application_objects(&pool).await?
     {
         pool.close().await;
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-883ff2f9add9", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-883ff2f9add9", &[("v0", format!("{}", name))]));
     }
     if before.migration_dirty {
         pool.close().await;
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-73ef7abeccd1", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-73ef7abeccd1", &[("v0", format!("{}", name))]));
     }
 
     MIGRATOR
@@ -124,18 +124,18 @@ pub async fn validate_restore_target(
     let name = validate_database_name(name)?;
     ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-d8a3b8671519", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-d8a3b8671519", &[("v0", format!("{}", name))]));
     }
 
     let candidate = config.for_database(name.to_string());
     let pool = db::create_pool(&candidate)
         .await
-        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
     let inspected = inspect_database(&pool, name.to_string(), false).await;
     pool.close().await;
     let info = inspected?;
     if !info.empty {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-fbdeb571794d", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-fbdeb571794d", &[("v0", format!("{}", name))]));
     }
     Ok(candidate)
 }
@@ -147,7 +147,7 @@ pub(crate) async fn inspect_named_database(
 ) -> Result<DatabaseInfo, Status> {
     let pool = db::create_pool(&config.for_database(name.to_string()))
         .await
-        .map_err(|error| Status::failed_precondition(crate::i18n::text_args("server-template-33452c37f15e", &[("v0", format!("{}", name)), ("v1", format!("{}", error))])))?;
+        .map_err(|error| crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-33452c37f15e", &[("v0", format!("{}", name)), ("detail1", format!("{}", error))]))?;
     let result = inspect_database(&pool, name.to_string(), active).await;
     pool.close().await;
     result
@@ -167,7 +167,7 @@ pub(crate) async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> R
     .await
     .map_err(crate::error::internal)?;
     if !owned {
-        return Err(Status::not_found(crate::i18n::text_args("server-template-bef1f2c922d9", &[("v0", format!("{}", name))])));
+        return Err(crate::i18n::status_args(tonic::Code::NotFound, "server-template-bef1f2c922d9", &[("v0", format!("{}", name))]));
     }
     Ok(())
 }

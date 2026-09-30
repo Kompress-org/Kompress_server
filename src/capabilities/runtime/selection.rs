@@ -150,7 +150,7 @@ pub(crate) async fn require_enabled_on(
     module: &str,
 ) -> Result<(), Status> {
     if !for_profile_on(connection, profile_name).await?.contains(module) {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))]));
     }
     Ok(())
 }
@@ -161,7 +161,7 @@ pub(crate) async fn require_enabled(
     module: &str,
 ) -> Result<(), Status> {
     if !for_profile(pool, profile_name).await?.contains(module) {
-        return Err(Status::failed_precondition(crate::i18n::text_args("server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))])));
+        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-6510a59da499", &[("v0", format!("{}", module)), ("v1", format!("{}", profile_name))]));
     }
     Ok(())
 }

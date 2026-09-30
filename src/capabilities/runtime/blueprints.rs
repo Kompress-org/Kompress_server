@@ -421,7 +421,7 @@ impl CapabilityRegistry {
         for key in settings.keys() {
             if !self.blueprints().any(|provider| provider.fields().contains(&key.as_str()))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-bab65f10f86f", &[("v0", format!("{}", key))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bab65f10f86f", &[("v0", format!("{}", key))]));
             }
         }
         for provider in self.blueprints() {
@@ -471,7 +471,7 @@ impl CapabilityRegistry {
         for key in table.settings.keys() {
             if !self.blueprints().any(|provider| provider.table_fields().contains(&key.as_str()))
             {
-                return Err(Status::invalid_argument(crate::i18n::text_args("server-template-499d61f91494", &[("v0", format!("{}", key))])));
+                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-499d61f91494", &[("v0", format!("{}", key))]));
             }
         }
         for provider in self.blueprints() {
