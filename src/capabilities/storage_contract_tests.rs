@@ -137,8 +137,13 @@ module_storage_contract_tests!(accounting, exchange_rates, documents_typst, docu
 
 #[sqlx::test(migrations = false)]
 async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {
-    crate::db::migrate(&pool).await.unwrap();
-    sqlx::query("INSERT INTO schemas (name) VALUES ('integration_contract')").execute(&pool).await.unwrap();
+    sqlx::migrate!().run(&pool).await.unwrap();
+    let inventory_storage_exists: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.inventory_accounting_rules') IS NOT NULL",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!inventory_storage_exists);
+    let schema_id: i64 = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('integration_contract') RETURNING id")
+        .fetch_one(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool.clone());
     let mut first_id = None;
     for (enabled, visible) in [
@@ -152,6 +157,11 @@ async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool
             enabled_modules: enabled.into_iter().map(str::to_string).collect(),
             accounting_currency: String::new(), data_access_updates: Vec::new(),
         }).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        crate::modules::accounting::provision_accounts_system_table(
+            &mut tx, schema_id, "integration_contract",
+        ).await.unwrap();
+        tx.commit().await.unwrap();
         let row: Option<(i64, String)> = sqlx::query_as(
             "SELECT definition.id, binding.owner_module FROM table_definitions definition
              JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id

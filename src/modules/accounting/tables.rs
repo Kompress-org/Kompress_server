@@ -87,7 +87,11 @@ pub(super) async fn register(
     if profile == crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME {
         return Ok(());
     }
+    let selected = crate::capabilities::for_profile_on(&mut **tx, profile).await?;
     for table in declarations() {
+        if table.required_modules().any(|module_id| !selected.contains(module_id)) {
+            continue;
+        }
         crate::catalog::module_tables::registration::register_exposed(
             tx, "accounting", schema_id, profile, &table,
         ).await?;
