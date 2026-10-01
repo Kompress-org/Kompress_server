@@ -49,6 +49,8 @@ fn owned_blueprints_preserve_module_dispatch_after_registry_is_dropped() {
     };
     let fields: Vec<_> = blueprints.iter().map(|blueprint| blueprint.fields()).collect();
     assert_eq!(fields, vec![
+        &["sales_bindings"][..],
+        &["pricing"][..],
         &["accounting_currency"][..],
         &["enabled_rate_sources", "foreign_currency_sources", "foreign_currency_defaults"][..],
         &["documents_typst"][..],
