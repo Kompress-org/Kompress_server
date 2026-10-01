@@ -448,7 +448,7 @@ impl Module {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         table_definition_id: i64,
-        role: &str,
+        role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<String, Status> {
         match self {
             Self::Accounting(module) => {

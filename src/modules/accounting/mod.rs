@@ -11,6 +11,7 @@ pub(crate) mod tables;
 mod profile;
 mod blueprint;
 mod column_roles;
+pub(crate) use column_roles::AccountingColumnRole;
 mod operations;
 pub mod schema;
 pub(crate) mod table_definition;

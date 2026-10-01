@@ -141,7 +141,7 @@ pub(crate) trait ProfileBlueprint {
     fn binding_column(
         &self,
         _settings: &BlueprintSettings,
-        _role: &str,
+        _role: super::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         Ok(None)
     }

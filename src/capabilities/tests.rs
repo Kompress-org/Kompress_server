@@ -127,7 +127,8 @@ fn column_roles_are_resolved_only_within_their_declared_module() {
     use super::contracts::ModuleColumnRole;
     let installed = registry();
     assert_eq!(installed.column_role(&ModuleColumnRole::new("accounting", "debit").unwrap()).unwrap().field_type, "accounting");
-    assert!(installed.column_role(&ModuleColumnRole::new("exchange_rates", "debit").unwrap()).is_err());
+    assert!(ModuleColumnRole::new("exchange_rates", "debit").is_err());
+    assert!(ModuleColumnRole::new("accounting", "debti").is_err());
     assert!(ModuleColumnRole::new("accounting:other", "debit").is_err());
     assert!(ModuleColumnRole::new("accounting", "").is_err());
 }

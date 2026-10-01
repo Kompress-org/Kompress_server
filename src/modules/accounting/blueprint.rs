@@ -136,16 +136,17 @@ impl ProfileBlueprint for AccountingBlueprint {
     fn binding_column(
         &self,
         settings: &BlueprintSettings,
-        role: &str,
+        role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
+        use super::AccountingColumnRole;
+        let crate::capabilities::contracts::ModuleColumnRole::Accounting(role) = role;
         let settings: TableSettings = decode(settings)?;
-        Ok(settings.accounting.and_then(|accounting| match role {
-            "name" => Some(accounting.name),
-            "tax_point_date" => Some(accounting.tax_point_date),
-            "account" => Some(accounting.account),
-            "debit" => Some(accounting.debit),
-            "credit" => Some(accounting.credit),
-            _ => None,
+        Ok(settings.accounting.map(|accounting| match role {
+            AccountingColumnRole::Name => accounting.name,
+            AccountingColumnRole::TaxPointDate => accounting.tax_point_date,
+            AccountingColumnRole::Account => accounting.account,
+            AccountingColumnRole::Debit => accounting.debit,
+            AccountingColumnRole::Credit => accounting.credit,
         }))
     }
 
@@ -516,6 +517,35 @@ fn internal(prefix: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
 mod tests {
     use super::*;
     use crate::capabilities::contracts::{LinkContract, ScriptContract};
+
+    #[test]
+    fn typed_binding_roles_resolve_physical_columns() {
+        use super::super::AccountingColumnRole;
+        use crate::capabilities::contracts::ModuleColumnRole;
+
+        let settings = encode(TableSettings {
+            accounting: Some(AccountingContract {
+                name: "17".into(),
+                account: "3".into(),
+                tax_point_date: "24".into(),
+                debit: "8".into(),
+                credit: "5".into(),
+            }),
+            accounting_transfer: None,
+        }).unwrap();
+        let empty = encode(TableSettings { accounting: None, accounting_transfer: None }).unwrap();
+        for (role, column) in [
+            (AccountingColumnRole::Name, "17"),
+            (AccountingColumnRole::TaxPointDate, "24"),
+            (AccountingColumnRole::Account, "3"),
+            (AccountingColumnRole::Debit, "8"),
+            (AccountingColumnRole::Credit, "5"),
+        ] {
+            let role = ModuleColumnRole::Accounting(role);
+            assert_eq!(AccountingBlueprint.binding_column(&settings, role).unwrap().as_deref(), Some(column));
+            assert_eq!(AccountingBlueprint.binding_column(&empty, role).unwrap(), None);
+        }
+    }
 
     fn table(name: &str, create: bool) -> TableContract {
         TableContract {

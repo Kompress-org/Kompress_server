@@ -87,7 +87,7 @@ pub(crate) trait Capability {
 
     fn allows_system_column_alias(&self, _canonical_alias: &str) -> bool { false }
 
-    async fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: &str) -> Result<String, Status> {
+    async fn resolve_column_role(&self, _tx: &mut Transaction<'_, Postgres>, _table_definition_id: i64, _role: super::ModuleColumnRole) -> Result<String, Status> {
         Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-11fc30dbc04e"))
     }
 

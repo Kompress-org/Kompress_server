@@ -124,6 +124,6 @@ pub(crate) struct SystemTablePolicy {
 }
 
 pub(crate) struct ColumnRole {
-    pub name: &'static str,
+    pub role: super::ModuleColumnRole,
     pub field_type: &'static str,
 }

@@ -75,7 +75,7 @@ async fn configuration(
             id: module.id().into(),
             exclusive_roles: module.exclusive_roles().iter().map(|role| *role as i32).collect(),
             column_roles: module.column_roles().iter().map(|role| common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
-                name: role.name.into(), field_type: role.field_type.into(),
+                name: role.role.name().into(), field_type: role.field_type.into(),
             }).collect(),
             field_types: module.column_types().iter().map(|column| common::proto::komp_ac::table_definition::ModuleFieldType {
                 name: column.name.into(),

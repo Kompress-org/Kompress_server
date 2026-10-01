@@ -82,8 +82,10 @@ impl Capability for AccountingCapability {
         canonical_alias == common::system_column::ACCOUNT_API_COLUMN
     }
 
-    async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
-        super::column_roles::resolve(tx, table_definition_id, role).await
+    async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: crate::capabilities::contracts::ModuleColumnRole) -> Result<String, Status> {
+        match role {
+            crate::capabilities::contracts::ModuleColumnRole::Accounting(role) => super::column_roles::resolve(tx, table_definition_id, role).await,
+        }
     }
 
     fn operations(&self) -> &'static [&'static str] {

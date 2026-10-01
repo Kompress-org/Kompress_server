@@ -203,7 +203,7 @@ impl CapabilityRegistry {
                 }
             }
             for role in entry.column_roles() {
-                if !valid_name(role.name) || !column_roles.insert((entry.id(), role.name))
+                if role.role.module_id() != entry.id() || !column_roles.insert(role.role)
                     || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
                     return Err(Status::failed_precondition(crate::i18n::text("server-extra-c95b02f65625")));
                 }

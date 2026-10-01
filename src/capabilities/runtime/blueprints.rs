@@ -154,7 +154,7 @@ impl ModuleBlueprint {
     pub(crate) fn binding_column(
         &self,
         settings: &BlueprintSettings,
-        role: &str,
+        role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         match self {
             Self::Accounting(module) => ProfileBlueprint::binding_column(module, settings, role),
@@ -487,11 +487,10 @@ impl CapabilityRegistry {
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
         self.column_role(role)?;
-        let (module_id, name) = role.parts()?;
-        let provider = self.entries.iter().find(|entry| entry.id() == module_id)
+        let provider = self.entries.iter().find(|entry| entry.id() == role.module_id())
             .and_then(|entry| entry.profile_blueprint())
             .ok_or_else(|| Status::invalid_argument("Module does not support blueprint column roles"))?;
-        provider.binding_column(&owned_table_settings(&provider, &table.settings), name)
+        provider.binding_column(&owned_table_settings(&provider, &table.settings), *role)
     }
 }
 

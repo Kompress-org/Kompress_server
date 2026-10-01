@@ -1,27 +1,59 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::capabilities::contracts::ColumnRole;
+use crate::capabilities::contracts::{ColumnRole, ModuleColumnRole};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) enum AccountingColumnRole {
+    Name,
+    TaxPointDate,
+    Account,
+    Debit,
+    Credit,
+}
+
+impl AccountingColumnRole {
+    pub(crate) fn parse(name: &str) -> Result<Self, Status> {
+        match name {
+            "name" => Ok(Self::Name),
+            "tax_point_date" => Ok(Self::TaxPointDate),
+            "account" => Ok(Self::Account),
+            "debit" => Ok(Self::Debit),
+            "credit" => Ok(Self::Credit),
+            _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a4703463f542", &[("v0", name.to_string())])),
+        }
+    }
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::TaxPointDate => "tax_point_date",
+            Self::Account => "account",
+            Self::Debit => "debit",
+            Self::Credit => "credit",
+        }
+    }
+}
 
 pub(super) const ROLES: &[ColumnRole] = &[
     ColumnRole {
-        name: "name",
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::Name),
         field_type: super::schema::ACCOUNTING_FIELD_TYPE,
     },
     ColumnRole {
-        name: "tax_point_date",
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::TaxPointDate),
         field_type: super::schema::ACCOUNTING_FIELD_TYPE,
     },
     ColumnRole {
-        name: "account",
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::Account),
         field_type: super::schema::ACCOUNTING_FIELD_TYPE,
     },
     ColumnRole {
-        name: "debit",
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::Debit),
         field_type: super::schema::ACCOUNTING_FIELD_TYPE,
     },
     ColumnRole {
-        name: "credit",
+        role: ModuleColumnRole::Accounting(AccountingColumnRole::Credit),
         field_type: super::schema::ACCOUNTING_FIELD_TYPE,
     },
 ];
@@ -29,7 +61,7 @@ pub(super) const ROLES: &[ColumnRole] = &[
 pub(super) async fn resolve(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
-    role: &str,
+    role: AccountingColumnRole,
 ) -> Result<String, Status> {
     let columns = sqlx::query_as::<_, (String, String, String, String, String)>(
         r#"
@@ -46,12 +78,11 @@ pub(super) async fn resolve(
         crate::error::internal(format!("Failed to resolve ACCOUNTING columns: {error}"))
     })?
     .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-b7919d1516ed"))?;
-    match role {
-        "name" => Ok(columns.0),
-        "tax_point_date" => Ok(columns.1),
-        "account" => Ok(columns.2),
-        "debit" => Ok(columns.3),
-        "credit" => Ok(columns.4),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a4703463f542", &[("v0", format!("{}", role))])),
-    }
+    Ok(match role {
+        AccountingColumnRole::Name => columns.0,
+        AccountingColumnRole::TaxPointDate => columns.1,
+        AccountingColumnRole::Account => columns.2,
+        AccountingColumnRole::Debit => columns.3,
+        AccountingColumnRole::Credit => columns.4,
+    })
 }
