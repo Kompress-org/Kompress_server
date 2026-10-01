@@ -26,6 +26,23 @@ impl AccountingCapability {
 }
 
 impl Capability for AccountingCapability {
+    fn supports_inventory_accounting(&self) -> bool { true }
+
+    async fn uses_inventory_binding(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+        super::inventory::uses_binding(tx, schema_id, binding_id).await
+    }
+
+    fn authorize_inventory_accounting_read(&self, role: &str, profile: &str) -> Result<(), Status> {
+        super::inventory::authorize_read(role, profile)
+    }
+
+    async fn inventory_accounting_currency(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<String, Status> {
+        super::inventory::profile_currency(tx, schema_id).await
+    }
+
+    async fn inventory_accounting_revisions(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
+        super::inventory::posting_revisions(tx, schema_id).await
+    }
     type DefinitionState = super::table_definition::AccountingDefinition;
     type WriteState = AccountDefinitionPath;
     type WriteOutput = PostingOutput;
@@ -134,6 +151,11 @@ impl Capability for AccountingCapability {
     }
 
     fn storage_type(&self, field_type: &str) -> Option<&'static str> {
+        match field_type.to_ascii_lowercase().as_str() {
+            "inventory_account_ref" => return Some("BIGINT"),
+            "inventory_accounting_effect" | "inventory_recognition_trigger" => return Some("TEXT"),
+            _ => {}
+        }
         super::schema::storage_type(field_type)
     }
 
@@ -142,6 +164,14 @@ impl Capability for AccountingCapability {
     }
 
     fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
+        let inventory_values = match field_type.to_ascii_lowercase().as_str() {
+            "inventory_accounting_effect" => Some(crate::modules::inventory_valuation::integration::EffectKind::VALUES),
+            "inventory_recognition_trigger" => Some(crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES),
+            _ => None,
+        };
+        if let Some(values) = inventory_values {
+            return Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive: false });
+        }
         let values = if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
             super::account_values::ACCOUNT_BALANCE_SIDES.as_slice()
         } else if field_type.eq_ignore_ascii_case(super::schema::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
@@ -211,7 +241,7 @@ impl Capability for AccountingCapability {
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
+        &[super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
           super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE, super::periods::profit_loss_setup::TABLE]
     }
 
@@ -277,6 +307,7 @@ impl Capability for AccountingCapability {
     }
 
     async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
+        super::inventory::validate_deactivation(tx, context.schema_id).await?;
         super::profile::validate_deactivation(tx, context.schema_id).await
     }
 
@@ -285,6 +316,7 @@ impl Capability for AccountingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
+        super::inventory::delete_profile(tx, schema_id).await?;
         super::profile::delete(tx, schema_id).await
     }
 
@@ -359,6 +391,10 @@ impl Capability for AccountingCapability {
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteState>, Status> {
+        if input.table.table_name == super::inventory_tables::ACCOUNTING_RULES {
+            crate::capabilities::for_schema_on(&mut **tx, input.table.schema_id).await?.require_modules(&["inventory_valuation"])?;
+            crate::modules::inventory_valuation::integration::lock(tx, input.table.schema_id).await?;
+        }
         super::periods::profit_loss::guard_mutation(tx, input.table.table_definition_id).await?;
         if input.mutation == RowMutation::Insert {
             if let Some(path) = super::resolve_account_definition_input(
@@ -397,6 +433,10 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if table.table_name == super::inventory_tables::ACCOUNTING_RULES {
+            super::inventory_rules::row(tx, phase, context).await?;
+            return Ok(None);
+        }
         super::periods::balance_carry_forward::guard_transfer_write(tx, phase, context).await?;
         let record_id = || {
             context

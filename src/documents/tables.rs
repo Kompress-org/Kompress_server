@@ -14,7 +14,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
         ExposedTable::shared("document_template_bindings").columns([
             "template_version_id", "field_path", "ordinal", "table_definition_id",
             "column_definition_id", "source_table_definition_id",
-            "source_column_definition_id", "accounting_role",
+            "source_column_definition_id", "module_role",
         ]),
         ExposedTable::shared("document_archive").columns([
             "document_run_id", "snapshot_id", "version_number", "template_version_id",

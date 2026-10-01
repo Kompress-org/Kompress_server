@@ -1,4 +1,4 @@
-use super::format::AccountingBindingRole;
+use crate::capabilities::contracts::ModuleColumnRole;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
@@ -178,7 +178,7 @@ struct ApprovedBinding {
     field_path: String,
     collection_path: Option<String>,
     column_name: Option<String>,
-    accounting_role: Option<AccountingBindingRole>,
+    module_role: Option<ModuleColumnRole>,
     source_table_name: Option<String>,
     source_column_name: Option<String>,
     ordinal: i32,
@@ -281,14 +281,14 @@ fn validate_admin_bundle(
             return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-f4f921757d01", &[("v0", format!("{}", binding.field_path)), ("v1", format!("{}", expected_scope.as_deref().unwrap_or("root"))), ("v2", format!("{}", binding.collection_path))]));
         }
         let definition = definitions_by_scope.get(&collection_path).expect("validated scope");
-        let accounting_role = AccountingBindingRole::from_proto(binding.accounting_role)?;
+        let module_role = ModuleColumnRole::from_proto(binding.module_role)?;
         let column_name = binding.column_name.trim();
         let source_table_name = binding.source_table_name.trim();
         let source_column_name = binding.source_column_name.trim();
         if source_table_name.is_empty() != source_column_name.is_empty() {
             return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d8ae59dd8f1", &[("v0", format!("{}", binding.field_path))]));
         }
-        match accounting_role {
+        match module_role.as_ref() {
             Some(role) => {
                 if !column_name.is_empty() {
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-31b27070314b", &[("v0", format!("{}", binding.field_path))]));
@@ -296,7 +296,7 @@ fn validate_admin_bundle(
                 if !source_table_name.is_empty() {
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-87d27901bbc4", &[("v0", format!("{}", binding.field_path))]));
                 }
-                let role_definition = crate::capabilities::registry().column_role(role.as_str())?;
+                let role_definition = crate::capabilities::registry().column_role(role)?;
                 if !definition.columns.iter().any(|column| column.field_type.eq_ignore_ascii_case(role_definition.field_type)) {
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bc882e7feb4e", &[("v0", format!("{}", definition.table_name)), ("v1", format!("{}", role_definition.field_type.to_ascii_uppercase()))]));
                 }
@@ -325,8 +325,8 @@ fn validate_admin_bundle(
         approved_bindings.push(ApprovedBinding {
             field_path: binding.field_path,
             collection_path,
-            column_name: accounting_role.is_none().then(|| column_name.to_string()),
-            accounting_role,
+            column_name: module_role.is_none().then(|| column_name.to_string()),
+            module_role,
             source_table_name: (!source_table_name.is_empty()).then(|| source_table_name.to_string()),
             source_column_name: (!source_column_name.is_empty()).then(|| source_column_name.to_string()),
             ordinal: i32::try_from(ordinal)
@@ -391,8 +391,8 @@ async fn persist_approved_bindings(
                 "Failed to resolve template table '{table_name}': {error}"
             ))
         })?;
-        let (column_definition_id, accounting_role) = if let Some(role) = binding.accounting_role {
-            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role.as_str()).await?;
+        let (column_definition_id, module_role) = if let Some(role) = binding.module_role.as_ref() {
+            let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role).await?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
                    WHERE table_definition_id = $1 AND physical_name = $2"#,
@@ -403,10 +403,10 @@ async fn persist_approved_bindings(
             .await
             .map_err(|error| {
                 crate::error::internal(format!(
-                    "Failed to resolve ACCOUNTING role '{role:?}' for '{table_name}': {error}"
+                    "Failed to resolve module role '{role:?}' for '{table_name}': {error}"
                 ))
             })?;
-            (column_id, Some(role))
+            (column_id, Some(role.clone()))
         } else {
             let column_name = binding
                 .column_name
@@ -455,7 +455,7 @@ async fn persist_approved_bindings(
         super::repo::store_template_binding(tx, super::repo::ResolvedTemplateBinding {
             schema_id, version_id: template_version_id, field_path: &binding.field_path,
             ordinal: binding.ordinal, table_id: table_definition_id, column_id: column_definition_id,
-            source_table_id: source.0, source_column_id: source.1, accounting_role,
+            source_table_id: source.0, source_column_id: source.1, module_role,
         }).await?;
     }
     Ok(())
@@ -591,9 +591,9 @@ fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AccountingBindingRole, validate_admin_bundle};
+    use super::{ModuleColumnRole, validate_admin_bundle};
     use common::proto::komp_ac::table_definition::{
-        ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateAccountingRole,
+        ColumnDefinition, GeneratedColumnAlias,
         InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, MoneyRounding,
         PostTableDefinitionRequest,
     };
@@ -650,7 +650,7 @@ mod tests {
             field_path: path.to_string(),
             collection_path: scope.to_string(),
             column_name: column.to_string(),
-            accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+            module_role: None,
             source_table_name: String::new(),
             source_column_name: String::new(),
         }
@@ -658,20 +658,20 @@ mod tests {
 
     fn accounting(
         path: &str,
-        role: InvoiceTemplateAccountingRole,
+        role: &str,
     ) -> InvoiceTemplateFieldBinding {
         InvoiceTemplateFieldBinding {
             field_path: path.to_string(),
             collection_path: String::new(),
             column_name: String::new(),
-            accounting_role: role.into(),
+            module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole { module_id: "accounting".into(), name: role.into() }),
             source_table_name: String::new(),
             source_column_name: String::new(),
         }
     }
 
     #[test]
-    fn admin_types_and_shuffled_accounting_roles_are_accepted_without_positional_matching() {
+    fn admin_types_and_shuffled_module_roles_are_accepted_without_positional_matching() {
         let contract = vec![
             "footer.credit".to_string(),
             "header.number".to_string(),
@@ -692,24 +692,24 @@ mod tests {
             vec![
                 accounting(
                     "posting.account",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount,
+                    "account",
                 ),
                 accounting(
                     "footer.credit",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit,
+                    "credit",
                 ),
                 regular("header.number", "", "invoice_number"),
                 accounting(
                     "summary.debit",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit,
+                    "debit",
                 ),
                 accounting(
                     "description",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName,
+                    "name",
                 ),
                 accounting(
                     "dates.tax_point",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate,
+                    "tax_point_date",
                 ),
             ],
         )
@@ -717,8 +717,8 @@ mod tests {
 
         assert_eq!(result.bindings.len(), contract.len());
         assert_eq!(result.tables[0].definition.columns[0].field_type, "bigint");
-        assert_eq!(result.bindings[0].accounting_role, Some(AccountingBindingRole::Account));
-        assert_eq!(result.bindings[1].accounting_role, Some(AccountingBindingRole::Credit));
+        assert_eq!(result.bindings[0].module_role, Some(ModuleColumnRole::new("accounting", "account").unwrap()));
+        assert_eq!(result.bindings[1].module_role, Some(ModuleColumnRole::new("accounting", "credit").unwrap()));
         assert_eq!(result.bindings[2].column_name.as_deref(), Some("invoice_number"));
     }
 

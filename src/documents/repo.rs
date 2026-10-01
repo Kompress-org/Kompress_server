@@ -386,7 +386,7 @@ pub(crate) struct ResolvedTemplateBinding<'a> {
     pub column_id: i64,
     pub source_table_id: Option<i64>,
     pub source_column_id: Option<i64>,
-    pub accounting_role: Option<super::format::AccountingBindingRole>,
+    pub module_role: Option<crate::capabilities::contracts::ModuleColumnRole>,
 }
 
 pub(crate) async fn store_template_binding(
@@ -396,11 +396,11 @@ pub(crate) async fn store_template_binding(
     if binding.source_table_id.is_some() != binding.source_column_id.is_some() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e4136314fb1f"));
     }
-    let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<super::format::AccountingBindingRole>)>(
-        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
+    let existing = sqlx::query_as::<_, (i32, i64, i64, Option<i64>, Option<i64>, Option<crate::capabilities::contracts::ModuleColumnRole>)>(
+        "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
     ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.accounting_role);
+    let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.module_role.clone());
     if let Some(existing) = existing {
         if existing != expected {
             return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3a439e4b6fbd", &[("v0", format!("{}", binding.field_path))]));
@@ -409,11 +409,11 @@ pub(crate) async fn store_template_binding(
         sqlx::query(
             r#"INSERT INTO document_template_bindings
                (schema_id, template_version_id, field_path, ordinal, table_definition_id,
-                column_definition_id, source_table_definition_id, source_column_definition_id, accounting_role)
+                column_definition_id, source_table_definition_id, source_column_definition_id, module_role)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
         ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path).bind(binding.ordinal)
             .bind(binding.table_id).bind(binding.column_id).bind(binding.source_table_id).bind(binding.source_column_id)
-            .bind(binding.accounting_role).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(binding.module_role).execute(&mut **tx).await.map_err(crate::error::internal)?;
     }
     sqlx::query("UPDATE table_definition_columns SET invoice_template_managed = TRUE WHERE id = $1 AND table_definition_id = $2")
         .bind(binding.column_id).bind(binding.table_id).execute(&mut **tx).await.map_err(crate::error::internal)?;

@@ -18,10 +18,11 @@ impl CapabilityRegistry {
         self.entries.iter().any(|entry| entry.allows_system_column_alias(canonical_alias))
     }
 
-    pub(crate) fn column_role(&self, role: &str) -> Result<&'static super::ColumnRole, Status> {
+    pub(crate) fn column_role(&self, role: &crate::capabilities::contracts::ModuleColumnRole) -> Result<&'static super::ColumnRole, Status> {
         self.validate()?;
-        self.entries.iter().flat_map(|entry| entry.column_roles()).find(|definition| definition.name == role)
-            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a9a77732f731", &[("v0", format!("{}", role))]))
+        let (module_id, name) = role.parts()?;
+        self.entries.iter().filter(|entry| entry.id() == module_id).flat_map(|entry| entry.column_roles()).find(|definition| definition.name == name)
+            .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a9a77732f731", &[("v0", role.as_str().to_string())]))
     }
 
     pub(crate) fn storage_type(&self, field_type: &str) -> Option<&'static str> {
@@ -55,6 +56,9 @@ impl CapabilityRegistry {
                 entry.column_types().iter().any(|spec| spec.describes(field_type))
             }) {
                 self.require_modules(&[owner.id()])?;
+                for spec in owner.column_types().iter().filter(|spec| spec.describes(field_type)) {
+                    self.require_modules(spec.required_modules)?;
+                }
             }
         }
         Ok(())
@@ -62,14 +66,7 @@ impl CapabilityRegistry {
 
     pub(crate) fn validate_declarations(&self, columns: &[ColumnDefinition]) -> Result<(), Status> {
         self.validate()?;
-        for column in columns {
-            let installed = super::registry();
-            if let Some(owner) = installed.entries.iter().find(|entry| entry.column_types().iter().any(|spec| spec.describes(&column.field_type))) {
-                if !self.contains(owner.id()) {
-                    return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-73a793f299e9", &[("v0", format!("{}", owner.id()))]));
-                }
-            }
-        }
+        self.validate_field_types(columns.iter().map(|column| column.field_type.as_str()))?;
         for entry in &self.entries {
             entry.validate_declarations(columns)?;
         }
@@ -244,12 +241,13 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &str) -> Result<String, Status> {
+    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &crate::capabilities::contracts::ModuleColumnRole) -> Result<String, Status> {
         let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.column_role(role)?;
+        let (module_id, name) = role.parts()?;
         for entry in &selected.entries {
-            if entry.column_roles().iter().any(|definition| definition.name == role) {
-                return entry.resolve_column_role(tx, table_definition_id, role).await;
+            if entry.id() == module_id {
+                return entry.resolve_column_role(tx, table_definition_id, name).await;
             }
         }
         Err(crate::error::internal("Validated column role owner is missing"))

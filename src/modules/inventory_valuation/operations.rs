@@ -241,7 +241,8 @@ async fn authorize_preview(
         if !plan.accounting.is_empty() {
             let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
                 .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
-            rbac::authorize_journal_for_role(role, &profile, action::READ)?;
+            crate::capabilities::for_schema_on(&mut **tx, schema_id).await?
+                .inventory_accounting_engine()?.authorize_inventory_accounting_read(role, &profile)?;
         }
         let item_table_id: i64 = sqlx::query_scalar(
             "SELECT item_table_id FROM inventory_pools WHERE schema_id = $1 AND id = $2",

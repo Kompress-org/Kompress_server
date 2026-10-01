@@ -10,7 +10,7 @@ use super::snapshot_codec::money;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum EffectKind {
+pub(crate) enum EffectKind {
     Receipt,
     Opening,
     Delivery,

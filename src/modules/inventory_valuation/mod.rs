@@ -1,7 +1,7 @@
 mod acquisition;
 mod accounting;
 mod accounting_effects;
-mod accounting_rules;
+pub(crate) mod integration;
 mod allocation;
 mod api;
 mod api_contract;

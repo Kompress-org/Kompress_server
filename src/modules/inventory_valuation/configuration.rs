@@ -109,9 +109,6 @@ pub(super) async fn row(
     if !tables::EDITABLE.contains(&context.table.table_name) {
         return Ok(());
     }
-    if context.table.table_name == tables::ACCOUNTING_RULES {
-        return super::accounting_rules::row(tx, phase, context).await;
-    }
     let schema_id = context.table.schema_id;
     if phase == RowPhase::BeforeWrite {
         lock(tx, schema_id).await?;
@@ -124,13 +121,16 @@ pub(super) async fn row(
                          OR EXISTS (SELECT 1 FROM inventory_policy_revisions WHERE schema_id = $1 AND settings_id = $2)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 tables::BINDINGS => sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)
-                         OR EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)",
+                    "SELECT EXISTS (SELECT 1 FROM inventory_events WHERE schema_id = $1 AND binding_id = $2)",
                 ).bind(schema_id).bind(id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?,
                 _ => false,
             };
             if used {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b6c9b443c6da"));
+            }
+            if context.table.table_name == tables::BINDINGS {
+                crate::capabilities::for_schema_on(&mut **tx, schema_id).await?
+                    .guard_inventory_binding_removal(tx, schema_id, id).await?;
             }
         }
         return Ok(());
@@ -281,15 +281,9 @@ async fn validate_connections(
     profile: &str,
 ) -> Result<(), Status> {
     if settings.accounting_enabled {
-        crate::capabilities::runtime::selection::require_enabled_on(
-            &mut **tx,
-            profile,
-            "accounting",
-        )
-        .await?;
-        let currency =
-            crate::modules::accounting::inventory::profile_currency(tx, settings.schema_id)
-                .await?;
+        let selected = crate::capabilities::for_profile_on(&mut **tx, profile).await?;
+        let currency = selected.inventory_accounting_engine()?
+            .inventory_accounting_currency(tx, settings.schema_id).await?;
         if currency != settings.currency {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e9061d4a93a"));
         }

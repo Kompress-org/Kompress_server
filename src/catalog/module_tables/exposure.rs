@@ -25,6 +25,7 @@ enum CreatedAt {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExposedTable {
     name: String,
+    required_modules: Vec<String>,
     relation: String,
     schema: StorageSchema,
     columns: Option<Vec<String>>,
@@ -48,6 +49,7 @@ impl ExposedTable {
         Self {
             relation: name.clone(),
             name,
+            required_modules: Vec::new(),
             schema: StorageSchema::Profile,
             columns: None,
             aliases: Vec::new(),
@@ -91,6 +93,15 @@ impl ExposedTable {
 
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn requires_module(mut self, module_id: impl Into<String>) -> Self {
+        self.required_modules.push(module_id.into());
+        self
+    }
+
+    pub(crate) fn required_modules(&self) -> impl Iterator<Item = &str> {
+        self.required_modules.iter().map(String::as_str)
     }
 
     pub fn named(mut self, name: impl Into<String>) -> Self {

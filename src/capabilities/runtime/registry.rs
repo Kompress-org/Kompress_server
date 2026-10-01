@@ -127,6 +127,23 @@ impl CapabilityRegistry {
         Ok(())
     }
 
+    pub(crate) fn inventory_accounting_engine(&self) -> Result<&super::Module, Status> {
+        use common::proto::komp_ac::table_definition::ModuleRole;
+        self.validate_exclusive_roles()?;
+        self.entries.iter().find(|module| module.exclusive_roles().contains(&ModuleRole::AccountingEngine))
+            .filter(|module| module.supports_inventory_accounting())
+            .ok_or_else(|| Status::failed_precondition("Select an accounting engine that supports inventory accounting"))
+    }
+
+    pub(crate) async fn guard_inventory_binding_removal(&self, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, schema_id: i64, binding_id: i64) -> Result<(), Status> {
+        for module in &self.entries {
+            if module.uses_inventory_binding(tx, schema_id, binding_id).await? {
+                return Err(Status::failed_precondition("The inventory binding is used by an accounting rule"));
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn validate_data_dependencies(&self) -> Result<(), Status> {
         let exports = super::data_exports::ExportRegistry::installed(&super::registry())?;
         for module in &self.entries {
@@ -186,7 +203,7 @@ impl CapabilityRegistry {
                 }
             }
             for role in entry.column_roles() {
-                if !valid_name(role.name) || !column_roles.insert(role.name)
+                if !valid_name(role.name) || !column_roles.insert((entry.id(), role.name))
                     || !entry.column_types().iter().any(|spec| spec.describes(role.field_type)) {
                     return Err(Status::failed_precondition(crate::i18n::text("server-extra-c95b02f65625")));
                 }

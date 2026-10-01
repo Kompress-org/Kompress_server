@@ -15,6 +15,17 @@ fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids()
 }
 
 #[test]
+fn inventory_book_access_uses_the_selected_accounting_provider() {
+    let installed = registry();
+    assert!(installed.selected(&["inventory_valuation".into()]).unwrap().inventory_accounting_engine().is_err());
+    let selected = installed.selected(&["inventory_valuation".into(), "accounting".into()]).unwrap();
+    assert_eq!(selected.inventory_accounting_engine().unwrap().id(), "accounting");
+    let inventory = installed.selected(&["inventory_valuation".into()]).unwrap();
+    assert!(!inventory.column_types().any(|column| column.name == "inventory_account_ref"));
+    assert!(selected.column_types().any(|column| column.name == "inventory_account_ref"));
+}
+
+#[test]
 fn selected_registry_outlives_source_and_keeps_registration_order() {
     let selected = {
         let installed = registry();
@@ -68,11 +79,25 @@ fn disabled_modules_cannot_supply_definitions_operations_or_roles() {
     assert!(empty.validate_field_types(["account"]).is_err());
     empty.validate_field_types(["text", "integer"]).unwrap();
     assert!(empty.operation_owner("accounting", "close_journal").is_err());
-    assert!(empty.column_role("account").is_err());
+    assert!(empty.column_role(&super::contracts::ModuleColumnRole::new("accounting", "account").unwrap()).is_err());
     let accounting = registry().selected(&["accounting".into()]).unwrap();
     accounting.require_modules(&required).unwrap();
     assert_eq!(accounting.operation_owner("accounting", "close_journal").unwrap(), "accounting");
     assert!(accounting.operation_owner("accounting", "missing").is_err());
+}
+
+#[test]
+fn field_dependencies_are_enforced_from_module_metadata() {
+    let installed = registry();
+    let accounting = installed.selected(&["accounting".into()]).unwrap();
+    let conversion = installed.selected(&["accounting".into(), "exchange_rates".into()]).unwrap();
+    accounting.validate_field_types(["account"]).unwrap();
+    for field_type in ["account_currency", "account_revaluation_gain", "ACCOUNT_REVALUATION_MODE"] {
+        assert_eq!(accounting.validate_field_types([field_type]).unwrap_err().code(), Code::FailedPrecondition);
+        conversion.validate_field_types([field_type]).unwrap();
+        let columns = [ColumnDefinition { name: "value".into(), field_type: field_type.into(), ..Default::default() }];
+        assert_eq!(accounting.validate_declarations(&columns).unwrap_err().code(), Code::FailedPrecondition);
+    }
 }
 
 #[test]
@@ -95,6 +120,16 @@ fn selected_catalogue_exposes_only_enabled_module_metadata() {
     assert!(accounting.system_table_policy("ledger_accounts").is_some());
     assert!(accounting.blueprints().count() > 0);
     assert_eq!(empty.blueprints().count(), 0);
+}
+
+#[test]
+fn column_roles_are_resolved_only_within_their_declared_module() {
+    use super::contracts::ModuleColumnRole;
+    let installed = registry();
+    assert_eq!(installed.column_role(&ModuleColumnRole::new("accounting", "debit").unwrap()).unwrap().field_type, "accounting");
+    assert!(installed.column_role(&ModuleColumnRole::new("exchange_rates", "debit").unwrap()).is_err());
+    assert!(ModuleColumnRole::new("accounting:other", "debit").is_err());
+    assert!(ModuleColumnRole::new("accounting", "").is_err());
 }
 
 #[test]

@@ -21,6 +21,7 @@ pub enum TypeSpelling {
 #[derive(Clone, Copy, Debug)]
 pub struct ColumnTypeSpec {
     pub name: &'static str,
+    pub required_modules: &'static [&'static str],
     /// False for companion types generated and managed by the server.
     pub declarable: bool,
     /// A definition row that expands into companion columns and leaves no
@@ -42,6 +43,7 @@ impl ColumnTypeSpec {
     pub(crate) const fn declarable(name: &'static str) -> Self {
         Self {
             name,
+            required_modules: &[],
             declarable: true,
             compound: false,
             projection_atomic: false,
@@ -59,6 +61,10 @@ impl ColumnTypeSpec {
             declarable: false,
             ..Self::declarable(name)
         }
+    }
+
+    pub(crate) const fn requiring_modules(self, required_modules: &'static [&'static str]) -> Self {
+        Self { required_modules, ..self }
     }
 
     pub(crate) const fn in_group(self, group: &'static str) -> Self {

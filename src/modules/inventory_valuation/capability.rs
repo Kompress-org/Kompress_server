@@ -104,8 +104,6 @@ impl Capability for InventoryValuationCapability {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-63925819a832"));
         }
         for name in [
-            tables::ACCOUNTING_RULE_REVISIONS,
-            tables::ACCOUNTING_RULES,
             tables::BINDING_REVISIONS,
             tables::POLICIES,
             tables::BINDINGS,

@@ -14,6 +14,7 @@ async fn check_catalog(pool: &PgPool, module_id: &str, profile: &str) -> Vec<(i6
     let declared: BTreeSet<_> = selected.entries[0]
         .tables()
         .iter()
+        .filter(|table| table.required_modules().all(|id| selected.contains(id)))
         .map(|table| table.name().to_string())
         .collect();
     let registered: BTreeSet<String> = sqlx::query_scalar::<_, String>(
@@ -133,3 +134,36 @@ macro_rules! module_storage_contract_tests {
 }
 
 module_storage_contract_tests!(accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales);
+
+#[sqlx::test(migrations = false)]
+async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {
+    crate::db::migrate(&pool).await.unwrap();
+    sqlx::query("INSERT INTO schemas (name) VALUES ('integration_contract')").execute(&pool).await.unwrap();
+    let db = DatabaseContext::uncached(pool.clone());
+    let mut first_id = None;
+    for (enabled, visible) in [
+        (vec!["accounting"], false),
+        (vec!["accounting", "inventory_valuation"], true),
+        (vec!["accounting"], false),
+        (vec!["accounting", "inventory_valuation"], true),
+    ] {
+        configuration::set_configuration(&db, SetModuleConfigurationRequest {
+            scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName("integration_contract".into())) }),
+            enabled_modules: enabled.into_iter().map(str::to_string).collect(),
+            accounting_currency: String::new(), data_access_updates: Vec::new(),
+        }).await.unwrap();
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT definition.id, binding.owner_module FROM table_definitions definition
+             JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             JOIN schemas profile ON profile.id = definition.schema_id
+             WHERE profile.name = 'integration_contract' AND definition.canonical_table_name = 'inventory_accounting_rules'
+               AND definition.deleted = FALSE",
+        ).fetch_optional(&pool).await.unwrap();
+        assert_eq!(row.is_some(), visible);
+        if let Some((id, owner)) = row {
+            assert_eq!(owner, "accounting");
+            if let Some(previous) = first_id { assert_eq!(previous, id); }
+            first_id = Some(id);
+        }
+    }
+}

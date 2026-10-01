@@ -3,6 +3,8 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 pub(crate) const CATALOG_TABLES: &[&str] = &[
+    "inventory_accounting_rules", "inventory_accounting_rule_revisions", "inventory_accounting_obligations",
+    "inventory_recognition_runs", "inventory_recognition_items",
     "ledger_accounts", "general_ledger", "journal_lines", "accounting_periods",
     "accounting_period_balances", "accounting_period_denomination_balances",
     "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
@@ -10,7 +12,7 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
-    vec![
+    let mut tables = vec![
         ExposedTable::shared("ledger_accounts").columns([
             "segment", "full_path", "parent_account_id", "denomination_currency",
             "debit", "credit", "subaccount_debit", "subaccount_credit",
@@ -72,7 +74,9 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "period_id", "journal_id", "reversal_journal_id", "evidence",
             "created_by", "reversed_at", "reversed_by",
         ]).display_by("period_id"),
-    ]
+    ];
+    tables.extend(super::inventory_tables::declarations());
+    tables
 }
 
 pub(super) async fn register(

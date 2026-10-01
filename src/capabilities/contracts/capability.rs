@@ -28,6 +28,24 @@ pub(crate) trait Capability {
 
     fn id(&self) -> &'static str;
     fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] { &[] }
+
+    fn supports_inventory_accounting(&self) -> bool { false }
+
+    async fn uses_inventory_binding(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _binding_id: i64) -> Result<bool, Status> {
+        Ok(false)
+    }
+
+    fn authorize_inventory_accounting_read(&self, _role: &str, _profile: &str) -> Result<(), Status> {
+        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    }
+
+    async fn inventory_accounting_currency(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<String, Status> {
+        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    }
+
+    async fn inventory_accounting_revisions(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
+        Err(Status::failed_precondition("The selected accounting engine does not support inventory accounting"))
+    }
     fn exposed_data(&self) -> &'static [super::DataExport] { &[] }
     fn requested_data(&self) -> &'static [super::DataExportId] { &[] }
     fn tables(&self) -> Vec<crate::catalog::module_tables::exposure::ExposedTable> { Vec::new() }

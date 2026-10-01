@@ -74,7 +74,13 @@ async fn configuration(
         modules: registry().entries.iter().map(|module| common::proto::komp_ac::table_definition::ModuleDescriptor {
             id: module.id().into(),
             exclusive_roles: module.exclusive_roles().iter().map(|role| *role as i32).collect(),
-            field_types: module.column_types().iter().map(|column| column.name.into()).collect(),
+            column_roles: module.column_roles().iter().map(|role| common::proto::komp_ac::table_definition::ModuleColumnRoleDescriptor {
+                name: role.name.into(), field_type: role.field_type.into(),
+            }).collect(),
+            field_types: module.column_types().iter().map(|column| common::proto::komp_ac::table_definition::ModuleFieldType {
+                name: column.name.into(),
+                required_modules: column.required_modules.iter().map(|id| (*id).into()).collect(),
+            }).collect(),
         }).collect(),
         effective_modules: selected_modules.clone(),
         selected_modules,
@@ -249,6 +255,9 @@ pub(crate) async fn set_configuration(
         }
     }
     if previous.ids() != current.ids() {
+        for module in &current.entries {
+            module.register_tables(&mut tx, context).await?;
+        }
         enqueue_reindex(&mut tx, schema_id, profile_name).await?;
     }
 
@@ -417,6 +426,9 @@ pub(crate) async fn copy_selection(
         }
     }
     if current.ids() != target.ids() {
+        for module in &current.entries {
+            module.register_tables(tx, context).await?;
+        }
         enqueue_reindex(tx, schema_id, target_profile).await?;
     }
     Ok(())

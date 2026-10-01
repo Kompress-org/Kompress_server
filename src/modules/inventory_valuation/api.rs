@@ -235,11 +235,8 @@ pub(super) async fn workspace(
                 break;
             }
             if !plan.accounting.is_empty()
-                && rbac::authorize_journal_for_role(
-                    context.role,
-                    context.profile_name,
-                    action::READ,
-                )
+                && crate::capabilities::for_schema_on(&mut *tx, schema).await?
+                    .inventory_accounting_engine()?.authorize_inventory_accounting_read(context.role, context.profile_name)
                 .is_err()
             {
                 allowed = false;
@@ -669,8 +666,10 @@ async fn erp_snapshot(
         .bind(schema).fetch_all(&mut **tx).await.map_err(crate::error::internal)?;
     let settings = Settings::load(&mut **tx, schema).await?;
     let accounting_revisions = if settings.accounting_enabled {
-        rbac::authorize_journal_for_role(context.role, context.profile_name, action::READ)?;
-        crate::modules::accounting::inventory::posting_revisions(tx, schema).await?
+        let selected = crate::capabilities::for_schema_on(&mut **tx, schema).await?;
+        let engine = selected.inventory_accounting_engine()?;
+        engine.authorize_inventory_accounting_read(context.role, context.profile_name)?;
+        engine.inventory_accounting_revisions(tx, schema).await?
     } else { Vec::new() };
     Ok(serde_json::json!({ "accounting_revisions": accounting_revisions, "documents": documents, "quantities": quantities, "postings": postings, "bindings": bindings,
         "settings": settings.snapshot() }))

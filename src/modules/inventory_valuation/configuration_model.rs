@@ -3,8 +3,11 @@ use tonic::Status;
 
 macro_rules! choice {
     ($name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
+        choice!(@visibility pub(super) $name { $($variant => $value),+ });
+    };
+    (@visibility $visibility:vis $name:ident { $($variant:ident => $value:literal),+ $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        pub(super) enum $name { $(#[serde(rename = $value)] $variant),+ }
+        $visibility enum $name { $(#[serde(rename = $value)] $variant),+ }
         impl $name {
             pub const VALUES: &'static [&'static str] = &[$($value),+];
             pub fn storage(self) -> &'static str { match self { $(Self::$variant => $value,)+ } }
@@ -21,7 +24,7 @@ choice!(TemporalPrecision { Date => "date", Instant => "instant" });
 choice!(ProvisionalClosure { Block => "block", AllowWithDisclosure => "allow_with_disclosure" });
 choice!(ClosedPeriodTreatment { RequireChoice => "require_choice", CurrentOpenPeriod => "current_open_period", AuthorizedReopen => "authorized_reopen" });
 choice!(PostingTrigger { RowWrite => "row_write", BooleanTransition => "boolean_transition", QuantityContribution => "quantity_contribution" });
-choice!(RecognitionTrigger { Immediate => "immediate", ExplicitRecognition => "explicit_recognition" });
+choice!(@visibility pub(crate) RecognitionTrigger { Immediate => "immediate", ExplicitRecognition => "explicit_recognition" });
 choice!(AmountSemantics { UnitCost => "unit_cost", LineTotal => "line_total" });
 choice!(Ownership { ProfileOwned => "profile_owned", RequireOwnedFlag => "require_owned_flag" });
 choice!(BindingEffect {

@@ -3,7 +3,7 @@ mod test_support;
 
 use common::proto::komp_ac::table_definition::{
     ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
-    InvoiceTemplateAccountingRole, InvoiceTemplateFieldBinding,
+    InvoiceTemplateFieldBinding,
     InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use serde_json::json;
@@ -560,25 +560,25 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
             field_bindings: vec![
                 accounting_binding(
                     "posting.account",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount,
+                    "account",
                 ),
                 accounting_binding(
                     "footer.credit",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit,
+                    "credit",
                 ),
                 regular_binding("items[].quantity", "items[]", "quantity"),
                 regular_binding("header.number", "", "invoice_number"),
                 accounting_binding(
                     "summary.debit",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit,
+                    "debit",
                 ),
                 accounting_binding(
                     "description",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName,
+                    "name",
                 ),
                 accounting_binding(
                     "dates.tax_point",
-                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate,
+                    "tax_point_date",
                 ),
             ],
         },
@@ -598,7 +598,7 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     let binding_table = "document_template_bindings";
     let bindings = sqlx::query_as::<_, (String, String, String, Option<String>)>(
         sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, definition.table_name,
-                  column_mapping.display_name, binding.accounting_role
+                  column_mapping.display_name, binding.module_role
            FROM {binding_table} binding
            JOIN table_definitions definition ON definition.id = binding.table_definition_id
            JOIN table_definition_columns column_mapping
@@ -613,10 +613,10 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     .await
     .unwrap();
     assert_eq!(bindings.len(), 7);
-    assert_eq!(bindings[0], ("posting.account".into(), "sales_invoice".into(), "account".into(), Some("account".into())));
-    assert_eq!(bindings[1], ("footer.credit".into(), "sales_invoice".into(), "credit_total".into(), Some("credit".into())));
+    assert_eq!(bindings[0], ("posting.account".into(), "sales_invoice".into(), "account".into(), Some("accounting:account".into())));
+    assert_eq!(bindings[1], ("footer.credit".into(), "sales_invoice".into(), "credit_total".into(), Some("accounting:credit".into())));
     assert_eq!(bindings[2], ("items[].quantity".into(), "sales_invoice_items".into(), "quantity".into(), None));
-    assert_eq!(bindings[4], ("summary.debit".into(), "sales_invoice".into(), "debit_total".into(), Some("debit".into())));
+    assert_eq!(bindings[4], ("summary.debit".into(), "sales_invoice".into(), "debit_total".into(), Some("accounting:debit".into())));
 
     let types = sqlx::query_as::<_, (String, String)>(
         sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, column_mapping.field_type
@@ -640,7 +640,7 @@ fn regular_binding(path: &str, scope: &str, column: &str) -> InvoiceTemplateFiel
         field_path: path.to_string(),
         collection_path: scope.to_string(),
         column_name: column.to_string(),
-        accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+        module_role: None,
         source_table_name: String::new(),
         source_column_name: String::new(),
     }
@@ -648,13 +648,13 @@ fn regular_binding(path: &str, scope: &str, column: &str) -> InvoiceTemplateFiel
 
 fn accounting_binding(
     path: &str,
-    role: InvoiceTemplateAccountingRole,
+    role: &str,
 ) -> InvoiceTemplateFieldBinding {
     InvoiceTemplateFieldBinding {
         field_path: path.to_string(),
         collection_path: String::new(),
         column_name: String::new(),
-        accounting_role: role.into(),
+        module_role: Some(common::proto::komp_ac::table_definition::ModuleColumnRole { module_id: "accounting".into(), name: role.into() }),
         source_table_name: String::new(),
         source_column_name: String::new(),
     }

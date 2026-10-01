@@ -34,6 +34,83 @@ pub(crate) enum Module {
 
 impl Module {
 
+    pub(crate) async fn uses_inventory_binding(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+        match self {
+            Self::Accounting(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::ExchangeRates(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::DocumentsTypst(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::DocumentsText(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::FinancialReports(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::BankReconciliation(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::Sales(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::Companies(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::InventoryValuation(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::Pricing(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+        }
+    }
+
+
+    pub(crate) fn supports_inventory_accounting(&self) -> bool {
+        match self {
+            Self::Accounting(module) => Capability::supports_inventory_accounting(module),
+            Self::ExchangeRates(module) => Capability::supports_inventory_accounting(module),
+            Self::DocumentsTypst(module) => Capability::supports_inventory_accounting(module),
+            Self::DocumentsText(module) => Capability::supports_inventory_accounting(module),
+            Self::FinancialReports(module) => Capability::supports_inventory_accounting(module),
+            Self::BankReconciliation(module) => Capability::supports_inventory_accounting(module),
+            Self::Sales(module) => Capability::supports_inventory_accounting(module),
+            Self::Companies(module) => Capability::supports_inventory_accounting(module),
+            Self::InventoryValuation(module) => Capability::supports_inventory_accounting(module),
+            Self::Pricing(module) => Capability::supports_inventory_accounting(module),
+        }
+    }
+
+    pub(crate) fn authorize_inventory_accounting_read(&self, role: &str, profile: &str) -> Result<(), Status> {
+        match self {
+            Self::Accounting(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::ExchangeRates(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::DocumentsTypst(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::DocumentsText(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::FinancialReports(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::BankReconciliation(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::Sales(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::Companies(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::InventoryValuation(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+            Self::Pricing(module) => Capability::authorize_inventory_accounting_read(module, role, profile),
+        }
+    }
+
+    pub(crate) async fn inventory_accounting_currency(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<String, Status> {
+        match self {
+            Self::Accounting(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::ExchangeRates(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::DocumentsTypst(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::DocumentsText(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::FinancialReports(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::BankReconciliation(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::Sales(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::Companies(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::InventoryValuation(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+            Self::Pricing(module) => Capability::inventory_accounting_currency(module, tx, schema_id).await,
+        }
+    }
+
+    pub(crate) async fn inventory_accounting_revisions(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<(i64, i64, bool)>, Status> {
+        match self {
+            Self::Accounting(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::ExchangeRates(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::DocumentsTypst(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::DocumentsText(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::FinancialReports(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::BankReconciliation(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::Sales(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::Companies(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::InventoryValuation(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+            Self::Pricing(module) => Capability::inventory_accounting_revisions(module, tx, schema_id).await,
+        }
+    }
+
+
     pub(crate) fn exclusive_roles(&self) -> &'static [common::proto::komp_ac::table_definition::ModuleRole] {
         match self {
             Self::Accounting(module) => module.exclusive_roles(),
@@ -109,12 +186,13 @@ impl Module {
         }
     }
 
-    async fn register_tables(
+    pub(super) async fn register_tables(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         context: super::ModuleContext<'_>,
     ) -> Result<(), Status> {
         let tables = self.tables();
+        let selected = super::selection::for_profile_on(&mut **tx, context.profile_name).await?;
         let mut names = HashSet::new();
         for table in &tables {
             if !names.insert(common::alias::canonical_table_name(table.name())) {
@@ -123,6 +201,15 @@ impl Module {
         }
         for table in &tables {
             if context.global && table.profile_scoped() {
+                continue;
+            }
+            if table.required_modules().any(|module_id| !selected.contains(module_id)) {
+                sqlx::query(
+                    "UPDATE table_definitions definition SET deleted = TRUE
+                     WHERE schema_id = $1 AND canonical_table_name = $2
+                       AND EXISTS (SELECT 1 FROM table_storage_bindings binding WHERE binding.table_definition_id = definition.id AND binding.owner_module = $3)",
+                ).bind(context.schema_id).bind(common::alias::canonical_table_name(table.name())).bind(self.id())
+                    .execute(&mut **tx).await.map_err(crate::error::internal)?;
                 continue;
             }
             crate::catalog::module_tables::registration::register_exposed(

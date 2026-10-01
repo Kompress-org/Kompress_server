@@ -1,5 +1,6 @@
 use crate::capabilities::contracts::BlueprintActionKind;
-use super::{DocumentFormat, format::AccountingBindingRole, repo};
+use super::{DocumentFormat, repo};
+use crate::capabilities::contracts::ModuleColumnRole;
 use crate::capabilities::contracts::{
     BlueprintAction as ActionRecord, BlueprintApplyResult, BlueprintImportContext,
     BlueprintImportPhase, BlueprintPlanContext, BlueprintSettings, BlueprintTableIds,
@@ -255,7 +256,19 @@ pub(crate) struct InvoiceBindingContract {
     source_table: Option<String>,
     source_column: Option<String>,
     source_global: bool,
-    accounting_role: Option<AccountingBindingRole>,
+    #[serde(default, alias = "accounting_role", deserialize_with = "deserialize_module_role")]
+    module_role: Option<ModuleColumnRole>,
+}
+
+fn deserialize_module_role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ModuleColumnRole>, D::Error> {
+    let value = Option::<String>::deserialize(deserializer)?;
+    value.map(|value| {
+        let qualified = match value.as_str() {
+            "name" | "tax_point_date" | "account" | "debit" | "credit" => format!("accounting:{value}"),
+            _ => value,
+        };
+        ModuleColumnRole::try_from(qualified).map_err(serde::de::Error::custom)
+    }).transpose()
 }
 
 fn validate_contract(
@@ -384,9 +397,9 @@ fn validate_contract(
                 return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-343fe01e1317", &[("v0", format!("{}", binding.field_path))]));
             }
         }
-        if let Some(role) = binding.accounting_role {
+        if let Some(role) = binding.module_role.as_ref() {
             let expected_column =
-                crate::capabilities::registry().blueprint_binding_column(table, role.as_str())?;
+                crate::capabilities::registry().blueprint_binding_column(table, role)?;
             if expected_column.as_deref() != Some(binding.column.as_str())
                 || binding.source_table.is_some()
             {
@@ -552,7 +565,7 @@ async fn load_template_contracts(
         r#"SELECT template.template_name, version.source_sha256, binding.field_path, binding.ordinal,
                   target_table.table_name, target_column.physical_name,
                   source_table.table_name AS source_table, source_column.physical_name AS source_column,
-                  binding.accounting_role, COALESCE(source_table.is_global, FALSE) AS source_global
+                  binding.module_role, COALESCE(source_table.is_global, FALSE) AS source_global
            FROM document_template_bindings binding
            JOIN document_template_versions version ON version.id = binding.template_version_id
            JOIN document_templates template ON template.id = version.template_id
@@ -568,7 +581,7 @@ async fn load_template_contracts(
             template_name: row.get("template_name"), template_source_sha256: row.get("source_sha256"),
             field_path: row.get("field_path"), ordinal: row.get("ordinal"), table: row.get("table_name"),
             column: row.get("physical_name"), source_table: row.get("source_table"),
-            source_column: row.get("source_column"), source_global: row.get("source_global"), accounting_role: row.get("accounting_role"),
+            source_column: row.get("source_column"), source_global: row.get("source_global"), module_role: row.get("module_role"),
         }).collect();
     templates.sort_by(|left, right| {
         (&left.name, &left.source_sha256).cmp(&(&right.name, &right.source_sha256))
@@ -773,7 +786,7 @@ async fn apply_invoice_bindings(
         repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
             schema_id, version_id, field_path: &binding.field_path, ordinal: binding.ordinal,
             table_id: target_table_id, column_id: target_column_id,
-            source_table_id, source_column_id, accounting_role: binding.accounting_role,
+            source_table_id, source_column_id, module_role: binding.module_role.clone(),
         }).await?;
     }
     Ok(())
@@ -877,7 +890,7 @@ pub(crate) async fn copy_bindings(
             field_path: &row.try_get::<String, _>("field_path").map_err(crate::error::internal)?,
             ordinal: row.try_get("ordinal").map_err(crate::error::internal)?,
             table_id: table, column_id: column, source_table_id: source_id, source_column_id,
-            accounting_role: row.try_get("accounting_role").map_err(crate::error::internal)?,
+            module_role: row.try_get("module_role").map_err(crate::error::internal)?,
         }).await?;
     }
     Ok(())
@@ -898,6 +911,28 @@ async fn copied_table_id(
 #[cfg(test)]
 mod operation_tests {
     use super::*;
+
+    #[test]
+    fn legacy_document_roles_are_qualified_without_losing_binding_contents() {
+        let legacy = serde_json::json!({
+            "template_name": "Invoice", "template_source_sha256": "abc", "field_path": "total",
+            "ordinal": 0, "table": "invoices", "column": "17", "source_table": null,
+            "source_column": null, "source_global": false, "accounting_role": "debit",
+        });
+        let binding: InvoiceBindingContract = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(binding.module_role.as_ref().unwrap().as_str(), "accounting:debit");
+        let current = serde_json::to_value(&binding).unwrap();
+        assert_eq!(current["column"], "17");
+        assert_eq!(current["module_role"], "accounting:debit");
+        assert!(current.get("accounting_role").is_none());
+        assert_eq!(serde_json::from_value::<InvoiceBindingContract>(current).unwrap(), binding);
+        let mut conflicting = legacy.clone();
+        conflicting["module_role"] = serde_json::json!("alternative_books:amount");
+        assert!(serde_json::from_value::<InvoiceBindingContract>(conflicting).is_err());
+        let mut unknown = legacy;
+        unknown["accounting_role"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<InvoiceBindingContract>(unknown).is_err());
+    }
 
     #[test]
     fn reused_template_version_identity_is_part_of_the_serialized_operation() {

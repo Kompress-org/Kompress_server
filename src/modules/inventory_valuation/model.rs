@@ -15,7 +15,7 @@ pub(super) struct EventId(pub i64);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
-pub(super) struct RecordIdentity {
+pub(crate) struct RecordIdentity {
     pub table_id: i64,
     pub row_id: i64,
 }

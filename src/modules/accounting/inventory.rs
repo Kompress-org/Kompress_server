@@ -1,5 +1,56 @@
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
+use crate::modules::inventory_valuation::integration::{BusinessDate, RecordIdentity, money};
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DocumentPosting {
+    pub source: RecordIdentity,
+    pub line_id: i64,
+    pub account: i64,
+    pub date: BusinessDate,
+    #[serde(with = "money")]
+    pub amount: crate::column_types::money::IsoMoney,
+}
+
+pub(crate) fn authorize_read(role: &str, profile: &str) -> Result<(), Status> {
+    crate::auth::rbac::authorize_journal_for_role(role, profile, crate::auth::rbac::action::READ)
+}
+
+pub(super) async fn uses_binding(tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)")
+        .bind(schema_id).bind(binding_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+}
+
+pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !installed { return Ok(()); }
+    let configured: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND deleted = FALSE)
+             OR EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)",
+    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if configured {
+        return Err(Status::failed_precondition("Remove inventory accounting rules before changing the accounting engine; recorded obligations require a data transition"));
+    }
+    Ok(())
+}
+
+pub(super) async fn delete_profile(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
+        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !installed { return Ok(()); }
+    let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)")
+        .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if history {
+        return Err(Status::failed_precondition("A profile with inventory accounting history cannot be deleted"));
+    }
+    for table in [super::inventory_tables::ACCOUNTING_RULE_REVISIONS, super::inventory_tables::ACCOUNTING_RULES] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE schema_id = $1")))
+            .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    }
+    Ok(())
+}
 
 pub(crate) async fn profile_currency(
     tx: &mut Transaction<'_, Postgres>,
@@ -31,7 +82,7 @@ pub(crate) async fn validate_account(
 
 pub(crate) async fn source_posting(
     tx: &mut Transaction<'_, Postgres>, schema_id: i64, table: i64, row: i64,
-) -> Result<Option<(i64, i64, jiff::civil::Date, crate::column_types::money::IsoMoney)>, Status> {
+) -> Result<Option<DocumentPosting>, Status> {
     use sqlx::Row;
     let date_column: Option<String> = sqlx::query_scalar(
         "SELECT tax_point_date_physical_column FROM table_accounting_definitions WHERE schema_id = $1 AND table_definition_id = $2",
@@ -50,9 +101,13 @@ pub(crate) async fn source_posting(
     let amount = crate::column_types::stored_decimal::read(&posting, "amount").map_err(crate::error::internal)?;
     let side: super::posting::AccountSide = posting.try_get::<String, _>("side").map_err(crate::error::internal)?.parse().map_err(Status::data_loss)?;
     let amount = match side { super::posting::AccountSide::Debit => amount, super::posting::AccountSide::Credit => -amount };
-    Ok(Some((posting.try_get("id").map_err(crate::error::internal)?, posting.try_get("account_ref").map_err(crate::error::internal)?,
-        posting.try_get::<jiff_sqlx::Date, _>("business_date").map_err(crate::error::internal)?.to_jiff(),
-        crate::column_types::money::money_from_decimal(amount, &currency).map_err(Status::data_loss)?)))
+    Ok(Some(DocumentPosting {
+        source: RecordIdentity { table_id: table, row_id: row },
+        line_id: posting.try_get("id").map_err(crate::error::internal)?,
+        account: posting.try_get("account_ref").map_err(crate::error::internal)?,
+        date: BusinessDate(posting.try_get::<jiff_sqlx::Date, _>("business_date").map_err(crate::error::internal)?.to_jiff()),
+        amount: crate::column_types::money::money_from_decimal(amount, &currency).map_err(Status::data_loss)?,
+    }))
 }
 
 

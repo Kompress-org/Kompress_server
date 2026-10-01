@@ -4,14 +4,13 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::money::{IsoMoney, subtract_money};
-use crate::modules::accounting::inventory as books;
+use crate::capabilities::runtime::{InventoryAccountingRule as Rule, InventoryDocumentPosting as DocumentPosting};
 
 use super::accounting_effects::EffectChange;
-use super::accounting_rules::Rule;
 use super::configuration::Settings;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(super) struct BusinessDate(#[serde(with = "super::snapshot_codec::date")] pub Date);
+pub(crate) struct BusinessDate(#[serde(with = "super::snapshot_codec::date")] pub Date);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -65,17 +64,6 @@ pub(super) struct PreparedObligation {
     pub document_postings: Vec<DocumentPosting>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct DocumentPosting {
-    pub source: super::model::RecordIdentity,
-    pub line_id: i64,
-    pub account: i64,
-    pub date: BusinessDate,
-    #[serde(with = "super::snapshot_codec::money")]
-    pub amount: IsoMoney,
-}
-
 pub(crate) async fn capture_document_posting(
     tx: &mut Transaction<'_, Postgres>, profile: &str, schema: i64, table: i64, row: i64,
 ) -> Result<Option<DocumentPosting>, Status> {
@@ -85,9 +73,8 @@ pub(crate) async fn capture_document_posting(
     let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
         .bind(schema).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
-    Ok(books::source_posting(tx, schema, table, row).await?.map(|(line_id, account, date, amount)| DocumentPosting {
-        source: super::model::RecordIdentity { table_id: table, row_id: row }, line_id, account, date: BusinessDate(date), amount,
-    }))
+    crate::capabilities::for_schema_on(&mut **tx, schema).await?
+        .inventory_accounting_engine()?.inventory_source_posting(tx, schema, table, row).await
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,6 +87,6 @@ pub(super) struct DocumentAccountingChange {
 impl PreparedObligation {
     pub(super) fn posting_delta(&self) -> Result<IsoMoney, Status> {
         self.document_postings.iter().try_fold(self.change.carrying_delta, |amount, posting|
-            subtract_money(amount, posting.amount).map_err(Status::out_of_range))
+            subtract_money(amount, posting.amount()).map_err(Status::out_of_range))
     }
 }

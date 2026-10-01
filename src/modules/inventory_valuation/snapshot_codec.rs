@@ -32,7 +32,7 @@ pub(super) mod currency {
     }
 }
 
-pub(super) mod money {
+pub(crate) mod money {
     use super::*;
 
     #[derive(Serialize, Deserialize)]
