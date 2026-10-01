@@ -7,13 +7,13 @@ use crate::column_types::money::IsoMoney;
 use crate::modules::accounting;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "module", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InventoryAccountingRule {
     Accounting(accounting::inventory_rules::Rule),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(tag = "module", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum InventoryDocumentPosting {
     Accounting(accounting::inventory::DocumentPosting),
 }
@@ -52,23 +52,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn moving_posting_evidence_to_its_provider_preserves_stored_snapshots() {
+    fn posting_snapshots_require_an_explicit_module() {
         let evidence = serde_json::json!({
             "source": { "table_id": 12, "row_id": 34 }, "line_id": 56, "account": 78,
             "date": "2026-09-30", "amount": { "amount": "12.5", "currency": "EUR" },
         });
-        let posting: InventoryDocumentPosting = serde_json::from_value(evidence.clone()).unwrap();
+        assert!(serde_json::from_value::<InventoryDocumentPosting>(evidence.clone()).is_err());
+        let tagged = serde_json::json!({ "module": "accounting", "value": evidence });
+        let posting: InventoryDocumentPosting = serde_json::from_value(tagged.clone()).unwrap();
         assert_eq!(posting.amount().amount().normalize().to_string(), "12.5");
-        assert_eq!(serde_json::to_value(posting).unwrap(), evidence);
+        assert_eq!(serde_json::to_value(posting).unwrap(), tagged);
+        let mut unknown = tagged;
+        unknown["module"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<InventoryDocumentPosting>(unknown).is_err());
     }
 
     #[test]
-    fn moving_rule_evidence_to_its_provider_preserves_stored_snapshots() {
+    fn rule_snapshots_require_an_explicit_module() {
         let evidence = serde_json::json!({
             "id": 1, "effect": "receipt", "binding_id": 2,
             "asset": 3, "offset": 4, "trigger": "immediate",
         });
-        let rule: InventoryAccountingRule = serde_json::from_value(evidence.clone()).unwrap();
-        assert_eq!(serde_json::to_value(rule).unwrap(), evidence);
+        assert!(serde_json::from_value::<InventoryAccountingRule>(evidence.clone()).is_err());
+        let tagged = serde_json::json!({ "module": "accounting", "value": evidence });
+        let rule: InventoryAccountingRule = serde_json::from_value(tagged.clone()).unwrap();
+        assert_eq!(serde_json::to_value(rule).unwrap(), tagged);
+        let mut unknown = tagged;
+        unknown["module"] = serde_json::json!("unknown");
+        assert!(serde_json::from_value::<InventoryAccountingRule>(unknown).is_err());
     }
 }

@@ -412,6 +412,33 @@ mod tests {
     }
 
     #[test]
+    fn smallint_storage_is_preserved_and_projected_as_an_integer() {
+        let columns = stored(&[
+            ("id", "int8", true), ("schema_id", "int8", true),
+            ("quantity_type", "int2", true), ("optional_count", "int2", false),
+        ]);
+        let spec = ExposedTable::shared("quantity_targets").alias("quantity_type", "Quantity type")
+            .resolve_columns("public", &columns).unwrap();
+        spec.validate().unwrap();
+        for column in &spec.storage.columns {
+            assert_eq!(column.column_type, ColumnType::SmallInt);
+            assert_eq!(column.column_type.postgres_type(), "int2");
+            assert_eq!(column.column_type.field_type(), "INT");
+        }
+        assert!(spec.storage.columns[0].not_null);
+        assert!(!spec.storage.columns[1].not_null);
+        assert_eq!(spec.defaults.columns[0].display_name, "Quantity type");
+        let stored = serde_json::to_value(&spec.storage).unwrap();
+        assert_eq!(stored["columns"][0]["column_type"], "small_int");
+        let restored: StorageSpec = serde_json::from_value(stored).unwrap();
+        assert_eq!(restored, spec.storage);
+        let sql = restored.read_sql(42);
+        assert!(sql.contains("\"quantity_type\"::INTEGER AS \"quantity_type\""));
+        assert!(sql.contains("\"optional_count\"::INTEGER AS \"optional_count\""));
+        assert!(sql.contains("WHERE \"schema_id\" = 42"));
+    }
+
+    #[test]
     fn explicit_selection_preserves_order_and_can_omit_unsupported_storage() {
         let columns = stored(&[
             ("id", "int8", true), ("title", "text", true), ("number", "int4", false),

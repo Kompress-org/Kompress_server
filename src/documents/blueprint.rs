@@ -256,19 +256,7 @@ pub(crate) struct InvoiceBindingContract {
     source_table: Option<String>,
     source_column: Option<String>,
     source_global: bool,
-    #[serde(default, alias = "accounting_role", deserialize_with = "deserialize_module_role")]
     module_role: Option<ModuleColumnRole>,
-}
-
-fn deserialize_module_role<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<ModuleColumnRole>, D::Error> {
-    let value = Option::<String>::deserialize(deserializer)?;
-    value.map(|value| {
-        let qualified = match value.as_str() {
-            "name" | "tax_point_date" | "account" | "debit" | "credit" => format!("accounting:{value}"),
-            _ => value,
-        };
-        ModuleColumnRole::try_from(qualified).map_err(serde::de::Error::custom)
-    }).transpose()
 }
 
 fn validate_contract(
@@ -913,38 +901,34 @@ mod operation_tests {
     use super::*;
 
     #[test]
-    fn legacy_document_roles_are_qualified_without_losing_binding_contents() {
+    fn document_bindings_require_module_qualified_roles() {
         for role in ["name", "tax_point_date", "account", "debit", "credit"] {
-            let legacy = serde_json::json!({
+            let current = serde_json::json!({
                 "template_name": "Invoice", "template_source_sha256": "abc", "field_path": "total",
                 "ordinal": 3, "table": "invoices", "column": "17", "source_table": null,
-                "source_column": null, "source_global": false, "accounting_role": role,
+                "source_column": null, "source_global": false, "module_role": format!("accounting:{role}"),
             });
-            let binding: InvoiceBindingContract = serde_json::from_value(legacy.clone()).unwrap();
-            let mut expected = legacy;
-            expected.as_object_mut().unwrap().remove("accounting_role");
-            expected["module_role"] = serde_json::json!(format!("accounting:{role}"));
-            assert_eq!(serde_json::to_value(&binding).unwrap(), expected);
-            assert_eq!(serde_json::from_value::<InvoiceBindingContract>(expected).unwrap(), binding);
+            let binding: InvoiceBindingContract = serde_json::from_value(current.clone()).unwrap();
+            assert_eq!(binding.module_role, Some(ModuleColumnRole::new("accounting", role).unwrap()));
+            assert_eq!(serde_json::to_value(&binding).unwrap(), current);
+            let mut legacy = current.clone();
+            legacy.as_object_mut().unwrap().remove("module_role");
+            legacy["accounting_role"] = serde_json::json!(role);
+            assert!(serde_json::from_value::<InvoiceBindingContract>(legacy).is_err());
+            for invalid in [role, "accounting:unknown", "unknown:debit"] {
+                let mut invalid_binding = current.clone();
+                invalid_binding["module_role"] = serde_json::json!(invalid);
+                assert!(serde_json::from_value::<InvoiceBindingContract>(invalid_binding).is_err());
+            }
+            let mut conflicting = current.clone();
+            conflicting["accounting_role"] = serde_json::json!(role);
+            assert!(serde_json::from_value::<InvoiceBindingContract>(conflicting).is_err());
+            let mut regular = current;
+            regular["module_role"] = serde_json::Value::Null;
+            let binding: InvoiceBindingContract = serde_json::from_value(regular.clone()).unwrap();
+            assert!(binding.module_role.is_none());
+            assert_eq!(serde_json::to_value(binding).unwrap(), regular);
         }
-        let legacy = serde_json::json!({
-            "template_name": "Invoice", "template_source_sha256": "abc", "field_path": "total",
-            "ordinal": 0, "table": "invoices", "column": "17", "source_table": null,
-            "source_column": null, "source_global": false, "accounting_role": "debit",
-        });
-        let binding: InvoiceBindingContract = serde_json::from_value(legacy.clone()).unwrap();
-        assert_eq!(binding.module_role.as_ref().unwrap().as_str(), "accounting:debit");
-        let current = serde_json::to_value(&binding).unwrap();
-        assert_eq!(current["column"], "17");
-        assert_eq!(current["module_role"], "accounting:debit");
-        assert!(current.get("accounting_role").is_none());
-        assert_eq!(serde_json::from_value::<InvoiceBindingContract>(current).unwrap(), binding);
-        let mut conflicting = legacy.clone();
-        conflicting["module_role"] = serde_json::json!("alternative_books:amount");
-        assert!(serde_json::from_value::<InvoiceBindingContract>(conflicting).is_err());
-        let mut unknown = legacy;
-        unknown["accounting_role"] = serde_json::json!("unknown");
-        assert!(serde_json::from_value::<InvoiceBindingContract>(unknown).is_err());
     }
 
     #[test]

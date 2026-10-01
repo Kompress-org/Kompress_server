@@ -182,6 +182,39 @@ async fn lifecycle_writer(pool: &PgPool) -> Uuid {
 
 #[sqlx::test(migrations = false)]
 #[serial_test::serial]
+async fn smallint_storage_registers_and_reads_boundaries_and_nulls(pool: PgPool) {
+    let (db, admin) = setup(&pool).await;
+    sqlx::query("CREATE TABLE smallint_records (id BIGINT PRIMARY KEY, schema_id BIGINT NOT NULL, quantity_type SMALLINT NOT NULL, optional_count SMALLINT)")
+        .execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO smallint_records SELECT sample.id, profile.id, sample.quantity_type, sample.optional_count
+         FROM (VALUES (1::BIGINT, 'first', -32768, NULL::INTEGER), (2, 'first', 0, -32768),
+                      (3, 'first', 32767, 32767), (4, 'second', 1, 1)) sample(id, profile, quantity_type, optional_count)
+         JOIN schemas profile ON profile.name = sample.profile",
+    ).execute(&pool).await.unwrap();
+    let exposure = ExposedTable::shared("smallint_records")
+        .alias("quantity_type", "Quantity type").alias("optional_count", "Optional count");
+    let table_id = attach_exposed(&db, "first", &exposure).await;
+    let source = server::catalog::shared::table_source::load(&db, table_id).await.unwrap();
+    let storage = source.storage.as_ref().unwrap();
+    assert!(storage.columns.iter().all(|column| column.column_type == ColumnType::SmallInt));
+    let read_sql = format!("SELECT quantity_type, optional_count FROM {} source ORDER BY id", source.read_sql());
+    let values: Vec<(i32, Option<i32>)> = sqlx::query_as(sqlx::AssertSqlSafe(read_sql))
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(values, vec![(-32768, None), (0, Some(-32768)), (32767, Some(32767))]);
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    let rows = TablesDataService { db_pool: db, indexer_tx: indexer };
+    for (id, expected) in [(1, "-32768"), (2, "0"), (3, "32767")] {
+        let row = rows.get_table_data(request(admin, data::GetTableDataRequest {
+            profile_name: "first".into(), table_name: "smallint_records".into(), id,
+        })).await.unwrap().into_inner();
+        assert_eq!(row.data["Quantity type"], expected);
+        assert!(!row.data.contains_key("quantity_type"));
+    }
+}
+
+#[sqlx::test(migrations = false)]
+#[serial_test::serial]
 async fn migrated_storage_uses_ordinary_grants_and_scopes_every_read(pool: PgPool) {
     let (db, admin) = setup(&pool).await;
     sqlx::query("CREATE TABLE migrated_records (id BIGINT PRIMARY KEY, schema_id BIGINT NOT NULL, title TEXT NOT NULL, number INTEGER NOT NULL, hidden_output BYTEA NOT NULL)")
