@@ -737,6 +737,35 @@ mod tests {
     }
 
     #[test]
+    fn module_roles_require_accounting_definitions_and_exclusive_bindings() {
+        for role in ["name", "tax_point_date", "account", "debit", "credit"] {
+            let validate = |columns, binding| validate_admin_bundle(
+                "sales", "invoice", &["value".to_string()],
+                vec![table("", "invoice", columns)], vec![binding],
+            );
+            let binding = accounting("value", role);
+            let approved = validate(vec![column("accounting", "accounting")], binding.clone()).unwrap();
+            assert_eq!(approved.bindings[0].module_role, Some(ModuleColumnRole::new("accounting", role).unwrap()));
+            assert!(approved.bindings[0].column_name.is_none());
+
+            for columns in [
+                vec![column(role, "text")],
+                vec![column("accounting", "text")],
+                vec![column("account", "account")],
+            ] {
+                assert_eq!(validate(columns, binding.clone()).unwrap_err().code(), tonic::Code::InvalidArgument);
+            }
+            let mut direct = binding.clone();
+            direct.column_name = role.into();
+            assert_eq!(validate(vec![column("accounting", "accounting")], direct).unwrap_err().code(), tonic::Code::InvalidArgument);
+            let mut linked = binding;
+            linked.source_table_name = "customers".into();
+            linked.source_column_name = "name".into();
+            assert_eq!(validate(vec![column("accounting", "accounting")], linked).unwrap_err().code(), tonic::Code::InvalidArgument);
+        }
+    }
+
+    #[test]
     fn linked_source_fields_require_and_preserve_the_declared_link_target() {
         let mut binding = regular("customer.name", "", "customer");
         binding.source_table_name = "customers".to_string();

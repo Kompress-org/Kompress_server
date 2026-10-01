@@ -522,6 +522,18 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
                         row_display_columns: vec!["invoice_number".to_string()],
                         generated_aliases: vec![
                             GeneratedColumnAlias {
+                                generated_name: "name".to_string(),
+                                alias: "5".to_string(),
+                            },
+                            GeneratedColumnAlias {
+                                generated_name: "tax_point_date".to_string(),
+                                alias: "Tax date".to_string(),
+                            },
+                            GeneratedColumnAlias {
+                                generated_name: "account".to_string(),
+                                alias: "Posting account".to_string(),
+                            },
+                            GeneratedColumnAlias {
                                 generated_name: "debit".to_string(),
                                 alias: "debit_total".to_string(),
                             },
@@ -613,10 +625,12 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     .await
     .unwrap();
     assert_eq!(bindings.len(), 7);
-    assert_eq!(bindings[0], ("posting.account".into(), "sales_invoice".into(), "account".into(), Some("accounting:account".into())));
+    assert_eq!(bindings[0], ("posting.account".into(), "sales_invoice".into(), "Posting account".into(), Some("accounting:account".into())));
     assert_eq!(bindings[1], ("footer.credit".into(), "sales_invoice".into(), "credit_total".into(), Some("accounting:credit".into())));
     assert_eq!(bindings[2], ("items[].quantity".into(), "sales_invoice_items".into(), "quantity".into(), None));
     assert_eq!(bindings[4], ("summary.debit".into(), "sales_invoice".into(), "debit_total".into(), Some("accounting:debit".into())));
+    assert_eq!(bindings[5], ("description".into(), "sales_invoice".into(), "5".into(), Some("accounting:name".into())));
+    assert_eq!(bindings[6], ("dates.tax_point".into(), "sales_invoice".into(), "Tax date".into(), Some("accounting:tax_point_date".into())));
 
     let types = sqlx::query_as::<_, (String, String)>(
         sqlx::AssertSqlSafe(format!(r#"SELECT binding.field_path, column_mapping.field_type
@@ -633,6 +647,68 @@ async fn admin_applies_typed_template_tables_and_order_independent_accounting_bi
     assert!(types.contains(&("items[].quantity".to_string(), "int".to_string())));
     assert!(types.contains(&("dates.tax_point".to_string(), "date".to_string())));
     assert!(types.contains(&("summary.debit".to_string(), "money".to_string())));
+
+    let (table_id, row_revision): (i64, i64) = sqlx::query_as(
+        "SELECT definition.id, definition.row_revision FROM table_definitions definition
+         JOIN schemas profile ON profile.id = definition.schema_id
+         WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'",
+    ).bind(&profile_name).fetch_one(&pool).await.unwrap();
+    let roles: (String, String, String, String, String) = sqlx::query_as(
+        "SELECT name_physical_column, tax_point_date_physical_column, account_physical_column,
+                debit_physical_column, credit_physical_column
+         FROM table_accounting_definitions WHERE table_definition_id = $1",
+    ).bind(table_id).fetch_one(&pool).await.unwrap();
+    let binding_sql = "SELECT binding.field_path, binding.column_definition_id, column_mapping.physical_name, binding.module_role
+                       FROM document_template_bindings binding
+                       JOIN table_definition_columns column_mapping ON column_mapping.id = binding.column_definition_id
+                       WHERE binding.table_definition_id = $1 AND binding.template_version_id = $2
+                       ORDER BY binding.ordinal";
+    let identities: Vec<(String, i64, String, Option<String>)> = sqlx::query_as(binding_sql)
+        .bind(table_id).bind(template.id).fetch_all(&pool).await.unwrap();
+    for (path, role, physical) in [
+        ("description", "name", &roles.0),
+        ("dates.tax_point", "tax_point_date", &roles.1),
+        ("posting.account", "account", &roles.2),
+        ("summary.debit", "debit", &roles.3),
+        ("footer.credit", "credit", &roles.4),
+    ] {
+        let binding = identities.iter().find(|binding| binding.0 == path).unwrap();
+        assert_eq!(&binding.2, physical);
+        assert_eq!(binding.3.as_deref(), Some(format!("accounting:{role}").as_str()));
+    }
+
+    let columns: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal DESC",
+    ).bind(table_id).fetch_all(&pool).await.unwrap();
+    server::table_definition::set_column_presentation(&pool,
+        common::proto::komp_ac::table_definition::SetColumnPresentationRequest {
+            profile_name: profile_name.clone(), table_name: "sales_invoice".into(),
+            expected_row_version: row_revision,
+            columns: columns.iter().map(|id| common::proto::komp_ac::table_definition::ColumnPresentation {
+                column_id: *id, alias: format!("Renamed {id}"),
+            }).collect(),
+        },
+    ).await.unwrap();
+    let after: Vec<(String, i64, String, Option<String>)> = sqlx::query_as(binding_sql)
+        .bind(table_id).bind(template.id).fetch_all(&pool).await.unwrap();
+    assert_eq!(after, identities);
+    let visible = server::documents::list_document_template_field_bindings(&pool, &profile_name, template.id).await.unwrap();
+    for (path, column_id, _, _) in &identities {
+        let binding = visible.iter().find(|binding| &binding.field_path == path).unwrap();
+        assert_eq!(binding.column_name, format!("Renamed {column_id}"));
+    }
+
+    let exported = server::table_definition::export_profile_blueprint(&pool,
+        common::proto::komp_ac::table_definition::ExportProfileBlueprintRequest {
+            profile_name: profile_name.clone(), ..Default::default()
+        },
+    ).await.unwrap();
+    let plan = server::table_definition::plan_profile_blueprint_import(&pool,
+        common::proto::komp_ac::table_definition::PlanProfileBlueprintImportRequest {
+            target_profile_name: unique_profile_name(), blueprint_json: exported.blueprint_json,
+        },
+    ).await.unwrap();
+    assert!(plan.can_import, "{:?}", plan.actions);
 }
 
 fn regular_binding(path: &str, scope: &str, column: &str) -> InvoiceTemplateFieldBinding {

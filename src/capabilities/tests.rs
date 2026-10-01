@@ -240,8 +240,9 @@ fn accounting_row_options_are_dispatched_only_by_an_enabled_owner() {
     let selected = registry().selected(&["accounting".into()]).unwrap();
     let options = selected.row_options(&request).unwrap();
     assert_eq!(options.fingerprint(), conversion.encode_to_vec());
-    let super::ModuleRowOptions::Accounting(payload) = options.values();
+    let payload = options.values().accounting.as_ref().unwrap();
     assert_eq!(payload.0, conversion);
+    assert!(options.values().pricing.is_none());
     let disabled = registry().selected(&[]).unwrap();
     assert_eq!(disabled.validate_row_options(Some(options.clone().values())).unwrap_err().code(), Code::FailedPrecondition);
 }

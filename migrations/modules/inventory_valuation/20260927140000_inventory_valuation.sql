@@ -63,7 +63,8 @@ CREATE TABLE inventory_accounting_rules (
     asset_account_id BIGINT NOT NULL,
     offset_account_id BIGINT NOT NULL,
     recognition_trigger TEXT NOT NULL DEFAULT 'immediate',
-    enabled BOOLEAN NOT NULL DEFAULT TRUE
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    deleted BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE inventory_accounting_rule_revisions (

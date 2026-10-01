@@ -325,7 +325,7 @@ async fn line(
         ("note".into(), text("line")),
     ]);
     if !cost.is_empty() { fields.insert("accepted_cost".into(), text(cost)); }
-    let mut request = data::PostTableDataRequest {
+    let request = data::PostTableDataRequest {
         profile_name: "inventory_first".into(), table_name: name.into(), data: fields,
     };
     let response = save(pool, actor, request.clone()).await?;

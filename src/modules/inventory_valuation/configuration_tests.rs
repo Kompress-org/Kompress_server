@@ -235,7 +235,7 @@ pub(super) fn settings_request(profile: &str, currency: &str) -> data::PostTable
         table_name: super::tables::SETTINGS.into(),
         data: values,
         ..Default::default()
-    },
+    }
 }
 
 pub(super) async fn save(

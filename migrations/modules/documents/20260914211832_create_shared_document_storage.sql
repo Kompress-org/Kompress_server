@@ -189,11 +189,7 @@ CREATE TABLE document_template_bindings (
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     source_table_definition_id BIGINT,
     source_column_definition_id BIGINT,
-    accounting_role TEXT CHECK (
-        accounting_role IS NULL OR accounting_role IN (
-            'name', 'tax_point_date', 'account', 'debit', 'credit'
-        )
-    ),
+    module_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT document_template_bindings_source_pair CHECK (
         (source_table_definition_id IS NULL) = (source_column_definition_id IS NULL)

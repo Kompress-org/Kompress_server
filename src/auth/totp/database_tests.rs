@@ -48,7 +48,7 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
         include_str!("../../../migrations/20260809182252_create_auth_events.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
-        sqlx::raw_sql(sqlx::AssertSqlSafe(&schema))
+        sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
             .execute(&pool)
             .await
             .unwrap();

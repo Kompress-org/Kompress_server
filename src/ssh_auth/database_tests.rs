@@ -89,7 +89,7 @@ impl Fixture {
             include_str!("../../migrations/20260924040000_create_security_policy.sql"),
             include_str!("../../migrations/20260809182252_create_auth_events.sql")] {
             let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
-            sqlx::raw_sql(sqlx::AssertSqlSafe(&schema)).execute(&pool).await.unwrap();
+            sqlx::raw_sql(sqlx::AssertSqlSafe(schema)).execute(&pool).await.unwrap();
         }
         let user = Uuid::new_v4();
         let hash = bcrypt::hash(PASSWORD, 4).unwrap();
