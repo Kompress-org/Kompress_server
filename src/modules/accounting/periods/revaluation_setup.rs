@@ -9,6 +9,10 @@ pub(crate) async fn provision_currency(
     schema_id: i64,
     profile: &str,
 ) -> Result<(), Status> {
+    let selected = crate::capabilities::for_profile_on(&mut **tx, profile).await?;
+    if !selected.contains("accounting") || !selected.contains("exchange_rates") {
+        return Ok(());
+    }
     let table = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_name
            FROM profile_account_definitions account_catalogue

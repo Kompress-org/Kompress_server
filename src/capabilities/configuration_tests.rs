@@ -448,6 +448,73 @@ async fn accounting_definition_conflict_rolls_back_provisioning(pool: sqlx::PgPo
 
 
 #[sqlx::test(migrations = false)]
+async fn account_currency_is_provisioned_only_when_both_modules_are_enabled(pool: sqlx::PgPool) {
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use std::collections::HashMap;
+
+    async fn currency_column(pool: &sqlx::PgPool, profile: &str) -> Option<(i64, String)> {
+        sqlx::query_as(
+            "SELECT column_definition.id, column_definition.physical_name
+             FROM table_definition_columns column_definition
+             JOIN profile_account_definitions catalogue ON catalogue.table_definition_id = column_definition.table_definition_id
+             JOIN schemas profile ON profile.id = catalogue.schema_id
+             WHERE profile.name = $1 AND column_definition.field_type = 'account_currency'",
+        ).bind(profile).fetch_optional(pool).await.unwrap()
+    }
+
+    setup(&pool).await;
+    let db = DatabaseContext::new(pool.clone());
+    set_configuration(&db, request("second", &["exchange_rates"])).await.unwrap();
+    let accounting_storage_exists: bool = sqlx::query_scalar(
+        "SELECT to_regclass('public.profile_account_definitions') IS NOT NULL",
+    ).fetch_one(&pool).await.unwrap();
+    assert!(!accounting_storage_exists);
+
+    for profile in ["first", "second"] {
+        let modules = if profile == "first" { vec!["accounting"] } else { vec!["accounting", "exchange_rates"] };
+        let mut configuration = request(profile, &modules);
+        configuration.accounting_currency = "EUR".into();
+        set_configuration(&db, configuration).await.unwrap();
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: profile.into(), table_name: "accounts".into(),
+            columns: vec![ColumnDefinition { name: "code".into(), field_type: "account".into(), ..Default::default() }],
+            row_display_columns: vec!["code".into()], ..Default::default()
+        }).await.unwrap();
+        assert_eq!(currency_column(&pool, profile).await.is_some(), profile == "second");
+    }
+
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let inserted = crate::tables_data::post_table_data(&db, PostTableDataRequest {
+        profile_name: "first".into(), table_name: "accounts".into(),
+        data: HashMap::from([("code".into(), prost_types::Value {
+            kind: Some(prost_types::value::Kind::StringValue("311".into())),
+        })]),
+    }, &indexer).await.unwrap();
+    assert!(currency_column(&pool, "first").await.is_none());
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = 'first'")
+        .fetch_one(&pool).await.unwrap();
+    let mut original_column = None;
+    for enabled in [true, false, true] {
+        let modules = if enabled { vec!["accounting", "exchange_rates"] } else { vec!["accounting"] };
+        set_configuration(&db, request("first", &modules)).await.unwrap();
+        let column = currency_column(&pool, "first").await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        crate::modules::accounting::periods::revaluation_setup::provision_currency(&mut tx, schema_id, "first")
+            .await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(currency_column(&pool, "first").await.as_ref(), Some(&column));
+        if let Some(original) = &original_column {
+            assert_eq!(&column, original);
+        }
+        let stored: serde_json::Value = sqlx::query_scalar("SELECT to_jsonb(account) FROM first.accounts account WHERE id = $1")
+            .bind(inserted.inserted_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored[&column.1], "EUR");
+        original_column = Some(column);
+    }
+}
+
+#[sqlx::test(migrations = false)]
 async fn conversion_columns_follow_module_selection_without_changing_stored_rows(pool: sqlx::PgPool) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest};
     use common::proto::komp_ac::table_structure::{GetTableImportDescriptorRequest, GetTableStructureRequest};
@@ -463,7 +530,7 @@ async fn conversion_columns_follow_module_selection_without_changing_stored_rows
     sqlx::query("INSERT INTO schemas (name, accounting_currency) VALUES ('books', 'EUR')")
         .execute(&pool).await.unwrap();
     let db = DatabaseContext::new(pool.clone());
-    set_configuration(&db, request("books", &["accounting"])).await.unwrap();
+    set_configuration(&db, request("books", &["accounting", "exchange_rates"])).await.unwrap();
     crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
         profile_name: "books".into(), table_name: "accounts".into(), accounting_currency: "EUR".into(),
         columns: vec![

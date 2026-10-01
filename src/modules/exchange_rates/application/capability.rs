@@ -34,7 +34,13 @@ impl Capability for ExchangeRatesCapability {
     }
 
     async fn activate(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
-        super::provision_profile(tx, context.schema_id, context.profile_name).await
+        super::provision_profile(tx, context.schema_id, context.profile_name).await?;
+        if !context.global {
+            crate::modules::accounting::periods::revaluation_setup::provision_currency(
+                tx, context.schema_id, context.profile_name,
+            ).await?;
+        }
+        Ok(())
     }
 
     async fn bootstrap(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
