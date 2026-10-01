@@ -357,10 +357,20 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
         set_configuration(&db, request(profile, &["accounting"])).await.unwrap();
     }
     crate::db::migrate(&pool).await.unwrap();
-    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM table_definitions WHERE is_global = FALSE")
-        .fetch_one(&pool).await.unwrap();
-    assert_eq!(count, 2 * crate::modules::accounting::tables::CATALOG_TABLES.len() as i64);
     for profile in ["first", "second"] {
+        let tables: Vec<String> = sqlx::query_scalar(
+            "SELECT definition.table_name FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             JOIN table_storage_bindings binding ON binding.table_definition_id = definition.id
+             WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE
+             ORDER BY definition.table_name",
+        ).bind(profile).fetch_all(&pool).await.unwrap();
+        assert_eq!(tables, [
+            "accounting_period_balances", "accounting_period_denomination_balances", "accounting_periods",
+            "accounting_profile_approvals", "accounting_profit_loss_transfer_runs", "accounting_revaluation_runs",
+            "currency_revaluation_rules", "general_ledger", "journal_line_corrections", "journal_lines",
+            "ledger_accounts", "profit_loss_transfer_rules",
+        ]);
         set_configuration(&db, request(profile, &[])).await.unwrap();
         assert!(for_profile(&pool, profile).await.unwrap().ids().is_empty());
     }
@@ -763,9 +773,11 @@ async fn blueprint_module_operations_restore_rates_and_reject_stale_plans(pool: 
         ColumnDefinition, ExportProfileBlueprintRequest, ImportProfileBlueprintRequest,
         PlanProfileBlueprintImportRequest, PostTableDefinitionRequest,
     };
-    setup(&pool).await;
     crate::db::migrate(&pool).await.unwrap();
     let db = DatabaseContext::uncached(pool.clone());
+    for profile in ["first", "second"] {
+        crate::table_definition::create_profile(&db, profile, None).await.unwrap();
+    }
     let mut configuration = request("first", &["accounting", "exchange_rates"]);
     configuration.accounting_currency = "EUR".into();
     set_configuration(&db, configuration).await.unwrap();

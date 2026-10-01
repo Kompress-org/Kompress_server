@@ -1707,12 +1707,20 @@ mod tests {
                 })]),
             }, &indexer).await.unwrap();
         }
+        crate::modules::accounting::configure_accounting_period(&pool,
+            common::proto::komp_ac::accounting::ConfigureAccountingPeriodRequest {
+                profile_name: "company".into(), period_start: "2026-01-01".into(),
+                period_type: common::proto::komp_ac::accounting::AccountingPeriodType::Year.into(),
+                ..Default::default()
+            },
+        ).await.unwrap();
         let lines = vec![
             JournalLineInput { account: "311".into(), side: JournalSide::Debit.into(), amount: "100".into(), ..Default::default() },
             JournalLineInput { account: "604".into(), side: JournalSide::Credit.into(), amount: "100".into(), ..Default::default() },
         ];
         let posted = post_journal(&pool, PostJournalRequest {
             profile_name: "company".into(), journal_name: "LOCAL".into(), currency: "EUR".into(),
+            accounting_date: "2026-01-01".into(),
             lines: lines.clone(), ..Default::default()
         }).await.unwrap();
         assert_eq!(posted.currency, "EUR");
@@ -1728,6 +1736,7 @@ mod tests {
             .fetch_one(&pool).await.unwrap();
         let error = post_journal_for_actor(&pool, PostJournalRequest {
             profile_name: "company".into(), journal_name: "FOREIGN".into(), currency: "CZK".into(),
+            accounting_date: "2026-01-01".into(),
             lines, ..Default::default()
         }, actor).await.unwrap_err();
         assert_eq!(error.code(), tonic::Code::FailedPrecondition);
@@ -1750,6 +1759,7 @@ mod tests {
         }
         let request = PostJournalRequest {
             profile_name: "company".into(), journal_name: "ATOMIC".into(), currency: "EUR".into(),
+            accounting_date: "2026-01-01".into(),
             lines: vec![
                 JournalLineInput { account: "311".into(), side: JournalSide::Debit.into(), amount: "30".into(), ..Default::default() },
                 JournalLineInput { account: "604".into(), side: JournalSide::Credit.into(), amount: "30".into(), ..Default::default() },

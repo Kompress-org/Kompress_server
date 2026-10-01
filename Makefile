@@ -5,6 +5,7 @@ PGBACKREST_CONFIG ?= /etc/pgbackrest/pgbackrest.conf
 PGBACKREST_STANZA ?= komp_ac
 PGBACKREST_ARGS := --config="$(PGBACKREST_CONFIG)" --stanza="$(PGBACKREST_STANZA)"
 TEST_ENV_FILE ?= .env_test
+ACTIVE_ENV_FILE ?= ../.env
 SERVER_TEST_FEATURES ?= full
 
 test: reset_db
@@ -40,7 +41,8 @@ reset_db:
 
 test_unit:
 	@echo "Running unit tests..."
-	@set -a; . ./$(TEST_ENV_FILE); set +a; \
+	@set -a; . "$(ACTIVE_ENV_FILE)"; . "./$(TEST_ENV_FILE)"; set +a; \
+	ERP_TOTP_ENCRYPTION_KEY="$${ERP_TOTP_ENCRYPTION_KEY:-$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}" \
 	DATABASE_URL="$$TEST_DATABASE_URL" \
 	RUST_MIN_STACK=16777216 \
 	cargo test -p server --lib --features "$(SERVER_TEST_FEATURES)"

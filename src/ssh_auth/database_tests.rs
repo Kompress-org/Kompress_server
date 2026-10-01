@@ -45,6 +45,8 @@ async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
     use common::proto::komp_ac::auth::ChangePasswordRequest;
     let f = Fixture::new().await;
     f.register().await;
+    sqlx::query("UPDATE auth_security_policy SET sensitive_groups = '[[2]]'")
+        .execute(f.pool()).await.unwrap();
     sqlx::query("UPDATE users SET password_hash = NULL WHERE id = $1")
         .bind(f.user).execute(f.pool()).await.unwrap();
     let body = || ChangePasswordRequest {

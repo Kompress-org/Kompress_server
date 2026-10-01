@@ -951,27 +951,20 @@ mod tests {
     }
 
     #[test]
-    fn administrator_defined_custom_rates_have_the_fixed_public_shape() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+    fn administrator_defined_custom_rates_cannot_replace_module_owned_storage() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
             columns: custom_rate_columns(),
             ..Default::default()
         })
-        .unwrap();
-
-        assert_eq!(prepared.sql_columns.len(), 6);
-        for expected in custom_rate_columns() {
-            let column = prepared.sql_columns.iter()
-                .find(|column| column.display_name == expected.name)
-                .expect("custom-rate column must exist");
-            assert_eq!(column.field_type, expected.field_type);
-            assert_eq!(column.required, expected.name != "note", "{} required flag", expected.name);
-        }
+        .unwrap_err();
+        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert!(error.message().contains("provisioned by the exchange_rates module"));
     }
 
     #[test]
-    fn custom_rates_reject_the_wrong_shape_and_global_scope() {
+    fn custom_rates_remain_module_owned_for_wrong_shapes_and_global_scope() {
         let malformed = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
@@ -983,8 +976,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert_eq!(malformed.code(), tonic::Code::InvalidArgument);
-        assert!(malformed.message().contains("must define exactly"));
+        assert_eq!(malformed.code(), tonic::Code::FailedPrecondition);
+        assert!(malformed.message().contains("provisioned by the exchange_rates module"));
 
         let global = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: GLOBAL_SCHEMA_NAME.into(),
@@ -994,8 +987,8 @@ mod tests {
             ..Default::default()
         })
         .unwrap_err();
-        assert_eq!(global.code(), tonic::Code::InvalidArgument);
-        assert!(global.message().contains("must belong to one profile"));
+        assert_eq!(global.code(), tonic::Code::FailedPrecondition);
+        assert!(global.message().contains("provisioned by the exchange_rates module"));
     }
 
     #[test]
