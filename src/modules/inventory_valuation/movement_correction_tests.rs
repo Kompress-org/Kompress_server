@@ -25,12 +25,31 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
     )
     .await;
     let event = original.prepared.pools[0].events[0].event.id;
+    let db = crate::db::DatabaseContext::uncached(pool.clone());
+    sqlx::query("CREATE SCHEMA IF NOT EXISTS inventory_first")
+        .execute(&pool).await.unwrap();
+    crate::table_definition::post_table_definition(
+        &db,
+        common::proto::komp_ac::table_definition::PostTableDefinitionRequest {
+            profile_name: "inventory_first".into(),
+            table_name: "items".into(),
+            columns: vec![common::proto::komp_ac::table_definition::ColumnDefinition {
+                name: "name".into(), field_type: "text".into(), ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ).await.unwrap();
+    let item_table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'items'")
+        .bind(fixture.operation.schema_id).fetch_one(&pool).await.unwrap();
     let item = super::configuration_tests::save(
         &pool,
         fixture.operation.actor_id,
         common::proto::komp_ac::tables_data::PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
+            data: std::collections::HashMap::from([("name".into(), prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("Correct stock item".into())),
+            })]),
             ..Default::default()
         },
     )
@@ -43,7 +62,7 @@ async fn a_wrong_item_receipt_moves_between_pools_in_one_correction(pool: PgPool
             profile_name: "inventory_first".into(),
             request_key: Uuid::new_v4().to_string(),
             item: Some(wire::RecordReference {
-                table_id: fixture.pool.item.table_id.to_string(),
+                table_id: item_table.to_string(),
                 row_id: item.inserted_id.to_string(),
             }),
             unit: "kg".into(),
@@ -218,7 +237,8 @@ async fn dependent_mistakes_are_corrected_atomically_and_originals_remain_readab
     let error = operations::prepare(&pool, &context(&fixture), Uuid::new_v4(), invalid)
         .await
         .unwrap_err();
-    assert!(error.message().contains("dependent"));
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(error.metadata().get("komp-ac-message-key").unwrap(), "server-template-183490bf9e34");
     assert_eq!(
         latest(&pool, &fixture, 2).await.physical[&Location::Unlocated],
         dec!(20)

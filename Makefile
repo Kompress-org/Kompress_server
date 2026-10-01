@@ -45,7 +45,7 @@ test_unit:
 	ERP_TOTP_ENCRYPTION_KEY="$${ERP_TOTP_ENCRYPTION_KEY:-$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')}" \
 	DATABASE_URL="$$TEST_DATABASE_URL" \
 	RUST_MIN_STACK=16777216 \
-	cargo test -p server --lib --features "$(SERVER_TEST_FEATURES)"
+	cargo test -p server --lib --features "$(SERVER_TEST_FEATURES)" -- --test-threads=1
 
 # Resumable mutation run. Completed outcomes are checkpointed, so interrupting
 # with Ctrl-C and running `make mutants` again continues the same mutation plan.

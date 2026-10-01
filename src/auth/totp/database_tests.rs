@@ -66,8 +66,16 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
     sessions::authenticated_on(&mut *pool.acquire().await.unwrap(), user, 0, &mut session, None).await.unwrap();
     (TwoFactorService { pool }, user, session.access_token)
 }
-async fn request<T: Send + Sync + 'static>(pool: &PgPool, token: &str, body: T) -> Request<T> {
+fn client_request<T>(body: T) -> Request<T> {
     let mut request = Request::new(body);
+    request.extensions_mut().insert(tonic::transport::server::TcpConnectInfo {
+        local_addr: None,
+        remote_addr: Some(std::net::SocketAddr::new(std::net::Ipv6Addr::from(Uuid::new_v4().as_u128()).into(), 443)),
+    });
+    request
+}
+async fn request<T: Send + Sync + 'static>(pool: &PgPool, token: &str, body: T) -> Request<T> {
+    let mut request = client_request(body);
     request
         .metadata_mut()
         .insert("authorization", format!("Bearer {token}").parse().unwrap());
@@ -103,7 +111,7 @@ async fn challenge(pool: &PgPool, user: Uuid) -> SecondFactorChallenge {
     challenge
 }
 fn recovery(token: &str, code: &str) -> Request<CompleteSecondFactorRequest> {
-    Request::new(CompleteSecondFactorRequest {
+    client_request(CompleteSecondFactorRequest {
         token: token.into(),
         proof: Some(SecondFactorProof {
             value: Some(Value::RecoveryCode(code.into())),

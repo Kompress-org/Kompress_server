@@ -133,6 +133,7 @@ pub(super) async fn setup(pool: &PgPool, deferred: bool) -> Fixture {
                 data: HashMap::from([
                     ("name".into(), string(effect)),
                     ("effect".into(), string(effect)),
+                    ("enabled".into(), Value { kind: Some(Kind::BoolValue(true)) }),
                     ("asset_account_id".into(), string(accounts[0])),
                     ("offset_account_id".into(), string(offset)),
                     (

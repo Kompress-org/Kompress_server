@@ -420,6 +420,9 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
         PostTableDataRequest {
             profile_name: "inventory_first".into(),
             table_name: "items".into(),
+            data: std::collections::HashMap::from([("name".into(), prost_types::Value {
+                kind: Some(prost_types::value::Kind::StringValue("Second stock item".into())),
+            })]),
             ..Default::default()
         },
     )
