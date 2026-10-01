@@ -483,14 +483,14 @@ impl CapabilityRegistry {
     pub(crate) fn blueprint_binding_column(
         &self,
         table: &super::TableContract,
-        role: &crate::capabilities::contracts::ModuleColumnRole,
+        role: crate::capabilities::contracts::ModuleColumnRole,
     ) -> Result<Option<String>, Status> {
         self.validate_table_blueprint(table)?;
         self.column_role(role)?;
         let provider = self.entries.iter().find(|entry| entry.id() == role.module_id())
             .and_then(|entry| entry.profile_blueprint())
             .ok_or_else(|| Status::invalid_argument("Module does not support blueprint column roles"))?;
-        provider.binding_column(&owned_table_settings(&provider, &table.settings), *role)
+        provider.binding_column(&owned_table_settings(&provider, &table.settings), role)
     }
 }
 

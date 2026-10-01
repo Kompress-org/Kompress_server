@@ -79,7 +79,7 @@ fn disabled_modules_cannot_supply_definitions_operations_or_roles() {
     assert!(empty.validate_field_types(["account"]).is_err());
     empty.validate_field_types(["text", "integer"]).unwrap();
     assert!(empty.operation_owner("accounting", "close_journal").is_err());
-    assert!(empty.column_role(&super::contracts::ModuleColumnRole::new("accounting", "account").unwrap()).is_err());
+    assert!(empty.column_role(super::contracts::ModuleColumnRole::new("accounting", "account").unwrap()).is_err());
     let accounting = registry().selected(&["accounting".into()]).unwrap();
     accounting.require_modules(&required).unwrap();
     assert_eq!(accounting.operation_owner("accounting", "close_journal").unwrap(), "accounting");
@@ -126,7 +126,7 @@ fn selected_catalogue_exposes_only_enabled_module_metadata() {
 fn column_roles_are_resolved_only_within_their_declared_module() {
     use super::contracts::ModuleColumnRole;
     let installed = registry();
-    assert_eq!(installed.column_role(&ModuleColumnRole::new("accounting", "debit").unwrap()).unwrap().field_type, "accounting");
+    assert_eq!(installed.column_role(ModuleColumnRole::new("accounting", "debit").unwrap()).unwrap().field_type, "accounting");
     assert!(ModuleColumnRole::new("exchange_rates", "debit").is_err());
     assert!(ModuleColumnRole::new("accounting", "debti").is_err());
     assert!(ModuleColumnRole::new("accounting:other", "debit").is_err());

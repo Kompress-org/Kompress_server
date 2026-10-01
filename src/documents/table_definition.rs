@@ -288,7 +288,7 @@ fn validate_admin_bundle(
         if source_table_name.is_empty() != source_column_name.is_empty() {
             return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d8ae59dd8f1", &[("v0", format!("{}", binding.field_path))]));
         }
-        match module_role.as_ref() {
+        match module_role {
             Some(role) => {
                 if !column_name.is_empty() {
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-31b27070314b", &[("v0", format!("{}", binding.field_path))]));
@@ -391,7 +391,7 @@ async fn persist_approved_bindings(
                 "Failed to resolve template table '{table_name}': {error}"
             ))
         })?;
-        let (column_definition_id, module_role) = if let Some(role) = binding.module_role.as_ref() {
+        let (column_definition_id, module_role) = if let Some(role) = binding.module_role {
             let physical_name = crate::capabilities::registry().resolve_column_role(tx, table_definition_id, role).await?;
             let column_id = sqlx::query_scalar::<_, i64>(
                 r#"SELECT id FROM table_definition_columns
@@ -406,7 +406,7 @@ async fn persist_approved_bindings(
                     "Failed to resolve module role '{role:?}' for '{table_name}': {error}"
                 ))
             })?;
-            (column_id, Some(role.clone()))
+            (column_id, Some(role))
         } else {
             let column_name = binding
                 .column_name

@@ -400,7 +400,7 @@ pub(crate) async fn store_template_binding(
         "SELECT ordinal, table_definition_id, column_definition_id, source_table_definition_id, source_column_definition_id, module_role FROM document_template_bindings WHERE schema_id = $1 AND template_version_id = $2 AND field_path = $3 FOR UPDATE",
     ).bind(binding.schema_id).bind(binding.version_id).bind(binding.field_path)
         .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
-    let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.module_role.clone());
+    let expected = (binding.ordinal, binding.table_id, binding.column_id, binding.source_table_id, binding.source_column_id, binding.module_role);
     if let Some(existing) = existing {
         if existing != expected {
             return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-3a439e4b6fbd", &[("v0", format!("{}", binding.field_path))]));

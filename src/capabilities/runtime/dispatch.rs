@@ -34,18 +34,18 @@ pub(crate) enum Module {
 
 impl Module {
 
-    pub(crate) async fn uses_inventory_binding(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+    pub(crate) async fn uses_inventory_binding(&self, connection: &mut PgConnection, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
         match self {
-            Self::Accounting(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::ExchangeRates(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::DocumentsTypst(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::DocumentsText(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::FinancialReports(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::BankReconciliation(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::Sales(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::Companies(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::InventoryValuation(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
-            Self::Pricing(module) => Capability::uses_inventory_binding(module, tx, schema_id, binding_id).await,
+            Self::Accounting(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::ExchangeRates(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::DocumentsTypst(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::DocumentsText(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::FinancialReports(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::BankReconciliation(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::Sales(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::Companies(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::InventoryValuation(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
+            Self::Pricing(module) => Capability::uses_inventory_binding(module, connection, schema_id, binding_id).await,
         }
     }
 

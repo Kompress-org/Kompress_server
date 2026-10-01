@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tonic::Status;
 
 use crate::capabilities::contracts::{
@@ -28,8 +28,8 @@ impl AccountingCapability {
 impl Capability for AccountingCapability {
     fn supports_inventory_accounting(&self) -> bool { true }
 
-    async fn uses_inventory_binding(&self, tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
-        super::inventory::uses_binding(tx, schema_id, binding_id).await
+    async fn uses_inventory_binding(&self, connection: &mut PgConnection, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+        super::inventory::uses_binding(connection, schema_id, binding_id).await
     }
 
     fn authorize_inventory_accounting_read(&self, role: &str, profile: &str) -> Result<(), Status> {
@@ -309,7 +309,7 @@ impl Capability for AccountingCapability {
     }
 
     async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: crate::capabilities::contracts::ModuleContext<'_>) -> Result<(), Status> {
-        super::inventory::validate_deactivation(tx, context.schema_id).await?;
+        super::inventory::validate_deactivation(&mut **tx, context.schema_id).await?;
         super::profile::validate_deactivation(tx, context.schema_id).await
     }
 
@@ -318,7 +318,7 @@ impl Capability for AccountingCapability {
         tx: &mut Transaction<'_, Postgres>,
         schema_id: i64,
     ) -> Result<(), Status> {
-        super::inventory::delete_profile(tx, schema_id).await?;
+        super::inventory::delete_profile(&mut **tx, schema_id).await?;
         super::profile::delete(tx, schema_id).await
     }
 

@@ -34,7 +34,7 @@ impl ModuleColumnRole {
         }
     }
 
-    pub(crate) fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Accounting(AccountingColumnRole::Name) => "accounting:name",
             Self::Accounting(AccountingColumnRole::TaxPointDate) => "accounting:tax_point_date",

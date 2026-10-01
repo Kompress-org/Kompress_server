@@ -18,9 +18,9 @@ impl CapabilityRegistry {
         self.entries.iter().any(|entry| entry.allows_system_column_alias(canonical_alias))
     }
 
-    pub(crate) fn column_role(&self, role: &crate::capabilities::contracts::ModuleColumnRole) -> Result<&'static super::ColumnRole, Status> {
+    pub(crate) fn column_role(&self, role: crate::capabilities::contracts::ModuleColumnRole) -> Result<super::ColumnRole, Status> {
         self.validate()?;
-        self.entries.iter().filter(|entry| entry.id() == role.module_id()).flat_map(|entry| entry.column_roles()).find(|definition| definition.role == *role)
+        self.entries.iter().filter(|entry| entry.id() == role.module_id()).flat_map(|entry| entry.column_roles()).find(|definition| definition.role == role).copied()
             .ok_or_else(|| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a9a77732f731", &[("v0", role.as_str().to_string())]))
     }
 
@@ -240,12 +240,12 @@ impl CapabilityRegistry {
         Ok(())
     }
 
-    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: &crate::capabilities::contracts::ModuleColumnRole) -> Result<String, Status> {
+    pub(crate) async fn resolve_column_role(&self, tx: &mut Transaction<'_, Postgres>, table_definition_id: i64, role: crate::capabilities::contracts::ModuleColumnRole) -> Result<String, Status> {
         let selected = super::selection::for_table_on(&mut **tx, table_definition_id).await?;
         selected.column_role(role)?;
         for entry in &selected.entries {
             if entry.id() == role.module_id() {
-                return entry.resolve_column_role(tx, table_definition_id, *role).await;
+                return entry.resolve_column_role(tx, table_definition_id, role).await;
             }
         }
         Err(crate::error::internal("Validated column role owner is missing"))

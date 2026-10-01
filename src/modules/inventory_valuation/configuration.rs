@@ -130,7 +130,7 @@ pub(super) async fn row(
             }
             if context.table.table_name == tables::BINDINGS {
                 crate::capabilities::for_schema_on(&mut **tx, schema_id).await?
-                    .guard_inventory_binding_removal(tx, schema_id, id).await?;
+                    .guard_inventory_binding_removal(&mut **tx, schema_id, id).await?;
             }
         }
         return Ok(());

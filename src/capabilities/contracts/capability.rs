@@ -31,7 +31,7 @@ pub(crate) trait Capability {
 
     fn supports_inventory_accounting(&self) -> bool { false }
 
-    async fn uses_inventory_binding(&self, _tx: &mut Transaction<'_, Postgres>, _schema_id: i64, _binding_id: i64) -> Result<bool, Status> {
+    async fn uses_inventory_binding(&self, _connection: &mut PgConnection, _schema_id: i64, _binding_id: i64) -> Result<bool, Status> {
         Ok(false)
     }
 

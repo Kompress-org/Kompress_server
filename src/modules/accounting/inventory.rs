@@ -1,4 +1,4 @@
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use crate::modules::inventory_valuation::integration::{BusinessDate, RecordIdentity, money};
 
@@ -17,37 +17,37 @@ pub(crate) fn authorize_read(role: &str, profile: &str) -> Result<(), Status> {
     crate::auth::rbac::authorize_journal_for_role(role, profile, crate::auth::rbac::action::READ)
 }
 
-pub(super) async fn uses_binding(tx: &mut Transaction<'_, Postgres>, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
+pub(super) async fn uses_binding(connection: &mut PgConnection, schema_id: i64, binding_id: i64) -> Result<bool, Status> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND binding_id = $2 AND deleted = FALSE)")
-        .bind(schema_id).bind(binding_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)
+        .bind(schema_id).bind(binding_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)
 }
 
-pub(super) async fn validate_deactivation(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+pub(super) async fn validate_deactivation(connection: &mut PgConnection, schema_id: i64) -> Result<(), Status> {
     let installed: bool = sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
-        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !installed { return Ok(()); }
     let configured: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM inventory_accounting_rules WHERE schema_id = $1 AND deleted = FALSE)
              OR EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)",
-    ).bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    ).bind(schema_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if configured {
         return Err(Status::failed_precondition("Remove inventory accounting rules before changing the accounting engine; recorded obligations require a data transition"));
     }
     Ok(())
 }
 
-pub(super) async fn delete_profile(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
+pub(super) async fn delete_profile(connection: &mut PgConnection, schema_id: i64) -> Result<(), Status> {
     let installed: bool = sqlx::query_scalar("SELECT to_regclass('inventory_accounting_rules') IS NOT NULL")
-        .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if !installed { return Ok(()); }
     let history: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_accounting_obligations WHERE schema_id = $1)")
-        .bind(schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        .bind(schema_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if history {
         return Err(Status::failed_precondition("A profile with inventory accounting history cannot be deleted"));
     }
     for table in [super::inventory_tables::ACCOUNTING_RULE_REVISIONS, super::inventory_tables::ACCOUNTING_RULES] {
         sqlx::query(sqlx::AssertSqlSafe(format!("DELETE FROM {table} WHERE schema_id = $1")))
-            .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            .bind(schema_id).execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
     Ok(())
 }

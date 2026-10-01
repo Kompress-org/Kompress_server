@@ -123,6 +123,7 @@ pub(crate) struct SystemTablePolicy {
     pub delete_error: Option<&'static str>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct ColumnRole {
     pub role: super::ModuleColumnRole,
     pub field_type: &'static str,

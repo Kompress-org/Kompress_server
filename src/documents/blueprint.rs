@@ -397,7 +397,7 @@ fn validate_contract(
                 return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-343fe01e1317", &[("v0", format!("{}", binding.field_path))]));
             }
         }
-        if let Some(role) = binding.module_role.as_ref() {
+        if let Some(role) = binding.module_role {
             let expected_column =
                 crate::capabilities::registry().blueprint_binding_column(table, role)?;
             if expected_column.as_deref() != Some(binding.column.as_str())
@@ -786,7 +786,7 @@ async fn apply_invoice_bindings(
         repo::store_template_binding(tx, repo::ResolvedTemplateBinding {
             schema_id, version_id, field_path: &binding.field_path, ordinal: binding.ordinal,
             table_id: target_table_id, column_id: target_column_id,
-            source_table_id, source_column_id, module_role: binding.module_role.clone(),
+            source_table_id, source_column_id, module_role: binding.module_role,
         }).await?;
     }
     Ok(())

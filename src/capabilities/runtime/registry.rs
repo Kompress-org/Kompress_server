@@ -135,9 +135,9 @@ impl CapabilityRegistry {
             .ok_or_else(|| Status::failed_precondition("Select an accounting engine that supports inventory accounting"))
     }
 
-    pub(crate) async fn guard_inventory_binding_removal(&self, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, schema_id: i64, binding_id: i64) -> Result<(), Status> {
+    pub(crate) async fn guard_inventory_binding_removal(&self, connection: &mut sqlx::PgConnection, schema_id: i64, binding_id: i64) -> Result<(), Status> {
         for module in &self.entries {
-            if module.uses_inventory_binding(tx, schema_id, binding_id).await? {
+            if module.uses_inventory_binding(connection, schema_id, binding_id).await? {
                 return Err(Status::failed_precondition("The inventory binding is used by an accounting rule"));
             }
         }
