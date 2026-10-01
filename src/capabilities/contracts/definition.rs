@@ -5,6 +5,7 @@ use crate::table_definition::models::GeneratedAliases;
 /// Names here belong to definition preparation. Once stored, runtime hooks use
 /// physical column identities from the platform's resolver.
 pub(crate) struct ExpansionContext<'a> {
+    pub selected_modules: &'a [&'static str],
     pub aliases: &'a GeneratedAliases,
     pub requested_names: &'a HashSet<String>,
     pub generated_names: &'a mut HashSet<String>,

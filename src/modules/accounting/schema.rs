@@ -286,6 +286,9 @@ pub(crate) fn expand_column(
         return Ok(Some(expanded));
     }
     if field_type == ACCOUNT_FIELD_TYPE {
+        if !context.selected_modules.contains(&"exchange_rates") {
+            return Ok(Some(vec![ExpandedColumn::declared(column.clone())]));
+        }
         let generated_name = "Account currency";
         claimed.insert(generated_name.to_string());
         let name = aliases.of(generated_name).to_string();

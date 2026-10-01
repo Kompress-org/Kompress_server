@@ -344,6 +344,7 @@ pub(crate) fn expand_generated_columns_with_modules(
     modules: &crate::capabilities::CapabilityRegistry,
 ) -> Result<Vec<ExpandedColumn>, Status> {
     modules.validate_declarations(&columns)?;
+    let selected_modules = modules.ids();
     let requested_names = columns
         .iter()
         .map(|column| canonical_alias(&column.name))
@@ -367,6 +368,7 @@ pub(crate) fn expand_generated_columns_with_modules(
         if let Some(domain_columns) = modules.expand_column(
             &column,
             &mut crate::capabilities::ExpansionContext {
+                selected_modules: &selected_modules,
                 aliases,
                 requested_names: &requested_names,
                 generated_names: &mut generated_names,

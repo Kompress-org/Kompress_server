@@ -744,6 +744,42 @@ mod tests {
     }
 
     #[test]
+    fn account_currency_expansion_requires_selected_exchange_rates() {
+        for enabled in [false, true] {
+            let selected = if enabled { vec!["accounting".into(), "exchange_rates".into()] } else { vec!["accounting".into()] };
+            let modules = crate::capabilities::registry().selected(&selected).unwrap();
+            for account_alias in ["code", "1"] {
+                let mut request = PostTableDefinitionRequest {
+                    columns: vec![ColumnDefinition {
+                        name: account_alias.into(), field_type: ACCOUNT_FIELD_TYPE.into(), ..Default::default()
+                    }],
+                    row_display_columns: vec![account_alias.into()],
+                    ..money_request()
+                };
+                let prepared = super::prepare_table_definition(request.clone(), &modules).unwrap();
+                assert_eq!(prepared.stored_columns.len(), if enabled { 2 } else { 1 });
+                assert_eq!(prepared.sql_columns.len(), prepared.stored_columns.len());
+                assert_eq!(prepared.stored_columns[0].name, account_alias);
+                assert!(prepared.stored_columns[0].required);
+                modules.validate_field_types(prepared.stored_columns.iter().map(|column| column.field_type.as_str())).unwrap();
+                if enabled {
+                    assert_eq!(prepared.stored_columns[1].field_type, "account_currency");
+                }
+                request.generated_aliases = vec![GeneratedColumnAlias {
+                    generated_name: "Account currency".into(), alias: "Denomination".into(),
+                }];
+                request.row_display_columns = vec!["Denomination".into()];
+                let prepared = super::prepare_table_definition(request, &modules);
+                if enabled {
+                    assert_eq!(prepared.unwrap().stored_columns[1].name, "Denomination");
+                } else {
+                    assert!(prepared.is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn generated_account_currency_can_supply_row_labels_under_its_alias() {
         for alias in ["Denomination", "1"] {
             let request = PostTableDefinitionRequest {

@@ -288,6 +288,29 @@ mod tests {
         }))])
     }
 
+    #[test]
+    fn import_bindings_preserve_account_reference_metadata() {
+        use crate::capabilities::runtime::ModuleValueBinding;
+
+        for defines_account in [false, true] {
+            for public_name in ["Account", "Renamed Account", "7"] {
+                let bindings = ValueBindings::new(vec![
+                    ModuleValueBinding::Accounting(AccountValueBinding::Account(AccountBinding {
+                        public_name: public_name.into(),
+                        mapped_name: public_name.into(),
+                        physical_name: "8".into(),
+                        defines_account,
+                    })),
+                    ModuleValueBinding::Accounting(AccountValueBinding::Managed(ManagedAccountBinding)),
+                ]);
+                let imports = bindings.import_bindings();
+                assert_eq!(imports.len(), 1);
+                assert_eq!(imports[0].physical_name, "8");
+                assert_eq!(imports[0].reference, !defines_account);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn builtin_bindings_preserve_order_fallback_and_errors_after_cloning() {
         use crate::capabilities::ValueBindings;
@@ -416,6 +439,14 @@ pub(crate) enum AccountValueBinding {
 }
 
 impl crate::capabilities::contracts::ValueBinding for AccountValueBinding {
+    fn import_binding(&self) -> Option<crate::capabilities::contracts::ImportBinding<'_>> {
+        use crate::capabilities::contracts::ValueBinding;
+        match self {
+            Self::Account(binding) => ValueBinding::import_binding(binding),
+            Self::Managed(binding) => ValueBinding::import_binding(binding),
+        }
+    }
+
     fn add_input_names(&self, names: &mut crate::catalog::shared::row_data::ColumnNames) -> Result<(), Status> {
         use crate::capabilities::contracts::ValueBinding;
         match self {
