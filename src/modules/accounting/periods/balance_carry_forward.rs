@@ -2051,7 +2051,6 @@ async fn load_materialized_transfer_openings(
         .collect::<BTreeMap<_, _>>();
     let mut denomination = BTreeMap::<DenominationBalanceKey, IsoMoney>::new();
     let mut book_total = zero;
-    let mut denomination_totals = BTreeMap::<String, IsoMoney>::new();
 
     for row in rows {
         if row.target_period_id != Some(target.id) {
@@ -2101,10 +2100,6 @@ async fn load_materialized_transfer_openings(
                     &(target_segments.clone(), currency.to_string()),
                     quantity,
                 )?;
-                let total = denomination_totals
-                    .entry(currency.to_string())
-                    .or_insert(IsoMoney::from_decimal(Decimal::ZERO, quantity.currency()));
-                *total = add_money(*total, quantity).map_err(crate::error::internal)?;
             }
             (None, None) => {}
             _ => {
@@ -2184,12 +2179,6 @@ async fn load_materialized_transfer_openings(
     }
     if !book_total.is_zero() {
         return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-baa1b27e57f7", &[("v0", format!("{}", book_total.amount().normalize())), ("v1", format!("{}", target.currency))]));
-    }
-    if let Some((currency, total)) = denomination_totals
-        .iter()
-        .find(|(_, total)| !total.is_zero())
-    {
-        return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ba3954f69cee", &[("v0", format!("{}", total.amount().normalize())), ("v1", format!("{}", currency))]));
     }
 
     let rolled_book = roll_up_direct_balances(&direct_book)?

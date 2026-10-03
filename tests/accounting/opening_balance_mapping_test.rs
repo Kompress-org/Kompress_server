@@ -1192,18 +1192,64 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     )
     .await
     .expect("source period must configure");
-    create_accounts(&pool, &source_profile, "CZK", &["311", "602"]).await;
-    post_closed_in_currency(
+    create_accounts(&pool, &source_profile, "CZK", &["311"]).await;
+    create_accounts(&pool, &source_profile, "EUR", &["602", "valuation_adjustment", "valuation_result"]).await;
+    let journal = post_journal_for_actor(
         &pool,
-        &source_profile,
-        "TRANSFER",
-        "2029-01-15",
-        "CZK",
-        lines("311", "602", "25000"),
+        PostJournalRequest {
+            profile_name: source_profile.clone(),
+            journal_id: None,
+            currency: "CZK".to_string(),
+            description: "Foreign asset with EUR counterpart".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account: "311".to_string(),
+                amount: "25000".to_string(),
+                description: "Foreign asset".to_string(),
+                conversion_options: None,
+            }],
+            journal_name: "TRANSFER".to_string(),
+            accounting_date: "2029-01-15".to_string(),
+        },
+        accountant_id,
+    )
+    .await
+    .expect("foreign debit must post");
+    post_journal_for_actor(
+        &pool,
+        PostJournalRequest {
+            profile_name: source_profile.clone(),
+            journal_id: Some(journal.id),
+            currency: "EUR".to_string(),
+            description: String::new(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account: "602".to_string(),
+                amount: "1000".to_string(),
+                description: "EUR counterpart".to_string(),
+                conversion_options: None,
+            }],
+            journal_name: String::new(),
+            accounting_date: "2029-01-15".to_string(),
+        },
+        accountant_id,
+    )
+    .await
+    .expect("EUR counterpart must balance the converted debit");
+    close_journal(
+        &pool,
+        CloseJournalRequest { profile_name: source_profile.clone(), journal_id: journal.id },
+        accountant_id,
+    )
+    .await
+    .expect("mixed-currency journal must balance in EUR");
+    post_closed(
+        &pool, &source_profile, "VALUATION", "2029-12-31",
+        lines("valuation_adjustment", "valuation_result", "40"),
         accountant_id,
     )
     .await;
-    set_manual_revaluation(&pool, &source_profile, &["311", "602"]).await;
+    set_manual_revaluation(&pool, &source_profile, &["311"]).await;
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -1215,13 +1261,13 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .await
     .expect("source period must close");
 
-    for account in ["311", "602"] {
+    for (account, currency) in [("311", "CZK"), ("602", "EUR"), ("valuation_adjustment", "EUR"), ("valuation_result", "EUR")] {
         create_account_fixture(
             &pool,
             crate::common::AccountFixture {
                 profile_name: target_profile.clone(),
                 account: [account.to_string()].join("/"),
-                denomination_currency: "CZK".to_string(),
+                denomination_currency: currency.to_string(),
             },
         )
         .await
@@ -1272,15 +1318,33 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     )
     .await
     .expect("frozen balances must materialize into the transfer table");
-    assert_eq!(generated.generated_row_count, 2);
+    assert_eq!(generated.generated_row_count, 4);
 
-    set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
+    set_manual_revaluation(&pool, &target_profile, &["311"]).await;
     let internal = server::modules::accounting::configure_closing_period(&pool,
         common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest {
             financial_year_id: target_period.id, period_start: "2030-01-01".into(),
             period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
         },
     ).await.unwrap();
+    let (account_column, book_column): (String, String) = sqlx::query_as(
+        "SELECT target_account_physical_column, target_book_balance_physical_column FROM table_accounting_transfer_definitions WHERE table_definition_id = $1",
+    ).bind(generated.table_definition_id).fetch_one(&pool).await.unwrap();
+    let update_book = format!(
+        r#"UPDATE "{}".period_transfers SET "{}" = $1 WHERE "{}" = $2"#,
+        target_profile.replace('"', "\"\""), book_column.replace('"', "\"\""), account_column.replace('"', "\"\""),
+    );
+    let transferred_account = serde_json::to_string(&["311"]).unwrap();
+    let changed = sqlx::query(sqlx::AssertSqlSafe(update_book.clone())).bind(Decimal::new(999, 0)).bind(&transferred_account)
+        .execute(&pool).await.unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let error = close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: internal.id, revaluation_preview: String::new(),
+    }, accountant_id).await.expect_err("unbalanced EUR openings must still be rejected");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    sqlx::query(sqlx::AssertSqlSafe(update_book)).bind(Decimal::new(1000, 0)).bind(&transferred_account)
+        .execute(&pool).await.unwrap();
+
     close_accounting_period(&pool, CloseAccountingPeriodRequest {
         period_id: internal.id, revaluation_preview: String::new(),
     }, accountant_id).await.unwrap();
@@ -1317,6 +1381,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         .find(|balance| balance.account == ["311"].join("/"))
         .expect("book opening must be carried");
     assert_eq!(book.opening_balance, "1000");
+    assert_eq!(book.closing_balance, "1000");
     let denomination = target_snapshot
         .denomination_balances
         .iter()
@@ -1324,6 +1389,16 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         .expect("denomination opening must be carried");
     assert_eq!(denomination.opening_quantity, "25000");
     assert_eq!(denomination.denomination_currency, "CZK");
+    assert_eq!(denomination.closing_quantity, "25000");
+    for (account, expected) in [("602", "-1000"), ("valuation_adjustment", "40"), ("valuation_result", "-40")] {
+        let balance = target_snapshot.balances.iter().find(|row| row.account == account).unwrap();
+        assert_eq!(balance.opening_balance, expected);
+        assert_eq!(balance.closing_balance, expected);
+        let quantity = target_snapshot.denomination_balances.iter().find(|row| row.account == account).unwrap();
+        assert_eq!(quantity.denomination_currency, "EUR");
+        assert_eq!(quantity.opening_quantity, expected);
+        assert_eq!(quantity.closing_quantity, expected);
+    }
 }
 
 #[tokio::test]
