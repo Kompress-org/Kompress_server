@@ -11,6 +11,8 @@ use crate::modules::accounting::accounts::tracking::{load_account_paths, resolve
 use crate::modules::accounting::relations::AccountingRelations;
 use crate::modules::accounting::transfer_policy::{self, Operation, TransferPolicy};
 
+pub(crate) const CLOSING_ACCOUNTS: &str = "accounting_closing_accounts";
+
 fn db(error: sqlx::Error) -> Status { crate::error::internal(error) }
 fn quote(value: &str) -> String { format!("\"{}\"", value.replace('"', "\"\"")) }
 
@@ -25,8 +27,8 @@ struct Transfer {
 
 pub(crate) async fn guard_mutation(tx: &mut Transaction<'_, Postgres>, table_id: i64) -> Result<(), Status> {
     let schema = sqlx::query_scalar::<_, i64>(
-        "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name = $2 AND table_kind = 'system'",
-    ).bind(table_id).bind(super::profit_loss_setup::TABLE).fetch_optional(&mut **tx).await.map_err(db)?;
+        "SELECT schema_id FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3) AND table_kind = 'system'",
+    ).bind(table_id).bind(super::profit_loss_setup::TABLE).bind(CLOSING_ACCOUNTS).fetch_optional(&mut **tx).await.map_err(db)?;
     if let Some(schema) = schema {
         super::lifecycle::lock_schema_periods_exclusive(tx, schema).await?;
         super::lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
@@ -87,24 +89,49 @@ async fn validate_destination_currency(tx: &mut Transaction<'_, Postgres>, profi
     Ok(())
 }
 
+async fn selected_accounts(tx: &mut Transaction<'_, Postgres>, profile: &str) -> Result<Vec<i64>, Status> {
+    sqlx::query_scalar("SELECT account FROM accounting_closing_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND NOT deleted")
+        .bind(profile).fetch_all(&mut **tx).await.map_err(db)
+}
+
+fn validate_selected_accounts(accounts: &BTreeMap<i64, Option<String>>, selected: &[i64], destination: Option<i64>, policy: &TransferPolicy) -> Result<(), Status> {
+    for account in selected {
+        let classification = accounts.get(account).ok_or_else(|| Status::failed_precondition("An additional closing account must be registered"))?;
+        if Some(*account) == destination {
+            return Err(Status::failed_precondition("The closing destination cannot also be an additional closing source"));
+        }
+        if !policy.allows(Operation::Close, transfer_policy::class(classification.as_deref())?) {
+            return Err(Status::failed_precondition("This closing account requires the superadmin to enable unrestricted accounting transfers"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn validate_configuration(tx: &mut Transaction<'_, Postgres>, profile: &str, table_id: i64) -> Result<(), Status> {
     let relevant: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND canonical_table_name = $2) OR EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
-    ).bind(table_id).bind(super::profit_loss_setup::TABLE).fetch_one(&mut **tx).await.map_err(db)?;
-    if relevant && let Some(destination) = configured_account(tx, profile).await? {
+        "SELECT EXISTS (SELECT 1 FROM table_definitions WHERE id = $1 AND canonical_table_name IN ($2, $3)) OR EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
+    ).bind(table_id).bind(super::profit_loss_setup::TABLE).bind(CLOSING_ACCOUNTS).fetch_one(&mut **tx).await.map_err(db)?;
+    if relevant {
         let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
             .bind(profile).fetch_one(&mut **tx).await.map_err(db)?;
         let policy = transfer_policy::load(tx, schema_id).await?;
-        if !policy.automatic_closing { return Ok(()); }
         let accounts = catalogue_accounts(tx, profile).await?;
-        validate_destination(&accounts, destination, &policy)?;
-        validate_destination_currency(tx, profile, destination).await?;
+        let destination = configured_account(tx, profile).await?;
+        if let Some(destination) = destination {
+            validate_destination(&accounts, destination, &policy)?;
+            validate_destination_currency(tx, profile, destination).await?;
+        }
+        let editing_selection: bool = sqlx::query_scalar("SELECT canonical_table_name = $2 FROM table_definitions WHERE id = $1")
+            .bind(table_id).bind(CLOSING_ACCOUNTS).fetch_one(&mut **tx).await.map_err(db)?;
+        if policy.unrestricted_transfers || editing_selection {
+            validate_selected_accounts(&accounts, &selected_accounts(tx, profile).await?, destination, &policy)?;
+        }
     }
     Ok(())
 }
 
 pub(crate) async fn ensure_account_not_configured(tx: &mut Transaction<'_, Postgres>, profile: &str, account: i64) -> Result<(), Status> {
-    if configured_account(tx, profile).await? == Some(account) {
+    if configured_account(tx, profile).await? == Some(account) || selected_accounts(tx, profile).await?.contains(&account) {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-1f8dd3849ce2"));
     }
     Ok(())
@@ -130,12 +157,13 @@ pub(crate) async fn post_close(
         .bind(period_id).fetch_one(&mut **tx).await.map_err(db)?;
     if active { return Ok(()); }
     let policy = transfer_policy::load(tx, relations.schema_id()).await?;
-    if !policy.automatic_closing { return Ok(()); }
     let destination = configured_account(tx, relations.profile_name()).await?
         .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-1e82c01b2b7a"))?;
     let accounts = catalogue_accounts(tx, relations.profile_name()).await?;
     validate_destination(&accounts, destination, &policy)?;
     validate_destination_currency(tx, relations.profile_name(), destination).await?;
+    let selected = if policy.unrestricted_transfers { selected_accounts(tx, relations.profile_name()).await? } else { Vec::new() };
+    validate_selected_accounts(&accounts, &selected, Some(destination), &policy)?;
     let calculated = super::calculate_period_balances(tx, relations, period_id, relations.schema_id(), start, end, previous, currency, super::JournalScope::Posted).await?;
     let direct = direct_balances(&calculated.balances)?;
     let tracking = resolve_account_tracking_relation(&mut **tx, relations.profile_name()).await?;
@@ -154,10 +182,10 @@ pub(crate) async fn post_close(
         let quantity = quantities.get(&(path.clone(), denomination.clone())).copied().unwrap_or_default();
         if (balance.is_zero() && quantity.is_zero()) || account == destination { continue; }
         let classification = transfer_policy::class(accounts.get(&account).and_then(|c| c.as_deref()))?;
-        if classification.is_none() && !policy.close_unclassified {
+        if classification.is_none() && !policy.unrestricted_transfers {
             return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-ea26742efca7", &[("v0", format!("{}", path.join("/")))]));
         }
-        if policy.allows(Operation::Close, classification) {
+        if policy.selects_for_closing(classification, selected.contains(&account)) {
             balances.push((account, balance));
             if denomination != currency { denominations.insert(account, (denomination.clone(), quantity)); }
         }
@@ -310,11 +338,22 @@ mod tests {
     }
 
     #[test]
+    fn additional_closing_accounts_require_permission_and_a_distinct_registered_source() {
+        let accounts = BTreeMap::from([(1, Some("A".into())), (2, Some("P".into())), (3, None)]);
+        let locked = TransferPolicy::default();
+        let unlocked = TransferPolicy { unrestricted_transfers: true };
+        assert!(validate_selected_accounts(&accounts, &[1], Some(2), &locked).is_err());
+        assert!(validate_selected_accounts(&accounts, &[1, 3], Some(2), &unlocked).is_ok());
+        assert!(validate_selected_accounts(&accounts, &[2], Some(2), &unlocked).is_err());
+        assert!(validate_selected_accounts(&accounts, &[99], Some(2), &unlocked).is_err());
+    }
+
+    #[test]
     fn destination_must_be_registered_and_outside_income_accounts() {
         let accounts = BTreeMap::from([(1, Some("N".into())), (2, Some("V".into())), (3, Some("P".into())), (4, None)]);
         for id in [1, 2, 5] { assert!(validate_destination(&accounts, id, &TransferPolicy::default()).is_err()); }
         for id in [3, 4] { assert!(validate_destination(&accounts, id, &TransferPolicy::default()).is_ok()); }
-        let policy = TransferPolicy { destination_expenses: true, destination_revenue: true, ..TransferPolicy::default() };
+        let policy = TransferPolicy { unrestricted_transfers: true };
         for id in [1, 2] { assert!(validate_destination(&accounts, id, &policy).is_ok()); }
         assert!(validate_destination(&accounts, 5, &policy).is_err());
     }

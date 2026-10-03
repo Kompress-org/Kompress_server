@@ -230,7 +230,7 @@ pub async fn authorize_table_for_role(
              JOIN schemas profile ON profile.id = definition.schema_id
              JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
              WHERE profile.name = $1 AND definition.canonical_table_name = $2
-               AND storage.owner_module = 'accounting' AND storage.storage->>'relation' = 'accounting_transfer_policy'
+               AND storage.owner_module = 'accounting' AND storage.storage->>'relation' = 'accounting_transfer_settings'
                AND NOT definition.deleted)",
         ).bind(profile).bind(common::alias::canonical_table_name(table)).fetch_one(pool).await.map_err(crate::error::internal)?;
         if configuration { return Ok(()); }

@@ -402,17 +402,6 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         source_account: ["311".to_string()].join("/"),
         target_account: ["311".to_string()].join("/"),
     };
-    sqlx::query("INSERT INTO accounting_transfer_policy (schema_id, allow_same_account, allow_different_account) SELECT id, FALSE, FALSE FROM schemas WHERE name = $1")
-        .bind(&target_profile).execute(&pool).await.unwrap();
-    for target in ["311", "315"] {
-        let error = map_opening_balance_account(&pool, MapOpeningBalanceAccountRequest {
-            target_account: target.into(), ..mapping_request.clone()
-        }, admin_id).await.unwrap_err();
-        assert_eq!(error.code(), Code::FailedPrecondition);
-        assert!(error.message().contains("transfer policy"));
-    }
-    sqlx::query("UPDATE accounting_transfer_policy SET allow_same_account = TRUE, allow_different_account = TRUE WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
-        .bind(&target_profile).execute(&pool).await.unwrap();
     let january = map_opening_balance_account(&pool, mapping_request.clone(), admin_id)
         .await
         .expect("an active target account may be mapped");
@@ -1272,16 +1261,6 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .await
     .expect("transfer table must be created");
 
-    sqlx::query("INSERT INTO accounting_transfer_policy (schema_id, allow_same_account) SELECT id, FALSE FROM schemas WHERE name = $1")
-        .bind(&target_profile).execute(&pool).await.unwrap();
-    let blocked = generate_accounting_transfer(&pool, GenerateAccountingTransferRequest {
-        profile_name: target_profile.clone(), table_name: "period_transfers".into(),
-        source_period_id: source_period.id, target_period_id: target_period.id,
-    }).await.unwrap_err();
-    assert_eq!(blocked.code(), Code::FailedPrecondition);
-    assert!(blocked.message().contains("transfer policy"));
-    sqlx::query("UPDATE accounting_transfer_policy SET allow_same_account = TRUE WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
-        .bind(&target_profile).execute(&pool).await.unwrap();
     let generated = generate_accounting_transfer(
         &pool,
         GenerateAccountingTransferRequest {
@@ -1294,17 +1273,8 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .await
     .expect("frozen balances must materialize into the transfer table");
     assert_eq!(generated.generated_row_count, 2);
-    set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
-    sqlx::query("UPDATE accounting_transfer_policy SET allow_same_account = FALSE WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
-        .bind(&target_profile).execute(&pool).await.unwrap();
-    let blocked = close_accounting_period(&pool, CloseAccountingPeriodRequest {
-        period_id: target_period.id, revaluation_preview: String::new(),
-    }, accountant_id).await.unwrap_err();
-    assert_eq!(blocked.code(), Code::FailedPrecondition);
-    assert!(blocked.message().contains("transfer policy"));
-    sqlx::query("UPDATE accounting_transfer_policy SET allow_same_account = TRUE WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
-        .bind(&target_profile).execute(&pool).await.unwrap();
 
+    set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     let internal = server::modules::accounting::configure_closing_period(&pool,
         common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest {
             financial_year_id: target_period.id, period_start: "2030-01-01".into(),

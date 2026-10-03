@@ -973,8 +973,8 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     }, &indexer).await.unwrap();
     post(&pool, &profile, accountant, "cap-entry", "cash", "reserve").await;
     let request = PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_transfer_policy".into(),
-        data: HashMap::from([("close_assets".into(), Value { kind: Some(Kind::BoolValue(true)) })]),
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(),
+        data: HashMap::from([("unrestricted_transfers".into(), Value { kind: Some(Kind::BoolValue(false)) })]),
     };
     let denied = server::tables_data::post_table_data_idempotent_for_timezone(
         &pool, request.clone(), accountant, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
@@ -983,17 +983,16 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     let created = server::tables_data::post_table_data_idempotent_for_timezone(
         &pool, request, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
     ).await.unwrap();
-    server::auth::rbac::authorize_table_for_role(&pool, "superadmin", &profile, "accounting_transfer_policy", "update").await.unwrap();
+    server::auth::rbac::authorize_table_for_role(&pool, "superadmin", &profile, "accounting_transfer_settings", "update").await.unwrap();
     assert!(server::auth::rbac::authorize_table_for_role(&pool, "superadmin", &profile, "my_accounts", "update").await.is_err());
     let loaded = server::tables_data::get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_transfer_policy".into(), id: created.inserted_id,
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
     }).await.unwrap();
     let update = PutTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_transfer_policy".into(), id: created.inserted_id,
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
         expected_revision: loaded.row_version,
         data: HashMap::from([
-            ("close_liabilities".into(), Value { kind: Some(Kind::BoolValue(true)) }),
-            ("allow_different_account".into(), Value { kind: Some(Kind::BoolValue(false)) }),
+            ("unrestricted_transfers".into(), Value { kind: Some(Kind::BoolValue(true)) }),
         ]),
     };
     assert_eq!(server::tables_data::put_table_data_for_actor_timezone(
@@ -1007,9 +1006,37 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
         source_profile_name: profile.clone(), target_profile_name: copied_profile.clone(),
         ..Default::default()
     }).await.unwrap();
-    let inherited: (bool, bool, bool) = sqlx::query_as("SELECT close_assets, close_liabilities, allow_different_account FROM accounting_transfer_policy WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+    let inherited: bool = sqlx::query_scalar("SELECT unrestricted_transfers FROM accounting_transfer_settings WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
         .bind(&copied_profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(inherited, (true, true, false));
+    assert!(inherited);
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: annual.id, revaluation_preview: String::new(),
+    }, accountant).await.unwrap();
+    let cash_before_selection: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert_eq!(cash_before_selection, rust_decimal::Decimal::from(200), "Unlocking must not select A/P accounts automatically");
+    reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: annual.id }, accountant).await.unwrap();
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "accounting_closing_accounts".into(),
+        old_column_name: "account".into(), new_column_name: "1".into(),
+    }).await.unwrap();
+    for data in [
+        HashMap::from([("account".into(), text("1"))]),
+        HashMap::from([("unknown".into(), text("1"))]),
+        HashMap::from([("1".into(), text("1")), (" 1 ".into(), text("1"))]),
+    ] {
+        assert!(server::tables_data::post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "accounting_closing_accounts".into(), data,
+        }, &indexer).await.is_err());
+    }
+    for account in ["cash", "reserve"] {
+        let account: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $2")
+            .bind(&profile).bind(account).fetch_one(&pool).await.unwrap();
+        server::tables_data::post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(), table_name: "accounting_closing_accounts".into(),
+            data: HashMap::from([("1".into(), text(&account.to_string()))]),
+        }, &indexer).await.unwrap();
+    }
     close_accounting_period(&pool, CloseAccountingPeriodRequest {
         period_id: annual.id, revaluation_preview: String::new(),
     }, accountant).await.unwrap();
@@ -1018,16 +1045,15 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     assert_eq!(remaining, 0, "The unlocked asset and liability balances must close together with revenue");
     let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
         .bind(annual.id).fetch_one(&pool).await.unwrap();
-    assert_eq!(snapshot["close_assets"], true);
-    assert_eq!(snapshot["close_liabilities"], true);
+    assert_eq!(snapshot, serde_json::json!({"unrestricted_transfers": true}));
     let audit: Vec<(serde_json::Value, Uuid)> = sqlx::query_as("SELECT policy, changed_by FROM accounting_transfer_policy_history WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) ORDER BY id")
         .bind(&profile).fetch_all(&pool).await.unwrap();
     assert_eq!(audit.len(), 2);
     assert!(audit.iter().all(|(_, actor)| *actor == admin));
-    assert_eq!(audit[0].0["close_liabilities"], false);
-    assert_eq!(audit[1].0["close_liabilities"], true);
+    assert_eq!(audit[0].0["unrestricted_transfers"], false);
+    assert_eq!(audit[1].0["unrestricted_transfers"], true);
     let loaded = server::tables_data::get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_transfer_policy".into(), id: created.inserted_id,
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
     }).await.unwrap();
     assert_eq!(server::tables_data::put_table_data_for_actor_timezone(
         &pool, PutTableDataRequest { expected_revision: loaded.row_version, ..update }, admin, &indexer, "Europe/Bratislava", Some("SK"),
@@ -1036,28 +1062,43 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
     assert_eq!(cash, rust_decimal::Decimal::from(200));
+    let loaded = server::tables_data::get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
+    }).await.unwrap();
+    server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
+        expected_revision: loaded.row_version,
+        data: HashMap::from([("unrestricted_transfers".into(), Value { kind: Some(Kind::BoolValue(false)) })]),
+    }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    close_accounting_period(&pool, CloseAccountingPeriodRequest {
+        period_id: annual.id, revaluation_preview: String::new(),
+    }, accountant).await.unwrap();
+    let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    assert_eq!(cash, rust_decimal::Decimal::from(200), "Off must restore the previous setup even when additional selections exist");
 }
 
 #[tokio::test]
 #[serial_test::serial]
-async fn transfer_policy_can_disable_automatic_closing_without_a_destination_rule() {
+async fn transfer_policy_defaults_to_off_and_ignores_old_permission_flags() {
     let (pool, profile, actor, annual, _) = setup_with_period_type(AccountingPeriodType::Year).await;
-    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin' LIMIT 1")
-        .fetch_one(&pool).await.unwrap();
-    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
-    server::tables_data::post_table_data_idempotent_for_timezone(&pool, PostTableDataRequest {
-        profile_name: profile.clone(), table_name: "accounting_transfer_policy".into(),
-        data: HashMap::from([("automatic_closing".into(), Value { kind: Some(Kind::BoolValue(false)) })]),
-    }, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
-    sqlx::query("UPDATE profit_loss_transfer_rules SET deleted = TRUE WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)")
+    sqlx::query("INSERT INTO accounting_transfer_policy (schema_id, close_assets, automatic_closing) SELECT id, TRUE, FALSE FROM schemas WHERE name = $1")
         .bind(&profile).execute(&pool).await.unwrap();
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
+    let cash: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
+        .bind(&profile).fetch_one(&pool).await.unwrap();
+    let error = server::tables_data::post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_closing_accounts".into(),
+        data: HashMap::from([("account".into(), text(&cash.to_string()))]),
+    }, &indexer).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
     close_accounting_period(&pool, CloseAccountingPeriodRequest {
         period_id: annual.id, revaluation_preview: String::new(),
     }, actor).await.unwrap();
-    let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM accounting_profit_loss_transfer_runs WHERE period_id = $1")
-        .bind(annual.id).fetch_one(&pool).await.unwrap();
-    assert_eq!(runs, 0);
-    let sales: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'sales'")
+    let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
-    assert_eq!(sales, rust_decimal::Decimal::from(-100));
+    assert_eq!(cash, rust_decimal::Decimal::from(100));
+    let snapshot: serde_json::Value = sqlx::query_scalar("SELECT policy_snapshot FROM accounting_profit_loss_transfer_runs WHERE period_id = $1 AND reversed_at IS NULL")
+        .bind(annual.id).fetch_one(&pool).await.unwrap();
+    assert_eq!(snapshot, serde_json::json!({"unrestricted_transfers": false}));
 }

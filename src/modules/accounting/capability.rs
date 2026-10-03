@@ -243,7 +243,7 @@ impl Capability for AccountingCapability {
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[super::transfer_policy::TABLE, super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
+        &[super::transfer_policy::TABLE, super::transfer_policy::LEGACY_TABLE, super::periods::profit_loss::CLOSING_ACCOUNTS, super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
           super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE, super::periods::profit_loss_setup::TABLE]
     }
 
@@ -418,7 +418,10 @@ impl Capability for AccountingCapability {
 
     fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
-        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_transfer_policy_singleton") {
+        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_closing_accounts_unique") {
+            return Some(Status::already_exists("This account is already selected for closing"));
+        }
+        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_transfer_settings_singleton") {
             return Some(Status::already_exists("This profile already has an accounting transfer policy"));
         }
         if error.code().as_deref() == Some("23505") && error.constraint() == Some("profit_loss_transfer_rule_singleton") {
@@ -441,6 +444,9 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if table.table_name == super::transfer_policy::LEGACY_TABLE {
+            return Err(Status::failed_precondition("The old transfer policy is read-only; use Settings > Accounting"));
+        }
         if table.table_name == super::transfer_policy::TABLE {
             super::transfer_policy::row(tx, phase, context).await?;
             return Ok(None);

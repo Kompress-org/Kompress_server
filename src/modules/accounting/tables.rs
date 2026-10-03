@@ -10,12 +10,18 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
     "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules", "currency_revaluation_rules",
     "accounting_transfer_policy", "accounting_transfer_policy_history",
+    "accounting_transfer_settings", "accounting_closing_accounts",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     let mut tables = vec![
         ExposedTable::shared(super::transfer_policy::TABLE)
             .columns(super::transfer_policy::COLUMNS.iter().copied()).catalog_managed(),
+        ExposedTable::shared(super::transfer_policy::LEGACY_TABLE)
+            .columns(super::transfer_policy::LEGACY_COLUMNS.iter().copied()).catalog_managed(),
+        ExposedTable::shared(super::periods::profit_loss::CLOSING_ACCOUNTS)
+            .columns(["account"]).catalog_managed()
+            .link("account", "ledger_accounts", "account_version").display_by("account"),
         ExposedTable::shared("accounting_transfer_policy_history")
             .columns(["policy", "changed_by", "changed_at"]).created_at("changed_at"),
         ExposedTable::shared("ledger_accounts").columns([

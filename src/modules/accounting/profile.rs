@@ -244,6 +244,10 @@ pub(super) async fn delete(
     if has_journal_corrections || has_accounting_periods || has_profile_approval {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
     }
+    sqlx::query("DELETE FROM accounting_closing_accounts WHERE schema_id = $1")
+        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM accounting_transfer_settings WHERE schema_id = $1")
+        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_transfer_policy_history WHERE schema_id = $1")
         .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM accounting_transfer_policy WHERE schema_id = $1")

@@ -250,10 +250,6 @@ pub async fn map_opening_balance_account(
         &target_denomination,
     )?;
 
-    crate::modules::accounting::transfer_policy::require_carry(
-        &mut tx, target.schema_id, &source.profile_name, &target.profile_name, &source_segments, &target_segments,
-    ).await?;
-
     let existing_target = sqlx::query_as::<_, (Vec<String>, Vec<String>)>(
         r#"SELECT source_account_segments, target_account_segments
            FROM accounting_period_account_mappings
@@ -632,9 +628,6 @@ async fn insert_transfer_rows(
             quote_identifier(&definition.target_denomination_currency_physical_column),
     );
 
-    let policy = crate::modules::accounting::transfer_policy::CarryPolicy::load(
-        tx, definition.schema_id, Some(&source.profile_name), &definition.profile_name,
-    ).await?;
     for row in rows {
         let target_period_id = row.target_period_id;
         let mut values = transfer_row_values(definition, source.id, row)?;
@@ -694,7 +687,6 @@ async fn insert_transfer_rows(
                 ))
             })?;
         validate_transfer_money(row)?;
-        policy.require_mapping(&row.account_segments, &row.target_account_segments)?;
         if row.target_period_id != target_period_id {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e09eadf13595"));
         }
@@ -1143,8 +1135,6 @@ async fn calculate_open_period_denomination_balances(
     previous_balances: &BTreeMap<DenominationBalanceKey, IsoMoney>,
     require_complete: bool,
 ) -> Result<BTreeMap<DenominationBalanceKey, IsoMoney>, Status> {
-    validate_carry_policy(tx, period, &carry, previous_balances.iter()
-        .filter(|(_, balance)| !balance.is_zero()).map(|((path, _), _)| path.clone())).await?;
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
         &mut **tx,
@@ -1534,8 +1524,6 @@ async fn calculate_open_period_balances(
     previous_aggregates: &BTreeMap<Vec<String>, IsoMoney>,
     require_complete: bool,
 ) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
-    validate_carry_policy(tx, period, &carry, direct_account_balances(previous_aggregates)?.into_iter()
-        .filter(|(_, balance)| !balance.is_zero()).map(|(path, _)| path)).await?;
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
         &mut **tx,
@@ -1907,40 +1895,6 @@ async fn ending_balance(
     Ok((balance, source_is_final))
 }
 
-async fn validate_carry_policy(
-    tx: &mut Transaction<'_, Postgres>, target: &PeriodContext, carry: &OpeningCarry,
-    paths: impl Iterator<Item = Vec<String>>,
-) -> Result<(), Status> {
-    if matches!(carry, OpeningCarry::None | OpeningCarry::Materialized(_)) { return Ok(()); }
-    let source_id = target.previous_period_id.ok_or_else(|| crate::error::internal("Opening carry has no predecessor"))?;
-    let source = load_period_context(tx, source_id).await?;
-    let policy = crate::modules::accounting::transfer_policy::CarryPolicy::load(
-        tx, target.schema_id, Some(&source.profile_name), &target.profile_name,
-    ).await?;
-    for path in paths {
-        let destination = match carry {
-            OpeningCarry::SamePath => Some(path.clone()),
-            OpeningCarry::Mapped(mappings) => translated_target_path(&path, mappings),
-            _ => None,
-        };
-        if let Some(destination) = destination { policy.require_mapping(&path, &destination)?; }
-    }
-    Ok(())
-}
-
-fn validate_stored_transfer_policy(
-    policy: &crate::modules::accounting::transfer_policy::CarryPolicy,
-    row: &StoredTransferRow,
-) -> Result<(), Status> {
-    let target = parse_transfer_account(row.target_account_segments.as_deref(), "target_account_segments")?;
-    policy.require_destination(&target)?;
-    if row.source_account_segments.is_some() {
-        let source = parse_transfer_account(row.source_account_segments.as_deref(), "source_account_segments")?;
-        policy.require_mapping(&source, &target)?;
-    }
-    Ok(())
-}
-
 pub(crate) async fn guard_transfer_write<O>(
     tx: &mut Transaction<'_, Postgres>,
     phase: crate::capabilities::contracts::RowPhase,
@@ -1970,18 +1924,6 @@ pub(crate) async fn guard_transfer_write<O>(
         .bind(context.record_id).fetch_one(&mut **tx).await.map_err(row_error)?;
         if target != Some(*period_id) {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7c0398a96a94"));
-        }
-        let target = load_period_context(tx, *period_id).await?;
-        let source = match target.previous_period_id {
-            Some(id) => Some(load_period_context(tx, id).await?),
-            None => None,
-        };
-        let policy = crate::modules::accounting::transfer_policy::CarryPolicy::load(
-            tx, target.schema_id, source.as_ref().map(|period| period.profile_name.as_str()), &target.profile_name,
-        ).await?;
-        let definition = load_accounting_transfer_definition(tx, context.table.profile_name, context.table.table_name).await?;
-        for row in load_stored_transfer_rows(tx, &definition, *period_id, context.record_id).await? {
-            validate_stored_transfer_policy(&policy, &row)?;
         }
     }
     Ok(())
@@ -2070,7 +2012,7 @@ async fn load_materialized_transfer_openings(
 
     let mut selected = None;
     for definition in definitions {
-        let rows = load_stored_transfer_rows(tx, &definition, target.id, None).await?;
+        let rows = load_stored_transfer_rows(tx, &definition, target.id).await?;
         if rows.is_empty() {
             if let Some(source) = source
                 && transfer_source_is_materialized(tx, &definition, source.id).await? {
@@ -2099,9 +2041,6 @@ async fn load_materialized_transfer_openings(
         .into_iter()
         .map(|row| (row.account_segments.clone(), row))
         .collect::<BTreeMap<_, _>>();
-    let policy = crate::modules::accounting::transfer_policy::CarryPolicy::load(
-        tx, target.schema_id, source.map(|period| period.profile_name.as_str()), &target.profile_name,
-    ).await?;
     let target_currencies = load_account_denomination_currencies(tx, target).await?;
     let mut seen_sources = BTreeSet::new();
     let zero = zero_money(&target.currency)?;
@@ -2125,7 +2064,6 @@ async fn load_materialized_transfer_openings(
             row.target_account_segments.as_deref(),
             "target_account_segments",
         )?;
-        validate_stored_transfer_policy(&policy, &row)?;
         if !known_target_paths.contains(&target_segments) {
             return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-b98664013186", &[("v0", format!("{:?}", target_segments))]));
         }
@@ -2297,7 +2235,6 @@ async fn load_stored_transfer_rows(
     tx: &mut Transaction<'_, Postgres>,
     definition: &AccountingTransferDefinition,
     target_period_id: i64,
-    record_id: Option<i64>,
 ) -> Result<Vec<StoredTransferRow>, Status> {
     let table = qualified_transfer_table(definition);
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -2314,7 +2251,7 @@ async fn load_stored_transfer_rows(
                   {target_denomination_quantity} AS target_denomination_quantity,
                   {target_denomination_currency} AS target_denomination_currency
            FROM {table}
-           WHERE {target_period} = $1 AND deleted = FALSE AND ($2::bigint IS NULL OR id = $2)
+           WHERE {target_period} = $1 AND deleted = FALSE
            ORDER BY id"#,
         source_period = quote_identifier(&definition.source_period_physical_column),
         source_account = quote_identifier(&definition.source_account_physical_column),
@@ -2336,7 +2273,6 @@ async fn load_stored_transfer_rows(
             quote_identifier(&definition.target_denomination_currency_physical_column),
     )))
     .bind(target_period_id)
-    .bind(record_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
@@ -2431,15 +2367,11 @@ pub(super) async fn period_opening_balances(
     )
     .await?;
     let previous_rows = load_effective_balance_rows(tx, &previous).await?;
-    let mappings = if by_mapping { load_account_mappings(tx, target_period_id).await? } else { Vec::new() };
-    let carry = if by_mapping { OpeningCarry::Mapped(mappings.clone()) } else { OpeningCarry::SamePath };
-    let aggregates = previous_rows.iter().map(|row| (row.account_segments.clone(), row.balance)).collect();
-    validate_carry_policy(tx, &target, &carry, direct_account_balances(&aggregates)?.into_iter()
-        .filter(|(_, balance)| !balance.is_zero()).map(|(path, _)| path)).await?;
     if !by_mapping {
         return Ok(previous_rows);
     }
 
+    let mappings = load_account_mappings(tx, target_period_id).await?;
     let mapped_sources = mappings
         .iter()
         .map(|(source_segments, _)| source_segments.clone())
@@ -2536,10 +2468,6 @@ pub(super) async fn period_opening_denomination_balances(
         previous.schema_id,
     )
     .await?;
-    let mappings = if by_mapping { load_account_mappings(tx, target_period_id).await? } else { Vec::new() };
-    let carry = if by_mapping { OpeningCarry::Mapped(mappings.clone()) } else { OpeningCarry::SamePath };
-    validate_carry_policy(tx, &target, &carry, previous_rows.iter()
-        .filter(|row| !row.balance.is_zero()).map(|row| row.account_segments.clone())).await?;
     if !by_mapping {
         for row in &previous_rows {
             ensure_known_target_denomination(tx, &target, &row.account_segments, row.balance.currency().iso_alpha_code).await?;
@@ -2547,6 +2475,7 @@ pub(super) async fn period_opening_denomination_balances(
         return Ok(previous_rows);
     }
 
+    let mappings = load_account_mappings(tx, target_period_id).await?;
     let mapped_sources = mappings
         .iter()
         .map(|(source, _)| source.clone())
