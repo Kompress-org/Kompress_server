@@ -1,4 +1,5 @@
 pub mod accounting;
+pub(crate) mod single_entry_accounting;
 pub mod companies;
 pub mod companies_sk_cz;
 pub mod exchange_rates;

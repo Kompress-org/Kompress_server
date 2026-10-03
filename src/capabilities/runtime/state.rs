@@ -13,6 +13,7 @@ use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
+use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
 use crate::modules::sales::SalesCapability;
 use crate::modules::companies::CompaniesCapability;
 use crate::modules::inventory_valuation::InventoryValuationCapability;
@@ -49,6 +50,7 @@ pub(crate) enum ModuleDefinition {
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::DefinitionState>),
     BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::DefinitionState>),
+    SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::DefinitionState>),
     Sales(SalesCapability, Option<<SalesCapability as Capability>::DefinitionState>),
     Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::DefinitionState>),
     InventoryValuation(InventoryValuationCapability, Option<<InventoryValuationCapability as Capability>::DefinitionState>),
@@ -64,6 +66,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
+            Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
@@ -79,6 +82,7 @@ pub(crate) enum ModuleWriteState {
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::WriteState>),
     BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::WriteState>),
+    SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::WriteState>),
     Sales(SalesCapability, Option<<SalesCapability as Capability>::WriteState>),
     Companies(CompaniesCapability, Option<<CompaniesCapability as Capability>::WriteState>),
     InventoryValuation(InventoryValuationCapability, Option<<InventoryValuationCapability as Capability>::WriteState>),
@@ -94,6 +98,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
+            Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
@@ -109,6 +114,7 @@ pub(crate) enum ModuleWriteOutput {
     DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
     FinancialReports(ReportsCapability, <ReportsCapability as Capability>::WriteOutput),
     BankReconciliation(BankReconciliationCapability, <BankReconciliationCapability as Capability>::WriteOutput),
+    SingleEntryAccounting(SingleEntryAccountingCapability, <SingleEntryAccountingCapability as Capability>::WriteOutput),
     Sales(SalesCapability, <SalesCapability as Capability>::WriteOutput),
     Companies(CompaniesCapability, <CompaniesCapability as Capability>::WriteOutput),
     InventoryValuation(InventoryValuationCapability, <InventoryValuationCapability as Capability>::WriteOutput),
@@ -124,6 +130,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
+            Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
             Self::Sales(_, _) => formatter.write_str("Sales"),
             Self::Companies(_, _) => formatter.write_str("Companies"),
             Self::InventoryValuation(_, _) => formatter.write_str("InventoryValuation"),
@@ -141,6 +148,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, _) => module.id(),
             Self::FinancialReports(module, _) => module.id(),
             Self::BankReconciliation(module, _) => module.id(),
+            Self::SingleEntryAccounting(module, _) => module.id(),
             Self::Sales(module, _) => module.id(),
             Self::Companies(module, _) => module.id(),
             Self::InventoryValuation(module, _) => module.id(),
@@ -156,6 +164,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::FinancialReports(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::BankReconciliation(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::SingleEntryAccounting(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::Sales(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::Companies(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::InventoryValuation(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
@@ -171,6 +180,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::BankReconciliation(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::SingleEntryAccounting(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Sales(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Companies(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::InventoryValuation(module, state) => Capability::column_policy(module, column, state.as_ref()),
@@ -192,6 +202,7 @@ impl ModuleDefinition {
             Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::FinancialReports(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::BankReconciliation(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::SingleEntryAccounting(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::Sales(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::Companies(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::InventoryValuation(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
@@ -209,6 +220,7 @@ impl ModuleWriteState {
             Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::BankReconciliation(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::SingleEntryAccounting(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Sales(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Companies(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::InventoryValuation(module, state) => Capability::storage_error(module, error, state.as_ref()),
@@ -226,6 +238,7 @@ impl ModuleWriteOutput {
             Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
             Self::FinancialReports(module, state) => Capability::decorate_response(module, state, response),
             Self::BankReconciliation(module, state) => Capability::decorate_response(module, state, response),
+            Self::SingleEntryAccounting(module, state) => Capability::decorate_response(module, state, response),
             Self::Sales(module, state) => Capability::decorate_response(module, state, response),
             Self::Companies(module, state) => Capability::decorate_response(module, state, response),
             Self::InventoryValuation(module, state) => Capability::decorate_response(module, state, response),

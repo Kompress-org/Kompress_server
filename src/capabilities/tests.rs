@@ -15,6 +15,29 @@ fn selection_preserves_registration_order_and_rejects_unknown_or_duplicate_ids()
 }
 
 #[test]
+fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
+    let installed = registry();
+    for engine in ["accounting", "single_entry_accounting"] {
+        let selected = installed.selected(&[engine.into()]).unwrap();
+        assert_eq!(selected.ids(), [engine]);
+        assert_eq!(selected.entries[0].exclusive_roles(), &[common::proto::komp_ac::table_definition::ModuleRole::AccountingEngine]);
+    }
+    assert_eq!(installed.selected(&["accounting".into(), "single_entry_accounting".into()]).err().unwrap().code(), Code::FailedPrecondition);
+    let single = installed.selected(&["single_entry_accounting".into()]).unwrap();
+    assert!(single.validate_field_types(["account"]).is_err());
+    assert!(single.system_table_policy("single_entry_journal").is_some());
+    assert!(single.system_table_policy("general_ledger").is_none());
+    let accounting = installed.selected(&["accounting".into()]).unwrap();
+    for name in ["name", "tax_point_date", "account", "debit", "credit"] {
+        let role = super::contracts::ModuleColumnRole::new("accounting", name).unwrap();
+        assert_eq!(accounting.column_role(role).unwrap().role, role);
+        assert_eq!(single.column_role(role).err().unwrap().code(), Code::InvalidArgument);
+    }
+    let inventory = installed.selected(&["single_entry_accounting".into(), "inventory_valuation".into()]).unwrap();
+    assert_eq!(inventory.inventory_accounting_engine().err().unwrap().code(), Code::FailedPrecondition);
+}
+
+#[test]
 fn inventory_book_access_uses_the_selected_accounting_provider() {
     let installed = registry();
     assert!(installed.selected(&["inventory_valuation".into()]).unwrap().inventory_accounting_engine().is_err());

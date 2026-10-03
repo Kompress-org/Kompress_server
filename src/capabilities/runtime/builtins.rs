@@ -10,6 +10,7 @@ static MODULES: &[Module] = &[
     Module::Pricing(crate::modules::pricing::PricingCapability),
     Module::InventoryValuation(crate::modules::inventory_valuation::InventoryValuationCapability),
     Module::Accounting(AccountingCapability),
+    Module::SingleEntryAccounting(crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability),
     Module::ExchangeRates(ExchangeRatesCapability),
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),
     Module::DocumentsText(crate::modules::documents_text::TextCapability),

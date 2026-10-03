@@ -1,0 +1,201 @@
+use common::proto::komp_ac::single_entry_accounting as api;
+use jiff_sqlx::ToSqlx;
+use rust_decimal::Decimal;
+use sqlx::PgConnection;
+use tonic::Status;
+use uuid::Uuid;
+
+use super::storage::{Operation, RequestKey};
+use super::{model, obligations, statements, storage};
+
+pub(super) async fn revalue_obligation(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::RevalueObligationRequest,
+) -> Result<api::Obligation, Status> {
+    let key = RequestKey::new(
+        &request.request_key,
+        Operation::RevalueObligation,
+        &request,
+        actor,
+    )?;
+    if let Some(id) = key.existing(connection, schema).await? {
+        return storage::obligation(connection, schema, id, None).await;
+    }
+    let id = model::id(&request.obligation_id, "obligation")?;
+    let period =
+        storage::open_period(connection, schema, model::id(&request.period_id, "period")?).await?;
+    let current = storage::obligation(connection, schema, id, None).await?;
+    let revision = model::id(&current.revision, "revision")?;
+    if model::id(&request.expected_revision, "expected revision")? != revision {
+        return Err(Status::aborted(
+            "The obligation changed; reload it before revaluation",
+        ));
+    }
+    if current.currency == "EUR"
+        || model::choice::<api::ObligationClass>(
+            current.classification,
+            "obligation classification",
+        )? == api::ObligationClass::Advance
+    {
+        return Err(Status::invalid_argument(
+            "EUR obligations and foreign-currency advances retain their recorded valuation",
+        ));
+    }
+    if model::date(&current.issued_on, "issue date")? > period.ends_on {
+        return Err(Status::invalid_argument(
+            "The obligation did not exist at this period's closing date",
+        ));
+    }
+    let outstanding = model::currency_amount(&current.outstanding, &current.currency)?;
+    if outstanding.is_zero() && model::eur(&current.outstanding_eur)?.is_zero() {
+        return Err(Status::failed_precondition(
+            "A fully settled obligation does not need revaluation",
+        ));
+    }
+    let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
+    let evidence = model::text(
+        &request.exchange_rate_evidence,
+        "closing-rate evidence",
+        true,
+        4096,
+    )?;
+    let document = model::text(&request.document_number, "valuation document", true, 256)?;
+    let delta = model::add(
+        model::converted(outstanding, rate)?,
+        -model::eur(&current.outstanding_eur)?,
+    )?;
+    let revision = revision
+        .checked_add(1)
+        .ok_or_else(|| Status::out_of_range("Obligation revision exhausted"))?;
+    sqlx::query(
+        "INSERT INTO single_entry_obligation_valuations
+             (schema_id, obligation_id, period_id, effective_on, obligation_revision, outstanding, value_change_eur,
+              exchange_rate, exchange_rate_evidence, document_number, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+    ).bind(schema).bind(id).bind(period.id).bind(period.ends_on.to_sqlx()).bind(revision).bind(outstanding).bind(delta)
+        .bind(rate).bind(evidence).bind(document).bind(actor).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query(
+        "UPDATE single_entry_obligations SET revision = $3 WHERE schema_id = $1 AND id = $2",
+    )
+    .bind(schema)
+    .bind(id)
+    .bind(revision)
+    .execute(&mut *connection)
+    .await
+    .map_err(crate::error::internal)?;
+    obligations::record_revision(connection, schema, id, actor).await?;
+    key.complete(connection, schema, id).await?;
+    storage::obligation(connection, schema, id, None).await
+}
+
+fn preview_matches(expected: &str, current: &str) -> Result<(), Status> {
+    if expected.is_empty() || expected != current {
+        return Err(Status::aborted(
+            "The books changed after the statement preview; review a fresh preview before closing",
+        ));
+    }
+    Ok(())
+}
+
+async fn require_closing_valuations(
+    connection: &mut PgConnection,
+    schema: i64,
+    period: storage::Period,
+) -> Result<(), Status> {
+    let stale_cash: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM single_entry_cash_accounts account
+             LEFT JOIN LATERAL (SELECT entry.kind, entry.period_id FROM single_entry_journal entry
+                 WHERE entry.schema_id = account.schema_id AND entry.cash_account_id = account.id ORDER BY entry.id DESC LIMIT 1) latest ON TRUE
+             WHERE account.schema_id = $1 AND account.currency <> 'EUR' AND latest.kind IS NOT NULL
+               AND (latest.kind <> 'currency_revaluation' OR latest.period_id <> $2)
+         )",
+    ).bind(schema).bind(period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if stale_cash {
+        return Err(Status::failed_precondition(
+            "Record the closing-rate valuation of every foreign cash and bank account after its last movement, including a zero-difference valuation",
+        ));
+    }
+    let stale_debt: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM single_entry_obligations obligation
+             LEFT JOIN LATERAL (SELECT SUM(entry.obligation_amount) AS paid, SUM(entry.obligation_amount_eur) AS paid_eur FROM single_entry_journal entry
+                 WHERE entry.schema_id = obligation.schema_id AND entry.obligation_id = obligation.id) payments ON TRUE
+             LEFT JOIN LATERAL (SELECT valuation.period_id, valuation.obligation_revision FROM single_entry_obligation_valuations valuation
+                 WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id ORDER BY valuation.id DESC LIMIT 1) latest ON TRUE
+             LEFT JOIN LATERAL (SELECT SUM(valuation.value_change_eur) AS change_eur FROM single_entry_obligation_valuations valuation
+                 WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id) valuations ON TRUE
+             WHERE obligation.schema_id = $1 AND obligation.currency <> 'EUR' AND obligation.classification <> 'advance'
+               AND (obligation.amount <> COALESCE(payments.paid, 0)
+                    OR obligation.amount_eur + COALESCE(valuations.change_eur, 0) <> COALESCE(payments.paid_eur, 0))
+               AND (latest.period_id IS DISTINCT FROM $2 OR latest.obligation_revision IS DISTINCT FROM obligation.revision)
+         )",
+    ).bind(schema).bind(period.id).fetch_one(connection).await.map_err(crate::error::internal)?;
+    if stale_debt {
+        return Err(Status::failed_precondition(
+            "Revalue outstanding foreign receivables and payables at the closing rate after their latest change",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) async fn close(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::ClosePeriodRequest,
+) -> Result<api::Statements, Status> {
+    let period =
+        storage::period(connection, schema, model::id(&request.period_id, "period")?).await?;
+    if period.state == api::PeriodState::Closed {
+        let original: Option<String> = sqlx::query_scalar("SELECT statement_fingerprint FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        preview_matches(
+            &request.expected_fingerprint,
+            original.as_deref().unwrap_or_default(),
+        )?;
+        return statements::preview(connection, schema, period.id).await;
+    }
+    require_closing_valuations(connection, schema, period).await?;
+    let mut result = statements::preview(connection, schema, period.id).await?;
+    preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
+    if result.income_and_expenses.iter().any(|line| {
+        line.item != api::StatementItem::IncomeLessExpense as i32
+            && model::eur(&line.amount_eur).is_ok_and(|amount| amount < Decimal::ZERO)
+    }) {
+        return Err(Status::failed_precondition(
+            "Resolve negative income or expense categories with the appropriate closing correction before closing",
+        ));
+    }
+    let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(crate::error::internal)?;
+    let closed_at = closed_at.to_jiff();
+    result.r#final = true;
+    result.generated_at = closed_at.to_string();
+    let result_period = result
+        .period
+        .as_mut()
+        .ok_or_else(|| Status::data_loss("The statement has no accounting period"))?;
+    result_period.state = api::PeriodState::Closed as i32;
+    result_period.closed_at = closed_at.to_string();
+    sqlx::query("UPDATE single_entry_periods SET state = 'closed', closed_at = $3, closed_by = $4, statements = $5, statement_fingerprint = $6 WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(period.id).bind(closed_at.to_sqlx()).bind(actor).bind(serde_json::to_value(&result).map_err(crate::error::internal)?)
+        .bind(&request.expected_fingerprint).execute(connection).await.map_err(crate::error::internal)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_requires_the_exact_nonempty_preview() {
+        assert!(preview_matches("", "").is_err());
+        assert!(preview_matches("before-correction", "after-correction").is_err());
+        assert!(preview_matches("reviewed", "reviewed").is_ok());
+    }
+}

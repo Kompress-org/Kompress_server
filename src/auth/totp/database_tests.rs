@@ -250,6 +250,8 @@ async fn users_can_save_personal_rules_but_cannot_weaken_superadmin_minimums() {
 #[tokio::test]
 async fn stricter_rules_require_existing_verification_and_configured_methods() {
     let (service, user, token) = fixture().await;
+    sqlx::query("UPDATE auth_security_policy SET sensitive_groups = '[[1]]'")
+        .execute(&service.pool).await.unwrap();
     let mut settings = service.get_security_settings(request(&service.pool, &token, TwoFactorEmpty {}).await).await.unwrap().into_inner();
     settings.sensitive_policy = Some(AuthenticationPolicy { groups: vec![AuthenticationGroup { methods: vec![AuthenticationMethod::Ssh as i32] }] });
     let body = SetSecuritySettingsRequest { policy: Some(settings), current_password: String::new(), proof: None, scope: SecurityPolicyScope::User as i32 };

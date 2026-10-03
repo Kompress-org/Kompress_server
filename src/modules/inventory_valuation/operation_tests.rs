@@ -439,24 +439,24 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
     let second: i64 = sqlx::query_scalar("INSERT INTO inventory_pools (schema_id, item_table_id, item_row_id, base_unit, currency) VALUES ($1, $2, $3, 'kg', 'EUR') RETURNING id")
         .bind(fixture.operation.schema_id).bind(second_table).bind(item.inserted_id).fetch_one(&pool).await.unwrap();
     let mut request = movements(&fixture, vec![receipt(1, dec!(10), dec!(50))]);
+    let mut second_receipt = receipt(1, dec!(10), dec!(50));
+    second_receipt.sequence = 2;
     request.pools.push(PoolChange { corrections: vec![],
         pool_id: second,
-        events: vec![receipt(1, dec!(10), dec!(50))],
+        events: vec![second_receipt],
         costs: vec![],
     });
     let preview = operations::prepare(&pool, &context(&fixture), Uuid::new_v4(), request)
         .await
         .unwrap();
-    assert!(
-        operations::apply(
-            &pool,
-            &context(&fixture),
-            preview.operation_id,
-            &preview.fingerprint
-        )
-        .await
-        .is_err()
-    );
+    assert_eq!(preview.prepared.pools[0].pool_id, fixture.pool_id);
+    assert_eq!(preview.prepared.pools[1].pool_id, second);
+    sqlx::query("ALTER TABLE inventory_events ADD CONSTRAINT reject_second_pool_test_event CHECK (effective_sequence <> 2)")
+        .execute(&pool).await.unwrap();
+    let error = operations::apply(&pool, &context(&fixture), preview.operation_id, &preview.fingerprint)
+        .await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Internal);
+    assert!(std::error::Error::source(&error).unwrap().to_string().contains("reject_second_pool_test_event"));
     for table in [
         "inventory_events",
         "quantity_ledger",
@@ -488,6 +488,13 @@ async fn failed_later_pool_rolls_back_all_events_quantities_and_activation(pool:
             .state,
         OperationState::Ready
     );
+    sqlx::query("ALTER TABLE inventory_events DROP CONSTRAINT reject_second_pool_test_event")
+        .execute(&pool).await.unwrap();
+    let applied = operations::apply(&pool, &context(&fixture), preview.operation_id, &preview.fingerprint)
+        .await.unwrap();
+    assert_eq!(applied.pools.len(), 2);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM inventory_events")
+        .fetch_one(&pool).await.unwrap(), 2);
 }
 
 #[sqlx::test(migrations = false)]
