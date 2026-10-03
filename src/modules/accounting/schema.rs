@@ -105,6 +105,9 @@ pub fn is_accounting_transfer_source_type(field_type: &str) -> bool {
 }
 
 const FIELD_TYPES: &[(&str, &str)] = &[
+    ("accounting_payment_method", "TEXT"),
+    ("accounting_table_ref", "BIGINT"),
+    ("accounting_column_ref", "BIGINT"),
     (ACCOUNT_FIELD_TYPE, "BIGINT"),
     ("account_currency", "TEXT"),
     ("account_revaluation_mode", "TEXT"),
@@ -120,6 +123,9 @@ const FIELD_TYPES: &[(&str, &str)] = &[
 ];
 
 pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
+    ColumnTypeSpec::declarable("accounting_payment_method").projection_atomic(),
+    ColumnTypeSpec::generated("accounting_table_ref"),
+    ColumnTypeSpec::generated("accounting_column_ref"),
     ColumnTypeSpec::generated("inventory_account_ref").requiring_modules(&["inventory_valuation"]),
     ColumnTypeSpec::generated("inventory_accounting_effect").requiring_modules(&["inventory_valuation"]),
     ColumnTypeSpec::generated("inventory_recognition_trigger").requiring_modules(&["inventory_valuation"]),

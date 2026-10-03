@@ -22,6 +22,7 @@ use crate::modules::accounting::relations::{
     accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
 };
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
+use crate::modules::accounting::cash_rounding::{self, SourceComponent};
 use common::search::JOURNAL_TABLE_NAME;
 
 #[derive(sqlx::FromRow)]
@@ -121,6 +122,7 @@ async fn post_source(
     )
     .await?;
 
+    let rounding = cash_rounding::prepare(tx, schema_id, table_definition_id, source_record_id, account_id, &posting).await?;
     persist_posting(
         tx,
         &relations,
@@ -132,10 +134,21 @@ async fn post_source(
         &accounting_currency,
         tax_point_date,
         &posting,
+        SourceComponent::Primary,
         conversion_options,
         selected_by_user_id,
     )
     .await?;
+    if let Some(rounding) = rounding {
+        for (account, posting, component) in [
+            (account_id, rounding.settlement, SourceComponent::RoundingSettlement),
+            (rounding.result_account, rounding.result, SourceComponent::RoundingResult),
+        ] {
+            persist_posting(tx, &relations, journal_id, table_definition_id, source_record_id,
+                source_row_revision, account, &accounting_currency, tax_point_date, &posting,
+                component, None, selected_by_user_id).await?;
+        }
+    }
     Ok(Some(journal_id))
 }
 
@@ -405,6 +418,7 @@ async fn persist_posting(
     accounting_currency: &str,
     conversion_basis_date: Date,
     posting: &ValidatedPosting,
+    component: SourceComponent,
     conversion_options: Option<CurrencyConversionOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<(), Status> {
@@ -441,8 +455,8 @@ async fn persist_posting(
         r#"INSERT INTO {}
            (schema_id, id, journal_entry_id, line_number, source_table_definition_id,
             source_record_id, source_row_revision, account_ref, side, amount, description,
-            original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id)
-           VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
+            original_amount, original_currency, conversion_evidence_id, conversion_table_definition_id, source_component)
+           VALUES ({profile_id}, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"#,
         relations.journal_lines_storage(),
         profile_id = relations.schema_id()
     )))
@@ -460,6 +474,7 @@ async fn persist_posting(
     .bind(prepared_amount.original_currency)
     .bind(prepared_amount.conversion_evidence_id)
     .bind(prepared_amount.conversion_table_definition_id)
+    .bind(component.storage())
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;

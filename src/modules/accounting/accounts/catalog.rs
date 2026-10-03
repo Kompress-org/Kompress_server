@@ -237,6 +237,7 @@ pub(crate) async fn remove_account_row(
     .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-9ae703ba55ee"))?;
     crate::modules::accounting::periods::revaluation::ensure_account_not_configured(tx, profile_name, account_id).await?;
     crate::modules::accounting::periods::profit_loss::ensure_account_not_configured(tx, profile_name, account_id).await?;
+    crate::modules::accounting::cash_rounding::guard_account_removal(tx, profile_name, account_id).await?;
     let tracking = super::resolve_account_tracking_relation(&mut **tx, profile_name).await?;
     let accounting = crate::modules::accounting::relations::resolve_accounting_relations_in_transaction(tx, profile_name).await?;
     let ledger = tracking.table();

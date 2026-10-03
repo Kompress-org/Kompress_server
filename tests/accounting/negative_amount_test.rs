@@ -1032,3 +1032,172 @@ async fn account_import_modes_validate_ids_and_preserve_numeric_paths() {
     }).await.unwrap();
     assert_eq!(count.count, 3);
 }
+
+#[tokio::test]
+#[serial]
+async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
+    use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, GetTableDataRequest, PutTableDataRequest};
+    use server::tables_data::{get_table_data, put_table_data};
+    use std::collections::HashMap;
+
+    let (pool, profile) = setup_accounting_db(&["311", "604", "548", "648"]).await;
+    let (indexer, _receiver) = tokio::sync::mpsc::channel::<IndexCommand>(32);
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let admin: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'").fetch_one(&pool).await.unwrap();
+    let accountant = create_accountant(&pool, "rounding-accountant").await;
+    let money = |name: &str| ColumnDefinition { name: name.into(), field_type: "money".into(), currency: "EUR".into(), ..Default::default() };
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(),
+        columns: vec![money("Invoice total")], row_display_columns: vec!["Invoice total".into()], ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(), table_name: "settlements".into(), accounting_currency: "EUR".into(),
+        columns: vec![
+            ColumnDefinition { name: "accounting".into(), field_type: "accounting".into(), currency: "EUR".into(), ..Default::default() },
+            ColumnDefinition { name: "Invoice".into(), field_type: "link(invoices)".into(), ..Default::default() },
+            money("Paid"),
+            ColumnDefinition { name: "Method".into(), field_type: "accounting_payment_method".into(), ..Default::default() },
+        ], row_display_columns: vec!["name".into()], ..Default::default()
+    }).await.unwrap();
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1").bind(&profile).fetch_one(&pool).await.unwrap();
+    let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = 'settlements'")
+        .bind(schema).fetch_one(&pool).await.unwrap();
+    let columns: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT column_definition.display_name, column_definition.id FROM table_definition_columns column_definition
+         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         WHERE definition.schema_id = $1 AND definition.table_name IN ('invoices', 'settlements')",
+    ).bind(schema).fetch_all(&pool).await.unwrap().into_iter().collect();
+    let gain: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '648'")
+        .bind(schema).fetch_one(&pool).await.unwrap();
+    let loss: i64 = sqlx::query_scalar("SELECT id FROM ledger_accounts WHERE schema_id = $1 AND full_path = '548'")
+        .bind(schema).fetch_one(&pool).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_accounts".into(),
+        data: HashMap::from([("gain_account".into(), text_value(&gain.to_string())), ("loss_account".into(), text_value(&loss.to_string()))]),
+    }, &indexer).await.unwrap();
+    let settings = PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(),
+        data: HashMap::from([
+            ("table_id".into(), text_value(&table.to_string())),
+            ("amount_due_column_id".into(), text_value(&columns["Invoice total"].to_string())),
+            ("amount_due_link_column_id".into(), text_value(&columns["Invoice"].to_string())),
+            ("amount_paid_column_id".into(), text_value(&columns["Paid"].to_string())),
+            ("payment_method_column_id".into(), text_value(&columns["Method"].to_string())),
+            ("increment".into(), text_value("0.05")), ("enabled".into(), bool_value(true)),
+        ]),
+    };
+    let denied = server::tables_data::post_table_data_idempotent_for_timezone(
+        &pool, settings.clone(), accountant, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap_err();
+    assert_eq!(denied.code(), Code::PermissionDenied);
+    for (field, value) in [
+        ("increment", text_value("0.005")),
+        ("amount_paid_column_id", text_value(&columns["Invoice total"].to_string())),
+        ("payment_method_column_id", text_value(&columns["Paid"].to_string())),
+        ("amount_due_link_column_id", Value { kind: Some(Kind::NullValue(0)) }),
+    ] {
+        let mut invalid = settings.clone();
+        invalid.data.insert(field.into(), value);
+        assert!(server::tables_data::post_table_data_idempotent_for_timezone(
+            &pool, invalid, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+        ).await.is_err());
+    }
+    let configured = server::tables_data::post_table_data_idempotent_for_timezone(
+        &pool, settings, admin, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap();
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "settlements".into(), old_column_name: "Paid".into(), new_column_name: "Paid renamed".into(),
+    }).await.unwrap();
+    crate::common::set_single_column_alias(&pool, crate::common::SingleColumnAliasChange {
+        profile_name: profile.clone(), table_name: "invoices".into(), old_column_name: "Invoice total".into(), new_column_name: "Total renamed".into(),
+    }).await.unwrap();
+    let invoice = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "invoices".into(), data: HashMap::from([("Total renamed".into(), text_value("130.23"))]),
+    }, &indexer).await.unwrap();
+    let receipt = |method: &str, paid: &str| PostTableDataRequest {
+        profile_name: profile.clone(), table_name: "settlements".into(),
+        data: HashMap::from([
+            ("name".into(), text_value("ROUND01")), ("tax_point_date".into(), text_value("2026-01-15")),
+            ("account".into(), text_value("311")), ("debit".into(), text_value("130.23")),
+            ("Invoice".into(), text_value(&invoice.inserted_id.to_string())),
+            ("Paid renamed".into(), text_value(paid)), ("Method".into(), text_value(method)),
+        ]),
+    };
+    let key = Uuid::new_v4();
+    let saved = server::tables_data::post_table_data_idempotent_for_timezone(
+        &pool, receipt("cash", "130.25"), accountant, key, &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap();
+    let retried = server::tables_data::post_table_data_idempotent_for_timezone(
+        &pool, receipt("cash", "130.25"), accountant, key, &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap();
+    assert_eq!(saved.inserted_id, retried.inserted_id);
+    let lines: Vec<(String, String, Decimal)> = sqlx::query_as(
+        "SELECT line.source_component, line.side, line.amount FROM journal_lines line
+         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND NOT line.deleted ORDER BY line.line_number",
+    ).bind(table).bind(saved.inserted_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(lines, vec![
+        ("primary".into(), "debit".into(), Decimal::from_str_exact("130.23").unwrap()),
+        ("rounding_settlement".into(), "debit".into(), Decimal::from_str_exact("0.02").unwrap()),
+        ("rounding_result".into(), "credit".into(), Decimal::from_str_exact("0.02").unwrap()),
+    ]);
+    let result_account: i64 = sqlx::query_scalar("SELECT account_ref FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND source_component = 'rounding_result' AND NOT deleted")
+        .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(result_account, gain);
+    let adjustment_balance: Decimal = sqlx::query_scalar(
+        "SELECT SUM(CASE WHEN side = 'debit' THEN amount ELSE -amount END) FROM journal_lines
+         WHERE source_table_definition_id = $1 AND source_record_id = $2
+             AND source_component <> 'primary' AND NOT deleted",
+    ).bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(adjustment_balance, Decimal::ZERO);
+    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
+        expected_revision: loaded.row_version,
+        data: HashMap::from([("Method".into(), text_value("card"))]),
+    }, &indexer).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+        .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
+        expected_revision: loaded.row_version, data: HashMap::from([("Method".into(), text_value("cash"))]),
+    }, &indexer).await.unwrap();
+    let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
+    server::tables_data::delete_table_data(&pool, DeleteTableDataRequest {
+        profile_name: profile.clone(), table_name: "settlements".into(), record_id: saved.inserted_id, expected_revision: loaded.row_version,
+    }, &indexer, None).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+        .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 0);
+    let settings = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
+    }).await.unwrap();
+    server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
+        expected_revision: settings.row_version, data: HashMap::from([("enabled".into(), bool_value(false))]),
+    }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let disabled = post_table_data(&pool, receipt("cash", "130.25"), &indexer).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
+        .bind(table).bind(disabled.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
+    let settings = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
+    }).await.unwrap();
+    server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
+        profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
+        expected_revision: settings.row_version, data: HashMap::from([
+            ("enabled".into(), bool_value(true)),
+            ("amount_due_column_id".into(), text_value(&columns["debit"].to_string())),
+            ("amount_due_link_column_id".into(), Value { kind: Some(Kind::NullValue(0)) }),
+        ]),
+    }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
+    let mut downward = receipt("cash", "130.20");
+    downward.data.insert("debit".into(), text_value("130.22"));
+    let downward = post_table_data(&pool, downward, &indexer).await.unwrap();
+    let adjustment: (i64, String, Decimal) = sqlx::query_as(
+        "SELECT account_ref, side, amount FROM journal_lines WHERE source_table_definition_id = $1
+         AND source_record_id = $2 AND source_component = 'rounding_result' AND NOT deleted",
+    ).bind(table).bind(downward.inserted_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(adjustment, (loss, "debit".into(), Decimal::from_str_exact("0.02").unwrap()));
+}

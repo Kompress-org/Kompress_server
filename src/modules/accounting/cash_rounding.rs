@@ -1,0 +1,351 @@
+use rust_decimal::Decimal;
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
+use crate::catalog::shared::table_source::{load, quote};
+use crate::column_types::money::money_from_decimal;
+use super::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
+
+pub(super) const ACCOUNTS: &str = "accounting_cash_rounding_accounts";
+pub(super) const RULES: &str = "accounting_cash_rounding_rules";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaymentMethod {
+    Cash,
+    Card,
+    BankTransfer,
+    Other,
+}
+
+impl PaymentMethod {
+    pub const VALUES: &'static [&'static str] = &["cash", "card", "bank_transfer", "other"];
+
+    fn parse(value: &str) -> Result<Self, Status> {
+        match value {
+            "cash" => Ok(Self::Cash),
+            "card" => Ok(Self::Card),
+            "bank_transfer" => Ok(Self::BankTransfer),
+            "other" => Ok(Self::Other),
+            _ => Err(Status::invalid_argument("Unknown accounting payment method")),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum SourceComponent {
+    Primary,
+    RoundingSettlement,
+    RoundingResult,
+}
+
+impl SourceComponent {
+    pub fn storage(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::RoundingSettlement => "rounding_settlement",
+            Self::RoundingResult => "rounding_result",
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Rule {
+    table_id: i64,
+    amount_due_column_id: i64,
+    amount_due_link_column_id: Option<i64>,
+    amount_paid_column_id: i64,
+    payment_method_column_id: i64,
+    increment: crate::column_types::stored_decimal::StoredDecimal,
+    enabled: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct Column {
+    table_definition_id: i64,
+    physical_name: String,
+    field_type: String,
+    currency: Option<String>,
+}
+
+struct Binding {
+    due: Column,
+    paid: Column,
+    method: Column,
+    link: Option<Column>,
+}
+
+async fn column(tx: &mut Transaction<'_, Postgres>, schema: i64, id: i64) -> Result<Column, Status> {
+    sqlx::query_as(
+        "SELECT column_definition.table_definition_id, column_definition.physical_name,
+                column_definition.field_type, column_definition.currency
+         FROM table_definition_columns column_definition
+         JOIN table_definitions definition ON definition.id = column_definition.table_definition_id
+         WHERE column_definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted",
+    ).bind(id).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::invalid_argument("Cash rounding columns must belong to this profile"))
+}
+
+fn validate_increment(increment: Decimal) -> Result<(), Status> {
+    if increment <= Decimal::ZERO || increment > Decimal::ONE || increment.round_dp(2) != increment {
+        return Err(Status::invalid_argument("Cash rounding increment must be a positive whole number of cents, at most 1 EUR"));
+    }
+    Ok(())
+}
+
+async fn bind(tx: &mut Transaction<'_, Postgres>, schema: i64, rule: &Rule) -> Result<Binding, Status> {
+    validate_increment(rule.increment.0)?;
+    let valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM table_accounting_definitions accounting
+         JOIN table_definitions definition ON definition.id = accounting.table_definition_id
+         JOIN schemas profile ON profile.id = definition.schema_id
+         JOIN table_definition_columns debit ON debit.table_definition_id = definition.id
+             AND debit.physical_name = accounting.debit_physical_column
+         WHERE definition.id = $1 AND definition.schema_id = $2 AND NOT definition.deleted
+             AND profile.accounting_currency = 'EUR' AND debit.currency = 'EUR')",
+    ).bind(rule.table_id).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if !valid {
+        return Err(Status::invalid_argument("Cash rounding requires an EUR accounting source table in this profile"));
+    }
+    let due = column(tx, schema, rule.amount_due_column_id).await?;
+    let paid = column(tx, schema, rule.amount_paid_column_id).await?;
+    let method = column(tx, schema, rule.payment_method_column_id).await?;
+    let link = match rule.amount_due_link_column_id {
+        Some(id) => {
+            let link = column(tx, schema, id).await?;
+            let valid: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM table_definition_links WHERE source_table_id = $1 AND column_id = $2 AND linked_table_id = $3)",
+            ).bind(rule.table_id).bind(id).bind(due.table_definition_id)
+                .fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if !valid || link.table_definition_id != rule.table_id {
+                return Err(Status::invalid_argument("Amount due must be reached through the selected invoice link"));
+            }
+            Some(link)
+        }
+        None => {
+            if due.table_definition_id != rule.table_id {
+                return Err(Status::invalid_argument("Select an invoice link for an amount due in another table"));
+            }
+            None
+        }
+    };
+    if paid.table_definition_id != rule.table_id || method.table_definition_id != rule.table_id {
+        return Err(Status::invalid_argument("Amount paid and payment method must be columns of the enabled table"));
+    }
+    for money in [&due, &paid] {
+        if !money.field_type.eq_ignore_ascii_case("money") || money.currency.as_deref() != Some("EUR") {
+            return Err(Status::invalid_argument("Cash rounding amount columns must have type MONEY in EUR"));
+        }
+    }
+    if !method.field_type.eq_ignore_ascii_case("accounting_payment_method") {
+        return Err(Status::invalid_argument("Cash rounding requires an accounting_payment_method column"));
+    }
+    if rule.amount_due_column_id == rule.amount_paid_column_id {
+        return Err(Status::invalid_argument("Amount due and amount paid must be distinct columns"));
+    }
+    Ok(Binding { due, paid, method, link })
+}
+
+async fn rule(tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64) -> Result<Option<Rule>, Status> {
+    sqlx::query_as(
+        "SELECT table_id, amount_due_column_id, amount_due_link_column_id, amount_paid_column_id,
+                payment_method_column_id, increment, enabled
+         FROM accounting_cash_rounding_rules WHERE schema_id = $1 AND table_id = $2 AND NOT deleted",
+    ).bind(schema).bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)
+}
+
+async fn accounts(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(i64, i64), Status> {
+    let (gain, loss): (i64, i64) = sqlx::query_as(
+        "SELECT gain_account, loss_account FROM accounting_cash_rounding_accounts WHERE schema_id = $1 AND NOT deleted",
+    ).bind(schema).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::failed_precondition("Select the profile's cash rounding gain and loss accounts first"))?;
+    if gain == loss {
+        return Err(Status::invalid_argument("Cash rounding gain and loss accounts must differ"));
+    }
+    for id in [gain, loss] {
+        super::inventory::validate_account(tx, schema, id, "EUR").await?;
+    }
+    Ok((gain, loss))
+}
+
+pub(super) async fn row<O>(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, context: &RowContext<'_, O>) -> Result<(), Status> {
+    let schema = context.table.schema_id;
+    if phase == RowPhase::BeforeWrite {
+        if context.table.table_name == RULES {
+            let role: Option<String> = sqlx::query_scalar("SELECT role FROM users WHERE id = $1")
+                .bind(context.actor_id).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+            require_superadmin(role.as_deref())?;
+        }
+        super::periods::lifecycle::lock_schema_periods_exclusive(tx, schema).await?;
+        super::periods::lifecycle::ensure_profile_unapproved(tx, schema, "reconfigured").await?;
+        return Ok(());
+    }
+    if context.mutation == RowMutation::Delete {
+        if context.table.table_name == ACCOUNTS {
+            let enabled: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounting_cash_rounding_rules WHERE schema_id = $1 AND enabled AND NOT deleted)")
+                .bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if enabled { return Err(Status::failed_precondition("Disable cash rounding rules before removing the profile accounts")); }
+        }
+        return Ok(());
+    }
+    if context.table.table_name == ACCOUNTS {
+        accounts(tx, schema).await?;
+    } else {
+        let table: i64 = sqlx::query_scalar("SELECT table_id FROM accounting_cash_rounding_rules WHERE id = $1 AND schema_id = $2")
+            .bind(context.record_id).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        let rule = rule(tx, schema, table).await?.ok_or_else(|| crate::error::internal("Cash rounding rule disappeared"))?;
+        bind(tx, schema, &rule).await?;
+        if rule.enabled { accounts(tx, schema).await?; }
+    }
+    Ok(())
+}
+
+fn require_superadmin(role: Option<&str>) -> Result<(), Status> {
+    if role != Some(crate::auth::rbac::SUPERADMIN) {
+        return Err(Status::permission_denied("Only the superadmin may configure cash rounding table bindings"));
+    }
+    Ok(())
+}
+
+fn difference(due: Decimal, paid: Option<Decimal>, method: PaymentMethod, increment: Decimal) -> Result<Option<Decimal>, Status> {
+    validate_increment(increment)?;
+    if method != PaymentMethod::Cash { return Ok(None); }
+    let Some(paid) = paid else { return Ok(None); };
+    if due.round_dp(2) != due || paid.round_dp(2) != paid {
+        return Err(Status::invalid_argument("Cash settlement amounts must be whole cents"));
+    }
+    let remainder = due.checked_rem(increment).ok_or_else(|| Status::out_of_range("Cash rounding overflow"))?;
+    let adjustment = if remainder.abs() >= increment / Decimal::from(2) {
+        if remainder.is_sign_negative() { -increment - remainder } else { increment - remainder }
+    } else { -remainder };
+    let rounded = due.checked_add(adjustment).ok_or_else(|| Status::out_of_range("Cash rounding overflow"))?;
+    if paid != rounded || adjustment.is_zero() { return Ok(None); }
+    Ok(Some(adjustment))
+}
+
+fn adjustment_sides(side: AccountSide, difference: Decimal) -> (AccountSide, AccountSide) {
+    let settlement = match (side, difference.is_sign_negative()) {
+        (AccountSide::Debit, false) | (AccountSide::Credit, true) => AccountSide::Debit,
+        _ => AccountSide::Credit,
+    };
+    let result = match settlement { AccountSide::Debit => AccountSide::Credit, AccountSide::Credit => AccountSide::Debit };
+    (settlement, result)
+}
+
+pub(super) struct Adjustment {
+    pub settlement: ValidatedPosting,
+    pub result: ValidatedPosting,
+    pub result_account: i64,
+}
+
+pub(super) async fn prepare(
+    tx: &mut Transaction<'_, Postgres>, schema: i64, table: i64, record: i64,
+    account: i64, posting: &ValidatedPosting,
+) -> Result<Option<Adjustment>, Status> {
+    super::periods::lifecycle::lock_schema_periods_shared(tx, schema).await?;
+    let Some(rule) = rule(tx, schema, table).await?.filter(|rule| rule.enabled) else { return Ok(None); };
+    let binding = bind(tx, schema, &rule).await?;
+    let source = load(&mut **tx, table).await?;
+    let due_source = load(&mut **tx, binding.due.table_definition_id).await?;
+    let (due_expression, join) = match &binding.link {
+        Some(link) => (format!("invoice.{}", quote(&binding.due.physical_name)), format!(
+            "LEFT JOIN {} invoice ON invoice.id = source.{} AND NOT invoice.deleted",
+            due_source.read_sql(), quote(&link.physical_name),
+        )),
+        None => (format!("source.{}", quote(&binding.due.physical_name)), String::new()),
+    };
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {due_expression} AS due, source.{paid} AS paid, source.{method} AS method
+         FROM {source} source {join} WHERE source.id = $1 AND NOT source.deleted",
+        paid = quote(&binding.paid.physical_name), method = quote(&binding.method.physical_name), source = source.read_sql(),
+    ))).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let paid = crate::column_types::stored_money::read_optional_money(&row, "paid", "EUR")?;
+    if paid.is_none() { return Ok(None); }
+    let method: Option<String> = row.try_get("method").map_err(crate::error::internal)?;
+    let method = PaymentMethod::parse(method.as_deref().ok_or_else(|| Status::invalid_argument("Cash rounding requires a payment method"))?)?;
+    if method != PaymentMethod::Cash { return Ok(None); }
+    let due = crate::column_types::stored_money::read_optional_money(&row, "due", "EUR")?
+        .ok_or_else(|| Status::invalid_argument("Cash settlement requires an invoice amount due"))?;
+    let Some(delta) = difference(*due.amount(), paid.map(|money| *money.amount()), method, rule.increment.0)? else { return Ok(None); };
+    let line = posting.lines().first().ok_or_else(|| crate::error::internal("Missing invoice posting"))?;
+    if line.money() != due {
+        return Err(Status::failed_precondition("Enable cash rounding on the invoice settlement-account row whose posting equals the amount due"));
+    }
+    let (gain, loss) = accounts(tx, schema).await?;
+    if account == gain || account == loss {
+        return Err(Status::invalid_argument("The invoice settlement account cannot be a rounding gain or loss account"));
+    }
+    let (settlement_side, result_side) = adjustment_sides(line.side(), delta);
+    let result_account = match result_side { AccountSide::Credit => gain, AccountSide::Debit => loss };
+    let tracking = super::accounts::tracking::resolve_account_tracking_relation(&mut **tx, &source.schema).await?;
+    let path: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT full_path FROM {} WHERE id = $1 AND NOT deleted", tracking.table())))
+        .bind(result_account).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let result_path = super::AccountPath::parse(&path).map_err(Status::invalid_argument)?;
+    let amount = money_from_decimal(delta.abs(), "EUR").map_err(Status::invalid_argument)?;
+    let make = |path, side| -> Result<ValidatedPosting, Status> {
+        let line = match side {
+            AccountSide::Debit => PostingLine::debit(path, amount, "Cash rounding".into()),
+            AccountSide::Credit => PostingLine::credit(path, amount, "Cash rounding".into()),
+        }.map_err(Status::invalid_argument)?;
+        PostingPlan::new(vec![line]).validate().map_err(Status::invalid_argument)
+    };
+    Ok(Some(Adjustment { settlement: make(line.account().clone(), settlement_side)?, result: make(result_path, result_side)?, result_account }))
+}
+
+pub(super) async fn guard_account_removal(tx: &mut Transaction<'_, Postgres>, profile: &str, account: i64) -> Result<(), Status> {
+    let used: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM accounting_cash_rounding_accounts settings JOIN schemas profile ON profile.id = settings.schema_id
+         WHERE profile.name = $1 AND NOT settings.deleted AND $2 IN (gain_account, loss_account))",
+    ).bind(profile).bind(account).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    if used { return Err(Status::failed_precondition("The account is configured for cash rounding")); }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn d(value: &str) -> Decimal { value.parse().unwrap() }
+
+    #[test]
+    fn only_exact_cash_settlements_are_rounded() {
+        for (due, paid, expected) in [
+            ("130.23", "130.25", Some("0.02")),
+            ("130.22", "130.20", Some("-0.02")),
+            ("130.25", "130.25", None),
+            ("130.23", "130.24", None),
+            ("130.23", "140.00", None),
+            ("130.23", "100.00", None),
+            ("-130.23", "-130.25", Some("-0.02")),
+            ("0.02", "0.00", Some("-0.02")),
+        ] {
+            assert_eq!(difference(d(due), Some(d(paid)), PaymentMethod::Cash, d("0.05")).unwrap(), expected.map(d));
+        }
+        for method in [PaymentMethod::Card, PaymentMethod::BankTransfer, PaymentMethod::Other] {
+            assert_eq!(difference(d("130.23"), Some(d("130.25")), method, d("0.05")).unwrap(), None);
+        }
+        assert_eq!(difference(d("130.23"), None, PaymentMethod::Cash, d("0.05")).unwrap(), None);
+    }
+
+    #[test]
+    fn increments_ties_and_invalid_amounts() {
+        for increment in ["0", "-0.05", "0.005", "2"] { assert!(validate_increment(d(increment)).is_err()); }
+        assert_eq!(difference(d("1.25"), Some(d("1.30")), PaymentMethod::Cash, d("0.10")).unwrap(), Some(d("0.05")));
+        assert_eq!(difference(d("-1.25"), Some(d("-1.30")), PaymentMethod::Cash, d("0.10")).unwrap(), Some(d("-0.05")));
+        assert!(difference(d("1.231"), Some(d("1.25")), PaymentMethod::Cash, d("0.05")).is_err());
+        assert!(PaymentMethod::parse("Cash").is_err());
+    }
+
+    #[test]
+    fn receivables_payables_and_refunds_choose_opposite_balanced_sides() {
+        assert_eq!(adjustment_sides(AccountSide::Debit, d("0.02")), (AccountSide::Debit, AccountSide::Credit));
+        assert_eq!(adjustment_sides(AccountSide::Debit, d("-0.02")), (AccountSide::Credit, AccountSide::Debit));
+        assert_eq!(adjustment_sides(AccountSide::Credit, d("0.02")), (AccountSide::Credit, AccountSide::Debit));
+        assert_eq!(adjustment_sides(AccountSide::Credit, d("-0.02")), (AccountSide::Debit, AccountSide::Credit));
+    }
+
+    #[test]
+    fn bindings_require_superadmin() {
+        assert!(require_superadmin(Some(crate::auth::rbac::SUPERADMIN)).is_ok());
+        for role in [None, Some("accountant"), Some("admin")] { assert!(require_superadmin(role).is_err()); }
+    }
+}

@@ -11,10 +11,23 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules", "currency_revaluation_rules",
     "accounting_transfer_policy", "accounting_transfer_policy_history",
     "accounting_transfer_settings", "accounting_closing_accounts",
+    "accounting_cash_rounding_accounts", "accounting_cash_rounding_rules",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     let mut tables = vec![
+        ExposedTable::shared(super::cash_rounding::ACCOUNTS)
+            .columns(["gain_account", "loss_account"]).catalog_managed()
+            .link("gain_account", "ledger_accounts", "gain_account_version")
+            .link("loss_account", "ledger_accounts", "loss_account_version"),
+        ExposedTable::shared(super::cash_rounding::RULES)
+            .columns(["table_id", "amount_due_column_id", "amount_due_link_column_id",
+                "amount_paid_column_id", "payment_method_column_id", "increment", "enabled"])
+            .catalog_managed().logical_type("table_id", "accounting_table_ref")
+            .logical_type("amount_due_column_id", "accounting_column_ref")
+            .logical_type("amount_due_link_column_id", "accounting_column_ref")
+            .logical_type("amount_paid_column_id", "accounting_column_ref")
+            .logical_type("payment_method_column_id", "accounting_column_ref"),
         ExposedTable::shared(super::transfer_policy::TABLE)
             .columns(super::transfer_policy::COLUMNS.iter().copied()).catalog_managed(),
         ExposedTable::shared(super::transfer_policy::LEGACY_TABLE)
@@ -56,7 +69,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
         ]).display_by("journal_name"),
         ExposedTable::shared("journal_lines").columns([
             "journal_entry_id", "line_number", "source_table_definition_id",
-            "source_record_id", "source_row_revision", "account_ref", "side",
+            "source_record_id", "source_row_revision", "source_component", "account_ref", "side",
             "amount", "description", "deleted_at", "original_amount",
             "original_currency", "conversion_evidence_id", "conversion_table_definition_id",
         ]).alias("account_ref", "Account path").display_columns(["journal_entry_id", "line_number"]),

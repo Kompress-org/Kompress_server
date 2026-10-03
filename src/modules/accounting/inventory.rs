@@ -93,7 +93,7 @@ pub(crate) async fn source_posting(
     let posting = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT line.id, line.account_ref, line.side, line.amount, source.{date} AS business_date FROM {lines} line
          JOIN {source} source ON source.id = line.source_record_id
-         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND line.deleted = FALSE",
+         WHERE line.source_table_definition_id = $1 AND line.source_record_id = $2 AND line.source_component = 'primary' AND line.deleted = FALSE",
         date = crate::catalog::shared::table_source::quote(&date_column), lines = relations.journal_lines(), source = source.read_sql(),
     ))).bind(table).bind(row).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     let Some(posting) = posting else { return Ok(None); };

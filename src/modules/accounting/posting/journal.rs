@@ -452,6 +452,7 @@ pub(crate) async fn journal_id_for_source(
            FROM {}
            WHERE source_table_definition_id = $1
              AND source_record_id = $2
+             AND source_component = 'primary'
              AND deleted = FALSE"#,
         relations.journal_lines()
     )))

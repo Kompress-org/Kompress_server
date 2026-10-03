@@ -1,0 +1,49 @@
+Cash rounding (accounting core, EUR)
+
+Configuration uses the existing table-data APIs. No Steel scripts are needed.
+Accountants maintain one accounting_cash_rounding_accounts row per profile:
+  gain_account: link to the rounding income ledger account
+  loss_account: link to the rounding expense ledger account
+
+The superadmin maintains accounting_cash_rounding_rules, one row per source table:
+  table_id: ID of the table with an ACCOUNTING definition
+  amount_due_column_id: ID of an EUR MONEY column
+  amount_due_link_column_id: optional local invoice LINK column ID; when set,
+      amount_due_column_id belongs to that link's target table in the same profile
+  amount_paid_column_id: ID of a local EUR MONEY column
+  payment_method_column_id: ID of a local accounting_payment_method column
+  increment: exact decimal string, e.g. "0.05"
+  enabled: boolean
+
+GetTableStructure / GetTableImportDescriptor supply stable column IDs. Bindings
+survive column alias changes. All table and column IDs are checked against the
+profile and actual link metadata. Profile accounts are resolved automatically.
+
+accounting_payment_method is a selectable column type with these stored values:
+  cash, card, bank_transfer, other
+
+Enable the rule on the invoice's receivable/payable posting row. Its accounting
+amount must equal the amount due; the existing debit/credit side identifies the
+settlement direction. Amount paid means the invoice's settled cash amount after
+change, not the banknotes tendered. Leave it null until there is a settlement.
+
+Saving an enabled row with a cash settlement of exactly the amount due rounded
+to the configured increment adds two adjustment lines in the same transaction.
+For a debit receivable of 130.23 settled at 130.25, these are debit receivable
+0.02 and credit rounding income 0.02. The original invoice line is retained.
+For rounding down the entry uses the expense account. Payables and refunds
+reverse the appropriate sides. Ties round away from zero.
+
+Card payments, bank transfers, partial payments, unrelated overpayments, exact
+amounts and disabled bindings do not generate a rounding adjustment. This feature
+does not automatically fix unbalanced journals or generate the cash payment itself.
+
+Source updates replace all three source components together. Source deletion
+removes them together. Existing closed-journal and closed-period restrictions
+apply. Configuration changes affect future source saves; they do not rewrite
+existing postings. A linked invoice total is read when the source row is saved.
+
+Verification to run using the repository's already-cached test configuration:
+  library tests filtered by modules::accounting::cash_rounding::tests
+  integration test cash_rounding_bindings_post_and_replace_balanced_adjustments
+  modified library test accounting_activation_registers_empty_profile_scoped_catalogs

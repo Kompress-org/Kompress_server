@@ -366,6 +366,7 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
              ORDER BY definition.table_name",
         ).bind(profile).fetch_all(&pool).await.unwrap();
         assert_eq!(tables, [
+            "accounting_cash_rounding_accounts", "accounting_cash_rounding_rules",
             "accounting_closing_accounts", "accounting_period_balances", "accounting_period_denomination_balances", "accounting_periods",
             "accounting_profile_approvals", "accounting_profit_loss_transfer_runs", "accounting_revaluation_runs",
             "accounting_transfer_policy", "accounting_transfer_policy_history", "accounting_transfer_settings",

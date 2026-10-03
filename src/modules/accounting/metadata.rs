@@ -6,6 +6,14 @@ use crate::table_definition::models::ColumnSemantics;
 
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
+        blocks_deactivation: true, name: super::cash_rounding::ACCOUNTS, user_maintained: true,
+        write_error: None, delete_error: None,
+    },
+    SystemTablePolicy {
+        blocks_deactivation: true, name: super::cash_rounding::RULES, user_maintained: true,
+        write_error: None, delete_error: None,
+    },
+    SystemTablePolicy {
         blocks_deactivation: true, name: super::transfer_policy::LEGACY_TABLE, user_maintained: false,
         write_error: Some("The old transfer policy is read-only; use Settings > Accounting"),
         delete_error: Some("Historical transfer policies cannot be deleted"),

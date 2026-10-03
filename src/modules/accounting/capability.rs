@@ -167,6 +167,7 @@ impl Capability for AccountingCapability {
 
     fn intrinsic_options(&self, field_type: &str) -> Option<crate::capabilities::contracts::IntrinsicOptions> {
         let inventory_values = match field_type.to_ascii_lowercase().as_str() {
+            "accounting_payment_method" => Some(super::cash_rounding::PaymentMethod::VALUES),
             "inventory_accounting_effect" => Some(crate::modules::inventory_valuation::integration::EffectKind::VALUES),
             "inventory_recognition_trigger" => Some(crate::modules::inventory_valuation::integration::RecognitionTrigger::VALUES),
             _ => None,
@@ -418,6 +419,13 @@ impl Capability for AccountingCapability {
 
     fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
+        if error.code().as_deref() == Some("23505") {
+            match error.constraint() {
+                Some("accounting_cash_rounding_accounts_profile") => return Some(Status::already_exists("This profile already has cash rounding accounts")),
+                Some("accounting_cash_rounding_rules_table") => return Some(Status::already_exists("This table already has a cash rounding rule")),
+                _ => {}
+            }
+        }
         if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_closing_accounts_unique") {
             return Some(Status::already_exists("This account is already selected for closing"));
         }
@@ -444,6 +452,10 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if matches!(table.table_name, super::cash_rounding::ACCOUNTS | super::cash_rounding::RULES) {
+            super::cash_rounding::row(tx, phase, context).await?;
+            return Ok(None);
+        }
         if table.table_name == super::transfer_policy::LEGACY_TABLE {
             return Err(Status::failed_precondition("The old transfer policy is read-only; use Settings > Accounting"));
         }
