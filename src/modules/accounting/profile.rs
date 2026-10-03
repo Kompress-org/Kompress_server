@@ -32,6 +32,7 @@ pub(super) async fn copy(
                 profile_name: context.target_profile_name,
                 global: false,
             }).await?;
+            super::transfer_policy::copy(tx, context.source_schema_id, context.target_schema_id).await?;
         }
         ProfileCopyPhase::BeforeTables => {
             let copies_catalog = sqlx::query_scalar::<_, bool>(
@@ -243,6 +244,10 @@ pub(super) async fn delete(
     if has_journal_corrections || has_accounting_periods || has_profile_approval {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5f91cd1f8926"));
     }
+    sqlx::query("DELETE FROM accounting_transfer_policy_history WHERE schema_id = $1")
+        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
+    sqlx::query("DELETE FROM accounting_transfer_policy WHERE schema_id = $1")
+        .bind(schema_id).execute(&mut **tx).await.map_err(crate::error::internal)?;
     sqlx::query("DELETE FROM profile_account_definitions WHERE schema_id = $1")
         .bind(schema_id)
         .execute(&mut **tx)

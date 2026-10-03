@@ -9,10 +9,15 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "accounting_period_balances", "accounting_period_denomination_balances",
     "accounting_profile_approvals", "journal_line_corrections", "accounting_revaluation_runs",
     "accounting_profit_loss_transfer_runs", "profit_loss_transfer_rules", "currency_revaluation_rules",
+    "accounting_transfer_policy", "accounting_transfer_policy_history",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     let mut tables = vec![
+        ExposedTable::shared(super::transfer_policy::TABLE)
+            .columns(super::transfer_policy::COLUMNS.iter().copied()).catalog_managed(),
+        ExposedTable::shared("accounting_transfer_policy_history")
+            .columns(["policy", "changed_by", "changed_at"]).created_at("changed_at"),
         ExposedTable::shared("ledger_accounts").columns([
             "segment", "full_path", "parent_account_id", "denomination_currency",
             "debit", "credit", "subaccount_debit", "subaccount_credit",
@@ -67,7 +72,7 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             "journal_id", "original_line_id", "replacement_line_id", "reason", "corrected_by_user_id",
         ]).display_columns(["journal_id", "original_line_id"]),
         ExposedTable::shared("accounting_profit_loss_transfer_runs").columns([
-            "period_id", "journal_id", "reversal_journal_id", "evidence",
+            "period_id", "journal_id", "reversal_journal_id", "evidence", "policy_snapshot",
             "created_by", "reversed_at", "reversed_by",
         ]).display_by("period_id"),
         ExposedTable::shared("accounting_revaluation_runs").columns([

@@ -224,6 +224,17 @@ pub async fn authorize_table_for_role(
     table: &str,
     action: &str,
 ) -> Result<(), Status> {
+    if role == SUPERADMIN && action == action::UPDATE {
+        let configuration: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM table_definitions definition
+             JOIN schemas profile ON profile.id = definition.schema_id
+             JOIN table_storage_bindings storage ON storage.table_definition_id = definition.id
+             WHERE profile.name = $1 AND definition.canonical_table_name = $2
+               AND storage.owner_module = 'accounting' AND storage.storage->>'relation' = 'accounting_transfer_policy'
+               AND NOT definition.deleted)",
+        ).bind(profile).bind(common::alias::canonical_table_name(table)).fetch_one(pool).await.map_err(crate::error::internal)?;
+        if configuration { return Ok(()); }
+    }
     reject_structural_write(role, action)?;
 
     let Some(object) = resolve_table_object(pool, profile, table).await? else {

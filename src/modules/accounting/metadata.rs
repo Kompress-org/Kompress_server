@@ -6,6 +6,10 @@ use crate::table_definition::models::ColumnSemantics;
 
 pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
     SystemTablePolicy {
+        blocks_deactivation: true, name: super::transfer_policy::TABLE, user_maintained: true,
+        write_error: None, delete_error: Some("Change the accounting transfer policy instead of deleting it"),
+    },
+    SystemTablePolicy {
         blocks_deactivation: true,
         name: super::periods::profit_loss_setup::TABLE,
         user_maintained: true,

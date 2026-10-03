@@ -28,6 +28,7 @@ mod relations;
 pub(crate) mod inventory;
 pub(crate) mod inventory_rules;
 mod inventory_tables;
+pub(crate) mod transfer_policy;
 
 pub use accounts::{
     LEDGER_ACCOUNTS_TABLE_NAME, AccountPath, ensure_account, external_account_for_id,

@@ -368,6 +368,7 @@ async fn accounting_activation_registers_empty_profile_scoped_catalogs(pool: sql
         assert_eq!(tables, [
             "accounting_period_balances", "accounting_period_denomination_balances", "accounting_periods",
             "accounting_profile_approvals", "accounting_profit_loss_transfer_runs", "accounting_revaluation_runs",
+            "accounting_transfer_policy", "accounting_transfer_policy_history",
             "currency_revaluation_rules", "general_ledger", "journal_line_corrections", "journal_lines",
             "ledger_accounts", "profit_loss_transfer_rules",
         ]);

@@ -243,7 +243,7 @@ impl Capability for AccountingCapability {
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
-        &[super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
+        &[super::transfer_policy::TABLE, super::inventory_tables::ACCOUNTING_RULES, super::GENERAL_LEDGER_TABLE_NAME, super::JOURNAL_LINES_TABLE_NAME,
           super::LEDGER_ACCOUNTS_TABLE_NAME, super::periods::revaluation_setup::TABLE, super::periods::profit_loss_setup::TABLE]
     }
 
@@ -327,6 +327,9 @@ impl Capability for AccountingCapability {
         pool: &PgPool,
         input: &mut RowInput<'_, Self::RowOptions>,
     ) -> Result<(), Status> {
+        if input.table.table_name == super::transfer_policy::TABLE && input.mutation == RowMutation::Insert {
+            super::transfer_policy::fill_defaults(input.data)?;
+        }
         if input.mutation == RowMutation::Update {
             if let Some(column) =
                 super::account_column_physical_name(pool, input.table.table_definition_id)
@@ -415,6 +418,9 @@ impl Capability for AccountingCapability {
 
     fn storage_error(&self, error: &sqlx::Error, state: Option<&Self::WriteState>) -> Option<Status> {
         let error = error.as_database_error()?;
+        if error.code().as_deref() == Some("23505") && error.constraint() == Some("accounting_transfer_policy_singleton") {
+            return Some(Status::already_exists("This profile already has an accounting transfer policy"));
+        }
         if error.code().as_deref() == Some("23505") && error.constraint() == Some("profit_loss_transfer_rule_singleton") {
             return Some(crate::i18n::status(tonic::Code::AlreadyExists, "server-d359cbb0ece6"));
         }
@@ -435,6 +441,10 @@ impl Capability for AccountingCapability {
         context: &RowContext<'_, Self::RowOptions>,
     ) -> Result<Option<Self::WriteOutput>, Status> {
         let table = context.table;
+        if table.table_name == super::transfer_policy::TABLE {
+            super::transfer_policy::row(tx, phase, context).await?;
+            return Ok(None);
+        }
         if table.table_name == super::inventory_tables::ACCOUNTING_RULES {
             super::inventory_rules::row(tx, phase, context).await?;
             return Ok(None);
