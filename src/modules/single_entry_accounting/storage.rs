@@ -195,7 +195,7 @@ pub(super) async fn cash_account(
     as_of: Option<Date>,
 ) -> Result<api::CashAccount, Status> {
     let row = sqlx::query(
-        "SELECT account.id, account.name, account.kind, account.currency, account.iban,
+        "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.statement_item,
                 COALESCE(SUM(entry.amount), 0) AS balance, COALESCE(SUM(entry.amount_eur), 0) AS balance_eur
          FROM single_entry_cash_accounts account LEFT JOIN single_entry_journal entry
            ON entry.schema_id = account.schema_id AND entry.cash_account_id = account.id AND ($3::DATE IS NULL OR entry.booked_on <= $3)
@@ -203,6 +203,7 @@ pub(super) async fn cash_account(
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Cash or bank account not found"))?;
     Ok(api::CashAccount {
+        statement_item: field(&row, "statement_item")?,
         id: id_text(&row, "id")?,
         name: field(&row, "name")?,
         kind: api::CashAccountKind::from_storage(&field::<String>(&row, "kind")?)? as i32,

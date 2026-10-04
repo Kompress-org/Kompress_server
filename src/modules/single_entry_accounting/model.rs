@@ -35,6 +35,8 @@ stored_choice!(EntryKind {
     Receipt => "receipt", Payment => "payment", TransferOut => "transfer_out", TransferIn => "transfer_in",
     ClosingAdjustment => "closing_adjustment", OpeningBalance => "opening_balance", Reversal => "reversal",
     CurrencyRevaluation => "currency_revaluation", NoncashSettlement => "noncash_settlement",
+    OpeningTransfer => "opening_transfer",
+    TransferAdjustment => "transfer_adjustment",
 });
 stored_choice!(TaxCategory {
     GoodsSales => "goods_sales", ProductsAndServices => "products_and_services", OtherTaxableIncome => "other_taxable_income",
@@ -306,6 +308,13 @@ impl Entry {
                 add(sum, allocation.cash_effect()?)
             })?;
         match kind {
+            EntryKind::OpeningTransfer | EntryKind::TransferAdjustment => {
+                if entry.cash_account_id.is_some() || !entry.allocations.is_empty()
+                    || (kind == EntryKind::OpeningTransfer && booked_on != starts_on)
+                    || entry.amount.is_zero() || entry.transfer_reference.is_empty() {
+                    return Err(Status::invalid_argument("A transit balance needs a transfer reference and a signed EUR amount, without cash movement or tax allocations; an opening balance must use the opening date"));
+                }
+            }
             EntryKind::NoncashSettlement => {
                 if entry.cash_account_id.is_some() || !entry.amount.is_zero() || !entry.amount_eur.is_zero() {
                     return Err(Status::invalid_argument("A noncash settlement cannot move cash; record any tax effect explicitly in allocations"));
@@ -371,7 +380,7 @@ impl Entry {
                 return Err(Status::invalid_argument("Invalid entry kind"));
             }
         }
-        if !matches!(kind, EntryKind::TransferOut | EntryKind::TransferIn)
+        if !matches!(kind, EntryKind::TransferOut | EntryKind::TransferIn | EntryKind::OpeningTransfer | EntryKind::TransferAdjustment)
             && !entry.transfer_reference.is_empty()
         {
             return Err(Status::invalid_argument(
@@ -455,6 +464,39 @@ mod tests {
             amount_eur: "-20".into(),
         }];
         assert!(parse(&input).is_ok());
+    }
+
+    #[test]
+    fn opening_transit_accepts_either_sign_without_inventing_cash_or_tax() {
+        let mut input = receipt();
+        input.kind = api::EntryKind::OpeningTransfer as i32;
+        input.booked_on = "2026-01-01".into();
+        input.cash_account_id.clear();
+        input.allocations.clear();
+        input.transfer_reference = "2025/TRANSFER/1".into();
+        assert!(parse(&input).is_ok());
+        input.amount = "-123".into(); input.amount_eur = "-123".into();
+        assert!(parse(&input).is_ok());
+        input.cash_account_id = "1".into();
+        assert!(parse(&input).is_err());
+        input.cash_account_id.clear(); input.booked_on = "2026-02-01".into();
+        assert!(parse(&input).is_err());
+        input.kind = api::EntryKind::TransferAdjustment as i32;
+        assert!(parse(&input).is_ok());
+        input.amount = "123".into(); input.amount_eur = "123".into();
+        assert!(parse(&input).is_ok());
+        input.amount_eur = "124".into();
+        assert!(parse(&input).is_err());
+        input.amount_eur = "123".into(); input.exchange_rate = "2".into();
+        assert!(parse(&input).is_err());
+        input.exchange_rate = "1".into(); input.cash_account_id = "1".into();
+        assert!(parse(&input).is_err());
+        input.cash_account_id.clear();
+        input.allocations = receipt().allocations;
+        assert!(parse(&input).is_err());
+        input.allocations.clear();
+        input.booked_on = "2026-01-01".into(); input.transfer_reference.clear();
+        assert!(parse(&input).is_err());
     }
 
     #[test]

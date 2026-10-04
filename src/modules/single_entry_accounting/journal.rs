@@ -85,6 +85,16 @@ pub(super) async fn prepare(
             ));
         }
     }
+    if entry.kind == api::EntryKind::OpeningTransfer {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)
+                 OR EXISTS (SELECT 1 FROM single_entry_journal entry WHERE entry.schema_id = $1 AND entry.kind = 'opening_transfer'
+                     AND entry.transfer_reference = $3
+                     AND NOT EXISTS (SELECT 1 FROM single_entry_journal reversal WHERE reversal.schema_id = entry.schema_id AND reversal.reverses_entry_id = entry.id))",
+        ).bind(schema).bind(period.starts_on.to_sqlx()).bind(&entry.transfer_reference)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if exists { return Err(Status::failed_precondition("Enter each opening transfer once in the initial period; use a reversal to correct it")); }
+    }
     if entry.kind == api::EntryKind::CurrencyRevaluation {
         let account = account
             .as_ref()
@@ -120,6 +130,7 @@ pub(super) async fn prepare(
         let counterparts: Vec<(String, i64)> = sqlx::query_as(
             "SELECT entry.kind, entry.cash_account_id FROM single_entry_journal entry
              WHERE entry.schema_id = $1 AND entry.transfer_reference = $2 AND entry.reverses_entry_id IS NULL
+               AND entry.kind IN ('transfer_out', 'transfer_in')
                AND NOT EXISTS (SELECT 1 FROM single_entry_journal reversal WHERE reversal.schema_id = entry.schema_id AND reversal.reverses_entry_id = entry.id)",
         ).bind(schema).bind(&entry.transfer_reference).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
         if counterparts.len() > 1

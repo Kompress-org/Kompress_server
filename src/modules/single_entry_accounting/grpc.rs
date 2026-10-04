@@ -71,6 +71,24 @@ fn save_action(id: Option<&str>) -> &'static str {
 
 #[tonic::async_trait]
 impl SingleEntryAccounting for SingleEntryAccountingService {
+    async fn save_comparatives(&self, request: Request<api::SaveComparativesRequest>) -> Result<Response<api::Comparatives>, Status> {
+        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = statements::save_comparatives(&mut tx, schema, actor, input.comparatives.ok_or_else(|| Status::invalid_argument("Comparative balances are required"))?).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_settings(&self, request: Request<api::SaveSettingsRequest>) -> Result<Response<api::Settings>, Status> {
+        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = books::save_settings(&mut tx, schema, actor, input.settings.ok_or_else(|| Status::invalid_argument("Accounting settings are required"))?).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
     async fn reopen_period(&self, request: Request<api::ReopenPeriodRequest>) -> Result<Response<api::Period>, Status> {
         let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
         let input = request.into_inner();
@@ -159,7 +177,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 .as_ref()
                 .map(|value| value.id.as_str()),
         );
-        self.authorize(
+        let (_, actor) = self.authorize(
             &request,
             &request.get_ref().profile_name,
             &[
@@ -171,7 +189,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::save_cash_account(&mut tx, schema, input).await?;
+        let result = books::save_cash_account(&mut tx, schema, actor, input).await?;
         finish(tx, &profile, &[("single_entry_cash_accounts", &result.id)]).await?;
         Ok(Response::new(result))
     }

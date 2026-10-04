@@ -194,6 +194,7 @@ pub(super) async fn reopen(
     actor: Uuid,
     request: api::ReopenPeriodRequest,
 ) -> Result<api::Period, Status> {
+    require_reopening(super::books::settings(connection, schema).await?.allow_reopening)?;
     let id = model::id(&request.period_id, "period")?;
     let period = storage::period(connection, schema, id).await?;
     if period.state != api::PeriodState::Closed {
@@ -217,9 +218,22 @@ pub(super) async fn reopen(
         .ok_or_else(|| Status::not_found("Period not found"))
 }
 
+fn require_reopening(allowed: bool) -> Result<(), Status> {
+    if !allowed {
+        return Err(Status::failed_precondition("Reopening closed periods is disabled in accounting settings; record a correction in an open period"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reopening_requires_the_configured_permission() {
+        assert_eq!(require_reopening(false).unwrap_err().code(), tonic::Code::FailedPrecondition);
+        assert!(require_reopening(true).is_ok());
+    }
 
     #[test]
     fn closing_requires_the_exact_nonempty_preview() {

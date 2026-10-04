@@ -154,7 +154,7 @@ fn assets(
             api::CashAccountKind::Bank if amount < Decimal::ZERO => {
                 add(&mut totals, Item::Loans, -amount)?
             }
-            api::CashAccountKind::Bank => add(&mut totals, Item::BankBalances, amount)?,
+            api::CashAccountKind::Bank => add(&mut totals, books::cash_statement_item(api::CashAccountKind::Bank, account.statement_item)?, amount)?,
             api::CashAccountKind::Unspecified => {
                 return Err(Status::data_loss("An account has an unspecified kind"));
             }
@@ -189,6 +189,11 @@ fn assets(
         add(&mut totals, item, model::eur(&register.value_eur)?)?;
     }
     totals.insert(Item::TransfersInTransit, transit);
+    asset_lines(totals, previous)
+}
+
+fn asset_lines(mut totals: Totals, previous: Option<&api::Statements>) -> Result<Vec<api::StatementLine>, Status> {
+    use api::StatementItem as Item;
     subtotal(
         &mut totals,
         Item::Inventory,
@@ -262,6 +267,84 @@ fn assets(
     ))
 }
 
+pub(super) async fn comparatives(connection: &mut PgConnection, schema: i64, period: i64) -> Result<Option<api::Comparatives>, Status> {
+    let value: Option<serde_json::Value> = sqlx::query_scalar("SELECT balances FROM single_entry_comparatives_history WHERE schema_id = $1 AND period_id = $2 ORDER BY revision DESC LIMIT 1")
+        .bind(schema).bind(period).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    value.map(serde_json::from_value).transpose().map_err(crate::error::internal)
+}
+
+fn normalize_comparatives(values: &[api::StatementLine]) -> Result<Vec<api::StatementLine>, Status> {
+    use api::StatementItem as Item;
+    let mut supplied = Totals::new();
+    let mut totals = Totals::new();
+    for line in values {
+        let item = model::choice(line.item, "comparative statement item")?;
+        let amount = model::eur(&line.amount_eur)?;
+        if supplied.insert(item, amount).is_some() {
+            return Err(Status::invalid_argument("A comparative statement item is repeated"));
+        }
+        match item {
+            Item::IntangibleAssets | Item::TangibleAssets | Item::FinancialAssets | Item::InventoryMaterials
+            | Item::InventoryGoods | Item::InventoryOther | Item::Receivables | Item::Cash | Item::BankBalances
+            | Item::OtherShortTermFinancialAssets | Item::TransfersInTransit | Item::ActiveValuationAdjustment
+            | Item::Provisions | Item::Payables | Item::Loans | Item::PassiveValuationAdjustment => {
+                if amount < Decimal::ZERO && item != Item::TransfersInTransit {
+                    return Err(Status::invalid_argument("Comparative assets and liabilities must be nonnegative; use the appropriate liability category for an overdraft"));
+                }
+                totals.insert(item, amount);
+            }
+            Item::Inventory | Item::ShortTermFinancialAssets | Item::TotalAssets | Item::TotalLiabilities | Item::AssetsLessLiabilities => {}
+            _ => return Err(Status::invalid_argument("Use an asset or liability statement item for comparative balances")),
+        }
+    }
+    let result = asset_lines(totals, None)?;
+    for line in &result {
+        let item = model::choice(line.item, "comparative statement item")?;
+        if let Some(amount) = supplied.get(&item) {
+            if *amount != model::eur(&line.amount_eur)? {
+                return Err(Status::invalid_argument("Comparative totals do not match the individual balances"));
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn normalize_comparative_input(input: &mut api::Comparatives, starts_on: jiff::civil::Date) -> Result<(), Status> {
+    input.source_reference = model::text(&input.source_reference, "previous statement reference or reason for omission", !input.omitted, 4096)?;
+    if input.omitted {
+        if !input.previous_starts_on.is_empty() || !input.previous_ends_on.is_empty() || !input.balances.is_empty() {
+            return Err(Status::invalid_argument("Omitted comparatives cannot contain a previous period or balances"));
+        }
+        return Ok(());
+    }
+    let starts = model::date(&input.previous_starts_on, "previous period start")?;
+    let ends = model::date(&input.previous_ends_on, "previous period end")?;
+    if starts > ends || ends.tomorrow().map_err(|_| Status::out_of_range("Previous period end is out of range"))? != starts_on {
+        return Err(Status::invalid_argument("The comparative period must immediately precede the initial period"));
+    }
+    input.balances = normalize_comparatives(&input.balances)?;
+    Ok(())
+}
+
+pub(super) async fn save_comparatives(connection: &mut PgConnection, schema: i64, actor: uuid::Uuid, mut input: api::Comparatives) -> Result<api::Comparatives, Status> {
+    use jiff_sqlx::ToSqlx;
+    let period = storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
+    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
+        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if earlier { return Err(Status::failed_precondition("Later periods use this profile's closed statements as comparative figures")); }
+    let current = comparatives(connection, schema, period.id).await?;
+    let revision = current.as_ref().map(|value| value.revision.as_str()).unwrap_or("");
+    if input.revision != revision { return Err(Status::aborted("Comparative balances changed; reload them before saving")); }
+    normalize_comparative_input(&mut input, period.starts_on)?;
+    let revision = model::optional_id(revision, "comparatives revision")?.unwrap_or(0)
+        .checked_add(1).ok_or_else(|| Status::out_of_range("Comparatives revision exhausted"))?;
+    input.revision = revision.to_string();
+    sqlx::query("INSERT INTO single_entry_comparatives_history (schema_id, period_id, revision, balances, changed_by) VALUES ($1, $2, $3, $4, $5)")
+        .bind(schema).bind(period.id).bind(revision).bind(serde_json::to_value(&input).map_err(crate::error::internal)?).bind(actor)
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(input)
+}
+
 pub(super) async fn preview(
     connection: &mut PgConnection,
     schema: i64,
@@ -286,18 +369,27 @@ pub(super) async fn preview(
     }
     let workspace = books::workspace(connection, schema, &period_id.to_string()).await?;
     let row = sqlx::query(
-        "SELECT COALESCE(-SUM(entry.amount_eur), 0) AS transit FROM single_entry_journal entry
+        "SELECT COALESCE(SUM(CASE WHEN entry.kind IN ('opening_transfer', 'transfer_adjustment') OR original.kind IN ('opening_transfer', 'transfer_adjustment') THEN entry.amount_eur ELSE -entry.amount_eur END), 0) AS transit FROM single_entry_journal entry
          LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
          WHERE entry.schema_id = $1 AND entry.booked_on <= $2
-           AND (entry.kind IN ('transfer_out', 'transfer_in') OR original.kind IN ('transfer_out', 'transfer_in'))",
+           AND (entry.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment') OR original.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment'))",
     ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let transit = storage::amount(&row, "transit")?;
     let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM single_entry_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
         .bind(schema).bind(period.starts_on.to_sqlx()).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?.flatten();
-    let previous: Option<api::Statements> = previous
+    let mut previous: Option<api::Statements> = previous
         .map(serde_json::from_value)
         .transpose()
         .map_err(crate::error::internal)?;
+    if previous.is_none() {
+        if let Some(imported) = workspace.comparatives.as_ref().filter(|value| !value.omitted) {
+            previous = Some(api::Statements {
+                period: Some(api::Period { starts_on: imported.previous_starts_on.clone(), ends_on: imported.previous_ends_on.clone(), ..Default::default() }),
+                assets_and_liabilities: imported.balances.clone(),
+                ..Default::default()
+            });
+        }
+    }
     let (income_and_expenses, tax_categories) = income(&workspace)?;
     let assets_and_liabilities = assets(&workspace, transit, previous.as_ref())?;
     let mut cash = Decimal::ZERO;
@@ -338,6 +430,44 @@ pub(super) async fn preview(
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    #[test]
+    fn comparative_omission_is_explicit_and_does_not_mean_zero_balances() {
+        let starts = "2026-01-01".parse().unwrap();
+        let mut input = api::Comparatives { period_id: "1".into(), revision: "3".into(), omitted: true, source_reference: "New business".into(), ..Default::default() };
+        normalize_comparative_input(&mut input, starts).unwrap();
+        assert!(input.balances.is_empty());
+        assert!(input.previous_starts_on.is_empty());
+        assert!(input.previous_ends_on.is_empty());
+        assert_eq!(input.revision, "3");
+        input.balances.push(api::StatementLine { item: api::StatementItem::Cash as i32, amount_eur: "0".into(), ..Default::default() });
+        assert!(normalize_comparative_input(&mut input, starts).is_err());
+        input.balances.clear();
+        input.previous_starts_on = "2025-01-01".into();
+        input.previous_ends_on = "2025-12-31".into();
+        assert!(normalize_comparative_input(&mut input, starts).is_err());
+        input.omitted = false;
+        normalize_comparative_input(&mut input, starts).unwrap();
+        assert_eq!(input.balances.len(), 21);
+        assert!(input.balances.iter().all(|line| line.amount_eur == "0"));
+    }
+
+    #[test]
+    fn comparative_totals_are_calculated_without_double_counting_and_checked_when_supplied() {
+        use api::StatementItem as Item;
+        let line = |item: Item, value: &str| api::StatementLine { item: item as i32, amount_eur: value.into(), ..Default::default() };
+        let mut supplied = vec![line(Item::Cash, "100"), line(Item::InventoryGoods, "300"), line(Item::TransfersInTransit, "-10"), line(Item::Loans, "500")];
+        let result = normalize_comparatives(&supplied).unwrap();
+        assert_eq!(amount(&result, Item::TotalAssets), dec!(390));
+        assert_eq!(amount(&result, Item::TotalLiabilities), dec!(500));
+        assert_eq!(amount(&result, Item::AssetsLessLiabilities), dec!(-110));
+        assert_eq!(normalize_comparatives(&result).unwrap(), result);
+        supplied.push(line(Item::TotalAssets, "400"));
+        assert!(normalize_comparatives(&supplied).is_err());
+        assert!(normalize_comparatives(&[line(Item::Cash, "-1")]).is_err());
+        assert!(normalize_comparatives(&[line(Item::Cash, "1"), line(Item::Cash, "1")]).is_err());
+        assert!(normalize_comparatives(&[line(Item::GoodsSales, "1")]).is_err());
+    }
 
     fn amount(lines: &[api::StatementLine], item: api::StatementItem) -> Decimal {
         model::eur(
@@ -466,5 +596,23 @@ mod tests {
             .unwrap();
         assert_eq!(cash.previous_amount_eur, "12.34");
         assert_eq!(cash.amount_eur, "0");
+    }
+
+    #[test]
+    fn term_deposit_is_reported_once_in_the_selected_category() {
+        use api::StatementItem as Item;
+        let workspace = api::Workspace {
+            cash_accounts: vec![api::CashAccount {
+                kind: api::CashAccountKind::Bank as i32,
+                statement_item: Item::FinancialAssets as i32,
+                balance_eur: "10000".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let lines = assets(&workspace, Decimal::ZERO, None).unwrap();
+        assert_eq!(amount(&lines, Item::FinancialAssets), dec!(10000));
+        assert_eq!(amount(&lines, Item::BankBalances), Decimal::ZERO);
+        assert_eq!(amount(&lines, Item::TotalAssets), dec!(10000));
     }
 }

@@ -13,9 +13,9 @@ use super::storage::{self, Operation, RequestKey};
 fn period_dates(starts: &str, ends: &str, previous: Option<Date>) -> Result<(Date, Date), Status> {
     let starts = model::date(starts, "period start")?;
     let ends = model::date(ends, "period end")?;
-    if starts > ends || starts.year() != ends.year() {
+    if starts > ends {
         return Err(Status::invalid_argument(
-            "A single-entry period must lie within one calendar year",
+            "The accounting period must end on or after its start date",
         ));
     }
     if let Some(previous) = previous {
@@ -64,9 +64,41 @@ pub(super) async fn open_period(
     })
 }
 
+pub(super) async fn settings(connection: &mut PgConnection, schema: i64) -> Result<api::Settings, Status> {
+    let value: Option<(i64, bool)> = sqlx::query_as("SELECT revision, allow_reopening FROM single_entry_settings_history WHERE schema_id = $1 ORDER BY revision DESC LIMIT 1")
+        .bind(schema).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    Ok(value.map(|(revision, allow_reopening)| api::Settings { revision: revision.to_string(), allow_reopening }).unwrap_or_default())
+}
+
+pub(super) async fn save_settings(connection: &mut PgConnection, schema: i64, actor: Uuid, input: api::Settings) -> Result<api::Settings, Status> {
+    let current = settings(connection, schema).await?;
+    if input.revision != current.revision {
+        return Err(Status::aborted("Accounting settings changed; reload them before saving"));
+    }
+    if input.allow_reopening == current.allow_reopening { return Ok(current); }
+    let revision = model::optional_id(&current.revision, "settings revision")?.unwrap_or(0)
+        .checked_add(1).ok_or_else(|| Status::out_of_range("Settings revision exhausted"))?;
+    sqlx::query("INSERT INTO single_entry_settings_history (schema_id, revision, allow_reopening, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(revision).bind(input.allow_reopening).bind(actor).execute(connection).await.map_err(crate::error::internal)?;
+    Ok(api::Settings { revision: revision.to_string(), allow_reopening: input.allow_reopening })
+}
+
+pub(super) fn cash_statement_item(kind: api::CashAccountKind, selected: i32) -> Result<api::StatementItem, Status> {
+    use api::StatementItem as Item;
+    let item = if selected == Item::Unspecified as i32 {
+        if kind == api::CashAccountKind::Cash { Item::Cash } else { Item::BankBalances }
+    } else { model::choice(selected, "cash account statement category")? };
+    if !matches!((kind, item), (api::CashAccountKind::Cash, Item::Cash)
+        | (api::CashAccountKind::Bank, Item::BankBalances | Item::FinancialAssets | Item::OtherShortTermFinancialAssets)) {
+        return Err(Status::invalid_argument("Choose a statement category appropriate for this cash or bank account"));
+    }
+    Ok(item)
+}
+
 pub(super) async fn save_cash_account(
     connection: &mut PgConnection,
     schema: i64,
+    actor: Uuid,
     request: api::SaveCashAccountRequest,
 ) -> Result<api::CashAccount, Status> {
     let input = request
@@ -74,6 +106,7 @@ pub(super) async fn save_cash_account(
         .ok_or_else(|| Status::invalid_argument("A cash or bank account is required"))?;
     let id = model::optional_id(&input.id, "cash account")?;
     let kind: api::CashAccountKind = model::choice(input.kind, "cash account kind")?;
+    cash_statement_item(kind, input.statement_item)?;
     let name = model::text(&input.name, "account name", true, 256)?;
     crate::column_types::money::require_iso_currency_code(&input.currency)
         .map_err(Status::invalid_argument)?;
@@ -100,16 +133,20 @@ pub(super) async fn save_cash_account(
                 "An account with recorded movements must retain its kind, currency and IBAN; create another account",
             ));
         }
-        sqlx::query("UPDATE single_entry_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban)
+        sqlx::query("UPDATE single_entry_cash_accounts SET name = $3, kind = $4, currency = $5, iban = $6, statement_item = $7 WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(input.statement_item)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar("INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, iban) VALUES ($1, $2, $3, $4, $5) RETURNING id")
-            .bind(schema).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban)
+        sqlx::query_scalar("INSERT INTO single_entry_cash_accounts (schema_id, name, kind, currency, iban, statement_item) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
+            .bind(schema).bind(name).bind(kind.storage()).bind(&input.currency).bind(iban).bind(input.statement_item)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
-    storage::cash_account(connection, schema, id, None).await
+    let account = storage::cash_account(connection, schema, id, None).await?;
+    sqlx::query("INSERT INTO single_entry_cash_account_history (schema_id, account_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(id).bind(serde_json::to_value(&account).map_err(crate::error::internal)?).bind(actor)
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(account)
 }
 
 pub(super) async fn save_register_item(
@@ -331,6 +368,8 @@ pub(super) async fn workspace(
     let as_of = selected.map(|period| period.ends_on);
     let mut result = api::Workspace {
         periods,
+        settings: Some(settings(connection, schema).await?),
+        comparatives: match selected { Some(period) => super::statements::comparatives(connection, schema, period.id).await?, None => None },
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -382,9 +421,9 @@ mod tests {
     use rust_decimal_macros::dec;
 
     #[test]
-    fn consecutive_periods_respect_calendar_year_and_leap_days() {
+    fn consecutive_periods_support_exceptional_periods_and_leap_days() {
         assert!(period_dates("2026-06-01", "2026-12-31", None).is_ok());
-        assert!(period_dates("2026-12-01", "2027-11-30", None).is_err());
+        assert!(period_dates("2026-12-01", "2027-11-30", None).is_ok());
         assert!(period_dates("2026-06-01", "2026-05-31", None).is_err());
         let leap = Some("2024-02-28".parse().unwrap());
         assert!(period_dates("2024-02-29", "2024-12-31", leap).is_ok());
@@ -397,6 +436,17 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn bank_statement_classification_accepts_deposits_but_rejects_unrelated_assets() {
+        use api::{CashAccountKind as Kind, StatementItem as Item};
+        assert_eq!(cash_statement_item(Kind::Bank, 0).unwrap(), Item::BankBalances);
+        assert_eq!(cash_statement_item(Kind::Bank, Item::FinancialAssets as i32).unwrap(), Item::FinancialAssets);
+        assert!(cash_statement_item(Kind::Bank, Item::OtherShortTermFinancialAssets as i32).is_ok());
+        assert!(cash_statement_item(Kind::Bank, Item::Inventory as i32).is_err());
+        assert!(cash_statement_item(Kind::Cash, Item::FinancialAssets as i32).is_err());
+        assert!(cash_statement_item(Kind::Bank, 999).is_err());
     }
 
     #[test]

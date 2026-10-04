@@ -38,6 +38,8 @@ const POLICIES: &[SystemTablePolicy] = &[
     policy("single_entry_register_items"),
     policy("single_entry_register_movements"),
     policy("single_entry_obligation_valuations"),
+    policy("single_entry_allocations"),
+    policy("single_entry_cash_account_history"),
 ];
 
 async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
@@ -46,6 +48,7 @@ async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Resul
         "SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1)
+             OR EXISTS (SELECT 1 FROM single_entry_comparatives_history WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND state = 'closed')",
     ).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if exists {
@@ -99,7 +102,7 @@ impl Capability for SingleEntryAccountingCapability {
                 .columns(["starts_on", "ends_on", "state", "closed_at"])
                 .display_by("starts_on"),
             ExposedTable::shared("single_entry_cash_accounts")
-                .columns(["name", "kind", "currency", "iban"])
+                .columns(["name", "kind", "currency", "iban", "statement_item"])
                 .display_by("name"),
             ExposedTable::shared("single_entry_journal")
                 .columns([
@@ -116,8 +119,21 @@ impl Capability for SingleEntryAccountingCapability {
                     "transfer_reference",
                     "reverses_entry_id",
                     "obligation_id",
+                    "obligation_amount",
+                    "obligation_amount_eur",
+                    "obligation_allocations",
+                    "source_table_id",
+                    "source_record_id",
+                    "source_revision",
+                    "created_by",
                 ])
                 .display_by("document_number"),
+            ExposedTable::shared("single_entry_allocations")
+                .columns(["entry_id", "category", "amount_eur"])
+                .display_by("category"),
+            ExposedTable::shared("single_entry_cash_account_history")
+                .columns(["account_id", "snapshot", "changed_by", "changed_at"])
+                .display_by("account_id"),
             ExposedTable::shared("single_entry_obligations")
                 .columns([
                     "kind",
@@ -131,6 +147,9 @@ impl Capability for SingleEntryAccountingCapability {
                     "amount",
                     "amount_eur",
                     "revision",
+                    "statement_item",
+                    "opening_period_id",
+                    "allocations",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_register_items")
@@ -210,6 +229,8 @@ impl Capability for SingleEntryAccountingCapability {
     ) -> Result<(), Status> {
         guard_history(tx, schema).await?;
         for query in [
+            "DELETE FROM single_entry_settings_history WHERE schema_id = $1",
+            "DELETE FROM single_entry_cash_account_history WHERE schema_id = $1",
             "DELETE FROM single_entry_cash_accounts WHERE schema_id = $1",
             "DELETE FROM single_entry_register_items WHERE schema_id = $1",
             "DELETE FROM single_entry_periods WHERE schema_id = $1",
