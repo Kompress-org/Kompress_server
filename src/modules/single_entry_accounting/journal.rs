@@ -30,7 +30,7 @@ pub(super) async fn post(
     let input = request
         .entry
         .ok_or_else(|| Status::invalid_argument("An entry is required"))?;
-    if !input.obligation_id.is_empty() {
+    if !input.obligation_id.is_empty() || input.kind == api::EntryKind::NoncashSettlement as i32 {
         return Err(Status::invalid_argument(
             "Use the settlement operation to pay a receivable or payable",
         ));

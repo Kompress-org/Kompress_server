@@ -284,6 +284,8 @@ pub(super) async fn obligation(
         amount_eur: amount_text(&row, "amount_eur")?,
         outstanding: amount_text(&row, "outstanding")?,
         outstanding_eur: amount_text(&row, "outstanding_eur")?,
+        statement_item: field(&row, "statement_item")?,
+        opening_period_id: optional_id_text(&row, "opening_period_id")?,
         classification: api::ObligationClass::from_storage(&field::<String>(&row, "classification")?)? as i32,
         allocations: serde_json::from_value(field(&row, "allocations")?)
             .map_err(crate::error::internal)?,

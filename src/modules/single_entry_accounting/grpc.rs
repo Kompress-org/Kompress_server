@@ -71,6 +71,49 @@ fn save_action(id: Option<&str>) -> &'static str {
 
 #[tonic::async_trait]
 impl SingleEntryAccounting for SingleEntryAccountingService {
+    async fn reopen_period(&self, request: Request<api::ReopenPeriodRequest>) -> Result<Response<api::Period>, Status> {
+        let (_, actor) = self.authorize(&request, &request.get_ref().profile_name, &[("single_entry_periods", action::READ), ("single_entry_periods", action::UPDATE)]).await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = closing::reopen(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_periods", &result.id)]).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn get_table_workflow(&self, request: Request<api::TableWorkflowRequest>) -> Result<Response<api::TableWorkflow>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let table = model::id(&input.table_id, "table")?;
+        rbac::authorize_catalogue_read_on(&mut tx, &role, table).await?;
+        let result = super::workflows::get(&mut tx, schema, table).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_table_workflow(&self, request: Request<api::SaveTableWorkflowRequest>) -> Result<Response<api::TableWorkflow>, Status> {
+        rbac::authorize(&self.db_pool, &request, rbac::area::TABLE, rbac::MANAGE).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = super::workflows::save(&mut tx, schema, actor, input.workflow.ok_or_else(|| Status::invalid_argument("A table workflow is required"))?).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn execute_batch(&self, request: Request<api::ExecuteBatchRequest>) -> Result<Response<api::ExecuteBatchResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let actor = rbac::claims(&request)?.sub;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = super::workflows::batch(&mut tx, schema, &role, actor, input).await?;
+        for value in &result.results { super::workflows::enqueue(&mut tx, &profile, value).await?; }
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
     async fn get_workspace(
         &self,
         request: Request<api::WorkspaceRequest>,

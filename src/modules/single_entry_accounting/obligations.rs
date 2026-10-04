@@ -34,6 +34,25 @@ fn allocation_map(allocations: &[Allocation]) -> BTreeMap<api::TaxCategory, Deci
         .collect()
 }
 
+pub(super) fn statement_item(kind: api::ObligationKind, classification: api::ObligationClass, value: i32) -> Result<api::StatementItem, Status> {
+    use api::StatementItem as Item;
+    let item = if value == 0 {
+        match (kind, classification) {
+            (api::ObligationKind::Receivable, api::ObligationClass::Loan) => return Err(Status::invalid_argument("Select the statement classification of the provided loan")),
+            (api::ObligationKind::Receivable, _) => Item::Receivables,
+            (_, api::ObligationClass::Loan) => Item::Loans,
+            _ => Item::Payables,
+        }
+    } else { model::choice(value, "statement classification")? };
+    let valid = match kind {
+        api::ObligationKind::Receivable => matches!(item, Item::Receivables | Item::FinancialAssets | Item::OtherShortTermFinancialAssets),
+        api::ObligationKind::Payable => matches!(item, Item::Payables | Item::Loans),
+        api::ObligationKind::Unspecified => false,
+    };
+    if !valid { return Err(Status::invalid_argument("The statement classification must match the obligation's asset or liability side")); }
+    Ok(item)
+}
+
 pub(super) async fn save(
     connection: &mut PgConnection,
     schema: i64,
@@ -57,7 +76,18 @@ pub(super) async fn save(
             "The due date cannot precede the issue date",
         ));
     }
-    storage::require_open_date(connection, schema, issued).await?;
+    let opening = model::optional_id(&input.opening_period_id, "opening period")?;
+    if let Some(opening) = opening {
+        let period = storage::open_period(connection, schema, opening).await?;
+        let previous: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
+            .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+        if previous || issued >= period.starts_on {
+            return Err(Status::invalid_argument("An opening obligation must predate the initial period; enter the outstanding amount and its opening EUR valuation"));
+        }
+    } else {
+        storage::require_open_date(connection, schema, issued).await?;
+    }
+    let statement_item = statement_item(kind, classification, input.statement_item)?;
     let amount = model::currency_amount(&input.amount, &input.currency)?;
     let amount_eur = model::eur(&input.amount_eur)?;
     let rate = model::decimal(&input.exchange_rate, "exchange rate")?;
@@ -102,12 +132,12 @@ pub(super) async fn save(
                 "This obligation has changed; reload it before saving",
             ));
         }
-        storage::require_open_date(
-            connection,
-            schema,
-            model::date(&previous.issued_on, "original issue date")?,
-        )
-        .await?;
+        if previous.opening_period_id != input.opening_period_id {
+            return Err(Status::failed_precondition("An obligation must retain its opening period"));
+        }
+        if opening.is_none() {
+            storage::require_open_date(connection, schema, model::date(&previous.issued_on, "original issue date")?).await?;
+        }
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE schema_id = $1 AND obligation_id = $2)
             OR EXISTS (SELECT 1 FROM single_entry_obligation_valuations WHERE schema_id = $1 AND obligation_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
@@ -144,6 +174,8 @@ pub(super) async fn save(
             .bind(classification.storage())
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
+    sqlx::query("UPDATE single_entry_obligations SET statement_item = $3, opening_period_id = $4 WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).bind(statement_item as i32).bind(opening).execute(&mut *connection).await.map_err(crate::error::internal)?;
     record_revision(connection, schema, id, actor).await?;
     storage::obligation(connection, schema, id, None).await
 }
@@ -255,7 +287,7 @@ pub(super) async fn settle(
             "This obligation has changed; reload it before recording a payment",
         ));
     }
-    let mut input = request
+    let input = request
         .entry
         .ok_or_else(|| Status::invalid_argument("A payment entry is required"))?;
     if model::optional_id(&input.obligation_id, "obligation")?.is_some_and(|id| id != obligation_id)
@@ -270,7 +302,8 @@ pub(super) async fn settle(
     } else {
         api::EntryKind::Payment
     };
-    if model::choice::<api::EntryKind>(input.kind, "payment kind")? != expected_kind {
+    let noncash = model::choice::<api::EntryKind>(input.kind, "payment kind")? == api::EntryKind::NoncashSettlement;
+    if !noncash && model::choice::<api::EntryKind>(input.kind, "payment kind")? != expected_kind {
         return Err(Status::invalid_argument(
             "A receivable needs a receipt; a payable needs a payment",
         ));
@@ -281,19 +314,16 @@ pub(super) async fn settle(
             "The payment cannot precede the obligation",
         ));
     }
-    let account = storage::cash_account(
-        connection,
-        schema,
-        model::id(&input.cash_account_id, "cash account")?,
-        None,
-    )
-    .await?;
     let paid = model::currency_amount(&request.obligation_amount, &obligation.currency)?;
-    let cash = model::currency_amount(&input.amount, &account.currency)?;
-    if account.currency == obligation.currency && cash.abs() != paid {
-        return Err(Status::invalid_argument(
-            "The payment and settled amount must match when their currencies are the same",
-        ));
+    if !noncash {
+        let account = storage::cash_account(connection, schema, model::id(&input.cash_account_id, "cash account")?, None).await?;
+        let cash = model::currency_amount(&input.amount, &account.currency)?;
+        if account.currency == obligation.currency && cash.abs() != paid {
+            return Err(Status::invalid_argument("The payment and settled amount must match when their currencies are the same"));
+        }
+        if input.allocations.is_empty() {
+            return Err(Status::invalid_argument("Classify the actual EUR payment, including amounts outside the tax base"));
+        }
     }
     let outstanding = model::currency_amount(&obligation.outstanding, &obligation.currency)?;
     let remaining = remaining_allocations(connection, schema, &obligation).await?;
@@ -311,20 +341,6 @@ pub(super) async fn settle(
     }
     let principal_eur = if paid == due_at_payment { model::eur(&at_payment.outstanding_eur)? }
         else { model::prorate(model::eur(&at_payment.outstanding_eur)?, paid, due_at_payment)? };
-    if account.currency == "EUR" && obligation.currency == "EUR" {
-        if input.allocations.is_empty() {
-            input.allocations = principal.iter().map(Allocation::to_proto).collect();
-        }
-        if allocation_map(&model::allocations(&input.allocations)?) != allocation_map(&principal) {
-            return Err(Status::invalid_argument(
-                "The payment classification must match the settled share of this obligation",
-            ));
-        }
-    } else if input.allocations.is_empty() {
-        return Err(Status::invalid_argument(
-            "Classify the actual EUR payment when settling a foreign-currency obligation; its book valuation is recorded separately",
-        ));
-    }
     let entry = journal::prepare(connection, schema, &input).await?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
     let settlement = Settlement {

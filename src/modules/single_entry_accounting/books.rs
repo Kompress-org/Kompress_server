@@ -352,7 +352,7 @@ pub(super) async fn workspace(
             .entries
             .push(storage::entry(connection, schema, id).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR issued_on <= $2) ORDER BY issued_on, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR COALESCE((SELECT starts_on FROM single_entry_periods WHERE id = opening_period_id), issued_on) <= $2) ORDER BY issued_on, id")
         .bind(schema).bind(as_of.map(|date| date.to_sqlx())).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result

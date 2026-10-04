@@ -62,7 +62,8 @@ async fn source_used(
     record: Option<i64>,
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
+        "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))
+             OR EXISTS (SELECT 1 FROM single_entry_journal WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
              OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
              OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
     ).bind(table).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)
@@ -239,6 +240,24 @@ impl Capability for SingleEntryAccountingCapability {
                 ));
             }
         }
+        if phase == DefinitionPhase::BeforeDelete && let Some(table) = context.table_definition_id {
+            sqlx::query("DELETE FROM single_entry_workflow_history WHERE table_id = $1").bind(table).execute(&mut **tx).await.map_err(crate::error::internal)?;
+            sqlx::query("DELETE FROM single_entry_table_workflows WHERE table_id = $1").bind(table).execute(&mut **tx).await.map_err(crate::error::internal)?;
+        }
+        Ok(())
+    }
+
+    async fn remove_columns(&self, tx: &mut Transaction<'_, Postgres>, table: i64, physicals: &[&str]) -> Result<(), Status> {
+        let workflow: Option<serde_json::Value> = sqlx::query_scalar("SELECT definition FROM single_entry_table_workflows WHERE table_id = $1")
+            .bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some(workflow) = workflow {
+            let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow = serde_json::from_value(workflow).map_err(crate::error::internal)?;
+            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table).await?;
+            let ids: Vec<String> = columns.iter().filter(|column| physicals.contains(&column.physical_name.as_str())).map(|column| column.id.to_string()).collect();
+            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.allocations.iter().filter_map(|mapping| mapping.value.as_ref())).any(|value| ids.contains(&value.column_id)) {
+                return Err(Status::failed_precondition("Change the single-entry workflow before removing one of its columns"));
+            }
+        }
         Ok(())
     }
 
@@ -255,6 +274,7 @@ impl Capability for SingleEntryAccountingCapability {
                 ));
             }
         }
+        super::workflows::row(tx, phase, context).await?;
         Ok(None)
     }
 }

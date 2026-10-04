@@ -188,6 +188,35 @@ pub(super) async fn close(
     Ok(result)
 }
 
+pub(super) async fn reopen(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::ReopenPeriodRequest,
+) -> Result<api::Period, Status> {
+    let id = model::id(&request.period_id, "period")?;
+    let period = storage::period(connection, schema, id).await?;
+    if period.state != api::PeriodState::Closed {
+        return Err(Status::failed_precondition("Only a closed period can be reopened"));
+    }
+    let reason = model::text(&request.reason, "reason for reopening", true, 4096)?;
+    let later: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on > $2)")
+        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if later {
+        return Err(Status::failed_precondition("A subsequent period exists; use a dated correction in the open period"));
+    }
+    let fingerprint: String = sqlx::query_scalar("SELECT statement_fingerprint FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    preview_matches(&request.expected_fingerprint, &fingerprint)?;
+    sqlx::query("INSERT INTO single_entry_period_history (schema_id, period_id, statements, statement_fingerprint, reason, reopened_by)
+        SELECT schema_id, id, statements, statement_fingerprint, $3, $4 FROM single_entry_periods WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).bind(reason).bind(actor).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    sqlx::query("UPDATE single_entry_periods SET state = 'open', closed_at = NULL, closed_by = NULL, statements = NULL, statement_fingerprint = NULL WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    storage::periods(connection, schema).await?.into_iter().find(|value| value.id == request.period_id)
+        .ok_or_else(|| Status::not_found("Period not found"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

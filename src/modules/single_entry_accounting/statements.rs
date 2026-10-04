@@ -164,16 +164,7 @@ fn assets(
         let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
         let classification: api::ObligationClass =
             model::choice(obligation.classification, "obligation classification")?;
-        let item = match kind {
-            api::ObligationKind::Receivable => Item::Receivables,
-            api::ObligationKind::Payable if classification == api::ObligationClass::Loan => {
-                Item::Loans
-            }
-            api::ObligationKind::Payable => Item::Payables,
-            api::ObligationKind::Unspecified => {
-                return Err(Status::data_loss("An obligation has an unspecified kind"));
-            }
-        };
+        let item = super::obligations::statement_item(kind, classification, obligation.statement_item)?;
         add(&mut totals, item, model::eur(&obligation.outstanding_eur)?)?;
     }
     for register in &workspace.register_items {

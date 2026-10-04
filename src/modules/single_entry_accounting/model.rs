@@ -34,7 +34,7 @@ stored_choice!(CashAccountKind { Cash => "cash", Bank => "bank" });
 stored_choice!(EntryKind {
     Receipt => "receipt", Payment => "payment", TransferOut => "transfer_out", TransferIn => "transfer_in",
     ClosingAdjustment => "closing_adjustment", OpeningBalance => "opening_balance", Reversal => "reversal",
-    CurrencyRevaluation => "currency_revaluation",
+    CurrencyRevaluation => "currency_revaluation", NoncashSettlement => "noncash_settlement",
 });
 stored_choice!(TaxCategory {
     GoodsSales => "goods_sales", ProductsAndServices => "products_and_services", OtherTaxableIncome => "other_taxable_income",
@@ -306,6 +306,11 @@ impl Entry {
                 add(sum, allocation.cash_effect()?)
             })?;
         match kind {
+            EntryKind::NoncashSettlement => {
+                if entry.cash_account_id.is_some() || !entry.amount.is_zero() || !entry.amount_eur.is_zero() {
+                    return Err(Status::invalid_argument("A noncash settlement cannot move cash; record any tax effect explicitly in allocations"));
+                }
+            }
             EntryKind::ClosingAdjustment => {
                 if entry.cash_account_id.is_some()
                     || !entry.amount.is_zero()

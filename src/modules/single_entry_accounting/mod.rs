@@ -9,3 +9,5 @@ mod statements;
 mod storage;
 
 pub(crate) const ID: &str = "single_entry_accounting";
+
+mod workflows;
