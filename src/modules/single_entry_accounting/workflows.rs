@@ -154,7 +154,7 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
     let previous = get(connection, schema, table).await?;
     if input.revision != previous.revision { return Err(Status::aborted("The accounting workflow changed; reload it before saving")); }
     validate(&input)?;
-    let columns = load_table_column_mappings(&mut *connection, table).await?;
+    let columns = load_table_column_mappings(&mut *connection, table, &[]).await.map_err(crate::error::internal)?;
     let posting = columns.iter().find(|column| column.id.to_string() == input.posting_column_id)
         .ok_or_else(|| Status::invalid_argument("Posting flag column is missing"))?;
     if !posting.field_type.eq_ignore_ascii_case("boolean") { return Err(Status::invalid_argument("The posting flag must be a boolean column")); }
@@ -225,7 +225,7 @@ pub(super) async fn row(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, con
     let stored: Option<Value> = sqlx::query_scalar("SELECT input FROM single_entry_workflow_postings WHERE table_id = $1 AND record_id = $2")
         .bind(table).bind(record).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
     if !workflow.enabled && stored.is_none() { return Ok(()); }
-    let columns = load_table_column_mappings(&mut **tx, table).await?;
+    let columns = load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::internal)?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT * FROM {} WHERE id = $1", context.table.qualified_table)))
         .bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let mut physical = HashMap::new();

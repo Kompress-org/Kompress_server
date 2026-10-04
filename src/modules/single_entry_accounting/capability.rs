@@ -273,7 +273,7 @@ impl Capability for SingleEntryAccountingCapability {
             .bind(table).fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
         if let Some(workflow) = workflow {
             let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow = serde_json::from_value(workflow).map_err(crate::error::internal)?;
-            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table).await?;
+            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::internal)?;
             let ids: Vec<String> = columns.iter().filter(|column| physicals.contains(&column.physical_name.as_str())).map(|column| column.id.to_string()).collect();
             if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.allocations.iter().filter_map(|mapping| mapping.value.as_ref())).any(|value| ids.contains(&value.column_id)) {
                 return Err(Status::failed_precondition("Change the single-entry workflow before removing one of its columns"));
