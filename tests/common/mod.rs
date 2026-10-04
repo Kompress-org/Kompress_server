@@ -177,6 +177,22 @@ pub async fn setup_isolated_db() -> DatabaseContext {
     setup_isolated_db_with_max_connections(5).await
 }
 
+pub async fn close_isolated_db_and_wait(pool: &DatabaseContext) {
+    let database_name: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(pool).await.expect("Read the isolated test database name");
+    assert!(database_name.starts_with(&format!("komp_ac_test_{}_", std::process::id())));
+    pool.close().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut connection = get_root_connection().await;
+        loop {
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)")
+                .bind(&database_name).fetch_one(&mut connection).await.expect("Check isolated database cleanup");
+            if !exists { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await.unwrap_or_else(|_| panic!("Cleanup did not finish for isolated test database {database_name}"));
+}
+
 pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> DatabaseContext {
     server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
     let mut root_conn = get_root_connection().await;
@@ -231,12 +247,19 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> Dat
     };
     register_database_cleanup(&pool, database_name);
 
-    sqlx::migrate!()
-        .run(pool.pool())
-        .await
-        .expect("Migrations failed in isolated database");
+    use futures::FutureExt;
+    let initialized = std::panic::AssertUnwindSafe(async {
+        sqlx::migrate!()
+            .run(pool.pool())
+            .await
+            .expect("Migrations failed in isolated database");
 
-    create_test_profile(&pool).await;
+        create_test_profile(&pool).await;
+    }).catch_unwind().await;
+    if let Err(panic) = initialized {
+        close_isolated_db_and_wait(&pool).await;
+        std::panic::resume_unwind(panic);
+    }
 
     pool
 }
