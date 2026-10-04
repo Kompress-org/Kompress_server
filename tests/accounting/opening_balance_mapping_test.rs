@@ -1394,10 +1394,8 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         let balance = target_snapshot.balances.iter().find(|row| row.account == account).unwrap();
         assert_eq!(balance.opening_balance, expected);
         assert_eq!(balance.closing_balance, expected);
-        let quantity = target_snapshot.denomination_balances.iter().find(|row| row.account == account).unwrap();
-        assert_eq!(quantity.denomination_currency, "EUR");
-        assert_eq!(quantity.opening_quantity, expected);
-        assert_eq!(quantity.closing_quantity, expected);
+        assert!(!target_snapshot.denomination_balances.iter().any(|row| row.account == account),
+            "EUR account {account} must only appear in book balances");
     }
 }
 

@@ -1152,7 +1152,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
-        expected_revision: loaded.row_version,
+        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
         data: HashMap::from([("Method".into(), text_value("card"))]),
     }, &indexer).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
@@ -1161,11 +1161,11 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
     put_table_data(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id,
-        expected_revision: loaded.row_version, data: HashMap::from([("Method".into(), text_value("cash"))]),
+        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([("Method".into(), text_value("cash"))]),
     }, &indexer).await.unwrap();
     let loaded = get_table_data(&pool, GetTableDataRequest { profile_name: profile.clone(), table_name: "settlements".into(), id: saved.inserted_id }).await.unwrap();
     server::tables_data::delete_table_data(&pool, DeleteTableDataRequest {
-        profile_name: profile.clone(), table_name: "settlements".into(), record_id: saved.inserted_id, expected_revision: loaded.row_version,
+        profile_name: profile.clone(), table_name: "settlements".into(), record_id: saved.inserted_id, expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
     }, &indexer, None).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
         .bind(table).bind(saved.inserted_id).fetch_one(&pool).await.unwrap();
@@ -1175,7 +1175,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     }).await.unwrap();
     server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-        expected_revision: settings.row_version, data: HashMap::from([("enabled".into(), bool_value(false))]),
+        expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([("enabled".into(), bool_value(false))]),
     }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
     let disabled = post_table_data(&pool, receipt("cash", "130.25"), &indexer).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM journal_lines WHERE source_table_definition_id = $1 AND source_record_id = $2 AND NOT deleted")
@@ -1186,7 +1186,7 @@ async fn cash_rounding_bindings_post_and_replace_balanced_adjustments() {
     }).await.unwrap();
     server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "accounting_cash_rounding_rules".into(), id: configured.inserted_id,
-        expected_revision: settings.row_version, data: HashMap::from([
+        expected_revision: settings.data["row_revision"].parse::<i64>().unwrap(), data: HashMap::from([
             ("enabled".into(), bool_value(true)),
             ("amount_due_column_id".into(), text_value(&columns["debit"].to_string())),
             ("amount_due_link_column_id".into(), Value { kind: Some(Kind::NullValue(0)) }),

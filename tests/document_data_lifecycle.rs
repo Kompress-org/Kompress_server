@@ -172,7 +172,6 @@ mod single_entry_scenarios {
         let before = fixture.preview(&current).await;
         assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
         assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
-        assert_eq!(fixture.close(&before).await.unwrap_err().code(), Code::FailedPrecondition);
         // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
         fixture.post(entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
             allocation(T::GoodsSales, "40"), allocation(T::OtherDeductibleExpense, "40"),
@@ -190,19 +189,28 @@ mod single_entry_scenarios {
 
     #[tokio::test]
     #[serial_test::serial]
-    #[ignore = "Characterization, not legal approval: existing harness requires explicit disposable-database execution"]
-    async fn negative_individual_category_currently_blocks_closing_even_with_positive_total_income() {
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn negative_categories_close_without_reclassification_and_preserve_signed_amounts() {
         use book::{EntryKind as E, StatementItem as S, TaxCategory as T};
         scenario(|fixture| async move {
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let bank = fixture.account("Bank", "EUR", S::BankBalances).await;
         fixture.post(entry(&period, "2026-01-02", E::Receipt, &bank.id, "1000", vec![allocation(T::ProductsAndServices, "1000")])).await;
         fixture.post(entry(&period, "2026-02-01", E::Payment, &bank.id, "-50", vec![allocation(T::GoodsSales, "-50")])).await;
+        fixture.post(entry(&period, "2026-02-02", E::Receipt, &bank.id, "20", vec![allocation(T::Services, "-20")])).await;
         let preview = fixture.preview(&period).await;
+        assert_eq!(amount(&preview.income_and_expenses, S::GoodsSales), "-50");
+        assert_eq!(amount(&preview.income_and_expenses, S::Services), "-20");
         assert_eq!(amount(&preview.income_and_expenses, S::TotalIncome), "950");
-        // This exposes the disputed restriction. It must not be counted as evidence of legal compliance.
-        assert_eq!(fixture.close(&preview).await.unwrap_err().code(), Code::FailedPrecondition);
-        assert!(!fixture.preview(&period).await.r#final);
+        assert_eq!(amount(&preview.income_and_expenses, S::TotalExpense), "-20");
+        assert_eq!(amount(&preview.income_and_expenses, S::IncomeLessExpense), "970");
+        let closed = fixture.close(&preview).await.unwrap();
+        assert!(closed.r#final);
+        assert_eq!(closed.period.as_ref().unwrap().state, book::PeriodState::Closed as i32);
+        assert_eq!(closed.income_and_expenses, preview.income_and_expenses);
+        assert_eq!(amount(&closed.assets_and_liabilities, S::BankBalances), "970");
+        assert_eq!(fixture.preview(&period).await, closed);
+        assert_eq!(fixture.close(&preview).await.unwrap(), closed);
         }).await;
     }
 

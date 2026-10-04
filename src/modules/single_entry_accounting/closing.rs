@@ -161,14 +161,6 @@ pub(super) async fn close(
     require_closing_valuations(connection, schema, period).await?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
-    if result.income_and_expenses.iter().any(|line| {
-        line.item != api::StatementItem::IncomeLessExpense as i32
-            && model::eur(&line.amount_eur).is_ok_and(|amount| amount < Decimal::ZERO)
-    }) {
-        return Err(Status::failed_precondition(
-            "Resolve negative income or expense categories with the appropriate closing correction before closing",
-        ));
-    }
     let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
         .fetch_one(&mut *connection)
         .await

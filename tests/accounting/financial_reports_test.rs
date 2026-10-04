@@ -990,7 +990,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     }).await.unwrap();
     let update = PutTableDataRequest {
         profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
-        expected_revision: loaded.row_version,
+        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
         data: HashMap::from([
             ("unrestricted_transfers".into(), Value { kind: Some(Kind::BoolValue(true)) }),
         ]),
@@ -1055,9 +1055,11 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     let loaded = server::tables_data::get_table_data(&pool, GetTableDataRequest {
         profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
     }).await.unwrap();
-    assert_eq!(server::tables_data::put_table_data_for_actor_timezone(
-        &pool, PutTableDataRequest { expected_revision: loaded.row_version, ..update }, admin, &indexer, "Europe/Bratislava", Some("SK"),
-    ).await.unwrap_err().code(), Code::FailedPrecondition);
+    let error = server::tables_data::put_table_data_for_actor_timezone(
+        &pool, PutTableDataRequest { expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(), ..update }, admin, &indexer, "Europe/Bratislava", Some("SK"),
+    ).await.unwrap_err();
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_eq!(error.message(), "Reopen the profile's closed periods before changing its accounting transfer policy");
     reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: annual.id }, accountant).await.unwrap();
     let cash: rust_decimal::Decimal = sqlx::query_scalar("SELECT total FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = 'cash'")
         .bind(&profile).fetch_one(&pool).await.unwrap();
@@ -1067,7 +1069,7 @@ async fn transfer_policy_unlocks_asset_and_liability_closing_and_preserves_rever
     }).await.unwrap();
     server::tables_data::put_table_data_for_actor_timezone(&pool, PutTableDataRequest {
         profile_name: profile.clone(), table_name: "accounting_transfer_settings".into(), id: created.inserted_id,
-        expected_revision: loaded.row_version,
+        expected_revision: loaded.data["row_revision"].parse::<i64>().unwrap(),
         data: HashMap::from([("unrestricted_transfers".into(), Value { kind: Some(Kind::BoolValue(false)) })]),
     }, admin, &indexer, "Europe/Bratislava", Some("SK")).await.unwrap();
     close_accounting_period(&pool, CloseAccountingPeriodRequest {
