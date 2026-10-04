@@ -34,13 +34,13 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
         assert_eq!(single.column_role(role).err().unwrap().code(), Code::InvalidArgument);
     }
     let inventory = installed.selected(&["single_entry_accounting".into(), "inventory_valuation".into()]).unwrap();
-    assert_eq!(inventory.inventory_accounting_engine().err().unwrap().code(), Code::FailedPrecondition);
+    assert!(inventory.inventory_accounting_provider().unwrap().is_none());
 }
 
 #[test]
 fn inventory_book_access_uses_the_selected_accounting_provider() {
     let installed = registry();
-    assert!(installed.selected(&["inventory_valuation".into()]).unwrap().inventory_accounting_engine().is_err());
+    assert!(installed.selected(&["inventory_valuation".into()]).unwrap().inventory_accounting_provider().unwrap().is_none());
     let selected = installed.selected(&["inventory_valuation".into(), "accounting".into()]).unwrap();
     assert_eq!(selected.inventory_accounting_engine().unwrap().id(), "accounting");
     let inventory = installed.selected(&["inventory_valuation".into()]).unwrap();

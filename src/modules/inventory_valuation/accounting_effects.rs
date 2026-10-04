@@ -66,7 +66,7 @@ pub(super) struct EffectChange {
     pub carrying_delta: IsoMoney,
 }
 
-fn classify(event: &Event, replay: &ReplayResult) -> Result<Option<EffectKind>, Status> {
+pub(super) fn classify(event: &Event, replay: &ReplayResult) -> Result<Option<EffectKind>, Status> {
     Ok(Some(match &event.movement {
         Movement::Receipt { .. } => EffectKind::Receipt,
         Movement::Opening { .. } => EffectKind::Opening,

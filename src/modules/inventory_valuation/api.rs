@@ -667,9 +667,13 @@ async fn erp_snapshot(
     let settings = Settings::load(&mut **tx, schema).await?;
     let accounting_revisions = if settings.accounting_enabled {
         let selected = crate::capabilities::for_schema_on(&mut **tx, schema).await?;
-        let engine = selected.inventory_accounting_engine()?;
-        engine.authorize_inventory_accounting_read(context.role, context.profile_name)?;
-        engine.inventory_accounting_revisions(tx, schema).await?
+        match selected.inventory_accounting_provider()? {
+            Some(provider) => {
+                provider.authorize_inventory_accounting_read(context.role, context.profile_name)?;
+                provider.inventory_accounting_revisions(tx, schema).await?
+            }
+            None => Vec::new(),
+        }
     } else { Vec::new() };
     Ok(serde_json::json!({ "accounting_revisions": accounting_revisions, "documents": documents, "quantities": quantities, "postings": postings, "bindings": bindings,
         "settings": settings.snapshot() }))

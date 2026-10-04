@@ -159,6 +159,7 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
     );
     for table in [
         "inventory_events",
+        "inventory_results",
         "quantity_ledger",
         "inventory_quantity_contributions",
     ] {
@@ -187,6 +188,10 @@ async fn preparation_retains_ids_and_apply_atomically_activates_once(pool: PgPoo
         result
     );
     assert_eq!(result.pools[0].generation, 1);
+    let changes: Vec<(Decimal, Decimal)> = sqlx::query_as(
+        "SELECT quantity_change, carrying_change FROM inventory_results WHERE schema_id = $1 ORDER BY id",
+    ).bind(fixture.operation.schema_id).fetch_all(&pool).await.unwrap();
+    assert_eq!(changes, vec![(dec!(10), dec!(50)), (dec!(-6), dec!(-30))]);
     assert!(ledger::get_current_quantity(&pool, "inventory_first", "managed_stock").await.is_err());
     let mut connection = pool.acquire().await.unwrap();
     let (_, current) = calculation::historical(

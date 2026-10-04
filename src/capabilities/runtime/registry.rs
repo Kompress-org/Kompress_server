@@ -128,11 +128,15 @@ impl CapabilityRegistry {
     }
 
     pub(crate) fn inventory_accounting_engine(&self) -> Result<&super::Module, Status> {
+        self.inventory_accounting_provider()?
+            .ok_or_else(|| Status::failed_precondition("Select an accounting engine that supports inventory accounting"))
+    }
+
+    pub(crate) fn inventory_accounting_provider(&self) -> Result<Option<&super::Module>, Status> {
         use common::proto::komp_ac::table_definition::ModuleRole;
         self.validate_exclusive_roles()?;
-        self.entries.iter().find(|module| module.exclusive_roles().contains(&ModuleRole::AccountingEngine))
-            .filter(|module| module.supports_inventory_accounting())
-            .ok_or_else(|| Status::failed_precondition("Select an accounting engine that supports inventory accounting"))
+        Ok(self.entries.iter().find(|module| module.exclusive_roles().contains(&ModuleRole::AccountingEngine))
+            .filter(|module| module.supports_inventory_accounting()))
     }
 
     pub(crate) async fn guard_inventory_binding_removal(&self, connection: &mut sqlx::PgConnection, schema_id: i64, binding_id: i64) -> Result<(), Status> {

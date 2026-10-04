@@ -716,6 +716,7 @@ pub(super) async fn apply_on(
             &preview.prepared.reason,
         )
         .await?;
+        super::integration::publish_results(tx, operation, calculation, &preview.prepared.reason).await?;
     }
     let mut result = AppliedOperation {
         operation_id,

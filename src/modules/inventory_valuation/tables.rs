@@ -13,7 +13,10 @@ pub(super) const CALCULATIONS: &str = "inventory_calculations";
 pub(super) const QUANTITY_TARGETS: &str = "inventory_quantity_targets";
 pub(super) const QUANTITY_CONTRIBUTIONS: &str = "inventory_quantity_contributions";
 pub(super) const DOCUMENT_ALLOCATIONS: &str = "inventory_document_allocations";
-pub(super) const EDITABLE: &[&str] = &[SETTINGS, BINDINGS];
+pub(super) const RESULTS: &str = "inventory_results";
+pub(super) const RESULT_BINDINGS: &str = "inventory_result_bindings";
+pub(super) const RESULT_USES: &str = "inventory_result_uses";
+pub(super) const EDITABLE: &[&str] = &[SETTINGS, BINDINGS, RESULT_BINDINGS];
 pub(super) const ALL: &[&str] = &[
     SETTINGS,
     BINDINGS,
@@ -28,6 +31,9 @@ pub(super) const ALL: &[&str] = &[
     QUANTITY_TARGETS,
     QUANTITY_CONTRIBUTIONS,
     DOCUMENT_ALLOCATIONS,
+    RESULTS,
+    RESULT_BINDINGS,
+    RESULT_USES,
 ];
 
 pub(super) const BINDING_COLUMNS: &[&str] = &[
@@ -101,6 +107,21 @@ pub(super) fn declarations() -> Vec<ExposedTable> {
     vec![
         settings,
         bindings,
+        ExposedTable::shared(RESULT_BINDINGS).columns([
+            "name", "source_table_id", "result_column_id", "posting_column_id",
+        ]).catalog_managed().display_by("name")
+            .logical_type("source_table_id", "inventory_table_ref")
+            .logical_type("result_column_id", "inventory_column_ref")
+            .logical_type("posting_column_id", "inventory_column_ref"),
+        ExposedTable::shared(RESULT_USES).columns([
+            "binding_id", "result_id", "table_id", "record_id", "source_revision", "actor_id",
+        ]),
+        ExposedTable::shared(RESULTS).columns([
+            "operation_id", "calculation_id", "pool_id", "event_id", "previous_result_id", "kind",
+            "effective_date", "effective_instant", "quantity_change", "acquisition_change", "carrying_change",
+            "currency", "unit", "provisional", "source_table_id", "source_row_id", "source_revision",
+            "document_number", "reason", "actor_id",
+        ]).display_by("document_number"),
 
 
         ExposedTable::shared(POLICIES).columns([

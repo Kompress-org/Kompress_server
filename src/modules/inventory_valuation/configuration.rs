@@ -282,10 +282,11 @@ async fn validate_connections(
 ) -> Result<(), Status> {
     if settings.accounting_enabled {
         let selected = crate::capabilities::for_profile_on(&mut **tx, profile).await?;
-        let currency = selected.inventory_accounting_engine()?
-            .inventory_accounting_currency(tx, settings.schema_id).await?;
-        if currency != settings.currency {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e9061d4a93a"));
+        if let Some(provider) = selected.inventory_accounting_provider()? {
+            let currency = provider.inventory_accounting_currency(tx, settings.schema_id).await?;
+            if currency != settings.currency {
+                return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-9e9061d4a93a"));
+            }
         }
     }
     if !settings.sales_enabled {

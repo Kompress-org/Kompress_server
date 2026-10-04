@@ -69,7 +69,10 @@ impl Capability for InventoryValuationCapability {
         tx: &mut Transaction<'_, Postgres>,
         input: &mut RowInput<'_, ()>,
     ) -> Result<Option<()>, Status> {
-        if tables::EDITABLE.contains(&input.table.table_name) {
+        let consumes_results: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE source_table_id = $1 AND NOT deleted)",
+        ).bind(input.table.table_definition_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if tables::EDITABLE.contains(&input.table.table_name) || consumes_results {
             configuration::lock(tx, input.table.schema_id).await?;
         }
         Ok(None)
@@ -82,7 +85,7 @@ impl Capability for InventoryValuationCapability {
         context: &RowContext<'_, ()>,
     ) -> Result<Option<()>, Status> {
         configuration::row(tx, phase, context).await?;
-
+        super::integration::result_row(tx, phase, context).await?;
         Ok(None)
     }
 
@@ -104,6 +107,7 @@ impl Capability for InventoryValuationCapability {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-63925819a832"));
         }
         for name in [
+            tables::RESULT_BINDINGS,
             tables::BINDING_REVISIONS,
             tables::POLICIES,
             tables::BINDINGS,
@@ -116,6 +120,35 @@ impl Capability for InventoryValuationCapability {
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
+        }
+        Ok(())
+    }
+
+    async fn validate_deactivation(&self, tx: &mut Transaction<'_, Postgres>, context: ModuleContext<'_>) -> Result<(), Status> {
+        let retained: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_results WHERE schema_id = $1)")
+            .bind(context.schema_id).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if retained { return Err(Status::failed_precondition("Retained inventory results require the inventory module")); }
+        Ok(())
+    }
+
+    async fn column_restrictions(&self, connection: &mut sqlx::PgConnection, table: i64)
+        -> Result<Vec<(i64, crate::capabilities::contracts::ColumnRestrictions)>, Status> {
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT result_column_id FROM inventory_result_bindings WHERE source_table_id = $1
+             UNION SELECT posting_column_id FROM inventory_result_bindings WHERE source_table_id = $1",
+        ).bind(table).fetch_all(connection).await.map_err(crate::error::internal)?;
+        Ok(ids.into_iter().map(|id| (id, crate::capabilities::contracts::ColumnRestrictions {
+            remove_error: Some("This column is referenced by an inventory result mapping"), ..Default::default()
+        })).collect())
+    }
+
+    async fn definition(&self, tx: &mut Transaction<'_, Postgres>, phase: crate::capabilities::contracts::DefinitionPhase,
+        context: crate::capabilities::contracts::DefinitionContext<'_>,
+        _columns: &[crate::table_definition::managed_table::ManagedColumnDefinition], _state: Option<&()>) -> Result<(), Status> {
+        if phase == crate::capabilities::contracts::DefinitionPhase::BeforeDelete && let Some(table) = context.table_definition_id {
+            let retained: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_result_bindings WHERE source_table_id = $1)")
+                .bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+            if retained { return Err(Status::failed_precondition("This company table is referenced by an inventory result mapping")); }
         }
         Ok(())
     }

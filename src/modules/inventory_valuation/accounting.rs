@@ -73,8 +73,11 @@ pub(crate) async fn capture_document_posting(
     let bound: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inventory_bindings WHERE schema_id = $1 AND deleted = FALSE AND (source_table_id = $2 OR header_table_id = $2))")
         .bind(schema).bind(table).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if !bound || !Settings::load(&mut **tx, schema).await?.accounting_enabled { return Ok(None); }
-    crate::capabilities::for_schema_on(&mut **tx, schema).await?
-        .inventory_accounting_engine()?.inventory_source_posting(tx, schema, table, row).await
+    let selected = crate::capabilities::for_schema_on(&mut **tx, schema).await?;
+    match selected.inventory_accounting_provider()? {
+        Some(provider) => provider.inventory_source_posting(tx, schema, table, row).await,
+        None => Ok(None),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
