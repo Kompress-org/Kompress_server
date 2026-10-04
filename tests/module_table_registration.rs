@@ -2713,14 +2713,14 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
              JOIN schemas profile ON profile.id = definition.schema_id
              WHERE profile.name = $1 AND binding.owner_module = 'accounting' AND definition.deleted = FALSE",
         ).bind(profile).fetch_all(&pool).await.unwrap();
-        assert_eq!(registered.len(), 16);
+        assert_eq!(registered.len(), 18);
         for (id, table) in registered {
             let source = server::catalog::shared::table_source::load(&pool, id).await.unwrap();
             let storage = source.storage.unwrap();
             assert_eq!(storage.schema, "public");
             assert_eq!(storage.relation, table);
             assert_eq!(storage.row_scope, RowScope::Profile { column: "schema_id".into() });
-            let expected_writes = if matches!(table.as_str(), "currency_revaluation_rules" | "profit_loss_transfer_rules" | "accounting_transfer_policy" | "accounting_transfer_settings" | "accounting_closing_accounts") {
+            let expected_writes = if matches!(table.as_str(), "currency_revaluation_rules" | "profit_loss_transfer_rules" | "accounting_transfer_policy" | "accounting_transfer_settings" | "accounting_closing_accounts" | "accounting_cash_rounding_accounts" | "accounting_cash_rounding_rules") {
                 RowWritePolicy::Catalog
             } else {
                 RowWritePolicy::Module
