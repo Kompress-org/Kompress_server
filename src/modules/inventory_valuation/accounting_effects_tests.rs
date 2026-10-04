@@ -98,7 +98,7 @@ fn neutral_results_include_quantity_only_changes_and_separate_date_corrections()
     let original = vec![receipt(1, 2, dec!(0))];
     let empty = replay(&pool(), &[], &[]).unwrap();
     let before = replay(&pool(), &original, &[]).unwrap();
-    let initial = super::integration::result_changes(&[], &empty, &original, &before).unwrap();
+    let initial = super::integration::InventoryResult::between(&[], &empty, &original, &before).unwrap();
     assert_eq!(initial.len(), 1);
     assert_eq!(initial[0].quantity, dec!(10));
     assert_eq!(initial[0].carrying, dec!(0));
@@ -106,11 +106,11 @@ fn neutral_results_include_quantity_only_changes_and_separate_date_corrections()
         location: Location::Unlocated, portions: vec![portion(dec!(12), dec!(0))],
     })];
     let after = replay(&pool(), &changed, &[]).unwrap();
-    let changes = super::integration::result_changes(&original, &before, &changed, &after).unwrap();
+    let changes = super::integration::InventoryResult::between(&original, &before, &changed, &after).unwrap();
     assert_eq!(changes.len(), 2);
     assert_eq!((changes[0].effective, changes[0].quantity), (date(2), dec!(-10)));
     assert_eq!((changes[1].effective, changes[1].quantity), (date(3), dec!(12)));
-    assert!(super::integration::result_changes(&changed, &after, &changed, &after).unwrap().is_empty());
+    assert!(super::integration::InventoryResult::between(&changed, &after, &changed, &after).unwrap().is_empty());
 }
 
 #[test]
@@ -118,7 +118,7 @@ fn neutral_results_restate_consumed_cost_without_repeating_quantities() {
     let events = vec![receipt(1, 1, dec!(50)), issue(2, 2, dec!(6))];
     let before = replay(&pool(), &events, &[]).unwrap();
     let after = replay(&pool(), &events, &[revision(dec!(60))]).unwrap();
-    let changes = super::integration::result_changes(&events, &before, &events, &after).unwrap();
+    let changes = super::integration::InventoryResult::between(&events, &before, &events, &after).unwrap();
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().all(|change| change.quantity.is_zero()));
     assert_eq!(changes[0].carrying, dec!(10));
@@ -136,7 +136,7 @@ fn neutral_results_retain_finalization_without_inventing_a_value_change() {
     })];
     let before = replay(&pool(), &events, &[]).unwrap();
     let after = replay(&pool(), &events, &[revision(dec!(50))]).unwrap();
-    let changes = super::integration::result_changes(&events, &before, &events, &after).unwrap();
+    let changes = super::integration::InventoryResult::between(&events, &before, &events, &after).unwrap();
     assert_eq!(changes.len(), 1);
     assert!(!changes[0].provisional);
     assert!(changes[0].quantity.is_zero() && changes[0].carrying.is_zero());
