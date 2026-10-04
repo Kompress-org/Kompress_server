@@ -16,6 +16,11 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
     let mut tables = vec![
+        ExposedTable::shared("ledger_accounts").columns([
+            "segment", "full_path", "parent_account_id", "denomination_currency",
+            "debit", "credit", "subaccount_debit", "subaccount_credit",
+            "closed", "open", "total", "denomination_balance",
+        ]).display_by("full_path"),
         ExposedTable::shared(super::cash_rounding::ACCOUNTS)
             .columns(["gain_account", "loss_account"]).catalog_managed()
             .link("gain_account", "ledger_accounts", "gain_account_version")
@@ -37,11 +42,6 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .link("account", "ledger_accounts", "account_version").display_by("account"),
         ExposedTable::shared("accounting_transfer_policy_history")
             .columns(["policy", "changed_by", "changed_at"]).created_at("changed_at"),
-        ExposedTable::shared("ledger_accounts").columns([
-            "segment", "full_path", "parent_account_id", "denomination_currency",
-            "debit", "credit", "subaccount_debit", "subaccount_credit",
-            "closed", "open", "total", "denomination_balance",
-        ]).display_by("full_path"),
         ExposedTable::shared(super::periods::profit_loss_setup::TABLE)
             .columns(["result_account"])
             .catalog_managed()
