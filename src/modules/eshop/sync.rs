@@ -1,19 +1,29 @@
+//! Exchange with the shop. Receiving pulls the shop's change feed into the ERP
+//! tables; sending pushes marked ERP rows to the shop, each guarded by the
+//! version komp_ac last saw. Stock movements are ordinary records: a table
+//! script turns them into quantity-ledger entries on the ERP side.
+
 use crate::{auth::rbac::{self, action}, db::DatabaseContext, search::IndexCommand};
+use reqwest::Method;
+use serde_json::json;
 use sqlx::Row;
 use tonic::Status;
 use tokio::sync::mpsc;
 use uuid::Uuid;
-use super::{mapping::Mapping, model::{self, Change, Changes, Command, CommandResult, Fields, Outcome, Request}, storage::{self, Connection}};
+use super::{mapping::Mapping, model::{self, Change, Fields, Page, Record}, storage::{self, Connection}, transport::Reply};
 
+/// Serialize exchanges per profile. Waits for a running exchange to finish.
 pub(super) async fn lock(db: &DatabaseContext, schema: i64) -> Result<sqlx::Transaction<'_, sqlx::Postgres>, Status> {
     let mut lock = db.begin().await.map_err(crate::error::internal)?;
-    let obtained: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended('eshop_exchange', $1))")
-        .bind(schema).fetch_one(&mut *lock).await.map_err(crate::error::internal)?;
-    if !obtained { return Err(Status::aborted("Another eshop operation is running; retry shortly")); }
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('eshop_exchange', $1))")
+        .bind(schema).execute(&mut *lock).await.map_err(crate::error::internal)?;
     Ok(lock)
 }
 
-async fn authorize(db: &DatabaseContext, role: &str, table: i64, operation: &str) -> Result<(), Status> {
+/// `None` is the background sender: it acts for whoever saved the row, whose
+/// write was authorized when it was saved.
+async fn authorize(db: &DatabaseContext, role: Option<&str>, table: i64, operation: &str) -> Result<(), Status> {
+    let Some(role) = role else { return Ok(()) };
     let mut connection = db.acquire().await.map_err(crate::error::internal)?;
     rbac::authorize_catalogue_on(&mut connection, role, table, operation).await
 }
@@ -24,66 +34,105 @@ async fn mapping(db: &DatabaseContext, connection: &Connection, resource: &str) 
     Mapping::load(db, connection.schema, resource, storage::binding(db, connection.schema, &resource.name).await?).await
 }
 
-pub(super) async fn receive(db: &DatabaseContext, profile: &str, role: &str, actor: Uuid,
+/// Manifest position: parents come before the records that reference them.
+fn order(connection: &Connection, resource: &str) -> usize {
+    connection.manifest.resources.iter().position(|r| r.name == resource).unwrap_or(usize::MAX)
+}
+
+fn json_fields(value: Option<serde_json::Value>) -> Result<Option<Fields>, Status> {
+    value.filter(|v| !v.is_null()).map(serde_json::from_value).transpose().map_err(crate::error::internal)
+}
+
+/// Mark an ERP row for sending; the background sender is told on commit.
+pub(super) async fn mark(executor: &mut sqlx::PgConnection, schema: i64, table: i64, row: i64, resource: &str,
+    actor: Option<Uuid>) -> Result<(), Status> {
+    sqlx::query("INSERT INTO eshop_outbox (schema_id, table_id, row_id, resource, actor_id) VALUES ($1, $2, $3, $4, $5)
+        ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
+        SET state = 'pending', explanation = NULL, actor_id = COALESCE(EXCLUDED.actor_id, eshop_outbox.actor_id)")
+        .bind(schema).bind(table).bind(row).bind(resource).bind(actor)
+        .execute(&mut *executor).await.map_err(crate::error::internal)?;
+    sqlx::query("SELECT pg_notify('eshop_outbox', $1)").bind(schema.to_string())
+        .execute(&mut *executor).await.map_err(crate::error::internal)?;
+    Ok(())
+}
+
+// --- Receiving ---------------------------------------------------------------
+
+/// Pull one page of the shop's feed and apply what can be applied.
+pub(super) async fn receive(db: &DatabaseContext, profile: &str, role: Option<&str>, actor: Uuid,
     indexer: &mpsc::Sender<IndexCommand>, connection: &Connection) -> Result<(i32, bool), Status> {
-    let current_cursor: i64 = sqlx::query_scalar("SELECT cursor FROM eshop_connections WHERE schema_id = $1")
+    let cursor: String = sqlx::query_scalar("SELECT cursor FROM eshop_connections WHERE schema_id = $1")
         .bind(connection.schema).fetch_one(db).await.map_err(crate::error::internal)?;
-    let cursor = current_cursor.to_string();
-    let feed: Changes = connection.shop.get("changes", &[("instance_id", &connection.manifest.instance_id), ("after", &cursor), ("limit", "200")]).await?;
-    if feed.instance_id != connection.manifest.instance_id || model::number(&feed.cursor)? < current_cursor
-        || model::number(&feed.cursor)? > model::number(&feed.head)? {
-        return Err(Status::data_loss("Shop identity or cursor changed unexpectedly"));
-    }
+    let page: Page = connection.shop.get("changes", &[("after", cursor.as_str()), ("limit", "200")]).await?;
     let mut tx = db.begin().await.map_err(crate::error::internal)?;
-    let mut previous = current_cursor;
-    for change in &feed.changes {
-        let revision = model::number(&change.revision)?;
-        if revision != previous + 1 { return Err(Status::data_loss("Shop change feed has a gap")); }
-        previous = revision;
-        sqlx::query("INSERT INTO eshop_inbox (schema_id, shop_revision, resource, shop_key, payload, request_id) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING")
-            .bind(connection.schema).bind(revision).bind(&change.resource).bind(&change.key)
+    for change in &page.changes {
+        let version = change.version.as_deref().map(model::number).transpose()?.unwrap_or(0);
+        // One entry per shop record: a newer state replaces an unapplied one.
+        // An unapplied insert keeps its request id so a retried insert stays idempotent.
+        sqlx::query("INSERT INTO eshop_inbox (schema_id, shop_revision, resource, shop_key, payload, request_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
+            SET shop_revision = EXCLUDED.shop_revision, payload = EXCLUDED.payload, state = 'pending', explanation = NULL,
+                planned_data = NULL, expected_revision = NULL,
+                request_id = CASE WHEN eshop_inbox.state = 'applied' THEN EXCLUDED.request_id ELSE eshop_inbox.request_id END")
+            .bind(connection.schema).bind(version).bind(&change.resource).bind(&change.key)
             .bind(serde_json::to_value(change).map_err(crate::error::internal)?).bind(Uuid::new_v4())
             .execute(&mut *tx).await.map_err(crate::error::internal)?;
     }
-    if previous != model::number(&feed.cursor)? { return Err(Status::data_loss("Shop cursor does not match its changes")); }
     sqlx::query("UPDATE eshop_connections SET cursor = $2 WHERE schema_id = $1")
-        .bind(connection.schema).bind(previous).execute(&mut *tx).await.map_err(crate::error::internal)?;
+        .bind(connection.schema).bind(&page.cursor).execute(&mut *tx).await.map_err(crate::error::internal)?;
     tx.commit().await.map_err(crate::error::internal)?;
+    Ok((apply_pending(db, profile, role, actor, indexer, connection).await?, page.has_more))
+}
+
+/// Apply received changes whose resource is bound, parents first. A change
+/// whose parent is not received yet stays pending for the next pass.
+async fn apply_pending(db: &DatabaseContext, profile: &str, role: Option<&str>, actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>, connection: &Connection) -> Result<i32, Status> {
     let mut received = 0;
-    for _ in 0..2 {
-        let events = sqlx::query("SELECT i.id, i.payload FROM eshop_inbox i WHERE i.schema_id = $1 AND i.state = 'pending'
+    for _ in 0..3 {
+        let rows = sqlx::query("SELECT i.id, i.resource, i.payload FROM eshop_inbox i WHERE i.schema_id = $1 AND i.state = 'pending'
             AND EXISTS (SELECT 1 FROM eshop_bindings b WHERE b.schema_id = i.schema_id AND b.resource = i.resource)
-            AND NOT EXISTS (SELECT 1 FROM eshop_inbox earlier WHERE earlier.schema_id = i.schema_id AND earlier.resource = i.resource
-                AND earlier.shop_key = i.shop_key AND earlier.shop_revision < i.shop_revision AND earlier.state <> 'applied') ORDER BY i.shop_revision LIMIT 200")
+            ORDER BY i.id LIMIT 500")
             .bind(connection.schema).fetch_all(db).await.map_err(crate::error::internal)?;
-        if events.is_empty() { break; }
-        for event in events {
-            let id: i64 = event.try_get("id").map_err(crate::error::internal)?;
-            let change: Change = serde_json::from_value(event.try_get("payload").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
+        let mut events = rows.into_iter().map(|row| Ok((
+            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
+            row.try_get::<String, _>("resource").map_err(crate::error::internal)?,
+            serde_json::from_value::<Change>(row.try_get("payload").map_err(crate::error::internal)?).map_err(crate::error::internal)?,
+        ))).collect::<Result<Vec<_>, Status>>()?;
+        events.sort_by_key(|(id, resource, _)| (order(connection, resource), *id));
+        let mut progressed = false;
+        for (id, _, change) in events {
             match apply_event(db, profile, role, actor, indexer, connection, id, &change, false).await {
-                Ok(()) => received += 1,
+                Ok(true) => { received += 1; progressed = true; },
+                Ok(false) => {},
                 Err(error) => {
+                    // A missing parent is retried; competing edits wait for review.
                     let state = if error.code() == tonic::Code::Aborted { "conflict" } else { "pending" };
                     sqlx::query("UPDATE eshop_inbox SET state = $2, explanation = $3 WHERE id = $1")
                         .bind(id).bind(state).bind(error.message()).execute(db).await.map_err(crate::error::internal)?;
                 },
             }
         }
+        if !progressed { break; }
     }
-    Ok((received, feed.has_more))
+    Ok(received)
 }
 
-pub(super) async fn apply_event(db: &DatabaseContext, profile: &str, role: &str, actor: Uuid,
-    indexer: &mpsc::Sender<IndexCommand>, connection: &Connection, event_id: i64, change: &Change, use_shop: bool) -> Result<(), Status> {
+/// Apply one shop record to its ERP row. Returns false when nothing was new.
+pub(super) async fn apply_event(db: &DatabaseContext, profile: &str, role: Option<&str>, actor: Uuid,
+    indexer: &mpsc::Sender<IndexCommand>, connection: &Connection, event_id: i64, change: &Change, use_shop: bool) -> Result<bool, Status> {
     let map = mapping(db, connection, &change.resource).await?;
     let table_id = model::number(&map.binding.table_id)?;
     authorize(db, role, table_id, action::READ).await?;
     let record = sqlx::query("SELECT row_id, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).fetch_optional(db).await.map_err(crate::error::internal)?;
-    if let Some(record) = &record {
-        if record.try_get::<i64, _>("shop_revision").map_err(crate::error::internal)? > model::number(&change.revision)? {
+    let version = change.version.as_deref().map(model::number).transpose()?;
+    // A version komp_ac already has (including the echo of its own write) is not news.
+    if let (Some(record), Some(version)) = (&record, version) {
+        if !use_shop && record.try_get::<i64, _>("shop_revision").map_err(crate::error::internal)? >= version {
             sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL WHERE id = $1").bind(event_id).execute(db).await.map_err(crate::error::internal)?;
-            return Ok(());
+            return Ok(false);
         }
     }
     // ERP business records are retained when the shop removes a listing.
@@ -93,15 +142,13 @@ pub(super) async fn apply_event(db: &DatabaseContext, profile: &str, role: &str,
     let incoming = &incoming;
     let row_id = record.as_ref().map(|r| r.try_get::<Option<i64>, _>("row_id")).transpose().map_err(crate::error::internal)?.flatten();
     let row_id = match row_id { Some(id) => Some(id), None => map.existing_row(db, &change.key).await? };
-    let baseline: Fields = record.as_ref().map(|r| r.try_get::<Option<serde_json::Value>, _>("baseline")).transpose().map_err(crate::error::internal)?.flatten()
-        .filter(|v| !v.is_null()).map(serde_json::from_value).transpose().map_err(crate::error::internal)?
+    let baseline: Fields = json_fields(record.as_ref().map(|r| r.try_get::<Option<serde_json::Value>, _>("baseline")).transpose().map_err(crate::error::internal)?.flatten())?
         .unwrap_or_else(|| if row_id.is_some() { incoming.clone() } else { Fields::new() });
     let event = sqlx::query("SELECT request_id, actor_id, planned_data, expected_revision FROM eshop_inbox WHERE id = $1")
         .bind(event_id).fetch_one(db).await.map_err(crate::error::internal)?;
     let request_id: Uuid = event.try_get("request_id").map_err(crate::error::internal)?;
     let event_actor = event.try_get::<Option<Uuid>, _>("actor_id").map_err(crate::error::internal)?.unwrap_or(actor);
-    let planned: Option<Fields> = event.try_get::<Option<serde_json::Value>, _>("planned_data").map_err(crate::error::internal)?
-        .map(serde_json::from_value).transpose().map_err(crate::error::internal)?;
+    let planned = json_fields(event.try_get::<Option<serde_json::Value>, _>("planned_data").map_err(crate::error::internal)?)?;
     let expected: Option<i64> = event.try_get("expected_revision").map_err(crate::error::internal)?;
     let (row_id, revision, dirty) = if let Some(id) = row_id {
         authorize(db, role, table_id, action::UPDATE).await?;
@@ -111,27 +158,13 @@ pub(super) async fn apply_event(db: &DatabaseContext, profile: &str, role: &str,
         let desired = if use_shop { incoming.clone() } else if let Some(planned) = planned { planned }
             else {
                 let mut base = projected(&baseline);
-                let mut local = current.clone();
                 // The shop owns generated identifiers and operational fields.
-                // ERP publications do not turn those into competing ERP edits.
                 for field in &map.resource.fields {
                     if !field.writable && incoming.contains_key(&field.name) {
-                        base.insert(field.name.clone(), local.get(&field.name).cloned().unwrap_or(None));
+                        base.insert(field.name.clone(), current.get(&field.name).cloned().unwrap_or(None));
                     }
                 }
-                if change.origin == model::Origin::Erp {
-                    for field in &map.resource.fields {
-                        if field.writable && incoming.contains_key(&field.name) { local.insert(field.name.clone(), incoming.get(&field.name).cloned().unwrap_or(None)); }
-                    }
-                    // A newer ERP edit is retained when acknowledging an older publication.
-                    for field in &map.resource.fields {
-                        if field.writable && incoming.contains_key(&field.name) && current.get(&field.name) != baseline.get(&field.name) {
-                            base.insert(field.name.clone(), incoming.get(&field.name).cloned().unwrap_or(None));
-                            local.insert(field.name.clone(), current.get(&field.name).cloned().unwrap_or(None));
-                        }
-                    }
-                }
-                model::merge(&base, &local, &incoming).map_err(|fields| Status::aborted(format!("ERP and shop both changed: {}", fields.join(", "))))?
+                model::merge(&base, &current, &incoming).map_err(|fields| Status::aborted(format!("ERP and shop both changed: {}", fields.join(", "))))?
             };
         let dirty = map.resource.fields.iter().any(|field| field.writable && desired.get(&field.name).is_some_and(|value| incoming.get(&field.name) != Some(value)));
         if current == desired { (id, current_revision, dirty) } else {
@@ -157,110 +190,202 @@ pub(super) async fn apply_event(db: &DatabaseContext, profile: &str, role: &str,
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
         SET row_id = EXCLUDED.row_id, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
         .bind(connection.schema).bind(&change.resource).bind(&change.key).bind(table_id).bind(row_id)
-        .bind(model::number(&change.revision)?).bind(serde_json::to_value(incoming).map_err(crate::error::internal)?).bind(if dirty { None } else { Some(revision) })
+        .bind(version.unwrap_or(0)).bind(serde_json::to_value(incoming).map_err(crate::error::internal)?).bind(if dirty { None } else { Some(revision) })
         .execute(&mut *tx).await.map_err(crate::error::internal)?;
     sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL, row_id = $2 WHERE id = $1")
         .bind(event_id).bind(row_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
+    // ERP edits the shop has not seen yet go out with the next send.
+    if dirty { mark(&mut tx, connection.schema, table_id, row_id, &change.resource, None).await?; }
     tx.commit().await.map_err(crate::error::internal)?;
+    Ok(true)
+}
+
+// --- Sending -----------------------------------------------------------------
+
+#[derive(Default)]
+pub(super) struct Sent { pub sent: i32, pub attention: i32 }
+
+/// Send every marked row. Stops at the first
+/// sign the shop is unreachable; what is left stays marked.
+pub(super) async fn flush(db: &DatabaseContext, profile: &str, indexer: &mpsc::Sender<IndexCommand>,
+    connection: &Connection) -> Result<Sent, Status> {
+    let mut report = Sent::default();
+    loop {
+        let rows = sqlx::query("SELECT id, table_id, row_id, resource, actor_id FROM eshop_outbox WHERE schema_id = $1 AND state = 'pending' ORDER BY id LIMIT 200")
+            .bind(connection.schema).fetch_all(db).await.map_err(crate::error::internal)?;
+        if rows.is_empty() { break; }
+        let mut items = rows.into_iter().map(|row| Ok((
+            row.try_get::<i64, _>("id").map_err(crate::error::internal)?,
+            row.try_get::<i64, _>("table_id").map_err(crate::error::internal)?,
+            row.try_get::<i64, _>("row_id").map_err(crate::error::internal)?,
+            row.try_get::<String, _>("resource").map_err(crate::error::internal)?,
+            row.try_get::<Option<Uuid>, _>("actor_id").map_err(crate::error::internal)?,
+        ))).collect::<Result<Vec<_>, Status>>()?;
+        items.sort_by_key(|(id, _, _, resource, _)| (order(connection, resource), *id));
+        for (id, table_id, row_id, resource, actor) in items {
+            match send_row(db, profile, indexer, connection, id, table_id, row_id, &resource, actor).await {
+                Ok(true) => report.sent += 1,
+                Ok(false) => {},
+                Err(error) if error.code() == tonic::Code::Unavailable => return Err(error),
+                Err(error) => {
+                    report.attention += 1;
+                    let state = if error.code() == tonic::Code::Aborted { "conflict" } else { "rejected" };
+                    sqlx::query("UPDATE eshop_outbox SET state = $2, explanation = $3, request_id = NULL, payload = NULL WHERE id = $1")
+                        .bind(id).bind(state).bind(error.message()).execute(db).await.map_err(crate::error::internal)?;
+                },
+            }
+        }
+    }
+    Ok(report)
+}
+
+async fn linked(db: &DatabaseContext, schema: i64, resource: &str, row_id: i64) -> Result<Option<(String, i64, Fields)>, Status> {
+    let Some(row) = sqlx::query("SELECT shop_key, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+        .bind(schema).bind(resource).bind(row_id).fetch_optional(db).await.map_err(crate::error::internal)? else { return Ok(None) };
+    Ok(Some((row.try_get("shop_key").map_err(crate::error::internal)?, row.try_get("shop_revision").map_err(crate::error::internal)?,
+        json_fields(row.try_get("baseline").map_err(crate::error::internal)?)?.unwrap_or_default())))
+}
+
+async fn store_record(db: &DatabaseContext, connection: &Connection, map: &Mapping, row_id: i64, record: &Record, erp_revision: Option<i64>) -> Result<(), Status> {
+    sqlx::query("INSERT INTO eshop_records (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
+        SET shop_key = EXCLUDED.shop_key, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
+        .bind(connection.schema).bind(&map.resource.name).bind(&record.key).bind(model::number(&map.binding.table_id)?).bind(row_id)
+        .bind(model::number(&record.version)?).bind(serde_json::to_value(map.normalize(&record.data)?).map_err(crate::error::internal)?).bind(erp_revision)
+        .execute(db).await.map_err(crate::error::internal)?;
     Ok(())
 }
 
-pub(super) async fn publish(db: &DatabaseContext, profile: &str, role: &str, connection: &Connection,
-    resource: &str, row_ids: &[String], recover_only: bool) -> Result<i32, Status> {
-    let pending: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM eshop_inbox i JOIN eshop_bindings b ON b.schema_id = i.schema_id AND b.resource = i.resource WHERE i.schema_id = $1 AND i.state <> 'applied')")
-        .bind(connection.schema).fetch_one(db).await.map_err(crate::error::internal)?;
-    if pending && !recover_only { return Err(Status::failed_precondition("Receive pending shop changes and resolve conflicts before publishing")); }
-    let map = mapping(db, connection, resource).await?;
-    let table_id = model::number(&map.binding.table_id)?;
-    authorize(db, role, table_id, action::READ).await?;
-    authorize(db, role, table_id, action::UPDATE).await?;
-    if row_ids.len() > 200 { return Err(Status::invalid_argument("Publish at most 200 records at a time")); }
-    let candidates: Vec<String> = if row_ids.is_empty() {
-        let source = crate::catalog::shared::table_source::load(db, table_id).await?;
-        sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!("SELECT t.id FROM {} t
-            LEFT JOIN eshop_records r ON r.schema_id = $1 AND r.resource = $2 AND r.row_id = t.id
-            WHERE NOT t.deleted AND (r.row_id IS NULL OR r.erp_revision IS DISTINCT FROM t.row_revision)
-            ORDER BY t.id LIMIT 200", source.read_sql())))
-            .bind(connection.schema).bind(resource).fetch_all(db).await.map_err(crate::error::internal)?
-            .into_iter().map(|id| id.to_string()).collect()
-    } else { row_ids.to_vec() };
-    let mut published = 0;
-    for row in &candidates {
-        let id = model::number(row)?;
-        let pending = sqlx::query("SELECT id, payload, erp_revision FROM eshop_publications WHERE schema_id = $1 AND resource = $2 AND row_id = $3 AND state = 'pending'")
-            .bind(connection.schema).bind(resource).bind(id).fetch_optional(db).await.map_err(crate::error::internal)?;
-        let (publication, payload, erp_revision) = if let Some(pending) = pending {
-            (pending.try_get::<i64, _>("id").map_err(crate::error::internal)?,
-                serde_json::from_value::<Request>(pending.try_get("payload").map_err(crate::error::internal)?).map_err(crate::error::internal)?,
-                pending.try_get::<i64, _>("erp_revision").map_err(crate::error::internal)?)
-        } else {
-            if recover_only { continue; }
-            let (current, revision) = map.read(db, profile, id).await?;
-            let previous = sqlx::query("SELECT shop_key, shop_revision, baseline FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
-                .bind(connection.schema).bind(resource).bind(id).fetch_optional(db).await.map_err(crate::error::internal)?;
-            let baseline: Fields = previous.as_ref().map(|r| r.try_get::<Option<serde_json::Value>, _>("baseline")).transpose().map_err(crate::error::internal)?.flatten()
-                .filter(|v| !v.is_null()).map(serde_json::from_value).transpose().map_err(crate::error::internal)?.unwrap_or_default();
-            let data: Fields = current.into_iter().filter(|(name,value)| map.resource.fields.iter().any(|f| f.name == *name && f.writable)
-                && (previous.is_none() || baseline.get(name) != Some(value))).collect();
-            if data.is_empty() {
-                sqlx::query("UPDATE eshop_records SET erp_revision = $4 WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
-                    .bind(connection.schema).bind(resource).bind(id).bind(revision).execute(db).await.map_err(crate::error::internal)?;
-                published += 1;
-                continue;
-            }
-            let removed = previous.as_ref().is_some_and(|r| r.try_get::<Option<serde_json::Value>, _>("baseline").ok().flatten().is_none_or(|v| v.is_null()));
-            let command = if let Some(previous) = previous.filter(|_| !removed) {
-                Command::Update { resource: resource.into(), key: previous.try_get("shop_key").map_err(crate::error::internal)?,
-                    expected_revision: previous.try_get::<i64, _>("shop_revision").map_err(crate::error::internal)?.to_string(), data }
-            } else {
-                if !map.resource.create { return Err(Status::failed_precondition("This shop resource can only be received")); }
-                Command::Create { resource: resource.into(), data }
-            };
-            let payload = Request { request_id: Uuid::new_v4(), instance_id: connection.manifest.instance_id.clone(), command };
-            let publication: i64 = sqlx::query_scalar("INSERT INTO eshop_publications (schema_id, resource, row_id, request_id, payload, erp_revision) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
-                .bind(connection.schema).bind(resource).bind(id).bind(payload.request_id)
-                .bind(serde_json::to_value(&payload).map_err(crate::error::internal)?).bind(revision).fetch_one(db).await.map_err(crate::error::internal)?;
-            (publication, payload, revision)
-        };
-        let result: CommandResult = match connection.shop.post("commands", &payload).await {
-            Ok(result) => result,
-            Err(error) => {
-                if error.code() == tonic::Code::InvalidArgument {
-                    sqlx::query("UPDATE eshop_publications SET state = 'rejected' WHERE id = $1")
-                        .bind(publication).execute(db).await.map_err(crate::error::internal)?;
-                }
-                return Err(error);
-            },
-        };
-        if result.outcome == Outcome::Conflict {
-            sqlx::query("UPDATE eshop_publications SET state = 'conflict', result = $2 WHERE id = $1")
-                .bind(publication).bind(serde_json::to_value(&result).map_err(crate::error::internal)?).execute(db).await.map_err(crate::error::internal)?;
-            return Err(Status::aborted("Shop changed since the last reception; synchronize before publishing again"));
-        }
-        if matches!(&payload.command, Command::Update { key, .. } if *key != result.key) { return Err(Status::data_loss("Shop returned the wrong publication record")); }
-        if result.resource != resource { return Err(Status::data_loss("Shop returned the wrong publication resource")); }
-        let shop_revision = model::number(result.revision.as_deref().ok_or_else(|| Status::data_loss("Shop omitted publication revision"))?)?;
-        let mut tx = db.begin().await.map_err(crate::error::internal)?;
-        sqlx::query("INSERT INTO eshop_records (schema_id, resource, shop_key, table_id, row_id, shop_revision, baseline, erp_revision)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (schema_id, table_id, row_id) DO UPDATE
-            SET shop_key = EXCLUDED.shop_key, shop_revision = EXCLUDED.shop_revision, baseline = EXCLUDED.baseline, erp_revision = EXCLUDED.erp_revision")
-            .bind(connection.schema).bind(resource).bind(&result.key).bind(table_id).bind(id).bind(shop_revision)
-            .bind(serde_json::to_value(result.data.as_ref().map(|data| map.normalize(data)).transpose()?).map_err(crate::error::internal)?).bind(erp_revision)
-            .execute(&mut *tx).await.map_err(crate::error::internal)?;
-        sqlx::query("UPDATE eshop_publications SET state = 'applied', result = $2 WHERE id = $1")
-            .bind(publication).bind(serde_json::to_value(result).map_err(crate::error::internal)?).execute(&mut *tx).await.map_err(crate::error::internal)?;
-        tx.commit().await.map_err(crate::error::internal)?;
-        published += 1;
-    }
-    Ok(published)
+/// The request for an outbox item, saved before sending so a lost response is
+/// resent unchanged under the same idempotency key.
+async fn saved_request(db: &DatabaseContext, id: i64) -> Result<Option<(Uuid, serde_json::Value, i64)>, Status> {
+    let row = sqlx::query("SELECT request_id, payload, erp_revision FROM eshop_outbox WHERE id = $1 AND request_id IS NOT NULL")
+        .bind(id).fetch_optional(db).await.map_err(crate::error::internal)?;
+    row.map(|row| Ok((row.try_get("request_id").map_err(crate::error::internal)?, row.try_get("payload").map_err(crate::error::internal)?,
+        row.try_get("erp_revision").map_err(crate::error::internal)?))).transpose()
 }
 
-pub(super) async fn recover(db: &DatabaseContext, profile: &str, role: &str, connection: &Connection) -> Result<i32, Status> {
-    let pending: Vec<(String, i64)> = sqlx::query_as("SELECT resource, row_id FROM eshop_publications WHERE schema_id = $1 AND state = 'pending' ORDER BY id LIMIT 200")
-        .bind(connection.schema).fetch_all(db).await.map_err(crate::error::internal)?;
-    let mut recovered = 0;
-    for (resource, row) in pending {
-        recovered += publish(db, profile, role, connection, &resource, &[row.to_string()], true).await?;
+/// Send one ERP row. Returns true when the shop changed.
+#[allow(clippy::too_many_arguments)]
+async fn send_row(db: &DatabaseContext, profile: &str, indexer: &mpsc::Sender<IndexCommand>, connection: &Connection,
+    id: i64, table_id: i64, row_id: i64, resource: &str, actor: Option<Uuid>) -> Result<bool, Status> {
+    let map = mapping(db, connection, resource).await?;
+    if model::number(&map.binding.table_id)? != table_id {
+        sqlx::query("DELETE FROM eshop_outbox WHERE id = $1").bind(id).execute(db).await.map_err(crate::error::internal)?;
+        return Ok(false);
     }
-    Ok(recovered)
+    let mut changed = false;
+    // Two rounds: a stale version is merged with the shop's state and sent again.
+    for _ in 0..3 {
+        let (key, body, erp_revision) = match saved_request(db, id).await? {
+            Some(saved) => saved,
+            None => match prepare(db, profile, connection, &map, id, row_id).await? {
+                Some(prepared) => prepared,
+                None => return Ok(changed),
+            },
+        };
+        let method = Method::from_bytes(body["method"].as_str().unwrap_or_default().as_bytes()).map_err(crate::error::internal)?;
+        let path = body["path"].as_str().ok_or_else(|| Status::data_loss("Saved request has no path"))?.to_string();
+        let version = body["version"].as_i64();
+        let reply = connection.shop.write::<Record>(method.clone(), &path, key, version, body.get("body").filter(|b| !b.is_null())).await?;
+        // The saved request is dropped only once its outcome is recorded, so a
+        // crash in between resends it under the same key instead of repeating it.
+        let clear = || async {
+            sqlx::query("UPDATE eshop_outbox SET request_id = NULL, payload = NULL WHERE id = $1")
+                .bind(id).execute(db).await.map_err(crate::error::internal).map(|_| ())
+        };
+        match reply {
+            Reply::Done(record) => {
+                changed = true;
+                if method == Method::DELETE {
+                    sqlx::query("DELETE FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3")
+                        .bind(connection.schema).bind(resource).bind(&record.key).execute(db).await.map_err(crate::error::internal)?;
+                } else {
+                    store_record(db, connection, &map, row_id, &record, Some(erp_revision)).await?;
+                }
+                clear().await?;
+            },
+            Reply::Stale(stale) => {
+                clear().await?;
+                let Some(current) = stale.current else {
+                    return Err(Status::aborted("The shop deleted this record; the ERP record is retained"));
+                };
+                absorb(db, profile, indexer, connection, actor, &current).await?;
+            },
+        }
+    }
+    Ok(changed)
+}
+
+/// Work out what the shop needs for an ERP row and save it as the outbox
+/// item's request. `None` when the shop already matches (the item is done).
+async fn prepare(db: &DatabaseContext, profile: &str, connection: &Connection, map: &Mapping, id: i64, row_id: i64)
+    -> Result<Option<(Uuid, serde_json::Value, i64)>, Status> {
+    let source = crate::catalog::shared::table_source::load(db, model::number(&map.binding.table_id)?).await?;
+    let state = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT deleted, row_revision FROM {} WHERE id = $1", source.read_sql())))
+        .bind(row_id).fetch_optional(db).await.map_err(crate::error::internal)?;
+    let link = linked(db, connection.schema, &map.resource.name, row_id).await?;
+    let done = || async {
+        sqlx::query("DELETE FROM eshop_outbox WHERE id = $1").bind(id).execute(db).await.map_err(crate::error::internal).map(|_| None)
+    };
+    let deleted = match &state { None => true, Some(row) => row.try_get::<bool, _>("deleted").map_err(crate::error::internal)? };
+    let body = if deleted {
+        // Removing an ERP row removes the shop record where the shop allows it.
+        let Some((key, version, _)) = link else { return done().await };
+        if !map.resource.delete {
+            return Err(Status::invalid_argument(format!("The shop keeps its {}; restore the ERP row or record a correction",
+                map.resource.name.replace('_', " "))));
+        }
+        json!({ "method": "DELETE", "path": format!("records/{}/{key}", map.resource.name), "version": version, "body": null, "revision": 0 })
+    } else {
+        let (current, revision) = map.read(db, profile, row_id).await?;
+        let writable = |name: &str| map.resource.fields.iter().any(|f| f.name == name && f.writable);
+        match link {
+            Some((key, version, baseline)) => {
+                let data: Fields = current.into_iter().filter(|(name, value)| writable(name) && baseline.get(name) != Some(value)).collect();
+                if data.is_empty() {
+                    sqlx::query("UPDATE eshop_records SET erp_revision = $4 WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+                        .bind(connection.schema).bind(&map.resource.name).bind(row_id).bind(revision).execute(db).await.map_err(crate::error::internal)?;
+                    return done().await;
+                }
+                json!({ "method": "PUT", "path": format!("records/{}/{key}", map.resource.name), "version": version, "body": { "data": data }, "revision": revision })
+            },
+            None => {
+                if !map.resource.create { return Err(Status::invalid_argument("This shop resource can only be received")); }
+                let data: Fields = current.into_iter().filter(|(name, _)| writable(name)).collect();
+                json!({ "method": "POST", "path": format!("records/{}", map.resource.name), "version": null, "body": { "data": data }, "revision": revision })
+            },
+        }
+    };
+    let key = Uuid::new_v4();
+    let revision = body["revision"].as_i64().unwrap_or(0);
+    sqlx::query("UPDATE eshop_outbox SET request_id = $2, payload = $3, erp_revision = $4 WHERE id = $1")
+        .bind(id).bind(key).bind(&body).bind(revision).execute(db).await.map_err(crate::error::internal)?;
+    Ok(Some((key, body, revision)))
+}
+
+/// The shop changed the record since komp_ac's version. Merge its state into
+/// the ERP row; independent edits combine and the next round sends the ERP's
+/// part. The same field changed on both sides waits for review.
+async fn absorb(db: &DatabaseContext, profile: &str, indexer: &mpsc::Sender<IndexCommand>, connection: &Connection,
+    actor: Option<Uuid>, current: &Record) -> Result<(), Status> {
+    let change = Change { resource: current.resource.clone(), key: current.key.clone(), version: Some(current.version.clone()), data: Some(current.data.clone()) };
+    // The inbox entry carries the state through review if the merge fails.
+    let event: i64 = sqlx::query_scalar("INSERT INTO eshop_inbox (schema_id, shop_revision, resource, shop_key, payload, request_id)
+        VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (schema_id, resource, shop_key) DO UPDATE
+        SET shop_revision = EXCLUDED.shop_revision, payload = EXCLUDED.payload, state = 'pending', explanation = NULL,
+            planned_data = NULL, expected_revision = NULL RETURNING id")
+        .bind(connection.schema).bind(model::number(&current.version)?).bind(&current.resource).bind(&current.key)
+        .bind(serde_json::to_value(&change).map_err(crate::error::internal)?).bind(Uuid::new_v4())
+        .fetch_one(db).await.map_err(crate::error::internal)?;
+    let actor = actor.unwrap_or_else(Uuid::nil);
+    match apply_event(db, profile, None, actor, indexer, connection, event, &change, false).await {
+        Ok(_) => Ok(()),
+        Err(error) => {
+            sqlx::query("UPDATE eshop_inbox SET state = $2, explanation = $3 WHERE id = $1")
+                .bind(event).bind(if error.code() == tonic::Code::Aborted { "conflict" } else { "pending" }).bind(error.message())
+                .execute(db).await.map_err(crate::error::internal)?;
+            Err(Status::aborted(error.message().to_string()))
+        },
+    }
 }

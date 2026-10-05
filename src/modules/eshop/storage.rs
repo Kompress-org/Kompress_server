@@ -19,8 +19,10 @@ pub(super) async fn connection(pool: &PgPool, profile: &str) -> Result<Connectio
     let row = sqlx::query("SELECT endpoint, token, manifest FROM eshop_connections WHERE schema_id = $1")
         .bind(schema).fetch_optional(pool).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::failed_precondition("Connect an eshop first"))?;
-    Ok(Connection { schema, shop: Shop::new(row.try_get::<&str, _>("endpoint").map_err(crate::error::internal)?, row.try_get("token").map_err(crate::error::internal)?)?,
-        manifest: serde_json::from_value(row.try_get("manifest").map_err(crate::error::internal)?).map_err(crate::error::internal)? })
+    let manifest: Manifest = serde_json::from_value(row.try_get("manifest").map_err(crate::error::internal)?).map_err(crate::error::internal)?;
+    let shop = Shop::new(row.try_get::<&str, _>("endpoint").map_err(crate::error::internal)?, row.try_get("token").map_err(crate::error::internal)?)?
+        .for_instance(&manifest.instance_id);
+    Ok(Connection { schema, shop, manifest })
 }
 
 pub(super) async fn bindings(pool: &PgPool, schema: i64) -> Result<Vec<api::Binding>, Status> {

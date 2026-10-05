@@ -17,34 +17,22 @@ pub(super) struct Resource {
     pub name: String, pub fields: Vec<Field>, pub keys: Vec<String>, pub create: bool, pub delete: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Manifest { pub protocol: u32, pub instance_id: String, pub revision: String, pub resources: Vec<Resource> }
+pub(super) struct Manifest { pub protocol: u32, pub instance_id: String, pub resources: Vec<Resource> }
+
+/// A shop record as the shop holds it now.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Change {
-    pub revision: String, pub resource: String, pub key: String, pub data: Option<Fields>,
-    pub previous: Option<Fields>, pub origin: Origin,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Origin { Bootstrap, Shop, Erp }
+pub(super) struct Record { pub resource: String, pub key: String, pub version: String, pub data: Fields }
+
+/// One feed entry: the record's current state, or `None` when it was deleted.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Changes { pub instance_id: String, pub cursor: String, pub head: String, pub has_more: bool, pub changes: Vec<Change> }
+pub(super) struct Change { pub resource: String, pub key: String, pub version: Option<String>, pub data: Option<Fields> }
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(tag = "operation", rename_all = "snake_case")]
-pub(super) enum Command {
-    Create { resource: String, data: Fields },
-    Update { resource: String, key: String, expected_revision: String, data: Fields },
-    Delete { resource: String, key: String, expected_revision: String },
-}
+pub(super) struct Page { pub cursor: String, pub has_more: bool, pub changes: Vec<Change> }
+
+/// The shop's answer to a 409: the record as it is now (`None` if deleted).
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct Request { pub request_id: uuid::Uuid, pub instance_id: String, pub command: Command }
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Outcome { Applied, Conflict }
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub(super) struct CommandResult {
-    pub outcome: Outcome, pub resource: String, pub key: String,
-    pub revision: Option<String>, pub data: Option<Fields>,
-}
+pub(super) struct Stale { pub current: Option<Record> }
 
 pub(super) fn number(value: &str) -> Result<i64, Status> {
     value.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| Status::invalid_argument("Invalid eshop identifier or revision"))

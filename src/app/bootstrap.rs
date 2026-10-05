@@ -220,7 +220,8 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)));
     #[cfg(feature = "custom_eshop")]
     let server = server.add_service(auth_layer.wrap(common::proto::komp_ac::eshop::eshop_server::EshopServer::new(
-        crate::modules::eshop::grpc::EshopService { db_pool: database.clone(), indexer_tx: indexer_tx.clone() })
+        crate::modules::eshop::grpc::EshopService { db_pool: database.clone(), indexer_tx: indexer_tx.clone(),
+            worker: crate::modules::eshop::worker::SyncWorker::start(database.clone(), indexer_tx.clone()) })
         .max_decoding_message_size(11 * 1024 * 1024).max_encoding_message_size(16 * 1024 * 1024)));
     #[cfg(feature = "tantivy")]
     let server = server.add_service(auth_layer.wrap(SearcherServer::new(search_service)));

@@ -1288,13 +1288,7 @@ impl Module {
                     .map(ModulePublicProjection::FinancialReports)
                     .collect())
             }
-            Self::Eshop(module) => {
-                Ok(Capability::public_projections(module, pool, context)
-                    .await?
-                    .into_iter()
-                    .map(ModulePublicProjection::Eshop)
-                    .collect())
-            }
+            Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => {
                 Ok(Capability::public_projections(module, pool, context)
                     .await?
@@ -1382,7 +1376,6 @@ impl Module {
             .map(ModuleIndexProjection::DocumentsText)
             .collect()),
             Self::FinancialReports(module) => Ok(Capability::index_projections(
-            Self::Eshop(module) => Ok(Capability::index_projections(
                 module,
                 connection,
                 profile_name,
@@ -1392,6 +1385,7 @@ impl Module {
             .into_iter()
             .map(ModuleIndexProjection::FinancialReports)
             .collect()),
+            Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => Ok(Capability::index_projections(
                 module,
                 connection,
@@ -1497,15 +1491,7 @@ impl Module {
                         .collect(),
                 )
             }
-            Self::Eshop(module) => {
-                Ok(
-                    Capability::value_bindings(module, connection, table_definition_id)
-                        .await?
-                        .into_iter()
-                        .map(ModuleValueBinding::Eshop)
-                        .collect(),
-                )
-            }
+            Self::Eshop(_) => Ok(Vec::new()),
             Self::BankReconciliation(module) => {
                 Ok(
                     Capability::value_bindings(module, connection, table_definition_id)

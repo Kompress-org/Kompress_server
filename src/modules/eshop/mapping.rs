@@ -130,6 +130,10 @@ impl Mapping {
                 None => Kind::NullValue(0),
                 Some(value) => {
                     let value = match api::Conversion::try_from(binding.conversion).map_err(crate::error::internal)? {
+                        // Instant columns take a zone-free time read in the write's
+                        // time zone, which is UTC for shop data.
+                        api::Conversion::Direct if field.kind == model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>()
+                            .map_err(|_| Status::data_loss("Invalid shop timestamp"))?.to_zoned(jiff::tz::TimeZone::UTC).datetime().to_string(),
                         api::Conversion::Direct => value.clone(),
                         api::Conversion::EurCents => Decimal::from_i128_with_scale(value.parse::<i64>().map_err(crate::error::internal)? as i128, 2).to_string(),
                         api::Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
@@ -159,10 +163,25 @@ impl Mapping {
 
     pub async fn update(&self, db: &DatabaseContext, profile: &str, actor: uuid::Uuid, id: i64, revision: i64, data: &Fields,
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<i64, Status> {
-        let row = crate::tables_data::operations::put_table_data_for_actor_timezone(db,
-            PutTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), id, expected_revision: revision, data: self.incoming(db, data).await? },
-            actor, indexer, "UTC", None).await?;
-        Ok(row.row_revision)
+        let request = PutTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), id, expected_revision: revision, data: self.incoming(db, data).await? };
+        Ok(put_confirming(db, request, actor, indexer).await?.row_revision)
+    }
+}
+
+/// Write a row, confirming a new version of a row other records link to. The
+/// exchange writes values the ERP has agreed to take from the shop, so it gives
+/// the confirmation a person would give in the record form.
+pub(super) async fn put_confirming(db: &DatabaseContext, request: PutTableDataRequest, actor: uuid::Uuid,
+    indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<common::proto::komp_ac::tables_data::PutTableDataResponse, Status> {
+    match crate::tables_data::operations::put_table_data_for_actor_timezone(db, request.clone(), actor, indexer, "UTC", None).await {
+        Err(error) if error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .is_some_and(|reason| reason == common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON) => {
+            let affected = error.metadata().get(common::grpc_error::AFFECTED_PROFILES_METADATA_KEY)
+                .and_then(|value| value.to_str().ok()).unwrap_or_default()
+                .split(',').filter(|profile| !profile.is_empty()).map(str::to_string).collect();
+            crate::tables_data::operations::put_table_data_confirmed_for_actor_timezone(db, request, actor, indexer, "UTC", None, affected).await
+        },
+        result => result,
     }
 }
 

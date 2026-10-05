@@ -4,8 +4,11 @@ mod storage;
 mod mapping;
 mod sync;
 pub mod grpc;
+pub mod worker;
+#[cfg(test)]
+mod e2e_tests;
 
-use crate::capabilities::contracts::{Capability, ColumnRestrictions, ModuleContext};
+use crate::capabilities::contracts::{Capability, ColumnRestrictions, ModuleContext, RowContext, RowPhase};
 use crate::catalog::module_tables::exposure::ExposedTable;
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
@@ -39,6 +42,21 @@ impl Capability for EshopCapability {
         if context.global { return Err(Status::invalid_argument("Eshop connections belong to a profile")); }
         Ok(())
     }
+    /// A saved row bound to the shop is marked for sending in the same
+    /// transaction; the background sender is notified when it commits. The
+    /// save itself never waits for the shop.
+    async fn row(&self, tx: &mut Transaction<'_, Postgres>, phase: RowPhase, context: &RowContext<'_, ()>) -> Result<Option<()>, Status> {
+        if phase != RowPhase::AfterWrite { return Ok(None); }
+        let Some(row) = context.record_id else { return Ok(None) };
+        let resource: Option<String> = sqlx::query_scalar("SELECT resource FROM eshop_bindings WHERE schema_id = $1 AND table_id = $2")
+            .bind(context.table.schema_id).bind(context.table.table_definition_id)
+            .fetch_optional(&mut **tx).await.map_err(crate::error::internal)?;
+        if let Some(resource) = resource {
+            sync::mark(&mut *tx, context.table.schema_id, context.table.table_definition_id, row, &resource, context.actor_id).await?;
+        }
+        Ok(None)
+    }
+
     async fn column_restrictions(&self, connection: &mut sqlx::PgConnection, table: i64) -> Result<Vec<(i64, ColumnRestrictions)>, Status> {
         let fields: Vec<serde_json::Value> = sqlx::query_scalar("SELECT fields FROM eshop_bindings WHERE table_id = $1")
             .bind(table).fetch_all(connection).await.map_err(crate::error::internal)?;
