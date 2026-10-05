@@ -155,9 +155,10 @@ impl Mapping {
 
     pub async fn insert(&self, db: &DatabaseContext, profile: &str, actor: uuid::Uuid, key: uuid::Uuid, data: &Fields,
         indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<(i64, i64), Status> {
-        let row = crate::tables_data::operations::post_table_data_idempotent_for_timezone(db,
+        // The exchange has no script runtime; the server fills computed columns.
+        let row = crate::tables_data::operations::post_table_data_server_computed(db,
             PostTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), data: self.incoming(db, data).await? },
-            actor, key, indexer, "UTC", None).await?;
+            actor, key, indexer).await?;
         Ok((row.inserted_id, row.row_revision))
     }
 
@@ -168,18 +169,20 @@ impl Mapping {
     }
 }
 
-/// Write a row, confirming a new version of a row other records link to. The
-/// exchange writes values the ERP has agreed to take from the shop, so it gives
-/// the confirmation a person would give in the record form.
+/// Write a row as the exchange: the server fills script-computed columns, and
+/// a new version of a row other records link to is confirmed. The exchange
+/// writes values the ERP has agreed to take from the shop, so it gives the
+/// confirmation a person would give in the record form.
 pub(super) async fn put_confirming(db: &DatabaseContext, request: PutTableDataRequest, actor: uuid::Uuid,
     indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<common::proto::komp_ac::tables_data::PutTableDataResponse, Status> {
-    match crate::tables_data::operations::put_table_data_for_actor_timezone(db, request.clone(), actor, indexer, "UTC", None).await {
+    use crate::tables_data::operations::put_table_data_server_computed as put;
+    match put(db, request.clone(), actor, indexer, false, Vec::new()).await {
         Err(error) if error.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY)
             .is_some_and(|reason| reason == common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON) => {
             let affected = error.metadata().get(common::grpc_error::AFFECTED_PROFILES_METADATA_KEY)
                 .and_then(|value| value.to_str().ok()).unwrap_or_default()
                 .split(',').filter(|profile| !profile.is_empty()).map(str::to_string).collect();
-            crate::tables_data::operations::put_table_data_confirmed_for_actor_timezone(db, request, actor, indexer, "UTC", None, affected).await
+            put(db, request, actor, indexer, true, affected).await
         },
         result => result,
     }

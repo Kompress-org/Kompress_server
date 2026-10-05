@@ -23,6 +23,68 @@ fn movement_script(table: &str) -> String {
     format!(r#"(if (>= {delta} 0) (quantity-add "shop_variant_id" "{STOCK_LEDGER}" {delta}) (quantity-subtract "shop_variant_id" "{STOCK_LEDGER}" (abs {delta})))"#)
 }
 
+/// Create an ERP table for every unbound shop resource and bind it field by
+/// field. Variants get a `stock` quantity ledger, and the stock movements table
+/// a script that posts each movement to it.
+pub(super) async fn starter_tables(db: &DatabaseContext, profile: &str, connection: &storage::Connection) -> Result<(), Status> {
+    let profile = profile.to_string();
+        let mut bindings = storage::bindings(db, connection.schema).await?;
+        for resource in &connection.manifest.resources {
+            if bindings.iter().any(|b| b.resource == resource.name) { continue; }
+            let table_name = format!("shop_{}", resource.name);
+            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE)")
+                .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
+            if exists { return Err(Status::already_exists(format!("{table_name} already exists; bind it explicitly"))); }
+            let mut conversions = std::collections::HashMap::new();
+            let mut columns = Vec::new();
+            for field in &resource.fields {
+                let mut conversion = api::Conversion::Direct;
+                let mut currency = String::new();
+                let field_type = if resource.name == MOVEMENTS && field.name == "delta" {
+                    // Scripts calculate with int columns, not bigint.
+                    "int".into()
+                } else if field.name.ends_with("_cents") {
+                    conversion = api::Conversion::EurCents; currency = "EUR".into(); "money".into()
+                } else if let Some(target) = field.reference.as_ref().filter(|target| **target != resource.name) {
+                    let binding = bindings.iter().find(|b| &b.resource == target).ok_or_else(|| Status::failed_precondition(format!("Create or bind {target} first")))?;
+                    let target_name = crate::catalog::shared::table_source::load(db, model::number(&binding.table_id)?).await?.relation;
+                    conversion = api::Conversion::RecordLink;
+                    format!("link({target_name})")
+                } else {
+                    match field.kind { model::FieldKind::Text => "text", model::FieldKind::Integer => "bigint", model::FieldKind::Boolean => "boolean", model::FieldKind::Timestamp => "instant(6)" }.into()
+                };
+                conversions.insert(field.name.clone(), conversion);
+                columns.push(ColumnDefinition { name: format!("shop_{}", field.name), field_type, currency, ..Default::default() });
+            }
+            // The ERP's own stock: a quantity ledger fed by the movements table's
+            // script. `shop_stock` beside it is the shop's balance, for comparison.
+            if resource.name == "product_variants" {
+                columns.push(ColumnDefinition { name: STOCK_LEDGER.into(), field_type: "int".into(), quantity_ledger: true, ..Default::default() });
+            }
+            if resource.name == MOVEMENTS {
+                columns.push(ColumnDefinition { name: POSTED.into(), field_type: "int".into(), ..Default::default() });
+            }
+            crate::table_definition::operations::post_table_definition::post_table_definition(db, PostTableDefinitionRequest {
+                table_name: table_name.clone(), profile_name: profile.clone(), columns, ..Default::default()
+            }).await?;
+            let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
+                .bind(connection.schema).bind(&table_name).fetch_one(db).await.map_err(crate::error::internal)?;
+            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(db, table, &[]).await.map_err(crate::error::internal)?;
+            let binding = api::Binding { resource: resource.name.clone(), table_id: table.to_string(), revision: "0".into(),
+                fields: resource.fields.iter().map(|field| Ok(api::FieldBinding { field: field.name.clone(),
+                    column_id: columns.iter().find(|c| c.display_name == format!("shop_{}", field.name)).ok_or_else(|| Status::data_loss("Created table is missing a column"))?.id.to_string(),
+                    conversion: conversions[&field.name] as i32 })).collect::<Result<Vec<_>, Status>>()? };
+            storage::save_binding(db, connection.schema, &binding).await?;
+            if resource.name == MOVEMENTS {
+                crate::table_script::post_table_script(db, common::proto::komp_ac::table_script::PostTableScriptRequest {
+                    table_definition_id: table, target_column: POSTED.into(), script: movement_script(&table_name), description: STOCK_SCRIPT_DESCRIPTION.into(),
+                }).await?;
+            }
+            bindings.push(binding);
+        }
+    Ok(())
+}
+
 /// Receive at most this many feed pages per call; the caller repeats on has_more.
 const PAGES_PER_CALL: usize = 10;
 
@@ -207,60 +269,7 @@ impl Eshop for EshopService {
         let profile = request.into_inner().profile_name;
         let connection = storage::connection(&self.db_pool, &profile).await?;
         let _lock = sync::lock(&self.db_pool, connection.schema).await?;
-        let mut bindings = storage::bindings(&self.db_pool, connection.schema).await?;
-        for resource in &connection.manifest.resources {
-            if bindings.iter().any(|b| b.resource == resource.name) { continue; }
-            let table_name = format!("shop_{}", resource.name);
-            let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE)")
-                .bind(connection.schema).bind(&table_name).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
-            if exists { return Err(Status::already_exists(format!("{table_name} already exists; bind it explicitly"))); }
-            let mut conversions = std::collections::HashMap::new();
-            let mut columns = Vec::new();
-            for field in &resource.fields {
-                let mut conversion = api::Conversion::Direct;
-                let mut currency = String::new();
-                let field_type = if resource.name == MOVEMENTS && field.name == "delta" {
-                    // Scripts calculate with int columns, not bigint.
-                    "int".into()
-                } else if field.name.ends_with("_cents") {
-                    conversion = api::Conversion::EurCents; currency = "EUR".into(); "money".into()
-                } else if let Some(target) = field.reference.as_ref().filter(|target| **target != resource.name) {
-                    let binding = bindings.iter().find(|b| &b.resource == target).ok_or_else(|| Status::failed_precondition(format!("Create or bind {target} first")))?;
-                    let target_name = crate::catalog::shared::table_source::load(&self.db_pool, model::number(&binding.table_id)?).await?.relation;
-                    conversion = api::Conversion::RecordLink;
-                    format!("link({target_name})")
-                } else {
-                    match field.kind { model::FieldKind::Text => "text", model::FieldKind::Integer => "bigint", model::FieldKind::Boolean => "boolean", model::FieldKind::Timestamp => "instant(6)" }.into()
-                };
-                conversions.insert(field.name.clone(), conversion);
-                columns.push(ColumnDefinition { name: format!("shop_{}", field.name), field_type, currency, ..Default::default() });
-            }
-            // The ERP's own stock: a quantity ledger fed by the movements table's
-            // script. `shop_stock` beside it is the shop's balance, for comparison.
-            if resource.name == "product_variants" {
-                columns.push(ColumnDefinition { name: STOCK_LEDGER.into(), field_type: "int".into(), quantity_ledger: true, ..Default::default() });
-            }
-            if resource.name == MOVEMENTS {
-                columns.push(ColumnDefinition { name: POSTED.into(), field_type: "int".into(), ..Default::default() });
-            }
-            crate::table_definition::operations::post_table_definition::post_table_definition(&self.db_pool, PostTableDefinitionRequest {
-                table_name: table_name.clone(), profile_name: profile.clone(), columns, ..Default::default()
-            }).await?;
-            let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE")
-                .bind(connection.schema).bind(&table_name).fetch_one(&self.db_pool).await.map_err(crate::error::internal)?;
-            let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&self.db_pool, table, &[]).await.map_err(crate::error::internal)?;
-            let binding = api::Binding { resource: resource.name.clone(), table_id: table.to_string(), revision: "0".into(),
-                fields: resource.fields.iter().map(|field| Ok(api::FieldBinding { field: field.name.clone(),
-                    column_id: columns.iter().find(|c| c.display_name == format!("shop_{}", field.name)).ok_or_else(|| Status::data_loss("Created table is missing a column"))?.id.to_string(),
-                    conversion: conversions[&field.name] as i32 })).collect::<Result<Vec<_>, Status>>()? };
-            storage::save_binding(&self.db_pool, connection.schema, &binding).await?;
-            if resource.name == MOVEMENTS {
-                crate::table_script::post_table_script(&self.db_pool, common::proto::komp_ac::table_script::PostTableScriptRequest {
-                    table_definition_id: table, target_column: POSTED.into(), script: movement_script(&table_name), description: STOCK_SCRIPT_DESCRIPTION.into(),
-                }).await?;
-            }
-            bindings.push(binding);
-        }
+        starter_tables(&self.db_pool, &profile, &connection).await?;
         Ok(Response::new(self.workspace(&profile, &role).await?))
     }
 

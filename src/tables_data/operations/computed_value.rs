@@ -5,6 +5,34 @@ use crate::column_types::money::{
     money_from_decimal, parse_decimal_exact, round_money,
 };
 
+/// Who supplies the values of script-computed columns on a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ComputedValues {
+    /// The writer computed them, as the desktop app does; the server checks each one.
+    Supplied,
+    /// A server-side writer (the eshop exchange) has no script runtime of its
+    /// own. The server stores what the scripts compute for any value left out;
+    /// a value that is sent is still checked.
+    Server,
+}
+
+/// A script result as the request value the insert/update code expects for
+/// the column's SQL type.
+pub(super) fn request_value(sql_type: &str, value: &str) -> Result<prost_types::Value, Status> {
+    use prost_types::value::Kind;
+    let invalid = || crate::error::internal(format!("Script result '{value}' does not fit a {sql_type} column"));
+    let kind = if value.is_empty() {
+        Kind::NullValue(0)
+    } else {
+        match sql_type {
+            "BOOLEAN" => Kind::BoolValue(match value { "true" | "#true" => true, "false" | "#false" => false, _ => return Err(invalid()) }),
+            "INTEGER" | "BIGINT" => Kind::NumberValue(value.parse::<i64>().map_err(|_| invalid())? as f64),
+            _ => Kind::StringValue(value.to_string()),
+        }
+    };
+    Ok(prost_types::Value { kind: Some(kind) })
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ComparedValueSource {
     Request,
@@ -320,5 +348,70 @@ mod tests {
             .code(),
             tonic::Code::Internal
         );
+    }
+}
+
+#[cfg(test)]
+mod server_computed_tests {
+    use std::collections::HashMap;
+
+    use common::proto::komp_ac::{
+        table_definition::{ColumnDefinition, PostTableDefinitionRequest},
+        table_script::PostTableScriptRequest,
+        tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest},
+    };
+    use prost_types::{Value, value::Kind};
+
+    fn number(value: f64) -> Value {
+        Value { kind: Some(Kind::NumberValue(value)) }
+    }
+
+    /// The app supplies script-computed values and the server checks them; a
+    /// server-side writer may leave them out and the server stores the result.
+    #[sqlx::test(migrations = false)]
+    async fn server_side_writers_get_computed_values_filled(pool: sqlx::PgPool) {
+        crate::db::migrate(&pool).await.unwrap();
+        sqlx::query("INSERT INTO schemas (name) VALUES ('computed')").execute(&pool).await.unwrap();
+        let db = crate::db::DatabaseContext::uncached(pool.clone());
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "computed".into(), table_name: "items".into(),
+            columns: vec![
+                ColumnDefinition { name: "quantity".into(), field_type: "int".into(), ..Default::default() },
+                ColumnDefinition { name: "double".into(), field_type: "int".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        }).await.unwrap();
+        let table: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE table_name = 'items'").fetch_one(&pool).await.unwrap();
+        crate::table_script::post_table_script(&pool, PostTableScriptRequest {
+            table_definition_id: table, target_column: "double".into(), description: String::new(),
+            script: r#"(* (steel_get_column "items" "quantity") 2)"#.into(),
+        }).await.unwrap();
+        let (indexer, _indexed) = tokio::sync::mpsc::channel(64);
+        let request = |data: HashMap<String, Value>| PostTableDataRequest { profile_name: "computed".into(), table_name: "items".into(), data };
+        let read = |id: i64| crate::tables_data::operations::get_table_data(&db, GetTableDataRequest {
+            profile_name: "computed".into(), table_name: "items".into(), id });
+
+        // The app's path still requires the value.
+        let missing = super::super::post_table_data(&pool, request(HashMap::from([("quantity".into(), number(3.0))])), &indexer).await;
+        assert_eq!(missing.unwrap_err().code(), tonic::Code::InvalidArgument);
+
+        // A server-side writer gets it computed, and a value it does send is checked.
+        let actor = uuid::Uuid::new_v4();
+        let id = super::super::post_table_data_server_computed(&pool, request(HashMap::from([("quantity".into(), number(3.0))])),
+            actor, uuid::Uuid::new_v4(), &indexer).await.unwrap().inserted_id;
+        let row = read(id).await.unwrap();
+        assert_eq!(row.data["double"], "6");
+        let wrong = super::super::post_table_data_server_computed(&pool,
+            request(HashMap::from([("quantity".into(), number(3.0)), ("double".into(), number(7.0))])), actor, uuid::Uuid::new_v4(), &indexer).await;
+        // A sent value that differs from the script's result is a mismatch.
+        assert_eq!(wrong.unwrap_err().code(), tonic::Code::FailedPrecondition);
+
+        // Changing an input: the app must resend the result, the server refreshes it.
+        let revision: i64 = row.data["row_revision"].parse().unwrap();
+        let update = |revision: i64| PutTableDataRequest { profile_name: "computed".into(), table_name: "items".into(), id,
+            expected_revision: revision, data: HashMap::from([("quantity".into(), number(5.0))]) };
+        assert!(super::super::put_table_data_for_actor_timezone(&pool, update(revision), actor, &indexer, "UTC", None).await.is_err());
+        super::super::put_table_data_server_computed(&pool, update(revision), actor, &indexer, false, Vec::new()).await.unwrap();
+        assert_eq!(read(id).await.unwrap().data["double"], "10");
     }
 }

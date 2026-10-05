@@ -41,7 +41,7 @@ use crate::search::{
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use super::computed_value::{ComparedValueSource, values_match};
+use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
 use super::link_display::LinkDisplayCache;
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
@@ -110,6 +110,7 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
+        ComputedValues::Supplied,
     )
     .await
 }
@@ -163,6 +164,34 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
             request_hash,
         }),
         None,
+        ComputedValues::Supplied,
+    )
+    .await
+}
+
+/// An idempotent insert by a server-side writer. Script-computed columns it
+/// leaves out are filled with what the scripts compute; see [`ComputedValues`].
+pub(crate) async fn post_table_data_server_computed(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    actor_id: Uuid,
+    idempotency_key: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<PostTableDataResponse, Status> {
+    let request_hash = post_request_hash(&request, None)?;
+    post_table_data_with_script_engine(
+        db_pool,
+        request,
+        indexer_tx,
+        None,
+        true,
+        "UTC",
+        None,
+        None,
+        Some(actor_id),
+        Some(PostIdempotency { actor_id, key: idempotency_key, request_hash }),
+        None,
+        ComputedValues::Server,
     )
     .await
 }
@@ -246,6 +275,7 @@ async fn post_table_data_with_script_engine(
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     mut link_display_cache: Option<&mut LinkDisplayCache>,
+    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
@@ -263,6 +293,7 @@ async fn post_table_data_with_script_engine(
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
             None,
+            computed,
         )
         .await;
         match result {
@@ -311,6 +342,7 @@ pub(crate) async fn insert_table_data_row_in_transaction(
         None,
         link_display_cache,
         Some(transaction),
+        ComputedValues::Supplied,
     )
     .await
 }
@@ -330,6 +362,7 @@ async fn post_table_data_attempt(
     idempotency: Option<PostIdempotency>,
     mut link_display_cache: Option<&mut LinkDisplayCache>,
     mut external_transaction: Option<&mut Transaction<'_, Postgres>>,
+    computed: ComputedValues,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
 
@@ -682,10 +715,13 @@ async fn post_table_data_attempt(
             ))
         })?;
 
-        // All script target columns are required for INSERT operations
-        let user_value = string_data_for_scripts.get(&target_column).ok_or_else(|| {
-            crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-15659259e089", &[("v0", format!("{}", target_column))])
-        })?;
+        // Script target columns are required for INSERT, unless the server
+        // supplies computed values for this writer.
+        let user_value = match string_data_for_scripts.get(&target_column) {
+            Some(value) => Some(value.clone()),
+            None if computed == ComputedValues::Server => None,
+            None => return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-15659259e089", &[("v0", format!("{}", target_column))])),
+        };
 
         // Execute script to calculate expected value
         let phase_start = Instant::now();
@@ -733,8 +769,13 @@ async fn post_table_data_attempt(
             .pop()
             .ok_or_else(|| crate::error::internal("Script returned no values"))?;
 
+        let Some(user_value) = user_value else {
+            data.insert(target_column.clone(), request_value(target_sql_type, &expected_value)?);
+            string_data_for_scripts.insert(target_column, expected_value);
+            continue;
+        };
         if !values_match(
-            user_value,
+            &user_value,
             &expected_value,
             target_sql_type,
             target_mapping,

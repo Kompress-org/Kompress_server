@@ -43,7 +43,7 @@ use super::{
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
-use super::computed_value::{ComparedValueSource, values_match};
+use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -137,6 +137,37 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
+    put_table_data_retrying(db_pool, request, indexer_tx, user_timezone, phone_country, confirmed,
+        expected_affected_profiles, capability_options, selected_by_user_id, ComputedValues::Supplied).await
+}
+
+/// An update by a server-side writer. Script-computed columns it leaves out
+/// are stored as the scripts compute them; see [`ComputedValues`].
+pub(crate) async fn put_table_data_server_computed(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    actor_id: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    confirmed: bool,
+    expected_affected_profiles: Vec<String>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_retrying(db_pool, request, indexer_tx, "UTC", None, confirmed,
+        expected_affected_profiles, None, Some(actor_id), ComputedValues::Server).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn put_table_data_retrying(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    expected_affected_profiles: Vec<String>,
+    capability_options: Option<crate::capabilities::RowOptions>,
+    selected_by_user_id: Option<Uuid>,
+    computed: ComputedValues,
+) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
             db_pool,
@@ -148,6 +179,7 @@ pub(crate) async fn put_table_data_with_confirmation_for_timezone(
             &expected_affected_profiles,
             capability_options.clone(),
             selected_by_user_id,
+            computed,
         )
         .await;
         match result {
@@ -174,6 +206,7 @@ async fn put_table_data_attempt(
     expected_affected_profiles: &[String],
     capability_options: Option<crate::capabilities::RowOptions>,
     selected_by_user_id: Option<Uuid>,
+    computed: ComputedValues,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -694,6 +727,12 @@ async fn put_table_data_attempt(
                 target_mapping,
                 ComparedValueSource::StoredRow,
             )? {
+                // The server computes for this writer: store the new result.
+                if computed == ComputedValues::Server {
+                    data.insert(target_column.clone(), request_value(target_sql_type, &script_output)?);
+                    final_context_data.insert(target_column.clone(), script_output.clone());
+                    continue;
+                }
                 return Err(computed_value_mismatch_status(crate::i18n::text_args("server-detail-75555d3e4e5c", &[("v0", format!("{}", target_label)), ("v1", format!("{}", current_value)), ("v2", format!("{}", script_output)), ("v3", format!("{}", target_label))])));
             }
         }

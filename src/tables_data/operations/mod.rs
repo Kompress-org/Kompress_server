@@ -40,6 +40,8 @@ pub use post_table_data::{
     post_table_data,
     post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
 };
+pub(crate) use post_table_data::post_table_data_server_computed;
+pub(crate) use put_table_data::put_table_data_server_computed;
 pub use put_table_data::{
     put_table_data,
     put_table_data_confirmed_for_actor_timezone, put_table_data_confirmed_for_timezone,

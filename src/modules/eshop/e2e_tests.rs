@@ -32,6 +32,11 @@ use super::{model::{Manifest, Record}, storage, sync, transport::{Reply, Shop}};
 
 const PROFILE: &str = "eshop_e2e";
 
+/// The scenarios share one shop and run one at a time. The shop's feed waits
+/// for every older write transaction on its Postgres server, and a parallel
+/// test's migration is one, which would hold the feed back mid-scenario.
+static SHOP: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 struct Env { url: String, token: String, shop_db: sqlx::PgPool }
 
 fn env() -> Env {
@@ -110,10 +115,14 @@ async fn erp_row(db: &DatabaseContext, table: &str, id: i64) -> (HashMap<String,
 }
 
 async fn erp_edit(db: &DatabaseContext, indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>, table: &str, id: i64, column: &str, value: &str) {
+    erp_set(db, indexer, table, id, column, Kind::StringValue(value.into())).await;
+}
+
+async fn erp_set(db: &DatabaseContext, indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>, table: &str, id: i64, column: &str, value: Kind) {
     let (_, revision) = erp_row(db, table, id).await;
     super::mapping::put_confirming(db, PutTableDataRequest {
         profile_name: PROFILE.into(), table_name: table.into(), id, expected_revision: revision,
-        data: HashMap::from([(column.to_string(), Value { kind: Some(Kind::StringValue(value.into())) })]),
+        data: HashMap::from([(column.to_string(), Value { kind: Some(value) })]),
     }, Uuid::new_v4(), indexer).await.unwrap();
 }
 
@@ -130,16 +139,28 @@ async fn column_id(db: &DatabaseContext, table: i64, name: &str) -> String {
 #[sqlx::test(migrations = false)]
 #[ignore = "needs a running shop; see the module documentation"]
 async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
+    let _shop = SHOP.lock().await;
+    // The scenario is one long future; keep it off the test thread's stack.
+    Box::pin(exchange(pool)).await;
+}
+
+struct Setup { env: Env, db: DatabaseContext, schema: i64, indexer: tokio::sync::mpsc::Sender<crate::search::IndexCommand>, website: Website }
+
+/// A profile with the eshop module, connected to the running shop at its
+/// current head (the shop's test database keeps older records).
+async fn connect(pool: &sqlx::PgPool) -> Setup {
     let env = env();
-    crate::db::migrate(&pool).await.unwrap();
-    sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(PROFILE).execute(&pool).await.unwrap();
+    crate::db::migrate(pool).await.unwrap();
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)").bind(PROFILE).execute(pool).await.unwrap();
     let db = DatabaseContext::uncached(pool.clone());
     crate::capabilities::runtime::configuration::set_configuration(&db, SetModuleConfigurationRequest {
         data_access_updates: Vec::new(), accounting_currency: String::new(), enabled_modules: vec![super::ID.into()],
         scope: Some(ModuleScope { target: Some(module_scope::Target::ProfileName(PROFILE.into())) }),
     }).await.unwrap();
-    let (indexer, _indexed) = tokio::sync::mpsc::channel(1024);
-    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1").bind(PROFILE).fetch_one(&pool).await.unwrap();
+    let (indexer, indexed) = tokio::sync::mpsc::channel(1024);
+    // Search indexing is not under test; keep the queue drained.
+    tokio::spawn(async move { let mut indexed = indexed; while indexed.recv().await.is_some() {} });
+    let schema: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1").bind(PROFILE).fetch_one(pool).await.unwrap();
 
     // Connect: the manifest names the shop database.
     let shop = Shop::new(&env.url, env.token.clone()).unwrap();
@@ -147,7 +168,7 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
     assert_eq!(manifest.protocol, 2);
     sqlx::query("INSERT INTO eshop_connections (schema_id, endpoint, token, instance_id, manifest) VALUES ($1, $2, $3, $4, $5)")
         .bind(schema).bind(&env.url).bind(&env.token).bind(&manifest.instance_id).bind(serde_json::to_value(&manifest).unwrap())
-        .execute(&pool).await.unwrap();
+        .execute(pool).await.unwrap();
     // Start from the shop's current head: the test database has old records.
     let mut cursor = "0.0".to_string();
     loop {
@@ -156,8 +177,14 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
         cursor = page.cursor;
         if !page.has_more { break; }
     }
-    sqlx::query("UPDATE eshop_connections SET cursor = $2 WHERE schema_id = $1").bind(schema).bind(&cursor).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE eshop_connections SET cursor = $2 WHERE schema_id = $1").bind(schema).bind(&cursor).execute(pool).await.unwrap();
     let website = Website { shop: Shop::new(&env.url, env.token.clone()).unwrap().for_instance(&manifest.instance_id) };
+
+    Setup { env, db, schema, indexer, website }
+}
+
+async fn exchange(pool: sqlx::PgPool) {
+    let Setup { env, db, schema, indexer, website } = connect(&pool).await;
 
     // ERP tables: products, and variants with stock as a quantity ledger.
     let text = |name: &str| ColumnDefinition { name: name.into(), field_type: "text".into(), ..Default::default() };
@@ -223,7 +250,10 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
     let variant = website.create("product_variants", json!({ "product_id": product.key, "label": "Box", "price_cents": "1250" })).await;
     website.create("stock_movements", json!({ "variant_id": variant.key, "delta": "7", "note": "opening" })).await;
     website.sell(&env.shop_db, &variant.key, 2).await;
-    assert!(receive_all(&db, &indexer).await >= 4);
+    let received = receive_all(&db, &indexer).await;
+    let waiting: Vec<(String, String, Option<String>)> = sqlx::query_as("SELECT resource, state, explanation FROM eshop_inbox WHERE state <> 'applied'")
+        .fetch_all(&pool).await.unwrap();
+    assert!(received >= 4 && waiting.is_empty(), "received {received}; waiting {waiting:?}");
     let product_row = row_of(&db, "products", &product.key).await;
     let variant_row = row_of(&db, "product_variants", &variant.key).await;
     let (data, _) = erp_row(&db, "products", product_row).await;
@@ -269,6 +299,8 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
         profile_name: PROFILE.into(), table_name: "movements".into(), data: HashMap::from([
             ("Variant".to_string(), Value { kind: Some(Kind::StringValue(variant_row.to_string())) }),
             ("Quantity".to_string(), Value { kind: Some(Kind::NumberValue(10.0)) }),
+            // The desktop app computes the script column; the server checks it.
+            ("Posted".to_string(), Value { kind: Some(Kind::NumberValue(10.0)) }),
         ]),
     }, &indexer).await.unwrap().inserted_id;
     assert_eq!(outbox_state(&db, "movements", receipt).await.as_deref(), Some("pending"));
@@ -282,7 +314,7 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
     assert_eq!(data["Stock"], "15");
     assert_eq!(data["Shop stock"], "15");
     // A sent movement cannot change in the shop; the edit is listed as refused.
-    erp_edit(&db, &indexer, "movements", receipt, "Quantity", "12").await;
+    erp_set(&db, &indexer, "movements", receipt, "Quantity", Kind::NumberValue(12.0)).await;
     assert_eq!(flush(&db, &indexer).await.unwrap().attention, 1);
     assert_eq!(outbox_state(&db, "movements", receipt).await.as_deref(), Some("rejected"));
     assert_eq!(website.get("product_variants", &variant.key).await.data["stock"].as_deref(), Some("15"));
@@ -327,4 +359,49 @@ async fn exchange_with_a_running_shop(pool: sqlx::PgPool) {
     assert!(retrying.pending >= 1);
     assert!(worker.next_retry(schema).is_some());
     assert_eq!(outbox_state(&db, "variants", variant_row).await.as_deref(), Some("pending"));
+}
+
+#[sqlx::test(migrations = false)]
+#[ignore = "needs a running shop; see the module documentation"]
+async fn starter_tables_take_stock_from_movements(pool: sqlx::PgPool) {
+    let _shop = SHOP.lock().await;
+    Box::pin(starter(pool)).await;
+}
+
+/// The starter tables bind every resource; the generated movements script
+/// keeps the ERP's stock ledger in step with the shop's movements.
+async fn starter(pool: sqlx::PgPool) {
+    let Setup { env, db, indexer, website, .. } = connect(&pool).await;
+    let connection = storage::connection(&db, PROFILE).await.unwrap();
+    super::grpc::starter_tables(&db, PROFILE, &connection).await.unwrap();
+
+    let slug = format!("starter-{}", Uuid::new_v4().simple());
+    let product = website.create("products", json!({ "name": "Starter product", "slug": slug, "published": "true" })).await;
+    let variant = website.create("product_variants", json!({ "product_id": product.key, "label": "Each", "price_cents": "990" })).await;
+    website.create("stock_movements", json!({ "variant_id": variant.key, "delta": "6" })).await;
+    website.sell(&env.shop_db, &variant.key, 1).await;
+    receive_all(&db, &indexer).await;
+    let waiting: Vec<(String, Option<String>)> = sqlx::query_as("SELECT resource, explanation FROM eshop_inbox WHERE state <> 'applied'")
+        .fetch_all(&pool).await.unwrap();
+    assert!(waiting.is_empty(), "{waiting:?}");
+    let variant_row = row_of(&db, "product_variants", &variant.key).await;
+    let (data, _) = erp_row(&db, "shop_product_variants", variant_row).await;
+    assert_eq!(data["stock"], "5");
+    assert_eq!(data["shop_stock"], "5");
+
+    // A goods receipt in the starter movements table reaches the shop.
+    let receipt = crate::tables_data::operations::post_table_data(&pool, PostTableDataRequest {
+        profile_name: PROFILE.into(), table_name: "shop_stock_movements".into(), data: HashMap::from([
+            ("shop_variant_id".to_string(), Value { kind: Some(Kind::StringValue(variant_row.to_string())) }),
+            ("shop_delta".to_string(), Value { kind: Some(Kind::NumberValue(4.0)) }),
+            ("posted".to_string(), Value { kind: Some(Kind::NumberValue(4.0)) }),
+        ]),
+    }, &indexer).await.unwrap().inserted_id;
+    assert!(receipt > 0);
+    flush(&db, &indexer).await.unwrap();
+    assert_eq!(website.get("product_variants", &variant.key).await.data["stock"].as_deref(), Some("9"));
+    receive_all(&db, &indexer).await;
+    let (data, _) = erp_row(&db, "shop_product_variants", variant_row).await;
+    assert_eq!(data["stock"], "9");
+    assert_eq!(data["shop_stock"], "9");
 }
