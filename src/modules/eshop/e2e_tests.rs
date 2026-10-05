@@ -58,6 +58,11 @@ impl Website {
             Reply::Stale(_) => panic!("create cannot be stale"),
         }
     }
+    async fn delete(&self, resource: &str, key: &str) {
+        let version = self.get(resource, key).await.version.parse::<i64>().unwrap();
+        let reply = self.shop.write::<Record>(Method::DELETE, &format!("records/{resource}/{key}"), Uuid::new_v4(), Some(version), None).await.unwrap();
+        assert!(matches!(reply, Reply::Done(_)));
+    }
     async fn get(&self, resource: &str, key: &str) -> Record {
         self.shop.get(&format!("records/{resource}/{key}"), &[]).await.unwrap()
     }
@@ -105,6 +110,11 @@ async fn row_of(db: &DatabaseContext, resource: &str, key: &str) -> i64 {
 async fn row_of_resource_key(db: &DatabaseContext, resource: &str, row: i64) -> String {
     sqlx::query_scalar("SELECT shop_key FROM eshop_records WHERE resource = $1 AND row_id = $2")
         .bind(resource).bind(row).fetch_one(db.pool()).await.unwrap()
+}
+
+async fn erp_row_exists(db: &DatabaseContext, table: &str, id: i64) -> bool {
+    crate::tables_data::operations::get_table_data(db, common::proto::komp_ac::tables_data::GetTableDataRequest {
+        profile_name: PROFILE.into(), table_name: table.into(), id }).await.is_ok()
 }
 
 async fn erp_row(db: &DatabaseContext, table: &str, id: i64) -> (HashMap<String, String>, i64) {
@@ -283,16 +293,30 @@ async fn exchange(pool: sqlx::PgPool) {
     let (data, _) = erp_row(&db, "products", product_row).await;
     assert_eq!(data["Published"], "false");
 
-    // 4. The same field changed on both sides waits for review; nothing is overwritten.
-    website.edit("products", &product.key, json!({ "name": "Website wins?" })).await;
+    // 4. The same field changed on both sides waits for review; nothing is
+    //    overwritten. The shop's other change applies at once.
+    website.edit("products", &product.key, json!({ "name": "Website wins?", "published": "true" })).await;
     erp_edit(&db, &indexer, "products", product_row, "Name", "ERP wins?").await;
     let report = flush(&db, &indexer).await.unwrap();
     assert_eq!(report.attention, 1);
     assert_eq!(outbox_state(&db, "products", product_row).await.as_deref(), Some("conflict"));
     assert_eq!(website.get("products", &product.key).await.data["name"].as_deref(), Some("Website wins?"));
-    let conflicts: i64 = sqlx::query_scalar("SELECT count(*) FROM eshop_inbox WHERE schema_id = $1 AND state = 'conflict'")
+    let (data, _) = erp_row(&db, "products", product_row).await;
+    assert_eq!(data["Published"], "true");
+    assert_eq!(data["Name"], "ERP wins?");
+    let (conflict, fields): (i64, serde_json::Value) = sqlx::query_as("SELECT id, conflict_fields FROM eshop_inbox WHERE schema_id = $1 AND state = 'conflict'")
         .bind(schema).fetch_one(&pool).await.unwrap();
-    assert_eq!(conflicts, 1);
+    assert_eq!(fields, json!([{ "name": "name", "erp": "ERP wins?", "shop": "Website wins?" }]));
+    // Deciding the field for the ERP sends the ERP's name over the shop's.
+    let payload: serde_json::Value = sqlx::query_scalar("SELECT payload FROM eshop_inbox WHERE id = $1").bind(conflict).fetch_one(&pool).await.unwrap();
+    let change: super::model::Change = serde_json::from_value(payload).unwrap();
+    let connection = storage::connection(&db, PROFILE).await.unwrap();
+    sync::resolve_fields(&db, PROFILE, None, Uuid::nil(), &indexer, &connection, conflict, &change, &[]).await.unwrap();
+    sqlx::query("UPDATE eshop_outbox SET state = 'pending' WHERE state = 'conflict'").execute(&pool).await.unwrap();
+    flush(&db, &indexer).await.unwrap();
+    let shop_product = website.get("products", &product.key).await;
+    assert_eq!(shop_product.data["name"].as_deref(), Some("ERP wins?"));
+    assert_eq!(shop_product.data["published"].as_deref(), Some("true"));
 
     // 5. A goods receipt recorded in the ERP is sent to the shop as a movement, once.
     let receipt = crate::tables_data::operations::post_table_data(&pool, PostTableDataRequest {
@@ -388,6 +412,18 @@ async fn starter(pool: sqlx::PgPool) {
     let (data, _) = erp_row(&db, "shop_product_variants", variant_row).await;
     assert_eq!(data["stock"], "5");
     assert_eq!(data["shop_stock"], "5");
+
+    // A relationship deleted in the shop is removed in the ERP without review.
+    let tag = website.create("product_tags", json!({ "name": "Tagged", "slug": format!("tag-{}", Uuid::new_v4().simple()) })).await;
+    let link = website.create("product_product_tags", json!({ "product_id": product.key, "product_tag_id": tag.key })).await;
+    receive_all(&db, &indexer).await;
+    let link_row = row_of(&db, "product_product_tags", &link.key).await;
+    assert!(erp_row_exists(&db, "shop_product_product_tags", link_row).await);
+    website.delete("product_product_tags", &link.key).await;
+    receive_all(&db, &indexer).await;
+    assert!(!erp_row_exists(&db, "shop_product_product_tags", link_row).await);
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM eshop_inbox WHERE state <> 'applied'").fetch_one(&pool).await.unwrap();
+    assert_eq!(waiting, 0);
 
     // A goods receipt in the starter movements table reaches the shop.
     let receipt = crate::tables_data::operations::post_table_data(&pool, PostTableDataRequest {

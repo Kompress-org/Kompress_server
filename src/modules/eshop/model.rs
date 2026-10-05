@@ -15,6 +15,9 @@ pub(super) struct Field {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Resource {
     pub name: String, pub fields: Vec<Field>, pub keys: Vec<String>, pub create: bool, pub delete: bool,
+    /// A relationship record: a shop deletion removes the ERP copy without review.
+    #[serde(default)]
+    pub link: bool,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Manifest { pub protocol: u32, pub instance_id: String, pub resources: Vec<Resource> }
@@ -38,10 +41,16 @@ pub(super) fn number(value: &str) -> Result<i64, Status> {
     value.parse::<i64>().ok().filter(|n| *n >= 0).ok_or_else(|| Status::invalid_argument("Invalid eshop identifier or revision"))
 }
 
+/// The outcome of a three-way merge: every field changed on one side only is
+/// taken from that side; a field both sides changed keeps the ERP value in
+/// `fields` and is listed in `conflicts` for a person to decide.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Merged { pub fields: Fields, pub conflicts: Vec<String> }
+
 // A three-way merge keeps independent ERP edits. Conflicting edits remain for
 // explicit resolution instead of choosing an arbitrary last writer.
-pub(super) fn merge(base: &Fields, erp: &Fields, shop: &Fields) -> Result<Fields, Vec<String>> {
-    let mut result = erp.clone();
+pub(super) fn merge(base: &Fields, erp: &Fields, shop: &Fields) -> Merged {
+    let mut fields = erp.clone();
     let mut conflicts = Vec::new();
     for (field, incoming) in shop {
         if base.get(field) == Some(incoming) { continue; }
@@ -53,12 +62,12 @@ pub(super) fn merge(base: &Fields, erp: &Fields, shop: &Fields) -> Result<Fields
         }
         if erp.get(field) == Some(incoming) { continue; }
         if erp.get(field) == base.get(field) {
-            result.insert(field.clone(), incoming.clone());
+            fields.insert(field.clone(), incoming.clone());
         } else {
             conflicts.push(field.clone());
         }
     }
-    if conflicts.is_empty() { Ok(result) } else { Err(conflicts) }
+    Merged { fields, conflicts }
 }
 
 #[cfg(test)]
@@ -69,23 +78,26 @@ mod tests {
     }
     #[test]
     fn merges_independent_edits_and_rejects_competing_edits() {
-        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("A", "20")).unwrap(), fields("B", "20"));
-        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("C", "10")).unwrap_err(), vec!["name"]);
-        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("B", "10")).unwrap(), fields("B", "10"));
+        let clean = |fields| Merged { fields, conflicts: Vec::new() };
+        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("A", "20")), clean(fields("B", "20")));
+        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("B", "10")), clean(fields("B", "10")));
+        // The competing name waits with the ERP value; the shop's price change still applies.
+        assert_eq!(merge(&fields("A", "10"), &fields("B", "10"), &fields("C", "20")),
+            Merged { fields: fields("B", "20"), conflicts: vec!["name".into()] });
     }
     #[test]
     fn competing_stock_snapshots_require_review_even_when_quantities_match() {
         let stock = |n: &str| Fields::from([("stock".into(), Some(n.into()))]);
-        assert!(merge(&stock("10"), &stock("12"), &stock("8")).is_err());
-        assert!(merge(&stock("10"), &stock("8"), &stock("8")).is_err());
-        assert_eq!(merge(&stock("10"), &stock("10"), &stock("8")).unwrap(), stock("8"));
-        assert!(merge(&stock("10"), &stock("1"), &stock("8")).is_err());
+        assert!(!merge(&stock("10"), &stock("12"), &stock("8")).conflicts.is_empty());
+        assert!(!merge(&stock("10"), &stock("8"), &stock("8")).conflicts.is_empty());
+        assert_eq!(merge(&stock("10"), &stock("10"), &stock("8")).fields, stock("8"));
+        assert!(!merge(&stock("10"), &stock("1"), &stock("8")).conflicts.is_empty());
     }
     #[test]
     fn null_and_empty_are_distinct_and_identifiers_are_exact() {
         let base = Fields::from([("description".into(), None)]);
         let shop = Fields::from([("description".into(), Some(String::new()))]);
-        assert_eq!(merge(&base, &base, &shop).unwrap(), shop);
+        assert_eq!(merge(&base, &base, &shop).fields, shop);
         assert_eq!(number("9007199254740993").unwrap(), 9007199254740993);
         assert!(number("-1").is_err());
     }

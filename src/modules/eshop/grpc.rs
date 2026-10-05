@@ -133,7 +133,7 @@ impl EshopService {
                     } as i32 }).collect() }).collect();
         }
         result.bindings = storage::bindings(&self.db_pool, schema).await?.into_iter().filter(|b| result.tables.iter().any(|t| t.id == b.table_id)).collect();
-        let conflicts = sqlx::query("SELECT i.id, i.resource, i.shop_key, i.shop_revision, i.explanation, b.table_id, r.row_id
+        let conflicts = sqlx::query("SELECT i.id, i.resource, i.shop_key, i.shop_revision, i.explanation, i.conflict_fields, b.table_id, r.row_id
             FROM eshop_inbox i LEFT JOIN eshop_bindings b ON b.schema_id = i.schema_id AND b.resource = i.resource
             LEFT JOIN eshop_records r ON r.schema_id = i.schema_id AND r.resource = i.resource AND r.shop_key = i.shop_key
             WHERE i.schema_id = $1 AND i.state <> 'applied' AND i.explanation IS NOT NULL ORDER BY i.id LIMIT 200")
@@ -144,7 +144,14 @@ impl EshopService {
             result.conflicts.push(api::Conflict { id: row.try_get::<i64, _>("id").map_err(crate::error::internal)?.to_string(),
                 resource: row.try_get("resource").map_err(crate::error::internal)?, shop_key: row.try_get("shop_key").map_err(crate::error::internal)?, table_id,
                 row_id: row.try_get::<Option<i64>, _>("row_id").map_err(crate::error::internal)?.map(|v| v.to_string()).unwrap_or_default(),
-                explanation: row.try_get("explanation").map_err(crate::error::internal)?, shop_revision: row.try_get::<i64, _>("shop_revision").map_err(crate::error::internal)?.to_string() });
+                explanation: row.try_get("explanation").map_err(crate::error::internal)?, shop_revision: row.try_get::<i64, _>("shop_revision").map_err(crate::error::internal)?.to_string(),
+                fields: row.try_get::<Option<serde_json::Value>, _>("conflict_fields").map_err(crate::error::internal)?
+                    .and_then(|fields| fields.as_array().cloned()).unwrap_or_default().into_iter().map(|field| {
+                        let text = |side: &str| field[side].as_str().map(str::to_string);
+                        api::ConflictField { name: field["name"].as_str().unwrap_or_default().into(),
+                            erp_empty: text("erp").is_none(), shop_empty: text("shop").is_none(),
+                            erp: text("erp").unwrap_or_default(), shop: text("shop").unwrap_or_default() }
+                    }).collect() });
         }
         result.pending = sqlx::query_scalar::<_, i64>("SELECT count(*) FROM eshop_outbox WHERE schema_id = $1 AND state = 'pending'")
             .bind(schema).fetch_one(&self.db_pool).await.map_err(crate::error::internal)? as i32;
@@ -349,28 +356,40 @@ impl Eshop for EshopService {
         rbac::authorize_catalogue_on(&mut permissions, &role, table_id, action::UPDATE).await?;
         drop(permissions);
         let version = change.version.as_deref().map(model::number).transpose()?.unwrap_or(0);
-        match resolution {
-            api::Resolution::UseShop if change.data.is_some() => {
-                sync::apply_event(&self.db_pool, &input.profile_name, Some(&role), actor, &self.indexer_tx, &connection, event, &change, true).await?;
-            },
-            api::Resolution::UseShop | api::Resolution::UseErp => {
-                // Accept the shop's state as the new common ground; with UseErp the
-                // ERP values are then sent over it, guarded by the shop's version.
-                let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
-                let row_id: Option<i64> = sqlx::query_scalar("UPDATE eshop_records SET shop_revision = $4, baseline = $5,
-                    erp_revision = CASE WHEN $6 THEN NULL ELSE erp_revision END
-                    WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 RETURNING row_id")
-                    .bind(connection.schema).bind(&change.resource).bind(&change.key).bind(version)
-                    .bind(serde_json::to_value(&change.data).map_err(crate::error::internal)?).bind(resolution == api::Resolution::UseErp)
-                    .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.flatten();
-                sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL WHERE id = $1")
-                    .bind(event).execute(&mut *tx).await.map_err(crate::error::internal)?;
-                if let (api::Resolution::UseErp, Some(row_id)) = (resolution, row_id) {
-                    sync::mark(&mut tx, connection.schema, table_id, row_id, &change.resource, Some(actor)).await?;
+        if !input.fields.is_empty() {
+            let mut take_shop = Vec::new();
+            for choice in &input.fields {
+                match api::Resolution::try_from(choice.resolution).map_err(|_| Status::invalid_argument("Unknown resolution"))? {
+                    api::Resolution::UseShop => take_shop.push(choice.name.clone()),
+                    api::Resolution::UseErp => {},
+                    api::Resolution::Unspecified => return Err(Status::invalid_argument(format!("Choose a value for {}", choice.name))),
                 }
-                tx.commit().await.map_err(crate::error::internal)?;
-            },
-            api::Resolution::Unspecified => return Err(Status::invalid_argument("Choose a resolution")),
+            }
+            sync::resolve_fields(&self.db_pool, &input.profile_name, Some(&role), actor, &self.indexer_tx, &connection, event, &change, &take_shop).await?;
+        } else {
+            match resolution {
+                api::Resolution::UseShop if change.data.is_some() => {
+                    Box::pin(sync::apply_event(&self.db_pool, &input.profile_name, Some(&role), actor, &self.indexer_tx, &connection, event, &change, true)).await?;
+                },
+                api::Resolution::UseShop | api::Resolution::UseErp => {
+                    // Accept the shop's state as the new common ground; with UseErp the
+                    // ERP values are then sent over it, guarded by the shop's version.
+                    let mut tx = self.db_pool.begin().await.map_err(crate::error::internal)?;
+                    let row_id: Option<i64> = sqlx::query_scalar("UPDATE eshop_records SET shop_revision = $4, baseline = $5,
+                        erp_revision = CASE WHEN $6 THEN NULL ELSE erp_revision END
+                        WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 RETURNING row_id")
+                        .bind(connection.schema).bind(&change.resource).bind(&change.key).bind(version)
+                        .bind(serde_json::to_value(&change.data).map_err(crate::error::internal)?).bind(resolution == api::Resolution::UseErp)
+                        .fetch_optional(&mut *tx).await.map_err(crate::error::internal)?.flatten();
+                    sqlx::query("UPDATE eshop_inbox SET state = 'applied', explanation = NULL WHERE id = $1")
+                        .bind(event).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                    if let (api::Resolution::UseErp, Some(row_id)) = (resolution, row_id) {
+                        sync::mark(&mut tx, connection.schema, table_id, row_id, &change.resource, Some(actor)).await?;
+                    }
+                    tx.commit().await.map_err(crate::error::internal)?;
+                },
+                api::Resolution::Unspecified => return Err(Status::invalid_argument("Choose a resolution")),
+            }
         }
         // A send that stopped on this conflict may continue now.
         sqlx::query("UPDATE eshop_outbox SET state = 'pending', explanation = NULL WHERE schema_id = $1 AND state = 'conflict'

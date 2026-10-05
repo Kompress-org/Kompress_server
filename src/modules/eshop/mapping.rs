@@ -225,7 +225,7 @@ mod tests {
         let (table, version): (i64, i64) = sqlx::query_as("SELECT id, row_revision FROM table_definitions WHERE schema_id = $1 AND table_name = 'products'")
             .bind(schema).fetch_one(&pool).await.unwrap();
         let columns = load_table_column_mappings(&pool, table, &[]).await.unwrap();
-        let resource = Resource { name: "products".into(), create: true, delete: true, keys: vec!["id".into()], fields: vec![
+        let resource = Resource { name: "products".into(), create: true, delete: true, link: false, keys: vec!["id".into()], fields: vec![
             model::Field { name: "id".into(), kind: model::FieldKind::Integer, writable: false, nullable: false, required_on_create: false, reference: None },
             model::Field { name: "name".into(), kind: model::FieldKind::Text, writable: true, nullable: false, required_on_create: true, reference: None },
             model::Field { name: "price_cents".into(), kind: model::FieldKind::Integer, writable: true, nullable: false, required_on_create: true, reference: None },
