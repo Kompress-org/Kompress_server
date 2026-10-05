@@ -3,6 +3,8 @@ use crate::modules::accounting::capability::AccountingCapability;
 use crate::modules::exchange_rates::application::capability::ExchangeRatesCapability;
 
 static MODULES: &[Module] = &[
+    #[cfg(feature = "custom_eshop")]
+    Module::Eshop(crate::modules::eshop::EshopCapability),
     Module::Sales(crate::modules::sales::SalesCapability),
     Module::BankReconciliation(crate::modules::bank_reconciliation::BankReconciliationCapability),
     Module::Companies(crate::modules::companies::CompaniesCapability(common::proto::komp_ac::companies::CompanyDirectory::International)),

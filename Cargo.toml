@@ -6,6 +6,7 @@ license = "AGPL-3.0-or-later"
 
 [features]
 default = []
+custom_eshop = ["common/custom_eshop"]
 full = ["datafusion", "tantivy"]
 full-embed = ["full", "embedded-postgres"]
 datafusion = ["dep:datafusion", "dep:datafusion-table-providers"]

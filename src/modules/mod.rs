@@ -11,3 +11,27 @@ pub mod inventory_valuation;
 pub mod bank_reconciliation;
 
 pub mod sales;
+
+#[cfg(feature = "custom_eshop")]
+pub mod eshop;
+
+#[cfg(not(feature = "custom_eshop"))]
+pub mod eshop {
+    use crate::capabilities::contracts::Capability;
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct EshopCapability;
+
+    impl Capability for EshopCapability {
+        type ValueBinding = ();
+        type IndexProjection = ();
+        type PublicProjection = ();
+        type ProfileBlueprint = ();
+        type DefinitionState = ();
+        type WriteState = ();
+        type WriteOutput = ();
+        type RowOptions = ();
+
+        fn id(&self) -> &'static str { "eshop" }
+    }
+}

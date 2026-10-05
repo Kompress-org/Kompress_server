@@ -1,0 +1,242 @@
+use std::collections::{HashMap, HashSet};
+use common::proto::komp_ac::{eshop as api, tables_data::{GetTableDataRequest, PostTableDataRequest, PutTableDataRequest}};
+use crate::catalog::shared::{column_mapping::{load_table_column_mappings, TableColumnMapping}, table_source};
+use crate::db::DatabaseContext;
+use prost_types::{Value, value::Kind};
+use rust_decimal::{Decimal, prelude::ToPrimitive};
+use tonic::Status;
+use super::{model::{self, Fields, Resource}, storage};
+
+pub(super) struct Mapping {
+    pub schema: i64,
+    pub binding: api::Binding,
+    pub resource: Resource,
+    pub table_name: String,
+    pub columns: Vec<TableColumnMapping>,
+}
+
+impl Mapping {
+    pub async fn load(db: &DatabaseContext, schema: i64, resource: &Resource, binding: api::Binding) -> Result<Self, Status> {
+        let id = model::number(&binding.table_id)?;
+        let source = table_source::load(db, id).await?;
+        if source.schema_id != schema { return Err(Status::invalid_argument("Binding table belongs to another profile")); }
+        let columns = load_table_column_mappings(db, id, &[]).await.map_err(crate::error::internal)?;
+        let mut names = HashSet::new();
+        let mut ids = HashSet::new();
+        for field in &binding.fields {
+            if !names.insert(&field.field) || !ids.insert(&field.column_id) { return Err(Status::invalid_argument("Duplicate eshop field binding")); }
+            let source_field = resource.fields.iter().find(|f| f.name == field.field).ok_or_else(|| Status::invalid_argument("Unknown shop field"))?;
+            let column = columns.iter().find(|c| c.id.to_string() == field.column_id).ok_or_else(|| Status::invalid_argument("Unknown table column"))?;
+            let conversion = api::Conversion::try_from(field.conversion).map_err(|_| Status::invalid_argument("Unknown field conversion"))?;
+            match conversion {
+                api::Conversion::Direct => {
+                    let expected = match source_field.kind { model::FieldKind::Text => "TEXT", model::FieldKind::Integer => "BIGINT",
+                        model::FieldKind::Boolean => "BOOLEAN", model::FieldKind::Timestamp => "TIMESTAMPTZ" };
+                    let actual = crate::table_definition::models::map_field_type(&column.field_type)?;
+                    if source_field.kind == model::FieldKind::Timestamp
+                        && crate::column_types::temporal::TemporalType::parse(&column.field_type)?.precision() != 6 {
+                        return Err(Status::invalid_argument("Shop timestamps require an instant(6) column to preserve microseconds"));
+                    }
+                    if actual != expected && !(expected == "BIGINT" && actual == "INTEGER") && !(expected == "TIMESTAMPTZ" && actual.starts_with("TIMESTAMPTZ")) {
+                        return Err(Status::invalid_argument(format!("{} requires a compatible {} column", field.field, expected)));
+                    }
+                },
+                api::Conversion::EurCents => {
+                    if !field.field.ends_with("_cents") || column.currency.as_deref() != Some("EUR") || !column.field_type.starts_with("money") {
+                        return Err(Status::invalid_argument("Cent conversion requires an EUR money column"));
+                    }
+                },
+                api::Conversion::RecordLink => {
+                    let target = source_field.reference.as_ref().ok_or_else(|| Status::invalid_argument("This field is not a record reference"))?;
+                    let expected_target = if *target == resource.name { id } else { model::number(&storage::binding(db, schema, target).await?.table_id)? };
+                    let target_id: Option<i64> = sqlx::query_scalar("SELECT linked_table_id FROM table_definition_links WHERE column_id = $1")
+                        .bind(column.id).fetch_optional(db).await.map_err(crate::error::internal)?;
+                    if target_id != Some(expected_target) { return Err(Status::invalid_argument("Link target does not match the resource binding")); }
+                },
+                api::Conversion::Unspecified => return Err(Status::invalid_argument("Choose a field conversion")),
+            }
+        }
+        if binding.fields.is_empty() { return Err(Status::invalid_argument("Bind at least one field")); }
+        Ok(Self { schema, binding, resource: resource.clone(), table_name: source.relation, columns })
+    }
+
+    fn column(&self, binding: &api::FieldBinding) -> Result<&TableColumnMapping, Status> {
+        self.columns.iter().find(|c| c.id.to_string() == binding.column_id).ok_or_else(|| Status::failed_precondition("Bound column no longer exists"))
+    }
+
+    pub async fn existing_row(&self, db: &DatabaseContext, key: &str) -> Result<Option<i64>, Status> {
+        if self.resource.keys != ["id"] { return Ok(None); }
+        let Some(binding) = self.binding.fields.iter().find(|f| f.field == "id" && f.conversion == api::Conversion::Direct as i32) else { return Ok(None); };
+        let column = self.column(binding)?;
+        let source = table_source::load(db, model::number(&self.binding.table_id)?).await?;
+        let rows: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT id FROM {} WHERE NOT deleted AND {}::BIGINT = $1 LIMIT 2",
+            source.read_sql(), table_source::quote(&column.physical_name))))
+            .bind(model::number(key)?).fetch_all(db).await.map_err(crate::error::internal)?;
+        if rows.len() > 1 { return Err(Status::aborted("Several ERP records have this shop ID; correct the duplicate identifiers")); }
+        Ok(rows.first().copied())
+    }
+
+    pub async fn read(&self, db: &DatabaseContext, profile: &str, id: i64) -> Result<(Fields, i64), Status> {
+        let row = crate::tables_data::operations::get_table_data(db, GetTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), id }).await?;
+        let revision = row.data.get("row_revision").ok_or_else(|| Status::data_loss("ERP row has no revision"))?.parse::<i64>().map_err(crate::error::internal)?;
+        let mut data = Fields::new();
+        for binding in &self.binding.fields {
+            let column = self.column(binding)?;
+            let field = self.resource.fields.iter().find(|f| f.name == binding.field).unwrap();
+            let raw = row.data.get(&column.display_name).ok_or_else(|| Status::data_loss("ERP response omitted a bound column"))?;
+            let value = if raw.is_empty() && (field.nullable || !field.writable) { None } else {
+                Some(match api::Conversion::try_from(binding.conversion).map_err(crate::error::internal)? {
+                    api::Conversion::Direct => match field.kind {
+                        model::FieldKind::Boolean => match raw.as_str() { "true" | "t" => "true".into(), "false" | "f" => "false".into(), _ => return Err(Status::data_loss("Invalid ERP boolean")) },
+                        model::FieldKind::Timestamp => raw.parse::<jiff::Timestamp>().map_err(crate::error::internal)?.to_string(),
+                        _ => raw.clone(),
+                    },
+                    api::Conversion::EurCents => to_cents(raw)?,
+                    api::Conversion::RecordLink => sqlx::query_scalar::<_, String>("SELECT shop_key FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND row_id = $3")
+                        .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(model::number(raw)?).fetch_optional(db).await.map_err(crate::error::internal)?
+                        .ok_or_else(|| Status::failed_precondition(format!("Publish the linked {} record first", field.reference.as_ref().unwrap())))?,
+                    api::Conversion::Unspecified => return Err(Status::data_loss("Invalid field conversion")),
+                })
+            };
+            data.insert(binding.field.clone(), value);
+        }
+        Ok((data, revision))
+    }
+
+    pub fn normalize(&self, data: &Fields) -> Result<Fields, Status> {
+        let mut normalized = data.clone();
+        for field in &self.resource.fields {
+            let Some(Some(value)) = data.get(&field.name) else { continue; };
+            let value = if value.is_empty() && field.nullable { None } else {
+                Some(match field.kind {
+                    model::FieldKind::Timestamp => value.parse::<jiff::Timestamp>().map_err(crate::error::internal)?.to_string(),
+                    model::FieldKind::Integer => value.parse::<i64>().map_err(crate::error::internal)?.to_string(),
+                    model::FieldKind::Boolean => value.parse::<bool>().map_err(crate::error::internal)?.to_string(),
+                    model::FieldKind::Text => value.clone(),
+                })
+            };
+            normalized.insert(field.name.clone(), value);
+        }
+        Ok(normalized)
+    }
+
+    pub async fn incoming(&self, db: &DatabaseContext, data: &Fields) -> Result<HashMap<String, Value>, Status> {
+        let mut result = HashMap::new();
+        for binding in &self.binding.fields {
+            let Some(value) = data.get(&binding.field) else { continue };
+            let column = self.column(binding)?;
+            let field = self.resource.fields.iter().find(|f| f.name == binding.field).unwrap();
+            let kind = match value {
+                None => Kind::NullValue(0),
+                Some(value) => {
+                    let value = match api::Conversion::try_from(binding.conversion).map_err(crate::error::internal)? {
+                        api::Conversion::Direct => value.clone(),
+                        api::Conversion::EurCents => Decimal::from_i128_with_scale(value.parse::<i64>().map_err(crate::error::internal)? as i128, 2).to_string(),
+                        api::Conversion::RecordLink => sqlx::query_scalar::<_, i64>("SELECT row_id FROM eshop_records WHERE schema_id = $1 AND resource = $2 AND shop_key = $3 AND row_id IS NOT NULL")
+                            .bind(self.schema).bind(field.reference.as_ref().unwrap()).bind(value).fetch_optional(db).await.map_err(crate::error::internal)?
+                            .ok_or_else(|| Status::failed_precondition(format!("Receive linked {} record {} first", field.reference.as_ref().unwrap(), value)))?.to_string(),
+                        api::Conversion::Unspecified => return Err(Status::data_loss("Invalid field conversion")),
+                    };
+                    match crate::table_definition::models::map_field_type(&column.field_type)?.as_str() {
+                        "BOOLEAN" => Kind::BoolValue(value.parse().map_err(|_| Status::invalid_argument("Invalid shop boolean"))?),
+                        "INTEGER" => Kind::NumberValue(value.parse::<i32>().map_err(|_| Status::out_of_range("Shop integer exceeds ERP column range"))? as f64),
+                        _ => Kind::StringValue(value),
+                    }
+                },
+            };
+            result.insert(column.display_name.clone(), Value { kind: Some(kind) });
+        }
+        Ok(result)
+    }
+
+    pub async fn insert(&self, db: &DatabaseContext, profile: &str, actor: uuid::Uuid, key: uuid::Uuid, data: &Fields,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<(i64, i64), Status> {
+        let row = crate::tables_data::operations::post_table_data_idempotent_for_timezone(db,
+            PostTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), data: self.incoming(db, data).await? },
+            actor, key, indexer, "UTC", None).await?;
+        Ok((row.inserted_id, row.row_revision))
+    }
+
+    pub async fn update(&self, db: &DatabaseContext, profile: &str, actor: uuid::Uuid, id: i64, revision: i64, data: &Fields,
+        indexer: &tokio::sync::mpsc::Sender<crate::search::IndexCommand>) -> Result<i64, Status> {
+        let row = crate::tables_data::operations::put_table_data_for_actor_timezone(db,
+            PutTableDataRequest { profile_name: profile.into(), table_name: self.table_name.clone(), id, expected_revision: revision, data: self.incoming(db, data).await? },
+            actor, indexer, "UTC", None).await?;
+        Ok(row.row_revision)
+    }
+}
+
+fn to_cents(value: &str) -> Result<String, Status> {
+    let cents = value.parse::<Decimal>().map_err(|_| Status::invalid_argument("Invalid ERP money"))?
+        .checked_mul(Decimal::from(100)).ok_or_else(|| Status::out_of_range("Price exceeds shop range"))?;
+    if !cents.fract().is_zero() || cents.is_sign_negative() { return Err(Status::invalid_argument("Shop prices must be nonnegative exact EUR cents")); }
+    Ok(cents.to_i64().ok_or_else(|| Status::out_of_range("Price exceeds shop range"))?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn money_conversion_is_exact_and_never_rounds_silently() {
+        assert_eq!(super::to_cents("12.34").unwrap(), "1234");
+        assert_eq!(super::to_cents("90071992547409.93").unwrap(), "9007199254740993");
+        assert!(super::to_cents("1.001").is_err());
+        assert!(super::to_cents("-1").is_err());
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn binding_survives_alias_changes_and_import_retries(pool: sqlx::PgPool) {
+        use super::*;
+        use common::proto::komp_ac::table_definition::{ColumnDefinition, ColumnPresentation, PostTableDefinitionRequest, SetColumnPresentationRequest};
+        crate::db::migrate(&pool).await.unwrap();
+        let schema: i64 = sqlx::query_scalar("INSERT INTO schemas (name) VALUES ('eshop_mapping') RETURNING id")
+            .fetch_one(&pool).await.unwrap();
+        let db = DatabaseContext::uncached(pool.clone());
+        crate::table_definition::post_table_definition(&db, PostTableDefinitionRequest {
+            profile_name: "eshop_mapping".into(), table_name: "products".into(),
+            columns: vec![
+                ColumnDefinition { name: "Shop identity".into(), field_type: "bigint".into(), ..Default::default() },
+                ColumnDefinition { name: "Title".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition { name: "Price".into(), field_type: "money".into(), currency: "EUR".into(), ..Default::default() },
+                ColumnDefinition { name: "Shop time".into(), field_type: "instant(6)".into(), ..Default::default() },
+            ], ..Default::default()
+        }).await.unwrap();
+        let (table, version): (i64, i64) = sqlx::query_as("SELECT id, row_revision FROM table_definitions WHERE schema_id = $1 AND table_name = 'products'")
+            .bind(schema).fetch_one(&pool).await.unwrap();
+        let columns = load_table_column_mappings(&pool, table, &[]).await.unwrap();
+        let resource = Resource { name: "products".into(), create: true, delete: true, keys: vec!["id".into()], fields: vec![
+            model::Field { name: "id".into(), kind: model::FieldKind::Integer, writable: false, nullable: false, required_on_create: false, reference: None },
+            model::Field { name: "name".into(), kind: model::FieldKind::Text, writable: true, nullable: false, required_on_create: true, reference: None },
+            model::Field { name: "price_cents".into(), kind: model::FieldKind::Integer, writable: true, nullable: false, required_on_create: true, reference: None },
+            model::Field { name: "updated_at".into(), kind: model::FieldKind::Timestamp, writable: false, nullable: false, required_on_create: false, reference: None },
+        ] };
+        let binding = api::Binding { resource: "products".into(), table_id: table.to_string(), revision: "0".into(),
+            fields: [("id", "Shop identity", api::Conversion::Direct), ("name", "Title", api::Conversion::Direct),
+                ("price_cents", "Price", api::Conversion::EurCents), ("updated_at", "Shop time", api::Conversion::Direct)]
+                .into_iter().map(|(field, alias, conversion)| api::FieldBinding { field: field.into(),
+                    column_id: columns.iter().find(|c| c.display_name == alias).unwrap().id.to_string(), conversion: conversion as i32 }).collect() };
+        crate::table_definition::set_column_presentation(&db, SetColumnPresentationRequest {
+            profile_name: "eshop_mapping".into(), table_name: "products".into(), expected_row_version: version,
+            columns: columns.iter().map(|c| ColumnPresentation { column_id: c.id,
+                alias: if c.display_name == "Title" { "Customer title".into() } else { c.display_name.clone() } }).collect(),
+        }).await.unwrap();
+        let map = Mapping::load(&db, schema, &resource, binding).await.unwrap();
+        let data = Fields::from([("id".into(), Some("9007199254740993".into())), ("name".into(), Some("Exact item".into())),
+            ("price_cents".into(), Some("12345".into())), ("updated_at".into(), Some("2026-10-04T12:34:56.123456Z".into()))]);
+        let incoming = map.incoming(&db, &data).await.unwrap();
+        assert!(incoming.contains_key("Customer title"));
+        assert!(!incoming.contains_key("Title"));
+        let (sender, _receiver) = tokio::sync::mpsc::channel(64);
+        let actor = uuid::Uuid::new_v4(); let request = uuid::Uuid::new_v4();
+        let first = map.insert(&db, "eshop_mapping", actor, request, &data, &sender).await.unwrap();
+        let retry = map.insert(&db, "eshop_mapping", actor, request, &data, &sender).await.unwrap();
+        assert_eq!(first, retry);
+        let (received, revision) = map.read(&db, "eshop_mapping", first.0).await.unwrap();
+        assert_eq!(received, data);
+        assert_eq!(map.existing_row(&db, "9007199254740993").await.unwrap(), Some(first.0));
+        let patch = Fields::from([("name".into(), Some("Changed".into()))]);
+        let next = map.update(&db, "eshop_mapping", actor, first.0, revision, &patch, &sender).await.unwrap();
+        assert!(next > revision);
+        assert!(map.update(&db, "eshop_mapping", actor, first.0, revision, &patch, &sender).await.is_err());
+    }
+
+}
