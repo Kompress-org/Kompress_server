@@ -78,27 +78,16 @@ pub async fn execute_script(
     let target_type = target_type.to_string();
     // A fresh, isolated engine with every function (decimal math, column
     // access, variables) registered. It is intentionally not cloned from a
-    // cached engine because Steel clones share global state. It is built on
-    // the blocking thread, so no engine is ever part of an async future.
-    run_blocking(move || {
+    // cached engine because Steel clones share global state. Steel engines and
+    // values exist only inside `spawn_blocking` closures, so the awaiting
+    // future holds the script result alone and callers never have to prove a
+    // Steel engine `Send` through their own futures.
+    tokio::task::spawn_blocking(move || {
         let mut vm = get_fresh_engine()?;
         run_script(&mut vm, script, &target_type, context)
     })
     .await
-}
-
-/// Runs `job` off the async runtime. Steel engines and values exist only
-/// inside `job`; the awaiting future holds the script result alone, so
-/// callers never have to prove a Steel engine `Send` through their own
-/// futures.
-async fn run_blocking(
-    job: impl FnOnce() -> Result<Value, ExecutionError> + Send + 'static,
-) -> Result<Value, ExecutionError> {
-    tokio::task::spawn_blocking(job)
-        .await
-        .map_err(|error_value| {
-            ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", error_value))
-        })?
+    .map_err(|error| ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}")))?
 }
 
 /// Runs one script synchronously on `vm` with `context` active.
@@ -209,7 +198,7 @@ pub(crate) async fn execute_script_with_reused_engine(
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
     let target_type = target_type.to_string();
-    run_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let pool = engine_pool();
         let checked_out = pool_lock(pool)?.pop();
         let mut pooled = match checked_out {
@@ -239,6 +228,7 @@ pub(crate) async fn execute_script_with_reused_engine(
         result
     })
     .await
+    .map_err(|error| ExecutionError::RuntimeError(format!("Steel execution thread failed: {error}")))?
 }
 
 fn process_string_results(
