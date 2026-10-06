@@ -134,9 +134,9 @@ macro_rules! module_storage_contract_tests {
 }
 
 #[cfg(not(feature = "custom_eshop"))]
-module_storage_contract_tests!(accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales);
+module_storage_contract_tests!(accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales, posting_templates);
 #[cfg(feature = "custom_eshop")]
-module_storage_contract_tests!(eshop, accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales);
+module_storage_contract_tests!(eshop, accounting, single_entry_accounting, exchange_rates, documents_typst, documents_text, financial_reports_basic, companies, companies_sk_cz, pricing, bank_reconciliation, inventory_valuation, sales, posting_templates);
 
 #[sqlx::test(migrations = false)]
 async fn inventory_integration_tables_follow_both_module_selections(pool: PgPool) {

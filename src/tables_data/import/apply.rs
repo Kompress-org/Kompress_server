@@ -14,7 +14,10 @@ use crate::search::{
 };
 use crate::steel::execution;
 use crate::tables_data::operations::link_display::LinkDisplayCache;
-use crate::tables_data::operations::post_table_data::insert_table_data_row_in_transaction;
+use crate::tables_data::operations::computed_value::ComputedValues;
+use crate::tables_data::operations::post_table_data::{
+    IncomingRow, TransactionalInsert, insert_row_in_transaction,
+};
 use crate::tables_data::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
@@ -234,20 +237,26 @@ async fn apply_rows_in_transaction(
         let reference_match = common::proto::komp_ac::tables_data::ImportReferenceMatch::try_from(row.reference_match)
             .map_err(|_| import_row_failure(crate::i18n::status(tonic::Code::InvalidArgument, "server-09801fb056e5"), row_index))?;
         let data = crate::catalog::shared::row_data::PhysicalRow::from_storage(row.data.clone());
-        let response = insert_table_data_row_in_transaction(
+        let insert = TransactionalInsert {
+            profile_name: profile_name.to_string(),
+            table_name: table_name.clone(),
+            row: IncomingRow::Import {
+                data,
+                display_columns: row.link_display_columns.clone(),
+                reference_match,
+            },
+            computed: ComputedValues::Supplied,
+            actor: actor_id,
+            user_timezone: user_timezone.to_string(),
+            phone_country: phone_country.map(str::to_string),
+        };
+        let response = insert_row_in_transaction(
             pool,
             &mut *transaction,
-            profile_name,
-            table_name,
-            data,
-            row.link_display_columns.clone(),
-            reference_match,
+            insert,
             indexer_tx,
-            Some(&mut script_engine_caches),
-            user_timezone,
-            phone_country,
-            Some(actor_id),
-            Some(&mut link_display_cache),
+            &mut script_engine_caches,
+            &mut link_display_cache,
         )
         .await
         .map_err(|status| import_row_failure(status, row_index))?;

@@ -17,6 +17,7 @@ static MODULES: &[Module] = &[
     Module::DocumentsTypst(crate::modules::documents_typst::TypstCapability),
     Module::DocumentsText(crate::modules::documents_text::TextCapability),
     Module::FinancialReports(crate::modules::financial_reports_basic::ReportsCapability),
+    Module::PostingTemplates(crate::modules::posting_templates::PostingTemplatesCapability),
 ];
 
 pub(crate) fn registry() -> CapabilityRegistry {

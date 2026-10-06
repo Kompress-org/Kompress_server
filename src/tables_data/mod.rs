@@ -7,7 +7,7 @@ pub(crate) mod import;
 pub(crate) mod navigation_index;
 mod direct_navigation;
 pub(crate) mod operations;
-mod retry;
+pub(crate) mod retry;
 pub(crate) mod status;
 
 pub use operations::{

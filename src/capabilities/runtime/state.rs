@@ -12,6 +12,7 @@ use crate::modules::exchange_rates::application::capability::ExchangeRatesCapabi
 use crate::modules::documents_typst::TypstCapability;
 use crate::modules::documents_text::TextCapability;
 use crate::modules::financial_reports_basic::ReportsCapability;
+use crate::modules::posting_templates::PostingTemplatesCapability;
 use crate::modules::eshop::EshopCapability;
 use crate::modules::bank_reconciliation::BankReconciliationCapability;
 use crate::modules::single_entry_accounting::capability::SingleEntryAccountingCapability;
@@ -50,6 +51,7 @@ pub(crate) enum ModuleDefinition {
     DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::DefinitionState>),
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::DefinitionState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::DefinitionState>),
+    PostingTemplates(PostingTemplatesCapability, Option<<PostingTemplatesCapability as Capability>::DefinitionState>),
     Eshop(EshopCapability, Option<<EshopCapability as Capability>::DefinitionState>),
     BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::DefinitionState>),
     SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::DefinitionState>),
@@ -67,6 +69,7 @@ impl std::fmt::Debug for ModuleDefinition {
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
+            Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -84,6 +87,7 @@ pub(crate) enum ModuleWriteState {
     DocumentsTypst(TypstCapability, Option<<TypstCapability as Capability>::WriteState>),
     DocumentsText(TextCapability, Option<<TextCapability as Capability>::WriteState>),
     FinancialReports(ReportsCapability, Option<<ReportsCapability as Capability>::WriteState>),
+    PostingTemplates(PostingTemplatesCapability, Option<<PostingTemplatesCapability as Capability>::WriteState>),
     Eshop(EshopCapability, Option<<EshopCapability as Capability>::WriteState>),
     BankReconciliation(BankReconciliationCapability, Option<<BankReconciliationCapability as Capability>::WriteState>),
     SingleEntryAccounting(SingleEntryAccountingCapability, Option<<SingleEntryAccountingCapability as Capability>::WriteState>),
@@ -101,6 +105,7 @@ impl std::fmt::Debug for ModuleWriteState {
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
+            Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -118,6 +123,7 @@ pub(crate) enum ModuleWriteOutput {
     DocumentsTypst(TypstCapability, <TypstCapability as Capability>::WriteOutput),
     DocumentsText(TextCapability, <TextCapability as Capability>::WriteOutput),
     FinancialReports(ReportsCapability, <ReportsCapability as Capability>::WriteOutput),
+    PostingTemplates(PostingTemplatesCapability, <PostingTemplatesCapability as Capability>::WriteOutput),
     Eshop(EshopCapability, <EshopCapability as Capability>::WriteOutput),
     BankReconciliation(BankReconciliationCapability, <BankReconciliationCapability as Capability>::WriteOutput),
     SingleEntryAccounting(SingleEntryAccountingCapability, <SingleEntryAccountingCapability as Capability>::WriteOutput),
@@ -135,6 +141,7 @@ impl std::fmt::Debug for ModuleWriteOutput {
             Self::DocumentsTypst(_, _) => formatter.write_str("DocumentsTypst"),
             Self::DocumentsText(_, _) => formatter.write_str("DocumentsText"),
             Self::FinancialReports(_, _) => formatter.write_str("FinancialReports"),
+            Self::PostingTemplates(_, _) => formatter.write_str("PostingTemplates"),
             Self::Eshop(_, _) => formatter.write_str("Eshop"),
             Self::BankReconciliation(_, _) => formatter.write_str("BankReconciliation"),
             Self::SingleEntryAccounting(_, _) => formatter.write_str("SingleEntryAccounting"),
@@ -154,6 +161,7 @@ impl ModuleDefinition {
             Self::DocumentsTypst(module, _) => module.id(),
             Self::DocumentsText(module, _) => module.id(),
             Self::FinancialReports(module, _) => module.id(),
+            Self::PostingTemplates(module, _) => module.id(),
             Self::Eshop(module, _) => module.id(),
             Self::BankReconciliation(module, _) => module.id(),
             Self::SingleEntryAccounting(module, _) => module.id(),
@@ -171,6 +179,7 @@ impl ModuleDefinition {
             Self::DocumentsTypst(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::DocumentsText(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::FinancialReports(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
+            Self::PostingTemplates(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::Eshop(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::BankReconciliation(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
             Self::SingleEntryAccounting(module, state) => Capability::definition_column_names(module, state.as_ref(), names),
@@ -188,6 +197,7 @@ impl ModuleDefinition {
             Self::DocumentsTypst(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::DocumentsText(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::column_policy(module, column, state.as_ref()),
+            Self::PostingTemplates(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::Eshop(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::BankReconciliation(module, state) => Capability::column_policy(module, column, state.as_ref()),
             Self::SingleEntryAccounting(module, state) => Capability::column_policy(module, column, state.as_ref()),
@@ -211,6 +221,7 @@ impl ModuleDefinition {
             Self::DocumentsTypst(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::DocumentsText(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::FinancialReports(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
+            Self::PostingTemplates(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::Eshop(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::BankReconciliation(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
             Self::SingleEntryAccounting(module, state) => Capability::definition(module, tx, phase, table, columns, state.as_ref()).await,
@@ -230,6 +241,7 @@ impl ModuleWriteState {
             Self::DocumentsTypst(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::DocumentsText(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::FinancialReports(module, state) => Capability::storage_error(module, error, state.as_ref()),
+            Self::PostingTemplates(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::Eshop(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::BankReconciliation(module, state) => Capability::storage_error(module, error, state.as_ref()),
             Self::SingleEntryAccounting(module, state) => Capability::storage_error(module, error, state.as_ref()),
@@ -249,6 +261,7 @@ impl ModuleWriteOutput {
             Self::DocumentsTypst(module, state) => Capability::decorate_response(module, state, response),
             Self::DocumentsText(module, state) => Capability::decorate_response(module, state, response),
             Self::FinancialReports(module, state) => Capability::decorate_response(module, state, response),
+            Self::PostingTemplates(module, state) => Capability::decorate_response(module, state, response),
             Self::Eshop(module, state) => Capability::decorate_response(module, state, response),
             Self::BankReconciliation(module, state) => Capability::decorate_response(module, state, response),
             Self::SingleEntryAccounting(module, state) => Capability::decorate_response(module, state, response),

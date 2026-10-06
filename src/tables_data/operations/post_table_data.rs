@@ -254,13 +254,30 @@ fn post_request_hash(
     Ok(hasher.finalize().to_vec())
 }
 
-enum IncomingRow {
+pub(crate) enum IncomingRow {
+    /// A client request keyed by public column names.
     Public(HashMap<String, prost_types::Value>),
+    /// A staged import row, whose link display columns are checked against
+    /// the linked records.
     Import {
         data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
         display_columns: Vec<String>,
         reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
     },
+    /// A row a server-side module built, already keyed by physical column.
+    Physical(crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>),
+}
+
+/// One row inserted in a transaction the caller owns. The caller authorizes
+/// the write and notifies the indexer after commit.
+pub(crate) struct TransactionalInsert {
+    pub profile_name: String,
+    pub table_name: String,
+    pub row: IncomingRow,
+    pub computed: ComputedValues,
+    pub actor: Uuid,
+    pub user_timezone: String,
+    pub phone_country: Option<String>,
 }
 
 async fn post_table_data_with_script_engine(
@@ -312,37 +329,30 @@ async fn post_table_data_with_script_engine(
     ))
 }
 
-pub(crate) async fn insert_table_data_row_in_transaction(
+pub(crate) async fn insert_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    table_name: &str,
-    data: crate::catalog::shared::row_data::PhysicalRow<prost_types::Value>,
-    display_columns: Vec<String>,
-    reference_match: common::proto::komp_ac::tables_data::ImportReferenceMatch,
+    insert: TransactionalInsert,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    selected_by_user_id: Option<Uuid>,
-    link_display_cache: Option<&mut LinkDisplayCache>,
+    script_engine_caches: &mut execution::ScriptEngineCacheSet,
+    link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_attempt(
         db_pool,
-        profile_name.to_string(),
-        table_name.to_string(),
-        IncomingRow::Import { data, display_columns, reference_match },
+        insert.profile_name,
+        insert.table_name,
+        insert.row,
         indexer_tx,
-        script_engine_caches,
+        Some(script_engine_caches),
         false,
-        user_timezone,
-        phone_country,
+        &insert.user_timezone,
+        insert.phone_country.as_deref(),
         None,
-        selected_by_user_id,
+        Some(insert.actor),
         None,
-        link_display_cache,
+        Some(link_display_cache),
         Some(transaction),
-        ComputedValues::Supplied,
+        insert.computed,
     )
     .await
 }
@@ -409,6 +419,7 @@ async fn post_table_data_attempt(
         IncomingRow::Public(data) => crate::catalog::shared::row_data::PhysicalRow::from_public(
             data, &column_names, &["deleted"],
         )?,
+        IncomingRow::Physical(data) => data,
     };
     let import_assertions = if import_display_columns.is_some() {
         let transaction = external_transaction.as_deref_mut()
