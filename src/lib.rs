@@ -1,7 +1,5 @@
 // src/lib.rs
 #![forbid(unsafe_code)]
-// Send checks on the spawned eshop worker future exceed the default depth.
-#![recursion_limit = "256"]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 #![allow(clippy::uninlined_format_args)]

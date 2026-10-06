@@ -718,14 +718,10 @@ mod tests {
 
     #[tokio::test]
     async fn boolean_script_inputs_branch_correctly_in_all_execution_modes() {
-        use crate::steel::execution::{
-            ScriptEngineCacheSet, execute_script, execute_script_with_engine_cache,
-            execute_script_with_reused_engine,
-        };
+        use crate::steel::execution::{execute_script, execute_script_with_reused_engine};
 
         let script = r#"(if (steel_get_column "orders" "approved") "yes" "no")"#;
-        let mut caches = ScriptEngineCacheSet::new();
-        for mode in 0..3 {
+        for mode in 0..2 {
             for (raw, expected) in [("false", "no"), ("true", "yes"), ("false", "no")] {
                 let context = SteelContext::new(
                     HashMap::from([(
@@ -738,8 +734,7 @@ mod tests {
                 );
                 let result = match mode {
                     0 => execute_script(script.to_string(), "STRINGS", context).await,
-                    1 => execute_script_with_reused_engine(script.to_string(), "STRINGS", context).await,
-                    _ => execute_script_with_engine_cache(&mut caches, script.to_string(), "STRINGS", context).await,
+                    _ => execute_script_with_reused_engine(script.to_string(), "STRINGS", context).await,
                 }.unwrap();
                 let (values, effects) = result.into_strings_and_ledger_effects();
                 assert_eq!(values, vec![expected.to_string()], "execution mode {mode}");

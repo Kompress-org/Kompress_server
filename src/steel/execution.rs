@@ -11,13 +11,10 @@ use tracing::{error, warn};
 
 use super::builtins::functions::{ContextGuard, ScriptLedgerEffects, SteelContext};
 use super::builtins::money::ScriptMoney;
-pub(crate) use super::runtime::ScriptEngineCacheSet;
 use super::runtime::{RuntimeError, get_fresh_engine};
 
 #[cfg(test)]
 use super::builtins::functions::{QuantityLedgerOperation, current_context};
-#[cfg(test)]
-use super::runtime::ScriptEngineCache;
 
 #[derive(Debug)]
 pub enum Value {
@@ -78,74 +75,72 @@ pub async fn execute_script(
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
+    let target_type = target_type.to_string();
     // A fresh, isolated engine with every function (decimal math, column
     // access, variables) registered. It is intentionally not cloned from a
-    // cached engine because Steel clones share global state.
-    let vm = get_fresh_engine()?;
-    execute_validated_script(vm, script, target_type, context).await
+    // cached engine because Steel clones share global state. It is built on
+    // the blocking thread, so no engine is ever part of an async future.
+    run_blocking(move || {
+        let mut vm = get_fresh_engine()?;
+        run_script(&mut vm, script, &target_type, context)
+    })
+    .await
 }
 
-async fn execute_validated_script(
-    vm: Engine,
+/// Runs `job` off the async runtime. Steel engines and values exist only
+/// inside `job`; the awaiting future holds the script result alone, so
+/// callers never have to prove a Steel engine `Send` through their own
+/// futures.
+async fn run_blocking(
+    job: impl FnOnce() -> Result<Value, ExecutionError> + Send + 'static,
+) -> Result<Value, ExecutionError> {
+    tokio::task::spawn_blocking(job)
+        .await
+        .map_err(|error_value| {
+            ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", error_value))
+        })?
+}
+
+/// Runs one script synchronously on `vm` with `context` active.
+fn run_script(
+    vm: &mut Engine,
     script: String,
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    execute_validated_script_returning_engine(vm, script, target_type, context)
-        .await
-        .map(|(result, _)| result)?
-}
-
-async fn execute_validated_script_returning_engine(
-    mut vm: Engine,
-    script: String,
-    target_type: &str,
-    context: SteelContext,
-) -> Result<(Result<Value, ExecutionError>, Engine), ExecutionError> {
     let target_money_currency = context.target_money_currency().map(str::to_string);
     let target_money_rounding = context.target_money_rounding();
     let context = Arc::new(context);
-    let target_type = target_type.to_string();
+    let _precision_guard = PrecisionGuard::enter();
 
-    // The VM is synchronous, so keep it off async runtime worker threads.
-    tokio::task::spawn_blocking(move || {
-        let _precision_guard = PrecisionGuard::enter();
+    // Expose this request's context to the base-registered functions for
+    // the duration of the run. The guard clears it again on drop.
+    let _context_guard = ContextGuard::enter(context.clone());
 
-        // Expose this request's context to the base-registered functions for
-        // the duration of the run. The guard clears it again on drop.
-        let _context_guard = ContextGuard::enter(context.clone());
-
-        let result = vm
-            .compile_and_run_raw_program(script.clone())
-            .map_err(|error_value| {
-                error!("Steel script execution failed: {}", error_value);
-                error!("Script was: {}", script);
-                error!(
-                    "Available columns were: {:?}",
-                    context.available_columns().collect::<Vec<_>>()
-                );
-                ExecutionError::RuntimeError(error_value.to_string())
-            })
-            .and_then(|results| {
-                let ledger_effects = context
-                    .ledger_effects()
-                    .map_err(ExecutionError::RuntimeError)?;
-                match target_type.as_str() {
-                    "STRINGS" => process_string_results(
-                        results,
-                        target_money_currency.as_deref(),
-                        target_money_rounding,
-                        ledger_effects,
-                    ),
-                    _ => Err(ExecutionError::UnsupportedType(target_type)),
-                }
-            });
-        (result, vm)
-    })
-    .await
-    .map_err(|error_value| {
-        ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", error_value))
-    })
+    vm.compile_and_run_raw_program(script.clone())
+        .map_err(|error_value| {
+            error!("Steel script execution failed: {}", error_value);
+            error!("Script was: {}", script);
+            error!(
+                "Available columns were: {:?}",
+                context.available_columns().collect::<Vec<_>>()
+            );
+            ExecutionError::RuntimeError(error_value.to_string())
+        })
+        .and_then(|results| {
+            let ledger_effects = context
+                .ledger_effects()
+                .map_err(ExecutionError::RuntimeError)?;
+            match target_type {
+                "STRINGS" => process_string_results(
+                    results,
+                    target_money_currency.as_deref(),
+                    target_money_rounding,
+                    ledger_effects,
+                ),
+                _ => Err(ExecutionError::UnsupportedType(target_type.to_string())),
+            }
+        })
 }
 
 /// Engines are only worth pooling up to the number of scripts that can run at
@@ -206,58 +201,44 @@ fn pool_lock<T>(
         .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))
 }
 
+/// Runs a script on an engine from the process-wide pool. Checkout, the run,
+/// and the return to the pool all happen on the blocking thread.
 pub(crate) async fn execute_script_with_reused_engine(
     script: String,
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    let pool = engine_pool();
-    let checked_out = pool_lock(pool)?.pop();
-    let PooledEngine {
-        engine,
-        baseline_globals,
-        runs,
-    } = match checked_out {
-        Some(pooled) => pooled,
-        None => PooledEngine::new()?,
-    };
+    let target_type = target_type.to_string();
+    run_blocking(move || {
+        let pool = engine_pool();
+        let checked_out = pool_lock(pool)?.pop();
+        let mut pooled = match checked_out {
+            Some(pooled) => pooled,
+            None => PooledEngine::new()?,
+        };
 
-    // A panic inside the run drops the engine with the `?` below rather than
-    // returning it to the pool, which is the conservative choice.
-    let (result, engine) =
-        execute_validated_script_returning_engine(engine, script, target_type, context).await?;
+        // A panic inside the run unwinds past the return below, so the engine
+        // is dropped rather than pooled, which is the conservative choice.
+        let result = run_script(&mut pooled.engine, script, &target_type, context);
+        pooled.runs += 1;
 
-    let pooled = PooledEngine {
-        engine,
-        baseline_globals,
-        runs: runs + 1,
-    };
-
-    if !pooled.is_uncontaminated() {
-        // Dropped, never reused. A failed run is not enough to reach here: the
-        // script has to have left a global binding behind.
-        warn!(
-            "Steel script left new global bindings on the engine; discarding it \
-             instead of returning it to the pool"
-        );
-    } else if pooled.runs < MAX_RUNS_PER_ENGINE {
-        let mut engines = pool_lock(pool)?;
-        if engines.len() < MAX_POOLED_ENGINES {
-            engines.push(pooled);
+        if !pooled.is_uncontaminated() {
+            // Dropped, never reused. A failed run is not enough to reach here: the
+            // script has to have left a global binding behind.
+            warn!(
+                "Steel script left new global bindings on the engine; discarding it \
+                 instead of returning it to the pool"
+            );
+        } else if pooled.runs < MAX_RUNS_PER_ENGINE {
+            let mut engines = pool_lock(pool)?;
+            if engines.len() < MAX_POOLED_ENGINES {
+                engines.push(pooled);
+            }
         }
-    }
 
-    result
-}
-
-pub(crate) async fn execute_script_with_engine_cache(
-    engine_caches: &mut ScriptEngineCacheSet,
-    script: String,
-    target_type: &str,
-    context: SteelContext,
-) -> Result<Value, ExecutionError> {
-    let vm = engine_caches.clone_engine_for_script(&script)?;
-    execute_validated_script(vm, script, target_type, context).await
+        result
+    })
+    .await
 }
 
 fn process_string_results(
@@ -726,46 +707,71 @@ mod regression_tests {
         );
     }
 
+    fn pooled(script: &str) -> Result<Vec<String>, ExecutionError> {
+        let script = script.to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        runtime
+            .block_on(execute_script_with_reused_engine(script, "STRINGS", SteelContext::default()))
+            .map(|value| value.into_strings_and_ledger_effects().0)
+    }
+
     #[test]
-    fn disposable_engine_cache_does_not_leak_to_fresh_engines() {
-        {
-            let cache = ScriptEngineCache::new().expect("engine cache");
-            let mut poisoner = cache.clone_engine().expect("cached engine clone");
-            run(&mut poisoner, "(define cached_poison_marker 12345)").expect("define should run");
+    fn pooled_engine_left_with_new_globals_is_not_reused() {
+        // Stored scripts cannot define globals; this simulates a validation gap.
+        pooled(r#"(begin (define pool_poison_marker 12345) "defined")"#).expect("define should run");
+        for _ in 0..MAX_POOLED_ENGINES + 1 {
+            assert!(
+                pooled("pool_poison_marker").is_err(),
+                "a contaminated engine must never return to the pool"
+            );
         }
-
-        let mut fresh = get_fresh_engine().expect("fresh engine");
-        assert!(
-            run(&mut fresh, "cached_poison_marker").is_err(),
-            "cached engine state must die with the disposable cache"
-        );
     }
 
     #[test]
-    fn engine_cache_set_is_scoped_by_script_text() {
-        let mut caches = ScriptEngineCacheSet::new();
-
-        let mut first_for_script_a = caches
-            .clone_engine_for_script("(decimal-add \"1\" \"1\")")
-            .expect("script A engine");
-        run(&mut first_for_script_a, "(define script_a_marker 12345)").expect("define should run");
-
-        let mut second_for_script_a = caches
-            .clone_engine_for_script("(decimal-add \"1\" \"1\")")
-            .expect("script A engine");
-        assert!(
-            run(&mut second_for_script_a, "script_a_marker").is_ok(),
-            "same script should reuse the same disposable engine cache"
-        );
-
-        let mut script_b = caches
-            .clone_engine_for_script("(decimal-add \"2\" \"2\")")
-            .expect("script B engine");
-        assert!(
-            run(&mut script_b, "script_a_marker").is_err(),
-            "different scripts must not share cached Steel globals"
-        );
+    fn a_failed_pooled_run_does_not_break_the_next_one() {
+        assert!(pooled("(undefined-function 1)").is_err());
+        assert_eq!(pooled(r#"(decimal-add "1" "2")"#).expect("next run"), vec!["3".to_string()]);
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_pooled_runs_return_their_own_results_and_bound_the_pool() {
+        let runs = (0..64).map(|index| {
+            let context = SteelContext::new(
+                std::collections::HashMap::from([(
+                    ("test_table".to_string(), "value".to_string()),
+                    crate::steel::builtins::functions::ScriptValue::Plain(index.to_string()),
+                )]),
+                std::collections::HashMap::new(),
+                std::collections::HashSet::new(),
+                None,
+            );
+            tokio::spawn(async move {
+                let value = execute_script_with_reused_engine(
+                    r#"(decimal-add (steel_get_column "test_table" "value") "1000")"#.to_string(),
+                    "STRINGS",
+                    context,
+                )
+                .await
+                .expect("pooled run");
+                (index, value.into_strings_and_ledger_effects().0)
+            })
+        }).collect::<Vec<_>>();
+        for run in runs {
+            let (index, values) = run.await.expect("task");
+            assert_eq!(values, vec![(index + 1000).to_string()]);
+        }
+        assert!(engine_pool().lock().expect("pool").len() <= MAX_POOLED_ENGINES);
+    }
+
+    /// The futures callers await hold only the script result, never a Steel
+    /// engine, so they stay cheap to prove `Send` from any depth.
+    #[allow(dead_code)]
+    fn execution_futures_are_send() {
+        fn assert_send<T: Send>(_: &T) {}
+        assert_send(&execute_script(String::new(), "STRINGS", SteelContext::default()));
+        assert_send(&execute_script_with_reused_engine(String::new(), "STRINGS", SteelContext::default()));
+    }
+
     #[test]
     fn money_script_rounding_is_selected_at_the_target_boundary() {
         use common::proto::komp_ac::table_definition::MoneyRounding;

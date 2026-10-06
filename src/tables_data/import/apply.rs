@@ -12,7 +12,6 @@ use crate::search::{
     BulkIndexCommandData, IndexCommand, SearchIndexPriority, notify_indexer,
     with_search_index_priority,
 };
-use crate::steel::execution;
 use crate::tables_data::operations::link_display::LinkDisplayCache;
 use crate::tables_data::operations::computed_value::ComputedValues;
 use crate::tables_data::operations::post_table_data::{
@@ -230,7 +229,6 @@ async fn apply_rows_in_transaction(
     phone_country: Option<&str>,
 ) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
     let mut responses = Vec::with_capacity(rows.len());
-    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
     let mut link_display_cache = LinkDisplayCache::new();
 
     for (row_index, (table_name, row)) in rows.iter().enumerate() {
@@ -255,7 +253,6 @@ async fn apply_rows_in_transaction(
             &mut *transaction,
             insert,
             indexer_tx,
-            &mut script_engine_caches,
             &mut link_display_cache,
         )
         .await

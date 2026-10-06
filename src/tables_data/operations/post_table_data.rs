@@ -102,7 +102,6 @@ pub async fn post_table_data_for_timezone(
         db_pool,
         request,
         indexer_tx,
-        None,
         true,
         user_timezone,
         phone_country,
@@ -152,7 +151,6 @@ pub(crate) async fn post_table_data_idempotent_with_options_for_timezone(
         db_pool,
         request,
         indexer_tx,
-        None,
         true,
         user_timezone,
         phone_country,
@@ -183,7 +181,6 @@ pub(crate) async fn post_table_data_server_computed(
         db_pool,
         request,
         indexer_tx,
-        None,
         true,
         "UTC",
         None,
@@ -284,7 +281,6 @@ async fn post_table_data_with_script_engine(
     db_pool: &PgPool,
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -301,7 +297,6 @@ async fn post_table_data_with_script_engine(
             request.table_name.clone(),
             IncomingRow::Public(request.data.clone()),
             indexer_tx,
-            script_engine_caches.as_deref_mut(),
             queue_index_update,
             user_timezone,
             phone_country,
@@ -334,7 +329,6 @@ pub(crate) async fn insert_row_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     insert: TransactionalInsert,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    script_engine_caches: &mut execution::ScriptEngineCacheSet,
     link_display_cache: &mut LinkDisplayCache,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_attempt(
@@ -343,7 +337,6 @@ pub(crate) async fn insert_row_in_transaction(
         insert.table_name,
         insert.row,
         indexer_tx,
-        Some(script_engine_caches),
         false,
         &insert.user_timezone,
         insert.phone_country.as_deref(),
@@ -363,7 +356,6 @@ async fn post_table_data_attempt(
     table_name: String,
     input: IncomingRow,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -750,22 +742,12 @@ async fn post_table_data_attempt(
         let context_elapsed_ms = phase_start.elapsed().as_millis();
         script_context_ms += context_elapsed_ms;
         let script_engine_started = Instant::now();
-        let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
-            execution::execute_script_with_engine_cache(
-                engine_caches,
-                script_record.script,
-                "STRINGS",
-                script_context,
-            )
-            .await
-        } else {
-            execution::execute_script_with_reused_engine(
-                script_record.script,
-                "STRINGS",
-                script_context,
-            )
-            .await
-        }
+        let script_result = execution::execute_script_with_reused_engine(
+            script_record.script,
+            "STRINGS",
+            script_context,
+        )
+        .await
         .map_err(|e| {
             crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bd3109af328e", &[("v0", format!("{}", target_label)), ("detail1", format!("{}", e))])
         })?;
@@ -1262,4 +1244,22 @@ mod capability_tests {
         request.data = HashMap::from([("b".to_string(), value("2")), ("a".to_string(), value("1"))]);
         assert_eq!(hash, post_request_hash(&request, Some(&first.clone())).unwrap());
     }
+}
+
+/// Inserts run inside spawned tasks (the eshop worker) and boxed gRPC
+/// futures. Script engines never live in these futures, so proving them `Send`
+/// stays within the compiler's default recursion limit in every feature set.
+#[cfg(test)]
+#[allow(dead_code)]
+fn insert_futures_are_send(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    insert: TransactionalInsert,
+    request: PostTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    link_display_cache: &mut LinkDisplayCache,
+) {
+    fn assert_send<T: Send>(_: &T) {}
+    assert_send(&insert_row_in_transaction(db_pool, transaction, insert, indexer_tx, link_display_cache));
+    assert_send(&post_table_data_server_computed(db_pool, request, Uuid::nil(), Uuid::nil(), indexer_tx));
 }

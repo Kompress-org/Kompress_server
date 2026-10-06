@@ -123,7 +123,6 @@ async fn apply_attempt(
 
     let filled = Filled::parse(&template, &request.document, &request.date, &request.inputs)?;
     let generated = generate(&template, &filled).await?;
-    let mut script_engine_caches = crate::steel::execution::ScriptEngineCacheSet::new();
     let mut link_display_cache = LinkDisplayCache::new();
     let mut inserted_ids = Vec::with_capacity(generated.rows.len());
     for row in &generated.rows {
@@ -143,7 +142,6 @@ async fn apply_attempt(
             &mut tx,
             insert,
             indexer_tx,
-            &mut script_engine_caches,
             &mut link_display_cache,
         )
         .await?;
