@@ -4,24 +4,20 @@ use crate::common::{create_account_fixture, provision_accounting, setup_isolated
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CarryForwardValueKind, CloseAccountingPeriodRequest, CloseJournalRequest,
     CorrectJournalRequest, ConfigureAccountingPeriodRequest, DeleteCarryForwardRuleRequest,
-    GenerateAccountingTransferRequest, JournalLineCorrection, JournalLineInput, JournalSide,
+    JournalLineCorrection, JournalLineInput, JournalSide,
     ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
     OpeningBalanceStatus, PostJournalRequest, ReopenAccountingPeriodRequest,
     SaveCarryForwardRuleRequest,
-};
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use server::modules::accounting::{
     close_journal, configure_accounting_period,
-    correct_journal, delete_carry_forward_rule, generate_accounting_transfer, list_carry_forward,
+    correct_journal, delete_carry_forward_rule, list_carry_forward,
     list_period_balances, post_journal_for_actor, reopen_accounting_period,
     save_carry_forward_rule,
 };
-use server::table_definition::post_table_definition;
 use sqlx::Executor;
 use tonic::Code;
 use uuid::Uuid;
@@ -34,6 +30,8 @@ fn balance_rule(target_period_id: i64, source: &str, target: &str) -> SaveCarryF
         manual_amount: String::new(),
         manual_quantity: String::new(),
         target_account: target.to_string(),
+        result_classes: Vec::new(),
+        result_accounts: Vec::new(),
     }
 }
 
@@ -1053,245 +1051,215 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
 
 #[tokio::test]
 #[serial_test::serial]
-async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensions() {
+async fn first_year_opens_from_manual_values() {
     let pool = setup_isolated_db().await;
-    let source_profile = test_profile_name(&pool).await;
-    let target_profile = format!("{source_profile}_transfer_next");
-    provision_profile(&pool, &source_profile, false).await;
-    provision_profile(&pool, &target_profile, true).await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('table-transfer-accountant', 'accountant', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
     )
+    .bind(format!("first-year-accountant-{}", Uuid::new_v4()))
     .fetch_one(&pool)
     .await
-    .expect("accountant must be created");
-    import_ecb_rate(
-        &pool,
-        Date::new(2029, 1, 12).expect("valid rate date"),
-        "CZK",
-        Decimal::new(25, 0),
+    .expect("accountant must exist");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
     )
-    .await;
-
-    let source_period = configure_accounting_period(
+    .bind(format!("first-year-admin-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("administrator must exist");
+    let january = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
-            profile_name: source_profile.clone(),
-            period_start: "2029-01-01".to_string(),
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
             previous_period_id: None,
-            period_type: AccountingPeriodType::Year.into(),
+            period_type: AccountingPeriodType::Month.into(),
             period_end: String::new(),
         },
     )
     .await
-    .expect("source period must configure");
-    create_accounts(&pool, &source_profile, "CZK", &["311"]).await;
-    create_accounts(&pool, &source_profile, "EUR", &["602", "valuation_adjustment", "valuation_result"]).await;
-    let journal = post_journal_for_actor(
-        &pool,
-        PostJournalRequest {
-            profile_name: source_profile.clone(),
-            journal_id: None,
-            currency: "CZK".to_string(),
-            description: "Foreign asset with EUR counterpart".to_string(),
-            lines: vec![JournalLineInput {
-                side: JournalSide::Debit.into(),
-                account: "311".to_string(),
-                amount: "25000".to_string(),
-                description: "Foreign asset".to_string(),
-                conversion_options: None,
-            }],
-            journal_name: "TRANSFER".to_string(),
-            accounting_date: "2029-01-15".to_string(),
-        },
-        accountant_id,
-    )
-    .await
-    .expect("foreign debit must post");
-    post_journal_for_actor(
-        &pool,
-        PostJournalRequest {
-            profile_name: source_profile.clone(),
-            journal_id: Some(journal.id),
-            currency: "EUR".to_string(),
-            description: String::new(),
-            lines: vec![JournalLineInput {
-                side: JournalSide::Credit.into(),
-                account: "602".to_string(),
-                amount: "1000".to_string(),
-                description: "EUR counterpart".to_string(),
-                conversion_options: None,
-            }],
-            journal_name: String::new(),
-            accounting_date: "2029-01-15".to_string(),
-        },
-        accountant_id,
-    )
-    .await
-    .expect("EUR counterpart must balance the converted debit");
-    close_journal(
-        &pool,
-        CloseJournalRequest { profile_name: source_profile.clone(), journal_id: journal.id },
-        accountant_id,
-    )
-    .await
-    .expect("mixed-currency journal must balance in EUR");
-    post_closed(
-        &pool, &source_profile, "VALUATION", "2029-12-31",
-        lines("valuation_adjustment", "valuation_result", "40"),
-        accountant_id,
-    )
-    .await;
-    set_manual_revaluation(&pool, &source_profile, &["311"]).await;
-    close_accounting_period(
-        &pool,
-        CloseAccountingPeriodRequest {
-            revaluation_preview: String::new(),
-            period_id: source_period.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect("source period must close");
+    .expect("first month must configure");
+    create_accounts(&pool, &profile_name, "EUR", &["211", "411"]).await;
 
-    for (account, currency) in [("311", "CZK"), ("602", "EUR"), ("valuation_adjustment", "EUR"), ("valuation_result", "EUR")] {
-        create_account_fixture(
+    let balance = save_carry_forward_rule(&pool, balance_rule(january.id, "211", "211"), admin_id)
+        .await
+        .expect_err("a first year has no predecessor balance to read");
+    assert_eq!(balance.code(), Code::FailedPrecondition);
+    for (account, amount) in [("211", "1500"), ("411", "-1500")] {
+        save_carry_forward_rule(
             &pool,
-            crate::common::AccountFixture {
-                profile_name: target_profile.clone(),
-                account: [account.to_string()].join("/"),
-                denomination_currency: currency.to_string(),
+            SaveCarryForwardRuleRequest {
+                kind: CarryForwardValueKind::Manual.into(),
+                manual_amount: amount.to_string(),
+                ..balance_rule(january.id, "", account)
             },
+            admin_id,
         )
         .await
-        .expect("target account must exist");
+        .expect("a first year takes manual values");
     }
-    let target_period = configure_accounting_period(
-        &pool,
-        ConfigureAccountingPeriodRequest {
-            profile_name: target_profile.clone(),
-            period_start: "2030-01-01".to_string(),
-            previous_period_id: Some(source_period.id),
-            period_type: AccountingPeriodType::Year.into(),
-            period_end: String::new(),
-        },
-    )
-    .await
-    .expect("target period must configure");
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            global: false,
-            table_name: "period_transfers".to_string(),
-            columns: vec![ColumnDefinition {
-                linked_value: None,
-                required: false,
-                name: "accounting_transfer".to_string(),
-                field_type: "accounting_transfer".to_string(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            }],
-            profile_name: target_profile.clone(),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("transfer table must be created");
-
-    let generated = generate_accounting_transfer(
-        &pool,
-        GenerateAccountingTransferRequest {
-            profile_name: target_profile.clone(),
-            table_name: "period_transfers".to_string(),
-            source_period_id: source_period.id,
-            target_period_id: target_period.id,
-        },
-    )
-    .await
-    .expect("frozen balances must materialize into the transfer table");
-    assert_eq!(generated.generated_row_count, 4);
-
-    set_manual_revaluation(&pool, &target_profile, &["311"]).await;
-    let internal = server::modules::accounting::configure_closing_period(&pool,
-        common::proto::komp_ac::accounting::ConfigureClosingPeriodRequest {
-            financial_year_id: target_period.id, period_start: "2030-01-01".into(),
-            period_type: AccountingPeriodType::Month.into(), period_end: String::new(),
-        },
-    ).await.unwrap();
-    let (account_column, book_column): (String, String) = sqlx::query_as(
-        "SELECT target_account_physical_column, target_book_balance_physical_column FROM table_accounting_transfer_definitions WHERE table_definition_id = $1",
-    ).bind(generated.table_definition_id).fetch_one(&pool).await.unwrap();
-    let update_book = format!(
-        r#"UPDATE "{}".period_transfers SET "{}" = $1 WHERE "{}" = $2"#,
-        target_profile.replace('"', "\"\""), book_column.replace('"', "\"\""), account_column.replace('"', "\"\""),
-    );
-    let transferred_account = serde_json::to_string(&["311"]).unwrap();
-    let changed = sqlx::query(sqlx::AssertSqlSafe(update_book.clone())).bind(Decimal::new(999, 0)).bind(&transferred_account)
-        .execute(&pool).await.unwrap();
-    assert_eq!(changed.rows_affected(), 1);
-    let error = close_accounting_period(&pool, CloseAccountingPeriodRequest {
-        period_id: internal.id, revaluation_preview: String::new(),
-    }, accountant_id).await.expect_err("unbalanced EUR openings must still be rejected");
-    assert_eq!(error.code(), Code::FailedPrecondition);
-    sqlx::query(sqlx::AssertSqlSafe(update_book)).bind(Decimal::new(1000, 0)).bind(&transferred_account)
-        .execute(&pool).await.unwrap();
-
-    close_accounting_period(&pool, CloseAccountingPeriodRequest {
-        period_id: internal.id, revaluation_preview: String::new(),
-    }, accountant_id).await.unwrap();
-    let internal_snapshot = list_period_balances(&pool, ListPeriodBalancesRequest {
-        period_id: internal.id, preview_revaluation: false,
-    }).await.unwrap();
-    assert_eq!(internal_snapshot.balances.iter().find(|row| row.account == "311").unwrap().opening_balance, "1000");
-    assert_eq!(internal_snapshot.denomination_balances.iter().find(|row| row.account == "311").unwrap().opening_quantity, "25000");
-    assert_eq!(reopen_accounting_period(&pool, ReopenAccountingPeriodRequest { period_id: source_period.id }, accountant_id).await.unwrap_err().code(), Code::FailedPrecondition);
+    let opening = carry_forward(&pool, january.id).await;
+    assert_eq!(opening.source_period_id, 0);
+    assert_eq!(opening.lines.len(), 2);
+    assert_eq!(opening.opening_total, "0");
 
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
             revaluation_preview: String::new(),
-            period_id: target_period.id,
+            period_id: january.id,
         },
         accountant_id,
     )
     .await
-    .expect("materialized target connectors must carry both dimensions");
-
-    let target_snapshot = list_period_balances(
+    .expect("first month must close from its manual openings");
+    let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
             preview_revaluation: false,
-            period_id: target_period.id,
+            period_id: january.id,
         },
     )
     .await
-    .expect("target snapshot must list");
-    let book = target_snapshot
+    .expect("first month balances must load");
+    for (account, expected) in [("211", "1500"), ("411", "-1500")] {
+        let row = balances
+            .balances
+            .iter()
+            .find(|balance| balance.account == account)
+            .expect("manual opening must be present");
+        assert_eq!(row.opening_balance, expected);
+        assert_eq!(row.closing_balance, expected);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn result_value_sums_chosen_accounts_into_one_target() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let target_profile = format!("{profile_name}_next");
+    provision_profile(&pool, &target_profile, true).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("result-accountant-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must exist");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("result-admin-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("administrator must exist");
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must configure");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: target_profile.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must follow January");
+    create_accounts(&pool, &profile_name, "EUR", &["311", "501", "602"]).await;
+    create_accounts(&pool, &target_profile, "EUR", &["311", "431"]).await;
+    post_closed(&pool, &profile_name, "RESSALE", "2027-01-10", lines("311", "602", "1000"), accountant_id).await;
+    post_closed(&pool, &profile_name, "RESCOST", "2027-01-20", lines("501", "311", "300"), accountant_id).await;
+
+    save_carry_forward_rule(&pool, balance_rule(february.id, "311", "311"), admin_id)
+        .await
+        .expect("receivable must carry");
+    let result = save_carry_forward_rule(
+        &pool,
+        SaveCarryForwardRuleRequest {
+            kind: CarryForwardValueKind::Result.into(),
+            result_accounts: vec!["501".to_string(), "602".to_string()],
+            ..balance_rule(february.id, "", "431")
+        },
+        admin_id,
+    )
+    .await
+    .expect("the year result must carry into one account");
+    assert_eq!(result.amount, "-700");
+    assert_eq!(
+        result.inputs.iter().map(|input| input.account.as_str()).collect::<Vec<_>>(),
+        ["501", "602"]
+    );
+    let opening = carry_forward(&pool, february.id).await;
+    assert_eq!(opening.opening_total, "0");
+    assert!(opening.left_behind_balances.is_empty());
+    assert!(opening.accounts_used_twice.is_empty());
+
+    let twice = save_carry_forward_rule(&pool, balance_rule(february.id, "602", "431"), admin_id)
+        .await
+        .expect("an account read twice is reported, not rejected");
+    assert_eq!(carry_forward(&pool, february.id).await.accounts_used_twice, ["602"]);
+    delete_carry_forward_rule(&pool, DeleteCarryForwardRuleRequest {
+        target_period_id: february.id,
+        rule_id: twice.rule_id,
+    })
+    .await
+    .expect("the second rule must delete");
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            revaluation_preview: String::new(),
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("February must close from its rules");
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            preview_revaluation: false,
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("February balances must load");
+    let result = balances
         .balances
         .iter()
-        .find(|balance| balance.account == ["311"].join("/"))
-        .expect("book opening must be carried");
-    assert_eq!(book.opening_balance, "1000");
-    assert_eq!(book.closing_balance, "1000");
-    let denomination = target_snapshot
-        .denomination_balances
-        .iter()
-        .find(|balance| balance.account == ["311"].join("/"))
-        .expect("denomination opening must be carried");
-    assert_eq!(denomination.opening_quantity, "25000");
-    assert_eq!(denomination.denomination_currency, "CZK");
-    assert_eq!(denomination.closing_quantity, "25000");
-    for (account, expected) in [("602", "-1000"), ("valuation_adjustment", "40"), ("valuation_result", "-40")] {
-        let balance = target_snapshot.balances.iter().find(|row| row.account == account).unwrap();
-        assert_eq!(balance.opening_balance, expected);
-        assert_eq!(balance.closing_balance, expected);
-        assert!(!target_snapshot.denomination_balances.iter().any(|row| row.account == account),
-            "EUR account {account} must only appear in book balances");
-    }
+        .find(|balance| balance.account == "431")
+        .expect("the result account must open");
+    assert_eq!(result.opening_balance, "-700");
 }
 
 #[tokio::test]

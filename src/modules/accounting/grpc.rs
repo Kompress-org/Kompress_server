@@ -4,7 +4,7 @@ use common::proto::komp_ac::accounting::{
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     CarryForwardLine, CorrectJournalRequest, ConfigureClosingPeriodRequest,
     DeleteCarryForwardRuleRequest, DeleteCarryForwardRuleResponse, EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
-    GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
+    GetJournalRequest,
     GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
     ListAccountingPeriodsRequest,
     ListAccountingPeriodsResponse, ListCarryForwardRequest, ListCarryForwardResponse,
@@ -21,7 +21,7 @@ use tonic::{Request, Response, Status};
 use crate::modules::accounting::{
     approve_profile, close_accounting_period, configure_accounting_period,
     correct_journal, delete_carry_forward_rule,
-    ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
+    ensure_account, get_accounting_period, get_accounting_status,
     get_journal,
     get_profile_approval, list_accounting_periods,
     list_carry_forward, list_period_balances, list_unbalanced_journals,
@@ -415,20 +415,6 @@ impl Accounting for AccountingServiceImpl {
         )
         .await?;
         let response = crate::modules::financial_reports_basic::get_trial_balance(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn generate_accounting_transfer(
-        &self,
-        request: Request<GenerateAccountingTransferRequest>,
-    ) -> Result<Response<GenerateAccountingTransferResponse>, Status> {
-        authorize_journal(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            rbac::action::INSERT,
-        ).await?;
-        let response = generate_accounting_transfer(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

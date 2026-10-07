@@ -185,14 +185,6 @@ impl Capability for AccountingCapability {
         Some(crate::capabilities::contracts::IntrinsicOptions { values, case_insensitive: true })
     }
 
-    fn decimal_type(&self, field_type: &str) -> bool {
-        super::schema::is_transfer_money_type(field_type)
-    }
-
-    fn column_semantics(&self, field_type: &str) -> Option<crate::table_definition::models::ColumnSemantics> {
-        super::schema::column_semantics(field_type)
-    }
-
     fn validate_declarations(&self, columns: &[common::proto::komp_ac::table_definition::ColumnDefinition]) -> Result<(), Status> {
         super::schema::validate_declarations(columns)
     }
@@ -233,14 +225,6 @@ impl Capability for AccountingCapability {
 
     fn reserved_tables(&self) -> &'static [&'static str] {
         super::tables::CATALOG_TABLES
-    }
-
-    fn indexes(&self, context: &crate::capabilities::contracts::IndexContext<'_>) -> Result<Vec<String>, Status> {
-        if !super::schema::ACCOUNTING_TRANSFER_COLUMNS.iter().all(|name| context.columns.iter().any(|column| column.display_name == *name && super::schema::is_accounting_transfer_generated_type(column.field_type))) {
-            return Ok(Vec::new());
-        }
-        let columns = context.columns.iter().map(|column| (column.display_name, column.physical_name)).collect::<Vec<_>>();
-        super::table_definition::accounting_transfer_index_sql(context.profile_name, context.table_name, &columns, context.explicit_indexes)
     }
 
     fn row_write_tables(&self) -> &'static [&'static str] {
@@ -338,29 +322,6 @@ impl Capability for AccountingCapability {
                 && input.data.contains_key(&column)
             {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-53d40c80e81e"));
-            }
-        }
-        if let Some(column) = input.columns.iter().find(|column| {
-            crate::modules::accounting::schema::is_accounting_transfer_source_type(
-                &column.field_type,
-            ) && input.data.contains_key(&column.name)
-        }) {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4969001c45e3", &[("v0", format!("{}", input.names.alias(&column.name)?))]));
-        }
-        if let Some(column) = input.columns.iter().find(|column| column.field_type == super::schema::TRANSFER_TARGET_PERIOD_TYPE) {
-            let periods = sqlx::query_scalar::<_, i64>("SELECT id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL")
-                .bind(input.table.schema_id).fetch_all(pool).await.map_err(crate::error::internal)?;
-            let [period_id] = periods.as_slice() else {
-                return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f510b37adf9"));
-            };
-            let value = prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(period_id.to_string())) };
-            let missing = match input.data.get(&column.name).and_then(|value| value.kind.as_ref()) {
-                None | Some(prost_types::value::Kind::NullValue(_)) => true,
-                Some(prost_types::value::Kind::StringValue(value)) => value.trim().is_empty(),
-                _ => false,
-            };
-            if input.mutation == RowMutation::Insert && missing {
-                input.data.insert(column.name.clone(), value);
             }
         }
         let logical_types = input
@@ -467,7 +428,6 @@ impl Capability for AccountingCapability {
             super::inventory_rules::row(tx, phase, context).await?;
             return Ok(None);
         }
-        super::periods::balance_carry_forward::guard_transfer_write(tx, phase, context).await?;
         let record_id = || {
             context
                 .record_id

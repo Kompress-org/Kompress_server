@@ -150,7 +150,6 @@ pub(super) async fn copy(
                 super::require_account_catalog(tx, context.target_schema_id).await?;
             }
             super::clone_accounting_definitions(tx, context.table_id_map).await?;
-            super::clone_accounting_transfer_definitions(tx, context.table_id_map).await?;
         }
     }
     Ok(())

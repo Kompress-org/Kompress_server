@@ -242,15 +242,12 @@ pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str, &'stati
 ///
 /// # Which generated columns may be renamed
 ///
-/// Every one whose relationship to what generated it is recorded, which is now
-/// all of them but the ACCOUNTING_TRANSFER connectors. ACCOUNTING has always
-/// had `table_accounting_definitions`, naming its columns by physical column;
-/// the PHONE and IBAN companions now carry `generated_from_physical_column` and
-/// `generated_role` on the column itself, so the write path asks for "this
-/// phone's country" rather than for a name it assembled.
-///
-/// The ACCOUNTING_TRANSFER connectors are still refused: nothing records them
-/// per column, and `set_column_presentation` refuses them for the same reason.
+/// Every one whose relationship to what generated it is recorded. ACCOUNTING
+/// has always had `table_accounting_definitions`, naming its columns by
+/// physical column; the PHONE and IBAN companions now carry
+/// `generated_from_physical_column` and `generated_role` on the column itself,
+/// so the write path asks for "this phone's country" rather than for a name it
+/// assembled.
 #[derive(Debug, Default)]
 pub struct GeneratedAliases {
     by_generated_name: HashMap<String, String>,
@@ -456,18 +453,6 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 mod tests {
     use crate::modules::accounting::schema::*;
     use common::system_column::ACCOUNT_API_COLUMN;
-    #[test]
-    fn transfer_money_classification_matches_numeric_storage() {
-        for field_type in [crate::modules::accounting::schema::TRANSFER_SOURCE_NUMBER_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_NUMBER_TYPE] {
-            assert!(crate::modules::accounting::schema::is_transfer_money_type(field_type));
-            assert_eq!(super::map_field_type(field_type).unwrap(), "NUMERIC");
-        }
-        for field_type in [crate::modules::accounting::schema::TRANSFER_SOURCE_CURRENCY_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_CURRENCY_TYPE,
-            crate::modules::accounting::schema::TRANSFER_SOURCE_PERIOD_TYPE, crate::modules::accounting::schema::TRANSFER_TARGET_ACCOUNT_TYPE, "money", "unknown"] {
-            assert!(!crate::modules::accounting::schema::is_transfer_money_type(field_type));
-        }
-    }
-
     use super::{ExpandedColumn, GeneratedAliases, column_semantics, companion_role, expand_generated_columns, map_field_type, validate_ledger_configuration};
     use common::proto::komp_ac::table_definition::{
         BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
@@ -654,24 +639,6 @@ mod tests {
         );
     }
 
-    /// The transfer connectors are resolved by name by the posting engine, so
-    /// they are refused here exactly as `set_column_presentation` refuses them.
-    #[test]
-    fn accounting_transfer_connectors_refuse_an_alias() {
-        let error = expand_generated_columns(
-            vec![column("accounting_transfer", "accounting_transfer")],
-            &aliases(&[alias(TRANSFER_SOURCE_PERIOD_COLUMN, "start")]),
-        )
-        .unwrap_err();
-
-        assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert!(
-            error.message().contains("cannot be renamed"),
-            "{}",
-            error.message()
-        );
-    }
-
     /// An alias for a column the request never generates is a mistake -- most
     /// likely a typo -- and is refused rather than dropped.
     #[test]
@@ -813,45 +780,6 @@ mod tests {
                 column("name", "text"),
             ], &GeneratedAliases::default())
             .is_err()
-        );
-    }
-
-    #[test]
-    fn accounting_transfer_expands_to_source_and_target_connectors() {
-        let expanded =
-            expand_generated_columns(vec![column("accounting_transfer", "accounting_transfer")], &GeneratedAliases::default())
-                .unwrap();
-
-        assert_eq!(
-            expanded
-                .iter()
-                .map(|column| column.definition.name.as_str())
-                .collect::<Vec<_>>(),
-            ACCOUNTING_TRANSFER_COLUMNS
-        );
-
-        for column in &expanded[..6] {
-            let behavior = column_semantics(&column.definition.field_type, None);
-            assert!(behavior.generated);
-            assert!(behavior.read_only);
-            assert!(!behavior.renameable);
-            assert_eq!(behavior.generated_from, "accounting_transfer");
-        }
-
-        for column in &expanded[6..] {
-            let behavior = column_semantics(&column.definition.field_type, None);
-            assert!(behavior.generated);
-            assert!(!behavior.read_only);
-            assert!(!behavior.renameable);
-            assert_eq!(behavior.generated_from, "accounting_transfer");
-        }
-    }
-
-    #[test]
-    fn accounting_transfer_must_use_its_reserved_name() {
-        assert!(
-            expand_generated_columns(vec![column("carry_forward", "accounting_transfer")], &GeneratedAliases::default())
-                .is_err()
         );
     }
 

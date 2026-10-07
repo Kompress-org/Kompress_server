@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const FORMAT: &str = "komp-ac-profile-blueprint";
-const VERSION: u32 = 3;
+/// Version 4 removed the ACCOUNTING_TRANSFER column type; older blueprints are
+/// converted by `migrate_accounting_transfer_blueprint`.
+const VERSION: u32 = 4;
 
 fn is_provisioned_profile_system_table(global: bool, name: &str) -> bool {
     crate::capabilities::registry().is_provisioned_blueprint_table(global, name)
@@ -297,7 +299,9 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     let mut blueprint: Blueprint = if header.version < VERSION {
         let legacy: LegacyBlueprint = serde_json::from_str(json)
             .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-60acabdc08ca", &[("detail0", format!("{}", error))]))?;
-        legacy.upgrade()?
+        let mut upgraded = legacy.upgrade()?;
+        migrate_accounting_transfer_blueprint(&mut upgraded);
+        upgraded
     } else {
         serde_json::from_str(json)
             .map_err(|error| crate::i18n::status_args(tonic::Code::InvalidArgument, "server-extra-7e2b69d8aa69", &[("detail0", format!("{}", error))]))?
@@ -311,6 +315,45 @@ fn parse_blueprint(json: &str) -> Result<Blueprint, Status> {
     migrate_custom_rate_blueprint(&mut blueprint)?;
     validate_contract(&blueprint)?;
     Ok(blueprint)
+}
+
+/// Converts the removed ACCOUNTING_TRANSFER columns of an older blueprint. Its
+/// twelve connectors stay as ordinary columns with the same names, order and
+/// scripts; only their types become plain. The `accounting_transfer` table
+/// setting only named those connectors, so nothing else depends on it.
+fn migrate_accounting_transfer_blueprint(blueprint: &mut Blueprint) {
+    for table in &mut blueprint.tables {
+        table.settings.remove("accounting_transfer");
+        for column in &mut table.columns {
+            if let Some(plain) = plain_transfer_type(&column.field_type) {
+                column.field_type = plain.to_string();
+            }
+        }
+        if let Some(columns) = table.columns_json.as_array_mut() {
+            for column in columns {
+                let plain = column.get("field_type").and_then(Value::as_str).and_then(plain_transfer_type);
+                if let Some(plain) = plain {
+                    column["field_type"] = plain.into();
+                }
+            }
+        }
+        for script in &mut table.scripts {
+            if let Some(plain) = plain_transfer_type(&script.target_column_type) {
+                script.target_column_type = plain.to_string();
+            }
+        }
+    }
+}
+
+/// Plain type of a removed ACCOUNTING_TRANSFER connector type, matching its
+/// storage: periods were BIGINT, amounts NUMERIC, accounts and currencies TEXT.
+fn plain_transfer_type(field_type: &str) -> Option<&'static str> {
+    let field_type = field_type.to_ascii_lowercase();
+    Some(match field_type.strip_prefix("accounting_transfer_")? {
+        "source_period" | "target_period" => "bigint",
+        "source_number" | "target_number" => "numeric",
+        _ => "text",
+    })
 }
 
 fn migrate_custom_rate_blueprint(blueprint: &mut Blueprint) -> Result<(), Status> {
@@ -1661,17 +1704,55 @@ mod tests {
     }
 
     #[test]
+    fn version_three_accounting_transfer_columns_become_plain_columns_with_their_contents() {
+        let connectors = [
+            ("source_period_id", "accounting_transfer_source_period", "bigint"),
+            ("source_account_segments", "accounting_transfer_source_account", "text"),
+            ("source_book_balance", "accounting_transfer_source_number", "numeric"),
+            ("source_book_currency", "accounting_transfer_source_currency", "text"),
+            ("target_period_id", "accounting_transfer_target_period", "bigint"),
+            ("target_book_balance", "accounting_transfer_target_number", "numeric"),
+        ];
+        let mut migrated = table("opening_transfers", true);
+        migrated.columns = connectors.iter().enumerate().map(|(index, (name, _, plain))| ColumnContract {
+            ordinal: index as i32 + 1, physical_name: (index + 1).to_string(), display_name: name.to_string(),
+            field_type: plain.to_string(), rounding: MoneyRounding::None, currency: None,
+            generated_from_physical_column: None, generated_role: None, hidden_from_forms: false,
+            invoice_template_managed: false, quantity_ledger: false, boolean_ledger: 0, option_aliases: Vec::new(),
+        }).collect();
+        migrated.columns_json = serde_json::to_value(connectors.iter().map(|(name, _, plain)| ColumnDefinition {
+            name: name.to_string(), field_type: plain.to_string(), ..Default::default()
+        }).collect::<Vec<_>>()).unwrap();
+        migrated.scripts = vec![ScriptContract {
+            target_column: "6".into(), target_column_type: "numeric".into(),
+            script: "(* 2 source_book_balance)".into(), description: Some("doubled".into()),
+        }];
+        let expected = blueprint(vec![migrated]);
+
+        let mut legacy = serde_json::to_value(&expected).unwrap();
+        legacy["version"] = 3.into();
+        for (index, (_, removed, _)) in connectors.iter().enumerate() {
+            legacy["tables"][0]["columns"][index]["field_type"] = (*removed).into();
+            legacy["tables"][0]["columns_json"][index]["field_type"] = (*removed).into();
+        }
+        legacy["tables"][0]["scripts"][0]["target_column_type"] = "accounting_transfer_target_number".into();
+        legacy["tables"][0]["accounting_transfer"] = serde_json::json!({ "columns": ["1", "2", "3", "4", "5", "6"] });
+
+        assert_eq!(parse_blueprint(&legacy.to_string()).unwrap(), expected);
+    }
+
+    #[test]
     fn table_settings_normalize_optional_fields_and_reject_unknown_or_duplicate_fields() {
         let original = blueprint(vec![table("orders", true)]);
         let mut serialized = serde_json::to_value(&original).unwrap();
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0]["accounting"] = serde_json::Value::Null;
-        serialized["tables"][0]["accounting_transfer"] = serde_json::Value::Null;
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0].as_object_mut().unwrap().remove("accounting");
         assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
+        serialized["tables"][0]["accounting_transfer"] = serde_json::Value::Null;
+        assert!(parse_blueprint(&serialized.to_string()).is_err(), "the removed transfer setting is unknown in the current version");
         serialized["tables"][0].as_object_mut().unwrap().remove("accounting_transfer");
-        assert_eq!(parse_blueprint(&serialized.to_string()).unwrap(), original);
         serialized["tables"][0]["unknown_setting"] = true.into();
         assert!(parse_blueprint(&serialized.to_string()).is_err());
         let json = serde_json::to_string(&original).unwrap();

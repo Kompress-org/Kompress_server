@@ -5,7 +5,7 @@ use tonic::Status;
 
 use crate::capabilities::contracts::ExpansionContext;
 use crate::column_types::registry::ColumnTypeSpec;
-use crate::table_definition::models::{ColumnSemantics, ExpandedColumn};
+use crate::table_definition::models::ExpandedColumn;
 
 /// A user-owned account path. The value is stored as text in the dynamic
 /// account catalogue and materialized into the internal ledger hierarchy.
@@ -31,77 +31,12 @@ pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
-pub const ACCOUNTING_TRANSFER_FIELD_TYPE: &str = "accounting_transfer";
-pub const TRANSFER_SOURCE_PERIOD_COLUMN: &str = "source_period_id";
-pub const TRANSFER_SOURCE_ACCOUNT_COLUMN: &str = "source_account_segments";
-pub const TRANSFER_SOURCE_BOOK_BALANCE_COLUMN: &str = "source_book_balance";
-pub const TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN: &str = "source_book_currency";
-pub const TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN: &str = "source_denomination_quantity";
-pub const TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN: &str = "source_denomination_currency";
-pub const TRANSFER_TARGET_PERIOD_COLUMN: &str = "target_period_id";
-pub const TRANSFER_TARGET_ACCOUNT_COLUMN: &str = "target_account_segments";
-pub const TRANSFER_TARGET_BOOK_BALANCE_COLUMN: &str = "target_book_balance";
-pub const TRANSFER_TARGET_BOOK_CURRENCY_COLUMN: &str = "target_book_currency";
-pub const TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN: &str = "target_denomination_quantity";
-pub const TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN: &str = "target_denomination_currency";
-
-pub(crate) const TRANSFER_SOURCE_PERIOD_TYPE: &str = "accounting_transfer_source_period";
-pub(crate) const TRANSFER_SOURCE_ACCOUNT_TYPE: &str = "accounting_transfer_source_account";
-pub(crate) const TRANSFER_SOURCE_NUMBER_TYPE: &str = "accounting_transfer_source_number";
-pub(crate) const TRANSFER_SOURCE_CURRENCY_TYPE: &str = "accounting_transfer_source_currency";
-pub(crate) const TRANSFER_TARGET_PERIOD_TYPE: &str = "accounting_transfer_target_period";
-pub(crate) const TRANSFER_TARGET_ACCOUNT_TYPE: &str = "accounting_transfer_target_account";
-pub(crate) const TRANSFER_TARGET_NUMBER_TYPE: &str = "accounting_transfer_target_number";
-pub(crate) const TRANSFER_TARGET_CURRENCY_TYPE: &str = "accounting_transfer_target_currency";
-
-pub(crate) fn is_transfer_money_type(field_type: &str) -> bool {
-    matches!(
-        field_type,
-        TRANSFER_SOURCE_NUMBER_TYPE | TRANSFER_TARGET_NUMBER_TYPE
-    )
-}
-
-pub const ACCOUNTING_TRANSFER_COLUMNS: [&str; 12] = [
-    TRANSFER_SOURCE_PERIOD_COLUMN,
-    TRANSFER_SOURCE_ACCOUNT_COLUMN,
-    TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
-    TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN,
-    TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN,
-    TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
-    TRANSFER_TARGET_PERIOD_COLUMN,
-    TRANSFER_TARGET_ACCOUNT_COLUMN,
-    TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
-    TRANSFER_TARGET_BOOK_CURRENCY_COLUMN,
-    TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN,
-    TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN,
-];
-
 pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
     columns.iter().any(|column| {
         column
             .field_type
             .eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE)
     })
-}
-
-pub fn has_accounting_transfer_column(columns: &[ColumnDefinition]) -> bool {
-    columns.iter().any(|column| {
-        column
-            .field_type
-            .eq_ignore_ascii_case(ACCOUNTING_TRANSFER_FIELD_TYPE)
-    })
-}
-
-pub fn is_accounting_transfer_generated_type(field_type: &str) -> bool {
-    field_type
-        .to_ascii_lowercase()
-        .starts_with("accounting_transfer_")
-}
-
-pub fn is_accounting_transfer_source_type(field_type: &str) -> bool {
-    field_type
-        .to_ascii_lowercase()
-        .starts_with("accounting_transfer_source_")
 }
 
 const FIELD_TYPES: &[(&str, &str)] = &[
@@ -142,15 +77,6 @@ pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::compound(ACCOUNTING_FIELD_TYPE).with_currency(),
-    ColumnTypeSpec::compound(ACCOUNTING_TRANSFER_FIELD_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_PERIOD_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_ACCOUNT_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_NUMBER_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_SOURCE_CURRENCY_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_PERIOD_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_ACCOUNT_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_NUMBER_TYPE),
-    ColumnTypeSpec::generated(TRANSFER_TARGET_CURRENCY_TYPE),
 ];
 
 pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), Status> {
@@ -225,72 +151,6 @@ pub(crate) fn expand_column(
         }
         return Ok(Some(expanded));
     }
-    if field_type == ACCOUNTING_TRANSFER_FIELD_TYPE {
-        if source_name != ACCOUNTING_TRANSFER_FIELD_TYPE {
-            return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-0c898f81ba69"));
-        }
-        for (name, companion_type) in [
-            (TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_SOURCE_PERIOD_TYPE),
-            (TRANSFER_SOURCE_ACCOUNT_COLUMN, TRANSFER_SOURCE_ACCOUNT_TYPE),
-            (
-                TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
-                TRANSFER_SOURCE_NUMBER_TYPE,
-            ),
-            (
-                TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN,
-                TRANSFER_SOURCE_CURRENCY_TYPE,
-            ),
-            (
-                TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN,
-                TRANSFER_SOURCE_NUMBER_TYPE,
-            ),
-            (
-                TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
-                TRANSFER_SOURCE_CURRENCY_TYPE,
-            ),
-            (TRANSFER_TARGET_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_TYPE),
-            (TRANSFER_TARGET_ACCOUNT_COLUMN, TRANSFER_TARGET_ACCOUNT_TYPE),
-            (
-                TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
-                TRANSFER_TARGET_NUMBER_TYPE,
-            ),
-            (
-                TRANSFER_TARGET_BOOK_CURRENCY_COLUMN,
-                TRANSFER_TARGET_CURRENCY_TYPE,
-            ),
-            (
-                TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN,
-                TRANSFER_TARGET_NUMBER_TYPE,
-            ),
-            (
-                TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN,
-                TRANSFER_TARGET_CURRENCY_TYPE,
-            ),
-        ] {
-            // These are the connectors a transfer is posted through, and
-            // they are refused an alias for the same reason
-            // `set_column_presentation` refuses to rename one.
-            if aliases.is_aliased(name) {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-e89076312065", &[("v0", format!("{}", name))]));
-            }
-            if requested_names.contains(&canonical_alias(name))
-                || !generated_names.insert(canonical_alias(name))
-            {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4c408c5823ca", &[("v0", format!("{}", name))]));
-            }
-            expanded.push(ExpandedColumn::declared(ColumnDefinition {
-                name: name.to_string(),
-                field_type: companion_type.to_string(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-                required: false,
-                linked_value: None,
-            }));
-        }
-        return Ok(Some(expanded));
-    }
     if field_type == ACCOUNT_FIELD_TYPE {
         if !context.selected_modules.contains(&"exchange_rates") {
             return Ok(Some(vec![ExpandedColumn::declared(column.clone())]));
@@ -321,43 +181,8 @@ pub(crate) fn expand_column(
 
 pub(crate) fn storage_type(field_type: &str) -> Option<&'static str> {
     let lower_field_type = field_type.to_ascii_lowercase();
-    if matches!(
-        lower_field_type.as_str(),
-        TRANSFER_SOURCE_PERIOD_TYPE | TRANSFER_TARGET_PERIOD_TYPE
-    ) {
-        return Some("BIGINT");
-    }
-    if matches!(
-        lower_field_type.as_str(),
-        TRANSFER_SOURCE_ACCOUNT_TYPE
-            | TRANSFER_SOURCE_CURRENCY_TYPE
-            | TRANSFER_TARGET_ACCOUNT_TYPE
-            | TRANSFER_TARGET_CURRENCY_TYPE
-    ) {
-        return Some("TEXT");
-    }
-    if is_transfer_money_type(lower_field_type.as_str()) {
-        return Some("NUMERIC");
-    }
-
     FIELD_TYPES
         .iter()
         .find(|(name, _)| *name == lower_field_type)
         .map(|(_, sql_type)| *sql_type)
-}
-
-pub(crate) fn column_semantics(field_type: &str) -> Option<ColumnSemantics> {
-    if !is_accounting_transfer_generated_type(field_type) {
-        return None;
-    }
-    Some(ColumnSemantics {
-        generated: true,
-        read_only: is_accounting_transfer_source_type(field_type),
-        // A generated column is renameable once something other than its name
-        // records what it is. The PHONE and IBAN companions carry that now, so
-        // they may be renamed like any other column; the ACCOUNTING_TRANSFER
-        // connectors still may not, and `set_column_presentation` agrees.
-        renameable: false,
-        generated_from: ACCOUNTING_TRANSFER_FIELD_TYPE.to_string(),
-    })
 }

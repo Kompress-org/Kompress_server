@@ -12,72 +12,6 @@ fn path(segments: &[&str]) -> Vec<String> {
     segments.iter().map(|segment| (*segment).to_string()).collect()
 }
 
-fn transfer_row() -> TransferRow {
-    TransferRow {
-        account_segments: path(&["311", "01"]),
-        source_book_balance: money(1_000, 0),
-        source_book_currency: "EUR".to_string(),
-        source_denomination_quantity: Some(foreign(25_000, "CZK")),
-        source_denomination_currency: Some("CZK".to_string()),
-        target_period_id: 2,
-        target_account_segments: path(&["311", "01"]),
-        target_book_balance: money(1_000, 0),
-        target_book_currency: "EUR".to_string(),
-        target_denomination_quantity: Some(foreign(25_000, "CZK")),
-        target_denomination_currency: Some("CZK".to_string()),
-    }
-}
-
-#[test]
-fn transfer_script_output_changes_only_the_target_connector() {
-    let mut row = transfer_row();
-
-    apply_transfer_script_output(
-        &mut row,
-        TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
-        "1041.39",
-    )
-    .unwrap();
-
-    assert_eq!(row.source_book_balance, money(1_000, 0));
-    assert_eq!(row.target_book_balance, money(104_139, 2));
-    assert_eq!(
-        row.target_denomination_quantity,
-        Some(foreign(25_000, "CZK"))
-    );
-}
-
-#[test]
-fn transfer_row_exposes_both_frozen_dimensions_to_steel() {
-    let definition = AccountingTransferDefinition {
-        table_definition_id: 1,
-        schema_id: 1,
-        profile_name: "test_profile".to_string(),
-        table_name: "transfers".to_string(),
-        source_period_physical_column: "11".to_string(),
-        source_account_physical_column: "12".to_string(),
-        source_book_balance_physical_column: "13".to_string(),
-        source_book_currency_physical_column: "14".to_string(),
-        source_denomination_quantity_physical_column: "15".to_string(),
-        source_denomination_currency_physical_column: "16".to_string(),
-        target_period_physical_column: "21".to_string(),
-        target_account_physical_column: "22".to_string(),
-        target_book_balance_physical_column: "23".to_string(),
-        target_book_currency_physical_column: "24".to_string(),
-        target_denomination_quantity_physical_column: "25".to_string(),
-        target_denomination_currency_physical_column: "26".to_string(),
-    };
-    let values = transfer_row_values(&definition, 1, &transfer_row()).unwrap();
-
-    let expected = HashMap::from([
-        ("11", "1"), ("12", r#"["311","01"]"#),
-        ("13", "1000"), ("14", "EUR"), ("15", "25000"), ("16", "CZK"),
-        ("21", "2"), ("22", r#"["311","01"]"#),
-        ("23", "1000"), ("24", "EUR"), ("25", "25000"), ("26", "CZK"),
-    ]).into_iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-    assert_eq!(values.into_inner(), expected);
-}
-
 #[test]
 fn direct_balances_separate_parent_from_child() {
     let aggregates = BTreeMap::from([
@@ -141,14 +75,10 @@ fn carry_forward_precision_failure_preserves_existing_balance() {
 }
 
 #[test]
-fn denomination_keys_and_transfer_metadata_cannot_relabel_money() {
+fn denomination_keys_cannot_relabel_money() {
     let mut balances = BTreeMap::new();
     assert!(add_denomination_balance(&mut balances, &(path(&["311"]), "CZK".into()), money(1, 0)).is_err());
     assert!(balances.is_empty());
-    let mut row = transfer_row();
-    validate_transfer_money(&row).unwrap();
-    row.target_book_currency = "USD".into();
-    assert!(validate_transfer_money(&row).is_err());
 }
 
 #[sqlx::test(migrations = false)]

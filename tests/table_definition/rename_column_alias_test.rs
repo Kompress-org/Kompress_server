@@ -296,53 +296,6 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
 
 #[tokio::test]
 #[parallel(db)]
-async fn accounting_transfer_connectors_remain_non_renameable() {
-    let pool = setup_isolated_db().await;
-    let profile_name = unique_profile_name("transfer_rename");
-    provision_accounting(&pool, &profile_name).await;
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            rate_source_id: "ecb".into(),
-            foreign_currencies: Vec::new(),
-            generated_aliases: Vec::new(),
-            global: false,
-            accounting_currency: "EUR".to_string(),
-            profile_name: profile_name.clone(),
-            table_name: "transfers".to_string(),
-            columns: vec![ColumnDefinition {
-                linked_value: None,
-                required: false,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                rounding: 0,
-                name: "accounting_transfer".to_string(),
-                field_type: "accounting_transfer".to_string(),
-                currency: String::new(),
-            }],
-            indexes: Vec::new(),
-            row_display_columns: Vec::new(),
-        },
-    )
-    .await
-    .expect("accounting transfer table must be created");
-
-    let error = set_single_column_alias(
-        &pool,
-        SingleColumnAliasChange {
-            profile_name,
-            table_name: "transfers".to_string(),
-            old_column_name: "source_period_id".to_string(),
-            new_column_name: "origin_period".to_string(),
-        },
-    )
-    .await
-    .expect_err("accounting transfer connectors must remain protected");
-    assert_eq!(error.code(), Code::FailedPrecondition);
-}
-
-#[tokio::test]
-#[parallel(db)]
 async fn accounting_account_link_alias_is_renameable() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("account_alias");

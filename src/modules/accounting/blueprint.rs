@@ -27,8 +27,6 @@ struct CurrencySettings {
 pub(crate) struct TableSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     accounting: Option<AccountingContract>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    accounting_transfer: Option<AccountingTransferContract>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -39,12 +37,6 @@ struct AccountingContract {
     tax_point_date: String,
     debit: String,
     credit: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct AccountingTransferContract {
-    columns: Vec<String>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(settings: &BlueprintSettings) -> Result<T, Status> {
@@ -78,7 +70,7 @@ impl ProfileBlueprint for AccountingBlueprint {
         &["accounting_currency"]
     }
     fn table_fields(&self) -> &'static [&'static str] {
-        &["accounting", "accounting_transfer"]
+        &["accounting"]
     }
     fn provisioned_local_tables(&self) -> &'static [&'static str] {
         super::tables::CATALOG_TABLES
@@ -118,16 +110,6 @@ impl ProfileBlueprint for AccountingBlueprint {
                 if !columns.contains(physical.as_str()) {
                     return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-1d920bd01f8e", &[("v0", format!("{}", table.name)), ("v1", format!("{}", physical))]));
                 }
-            }
-        }
-        if let Some(transfer) = &settings.accounting_transfer {
-            if transfer.columns.len() != 12
-                || transfer
-                    .columns
-                    .iter()
-                    .any(|physical| !columns.contains(physical.as_str()))
-            {
-                return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-8ad3076d40d1", &[("v0", format!("{}", table.name))]));
             }
         }
         Ok(())
@@ -229,21 +211,7 @@ async fn export_table(
         debit: row.get("debit_physical_column"),
         credit: row.get("credit_physical_column"),
     });
-    let accounting_transfer = sqlx::query(
-        r#"SELECT source_period_physical_column, source_account_physical_column,
-                  source_book_balance_physical_column, source_book_currency_physical_column,
-                  source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
-                  target_period_physical_column, target_account_physical_column,
-                  target_book_balance_physical_column, target_book_currency_physical_column,
-                  target_denomination_quantity_physical_column, target_denomination_currency_physical_column
-           FROM table_accounting_transfer_definitions
-           WHERE table_definition_id = $1"#,
-    ).bind(table_id).fetch_optional(&mut **tx).await.map_err(internal("Failed to load accounting transfer contract"))?
-        .map(|row| AccountingTransferContract { columns: (0..12).map(|index| row.get::<String, _>(index)).collect() });
-    encode(TableSettings {
-        accounting,
-        accounting_transfer,
-    })
+    encode(TableSettings { accounting })
 }
 
 async fn plan(
@@ -318,7 +286,7 @@ async fn plan(
     if !dependents.is_empty() { operations.push(BlueprintStep::Execute(AccountingOperation::RequireCatalog)); }
     for table in context.created_tables {
         let settings = decode_table(&table.settings)?;
-        if settings.accounting.is_some() || settings.accounting_transfer.is_some() {
+        if settings.accounting.is_some() {
             operations.push(BlueprintStep::Execute(AccountingOperation::RestoreDefinitions { table: (*table).clone(), settings }));
         }
     }
@@ -391,7 +359,6 @@ fn blueprint_requires_accounting(tables: &[TableContract]) -> Result<bool, Statu
     for table in tables.iter().filter(|table| !table.global && table.create) {
         let settings = decode_table(&table.settings)?;
         if settings.accounting.is_some()
-            || settings.accounting_transfer.is_some()
             || table.columns.iter().any(|column| {
                 column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
                     || column.field_type.eq_ignore_ascii_case("MONEY")
@@ -412,7 +379,6 @@ fn table_requires_account_catalog(table: &TableContract) -> Result<bool, Status>
     }
     let settings = decode_table(&table.settings)?;
     if settings.accounting.is_some()
-        || settings.accounting_transfer.is_some()
         || table
             .links
             .iter()
@@ -475,25 +441,6 @@ async fn insert_accounting_contracts(
         )
         .await?;
     }
-    if let Some(transfer) = &settings.accounting_transfer {
-        if transfer.columns.len() != 12 {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-eef7ec7adc31", &[("v0", format!("{}", table_name))]));
-        }
-        sqlx::query(
-            r#"INSERT INTO table_accounting_transfer_definitions
-               (schema_id, table_definition_id, source_period_physical_column, source_account_physical_column,
-                source_book_balance_physical_column, source_book_currency_physical_column,
-                source_denomination_quantity_physical_column, source_denomination_currency_physical_column,
-                target_period_physical_column, target_account_physical_column,
-                target_book_balance_physical_column, target_book_currency_physical_column,
-                target_denomination_quantity_physical_column, target_denomination_currency_physical_column)
-               VALUES ((SELECT schema_id FROM table_definitions WHERE id = $1),$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
-        ).bind(table_id).bind(&transfer.columns[0]).bind(&transfer.columns[1]).bind(&transfer.columns[2])
-            .bind(&transfer.columns[3]).bind(&transfer.columns[4]).bind(&transfer.columns[5])
-            .bind(&transfer.columns[6]).bind(&transfer.columns[7]).bind(&transfer.columns[8])
-            .bind(&transfer.columns[9]).bind(&transfer.columns[10]).bind(&transfer.columns[11])
-            .execute(&mut **tx).await.map_err(internal("Failed to create imported accounting transfer definition"))?;
-    }
     Ok(())
 }
 
@@ -531,9 +478,8 @@ mod tests {
                 debit: "8".into(),
                 credit: "5".into(),
             }),
-            accounting_transfer: None,
         }).unwrap();
-        let empty = encode(TableSettings { accounting: None, accounting_transfer: None }).unwrap();
+        let empty = encode(TableSettings { accounting: None }).unwrap();
         for (role, column) in [
             (AccountingColumnRole::Name, "17"),
             (AccountingColumnRole::TaxPointDate, "24"),
@@ -563,14 +509,14 @@ mod tests {
             validations: Vec::new(),
             scripts: Vec::new(),
             settings: serde_json::from_value(
-                serde_json::json!({ "accounting": null, "accounting_transfer": null }),
+                serde_json::json!({ "accounting": null }),
             )
             .unwrap(),
         }
     }
 
     #[test]
-    fn account_catalog_dependencies_include_accounting_transfers_and_ledger_links() {
+    fn account_catalog_dependencies_include_accounting_and_ledger_links() {
         let mut source = table("entries", true);
         assert!(!table_requires_account_catalog(&source).unwrap());
         source.settings = encode(TableSettings {
@@ -581,23 +527,10 @@ mod tests {
                 debit: "4".into(),
                 credit: "5".into(),
             }),
-            accounting_transfer: None,
         })
         .unwrap();
         assert!(table_requires_account_catalog(&source).unwrap());
-        source.settings = encode(TableSettings {
-            accounting: None,
-            accounting_transfer: Some(AccountingTransferContract {
-                columns: Vec::new(),
-            }),
-        })
-        .unwrap();
-        assert!(table_requires_account_catalog(&source).unwrap());
-        source.settings = encode(TableSettings {
-            accounting: None,
-            accounting_transfer: None,
-        })
-        .unwrap();
+        source.settings = encode(TableSettings { accounting: None }).unwrap();
         source.links.push(LinkContract {
             physical_column: "1".into(),
             target_global: false,

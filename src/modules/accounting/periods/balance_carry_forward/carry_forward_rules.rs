@@ -1,7 +1,8 @@
 //! Opens a new financial year from rules of the form `value -> account`.
 //!
 //! A value is read from the predecessor year or entered by the user, and lands
-//! on one account of the new year. An account without a rule opens at zero.
+//! on one account of the new year. An account without a rule opens at zero. A
+//! first year without a predecessor opens from manual values only.
 //! Checks never stop the year from opening: every line shows where its value
 //! came from, and anything left behind, used twice or unbalanced is reported.
 
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use common::proto::komp_ac::accounting::{
     CarryForwardInput, CarryForwardLine, CarryForwardValueKind, DeleteCarryForwardRuleRequest,
     DeleteCarryForwardRuleResponse, LeftBehindBalance, LeftBehindQuantity, ListCarryForwardRequest,
-    ListCarryForwardResponse, OpeningBalanceStatus, SaveCarryForwardRuleRequest,
+    ListCarryForwardResponse, OpeningBalanceStatus, ReportStatementClass, SaveCarryForwardRuleRequest,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -22,15 +23,18 @@ use super::{
     DenominationBalanceKey, PeriodContext, PeriodStatus, account_aggregate_balances,
     account_denomination_balances, account_denomination_currency, direct_account_balances,
     ensure_target_is_mutable, external_account, internal_commit, internal_start,
-    load_account_denomination_currencies, load_period_context, lock_carry_forward_rules,
-    money_text, parsed_segments, paths_overlap, row_error, validate_period_id, zero_money,
+    ensure_no_legacy_opening_activity, load_account_denomination_currencies, load_period_context,
+    lock_carry_forward_rules, money_text, parsed_segments, row_error, validate_period_id,
+    zero_money,
 };
 use crate::column_types::money::{IsoMoney, add_money, money_from_decimal, parse_decimal_exact};
+use crate::modules::accounting::account_values::StatementClass;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case", no_pg_array)]
 enum ValueKind {
     Balance,
+    Result,
     Manual,
 }
 
@@ -39,6 +43,12 @@ enum ValueKind {
 pub(super) enum Value {
     /// Closing balance of a predecessor account, including its subaccounts.
     Balance { source: Vec<String> },
+    /// Sum of the predecessor accounts in the chosen statement classes or under
+    /// the chosen accounts. Reading expenses and revenue gives the year's result.
+    Result {
+        classes: Vec<StatementClass>,
+        accounts: Vec<Vec<String>>,
+    },
     /// Amount entered by the user. The quantity belongs to a target account
     /// kept in a foreign currency.
     Manual { amount: Decimal, quantity: Option<Decimal> },
@@ -55,14 +65,93 @@ pub(super) struct Rule {
 
 impl Rule {
     pub(super) fn reads_predecessor(&self) -> bool {
-        matches!(self.value, Value::Balance { .. })
+        !matches!(self.value, Value::Manual { .. })
     }
 
+    fn reads_classes(&self) -> bool {
+        matches!(&self.value, Value::Result { classes, .. } if !classes.is_empty())
+    }
+
+    /// Source account of a balance value, the only kind that carries quantities.
     fn source(&self) -> Option<&[String]> {
         match &self.value {
             Value::Balance { source } => Some(source),
-            Value::Manual { .. } => None,
+            Value::Result { .. } | Value::Manual { .. } => None,
         }
+    }
+
+    /// Whether the value includes what is posted directly to predecessor `path`.
+    fn covers(&self, path: &[String], classes: &Classes) -> bool {
+        match &self.value {
+            Value::Balance { source } => path.starts_with(source),
+            Value::Result { classes: wanted, accounts } => {
+                accounts.iter().any(|account| path.starts_with(account))
+                    || classes.of(path).is_some_and(|class| wanted.contains(&class))
+            }
+            Value::Manual { .. } => false,
+        }
+    }
+}
+
+/// Statement class of each predecessor account. An account without its own
+/// class takes the class of its nearest classified ancestor.
+#[derive(Default)]
+pub(super) struct Classes(BTreeMap<Vec<String>, StatementClass>);
+
+impl Classes {
+    fn of(&self, path: &[String]) -> Option<StatementClass> {
+        (1..=path.len()).rev().find_map(|depth| self.0.get(&path[..depth]).copied())
+    }
+}
+
+/// Classes of the predecessor's accounts, loaded only when a rule reads them.
+pub(super) async fn predecessor_classes(
+    tx: &mut Transaction<'_, Postgres>,
+    rules: &[Rule],
+    predecessor: &PeriodContext,
+) -> Result<Classes, Status> {
+    if !rules.iter().any(Rule::reads_classes) {
+        return Ok(Classes::default());
+    }
+    let catalogue = super::super::profit_loss::catalogue_accounts(tx, &predecessor.profile_name).await?;
+    let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
+        &mut **tx,
+        &predecessor.profile_name,
+    )
+    .await?;
+    let paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking).await?;
+    let mut classes = BTreeMap::new();
+    for (account, class) in catalogue {
+        let Some(class) = class.filter(|class| !class.is_empty()) else {
+            continue;
+        };
+        let class = StatementClass::parse(&class)
+            .ok_or_else(|| Status::failed_precondition("An account has an invalid statement classification"))?;
+        if let Some(path) = paths.get(&account) {
+            classes.insert(path.clone(), class);
+        }
+    }
+    Ok(Classes(classes))
+}
+
+fn statement_class(value: i32) -> Result<StatementClass, Status> {
+    match ReportStatementClass::try_from(value) {
+        Ok(ReportStatementClass::Assets) => Ok(StatementClass::Assets),
+        Ok(ReportStatementClass::EquityAndLiabilities) => Ok(StatementClass::EquityAndLiabilities),
+        Ok(ReportStatementClass::Expenses) => Ok(StatementClass::Expenses),
+        Ok(ReportStatementClass::Revenue) => Ok(StatementClass::Revenue),
+        Ok(ReportStatementClass::Unspecified) | Err(_) => {
+            Err(Status::invalid_argument("Unknown statement class"))
+        }
+    }
+}
+
+fn report_statement_class(class: StatementClass) -> ReportStatementClass {
+    match class {
+        StatementClass::Assets => ReportStatementClass::Assets,
+        StatementClass::EquityAndLiabilities => ReportStatementClass::EquityAndLiabilities,
+        StatementClass::Expenses => ReportStatementClass::Expenses,
+        StatementClass::Revenue => ReportStatementClass::Revenue,
     }
 }
 
@@ -87,8 +176,9 @@ pub(super) async fn load_rules(
 ) -> Result<Vec<Rule>, Status> {
     let year_id = super::super::closing::opening_period_id(tx, period_id).await?;
     let rows = sqlx::query(
-        r#"SELECT id, value_kind, source_account_segments, manual_amount, manual_quantity,
-                  target_account_segments, created_at, created_by_user_id
+        r#"SELECT id, value_kind, source_account_segments, result_classes, result_accounts,
+                  manual_amount, manual_quantity, target_account_segments, created_at,
+                  created_by_user_id
            FROM accounting_carry_forward_rules
            WHERE target_period_id = $1
            ORDER BY id"#,
@@ -104,16 +194,25 @@ fn read_rule(row: &sqlx::postgres::PgRow) -> Result<Rule, Status> {
     let id: i64 = row.try_get("id").map_err(row_error)?;
     let kind: ValueKind = row.try_get("value_kind").map_err(row_error)?;
     let source: Option<Vec<String>> = row.try_get("source_account_segments").map_err(row_error)?;
+    let classes: Option<Vec<String>> = row.try_get("result_classes").map_err(row_error)?;
+    let accounts: Option<Vec<String>> = row.try_get("result_accounts").map_err(row_error)?;
     let amount: Option<Decimal> = row.try_get("manual_amount").map_err(row_error)?;
     let quantity: Option<Decimal> = row.try_get("manual_quantity").map_err(row_error)?;
-    let value = match (kind, source, amount, quantity) {
-        (ValueKind::Balance, Some(source), None, None) => Value::Balance { source },
-        (ValueKind::Manual, None, Some(amount), quantity) => Value::Manual { amount, quantity },
-        _ => {
-            return Err(crate::error::data_loss(format!(
-                "Carry-forward rule {id} does not match its value kind"
-            )));
-        }
+    let malformed = || crate::error::data_loss(format!("Carry-forward rule {id} does not match its value kind"));
+    let value = match (kind, source, classes, accounts, amount, quantity) {
+        (ValueKind::Balance, Some(source), None, None, None, None) => Value::Balance { source },
+        (ValueKind::Result, None, Some(classes), Some(accounts), None, None) => Value::Result {
+            classes: classes
+                .iter()
+                .map(|class| StatementClass::parse(class).ok_or_else(malformed))
+                .collect::<Result<_, _>>()?,
+            accounts: accounts
+                .iter()
+                .map(|account| parsed_segments(account, "result account").map_err(|_| malformed()))
+                .collect::<Result<_, _>>()?,
+        },
+        (ValueKind::Manual, None, None, None, Some(amount), quantity) => Value::Manual { amount, quantity },
+        _ => return Err(malformed()),
     };
     Ok(Rule {
         id,
@@ -127,10 +226,13 @@ fn read_rule(row: &sqlx::postgres::PgRow) -> Result<Rule, Status> {
     })
 }
 
-/// Book value the rule carries, in the profile currency.
+/// Book value the rule carries, in the profile currency. `direct` holds what
+/// was posted directly to each predecessor account.
 fn book_value(
     rule: &Rule,
     aggregates: &BTreeMap<Vec<String>, IsoMoney>,
+    direct: &BTreeMap<Vec<String>, IsoMoney>,
+    classes: &Classes,
     currency: &str,
 ) -> Result<IsoMoney, Status> {
     match &rule.value {
@@ -138,6 +240,15 @@ fn book_value(
             Some(balance) => Ok(*balance),
             None => zero_money(currency),
         },
+        Value::Result { .. } => {
+            let mut total = zero_money(currency)?;
+            for (path, balance) in direct {
+                if rule.covers(path, classes) {
+                    total = add_money(total, *balance).map_err(crate::error::internal)?;
+                }
+            }
+            Ok(total)
+        }
         Value::Manual { amount, .. } => {
             money_from_decimal(*amount, currency).map_err(crate::error::internal)
         }
@@ -168,7 +279,7 @@ fn quantity_value(
         Value::Manual { quantity: Some(quantity), .. } => {
             total = money_from_decimal(*quantity, target_denomination).map_err(crate::error::internal)?;
         }
-        Value::Manual { quantity: None, .. } => {}
+        Value::Result { .. } | Value::Manual { quantity: None, .. } => {}
     }
     Ok(Some(total))
 }
@@ -178,11 +289,17 @@ fn quantity_value(
 pub(super) fn book_openings(
     rules: &[Rule],
     aggregates: &BTreeMap<Vec<String>, IsoMoney>,
+    classes: &Classes,
     currency: &str,
 ) -> Result<BTreeMap<Vec<String>, IsoMoney>, Status> {
+    let direct = if rules.iter().any(|rule| matches!(rule.value, Value::Result { .. })) {
+        direct_account_balances(aggregates)?
+    } else {
+        BTreeMap::new()
+    };
     let mut openings = BTreeMap::new();
     for rule in rules {
-        let value = book_value(rule, aggregates, currency)?;
+        let value = book_value(rule, aggregates, &direct, classes, currency)?;
         let opening = openings.entry(rule.target.clone()).or_insert(zero_money(currency)?);
         *opening = add_money(*opening, value).map_err(crate::error::internal)?;
     }
@@ -224,15 +341,12 @@ pub(super) fn quantity_openings(
 fn left_behind_balances(
     rules: &[Rule],
     direct: &BTreeMap<Vec<String>, IsoMoney>,
+    classes: &Classes,
 ) -> Vec<(Vec<String>, IsoMoney)> {
     direct
         .iter()
         .filter(|(path, balance)| {
-            !balance.is_zero()
-                && !rules
-                    .iter()
-                    .filter_map(Rule::source)
-                    .any(|source| path.starts_with(source))
+            !balance.is_zero() && !rules.iter().any(|rule| rule.covers(path, classes))
         })
         .map(|(path, balance)| (path.clone(), *balance))
         .collect()
@@ -259,30 +373,29 @@ fn left_behind_quantities(
 
 /// Predecessor accounts read by more than one rule, so their value is carried
 /// more than once.
-fn accounts_used_twice(rules: &[Rule]) -> BTreeSet<Vec<String>> {
-    let sources = rules.iter().filter_map(Rule::source).collect::<Vec<_>>();
-    let mut shared = BTreeSet::new();
-    for (index, left) in sources.iter().enumerate() {
-        for right in &sources[index + 1..] {
-            if paths_overlap(left, right) {
-                let deeper = if left.len() >= right.len() { left } else { right };
-                shared.insert(deeper.to_vec());
-            }
-        }
-    }
-    shared
+fn accounts_used_twice(
+    rules: &[Rule],
+    direct: &BTreeMap<Vec<String>, IsoMoney>,
+    classes: &Classes,
+) -> BTreeSet<Vec<String>> {
+    direct
+        .keys()
+        .filter(|path| rules.iter().filter(|rule| rule.covers(path, classes)).count() > 1)
+        .cloned()
+        .collect()
 }
 
-/// Predecessor accounts that make up a balance value, with what each holds.
-fn balance_inputs(
-    source: &[String],
+/// Predecessor accounts that make up a value, with what each holds.
+fn value_inputs(
+    rule: &Rule,
     direct: &BTreeMap<Vec<String>, IsoMoney>,
     quantities: &BTreeMap<DenominationBalanceKey, IsoMoney>,
+    classes: &Classes,
     currency: &str,
 ) -> Result<Vec<CarryForwardInput>, Status> {
     let mut inputs = BTreeMap::<Vec<String>, CarryForwardInput>::new();
     for (path, balance) in direct {
-        if path.starts_with(source) && !balance.is_zero() {
+        if rule.covers(path, classes) && !balance.is_zero() {
             inputs.insert(path.clone(), CarryForwardInput {
                 account: external_account(path.clone())?,
                 balance: money_text(*balance),
@@ -290,6 +403,9 @@ fn balance_inputs(
             });
         }
     }
+    let Some(source) = rule.source() else {
+        return Ok(inputs.into_values().collect());
+    };
     for ((path, denomination), quantity) in quantities {
         if !path.starts_with(source) || quantity.is_zero() {
             continue;
@@ -334,12 +450,13 @@ async fn carry_forward_report(
     let rules = load_rules(tx, target.id).await?;
     let predecessor = predecessor_year(tx, target).await?;
     let target_denominations = load_account_denomination_currencies(tx, target).await?;
-    let (aggregates, quantities) = match &predecessor {
+    let (aggregates, quantities, classes) = match &predecessor {
         Some(source) => (
             account_aggregate_balances(tx, source.clone()).await?,
             account_denomination_balances(tx, source.clone()).await?,
+            predecessor_classes(tx, &rules, source).await?,
         ),
-        None => (BTreeMap::new(), BTreeMap::new()),
+        None => (BTreeMap::new(), BTreeMap::new(), Classes::default()),
     };
     let direct = direct_account_balances(&aggregates)?;
 
@@ -347,7 +464,7 @@ async fn carry_forward_report(
     let mut opening_total = zero_money(&target.currency)?;
     let mut missing_target_accounts = Vec::new();
     for rule in &rules {
-        let amount = book_value(rule, &aggregates, &target.currency)?;
+        let amount = book_value(rule, &aggregates, &direct, &classes, &target.currency)?;
         opening_total = add_money(opening_total, amount).map_err(crate::error::internal)?;
         let (denomination_currency, quantity) = match target_denominations.get(&rule.target) {
             None => {
@@ -361,14 +478,11 @@ async fn carry_forward_report(
                 }
             }
         };
-        let inputs = match rule.source() {
-            Some(source) => balance_inputs(source, &direct, &quantities, &target.currency)?,
-            None => Vec::new(),
-        };
+        let inputs = value_inputs(rule, &direct, &quantities, &classes, &target.currency)?;
         lines.push(carry_forward_line(rule, target, amount, denomination_currency, quantity, inputs)?);
     }
 
-    let left_behind_balances = left_behind_balances(&rules, &direct)
+    let left_behind_balances = left_behind_balances(&rules, &direct, &classes)
         .into_iter()
         .map(|(path, balance)| -> Result<_, Status> {
             Ok(LeftBehindBalance {
@@ -388,7 +502,7 @@ async fn carry_forward_report(
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;
-    let accounts_used_twice = accounts_used_twice(&rules)
+    let accounts_used_twice = accounts_used_twice(&rules, &direct, &classes)
         .into_iter()
         .map(external_account)
         .collect::<Result<Vec<_>, Status>>()?;
@@ -419,27 +533,26 @@ fn carry_forward_line(
     quantity: String,
     inputs: Vec<CarryForwardInput>,
 ) -> Result<CarryForwardLine, Status> {
-    let (kind, source_account, manual_amount, manual_quantity) = match &rule.value {
-        Value::Balance { source } => (
-            CarryForwardValueKind::Balance,
-            external_account(source.clone())?,
-            String::new(),
-            String::new(),
-        ),
-        Value::Manual { amount, quantity } => (
-            CarryForwardValueKind::Manual,
-            String::new(),
-            amount.normalize().to_string(),
-            quantity.map(|quantity| quantity.normalize().to_string()).unwrap_or_default(),
-        ),
-    };
+    let mut line = CarryForwardLine::default();
+    match &rule.value {
+        Value::Balance { source } => {
+            line.kind = CarryForwardValueKind::Balance.into();
+            line.source_account = external_account(source.clone())?;
+        }
+        Value::Result { classes, accounts } => {
+            line.kind = CarryForwardValueKind::Result.into();
+            line.result_classes = classes.iter().map(|class| report_statement_class(*class).into()).collect();
+            line.result_accounts = accounts.iter().cloned().map(external_account).collect::<Result<_, _>>()?;
+        }
+        Value::Manual { amount, quantity } => {
+            line.kind = CarryForwardValueKind::Manual.into();
+            line.manual_amount = amount.normalize().to_string();
+            line.manual_quantity = quantity.map(|quantity| quantity.normalize().to_string()).unwrap_or_default();
+        }
+    }
     Ok(CarryForwardLine {
         rule_id: rule.id,
         target_period_id: target.id,
-        kind: kind.into(),
-        source_account,
-        manual_amount,
-        manual_quantity,
         target_account: external_account(rule.target.clone())?,
         currency: target.currency.clone(),
         amount: money_text(amount),
@@ -448,20 +561,44 @@ fn carry_forward_line(
         inputs,
         created_at: rule.created_at.to_string(),
         created_by_user_id: rule.created_by_user_id.to_string(),
+        ..line
     })
 }
 
 fn requested_value(request: &SaveCarryForwardRuleRequest) -> Result<Value, Status> {
     match CarryForwardValueKind::try_from(request.kind) {
         Ok(CarryForwardValueKind::Balance) => {
-            if !request.manual_amount.is_empty() || !request.manual_quantity.is_empty() {
-                return Err(Status::invalid_argument("A balance value takes no manual amount or quantity"));
+            if !request.manual_amount.is_empty() || !request.manual_quantity.is_empty()
+                || !request.result_classes.is_empty() || !request.result_accounts.is_empty()
+            {
+                return Err(Status::invalid_argument("A balance value takes only a source account"));
             }
             Ok(Value::Balance { source: parsed_segments(&request.source_account, "source account")? })
         }
+        Ok(CarryForwardValueKind::Result) => {
+            if !request.source_account.is_empty() || !request.manual_amount.is_empty() || !request.manual_quantity.is_empty() {
+                return Err(Status::invalid_argument("A result value takes only statement classes and accounts"));
+            }
+            let mut classes = Vec::new();
+            for class in &request.result_classes {
+                let class = statement_class(*class)?;
+                if !classes.contains(&class) {
+                    classes.push(class);
+                }
+            }
+            let accounts = request
+                .result_accounts
+                .iter()
+                .map(|account| parsed_segments(account, "result account"))
+                .collect::<Result<Vec<_>, _>>()?;
+            if classes.is_empty() && accounts.is_empty() {
+                return Err(Status::invalid_argument("A result value needs statement classes or accounts to sum"));
+            }
+            Ok(Value::Result { classes, accounts })
+        }
         Ok(CarryForwardValueKind::Manual) => {
-            if !request.source_account.is_empty() {
-                return Err(Status::invalid_argument("A manual value takes no source account"));
+            if !request.source_account.is_empty() || !request.result_classes.is_empty() || !request.result_accounts.is_empty() {
+                return Err(Status::invalid_argument("A manual value takes only an amount and a quantity"));
             }
             let amount = parse_decimal_exact(&request.manual_amount)
                 .map_err(|error| Status::invalid_argument(format!("manual amount: {error}")))?;
@@ -477,6 +614,16 @@ fn requested_value(request: &SaveCarryForwardRuleRequest) -> Result<Value, Statu
             Err(Status::invalid_argument("Choose a carry-forward value kind"))
         }
     }
+}
+
+/// Stored shape of a rule's value; only the columns of its kind are set.
+#[derive(Default)]
+struct RuleColumns {
+    source: Option<Vec<String>>,
+    classes: Option<Vec<String>>,
+    accounts: Option<Vec<String>>,
+    amount: Option<Decimal>,
+    quantity: Option<Decimal>,
 }
 
 /// Locks an open financial year whose rules are about to change.
@@ -505,16 +652,36 @@ pub async fn save_carry_forward_rule(
     let target_segments = parsed_segments(&request.target_account, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     let target = lock_year_for_change(&mut tx, request.target_period_id).await?;
-    let predecessor = predecessor_year(&mut tx, &target).await?.ok_or_else(|| {
-        Status::failed_precondition(
-            "Only a financial year that follows a year in another profile opens from carry-forward rules",
-        )
-    })?;
+    let predecessor = predecessor_year(&mut tx, &target).await?;
+    if predecessor.is_none() {
+        if target.previous_period_id.is_some() {
+            return Err(Status::failed_precondition(
+                "Periods inside one profile continue by account path; carry-forward rules belong to a new financial year",
+            ));
+        }
+        ensure_no_legacy_opening_activity(&mut tx, &target).await?;
+    }
+    let read_from = |predecessor: &Option<PeriodContext>| {
+        predecessor.clone().ok_or_else(|| {
+            Status::failed_precondition("A first year has no predecessor to read from; use a manual value")
+        })
+    };
     let target_denomination = account_denomination_currency(&mut tx, &target, &target_segments).await?;
-    let (kind, source, amount, quantity) = match value {
+    let mut columns = RuleColumns::default();
+    let kind = match value {
         Value::Balance { source } => {
-            account_denomination_currency(&mut tx, &predecessor, &source).await?;
-            (ValueKind::Balance, Some(source), None, None)
+            account_denomination_currency(&mut tx, &read_from(&predecessor)?, &source).await?;
+            columns.source = Some(source);
+            ValueKind::Balance
+        }
+        Value::Result { classes, accounts } => {
+            let predecessor = read_from(&predecessor)?;
+            for account in &accounts {
+                account_denomination_currency(&mut tx, &predecessor, account).await?;
+            }
+            columns.classes = Some(classes.iter().map(|class| class.as_str().to_string()).collect());
+            columns.accounts = Some(accounts.into_iter().map(external_account).collect::<Result<_, _>>()?);
+            ValueKind::Result
         }
         Value::Manual { amount, quantity } => {
             let foreign = target_denomination != target.currency;
@@ -525,22 +692,27 @@ pub async fn save_carry_forward_rule(
                     format!("Target account {} is kept in {}; a quantity does not apply", request.target_account, target.currency)
                 }));
             }
-            (ValueKind::Manual, None, Some(amount), quantity)
+            columns.amount = Some(amount);
+            columns.quantity = quantity;
+            ValueKind::Manual
         }
     };
     let rule_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO accounting_carry_forward_rules (
                schema_id, target_period_id, value_kind, source_account_segments,
-               manual_amount, manual_quantity, target_account_segments, created_by_user_id
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               result_classes, result_accounts, manual_amount, manual_quantity,
+               target_account_segments, created_by_user_id
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
            RETURNING id"#,
     )
     .bind(target.schema_id)
     .bind(target.id)
     .bind(kind)
-    .bind(source)
-    .bind(amount)
-    .bind(quantity)
+    .bind(columns.source)
+    .bind(columns.classes)
+    .bind(columns.accounts)
+    .bind(columns.amount)
+    .bind(columns.quantity)
     .bind(&target_segments)
     .bind(created_by_user_id)
     .fetch_one(&mut *tx)
@@ -639,7 +811,7 @@ mod tests {
             rule(3, manual(-50), &["378"]),
         ];
 
-        let openings = book_openings(&rules, &aggregates, "EUR").unwrap();
+        let openings = book_openings(&rules, &aggregates, &Classes::default(), "EUR").unwrap();
 
         assert_eq!(openings[&path(&["211"])], eur(1_000));
         assert_eq!(openings[&path(&["378"])], eur(150));
@@ -654,10 +826,13 @@ mod tests {
         ]);
         let rules = [rule(1, balance(&["211"]), &["211"])];
 
-        let openings = book_openings(&rules, &direct, "EUR").unwrap();
+        let openings = book_openings(&rules, &direct, &Classes::default(), "EUR").unwrap();
 
         assert!(!openings.contains_key(&path(&["022"])));
-        assert_eq!(left_behind_balances(&rules, &direct), vec![(path(&["022"]), eur(300))]);
+        assert_eq!(
+            left_behind_balances(&rules, &direct, &Classes::default()),
+            vec![(path(&["022"]), eur(300))]
+        );
     }
 
     #[test]
@@ -699,6 +874,11 @@ mod tests {
 
     #[test]
     fn overlapping_sources_are_reported_as_used_twice() {
+        let direct = BTreeMap::from([
+            (path(&["211"]), eur(10)),
+            (path(&["311"]), eur(0)),
+            (path(&["311", "01"]), eur(5)),
+        ]);
         let rules = [
             rule(1, balance(&["311"]), &["311"]),
             rule(2, balance(&["311", "01"]), &["315"]),
@@ -706,6 +886,99 @@ mod tests {
             rule(4, manual(10), &["211"]),
         ];
 
-        assert_eq!(accounts_used_twice(&rules), BTreeSet::from([path(&["311", "01"])]));
+        assert_eq!(
+            accounts_used_twice(&rules, &direct, &Classes::default()),
+            BTreeSet::from([path(&["311", "01"])])
+        );
+    }
+
+    fn result(classes: &[StatementClass], accounts: &[&[&str]]) -> Value {
+        Value::Result {
+            classes: classes.to_vec(),
+            accounts: accounts.iter().map(|account| path(account)).collect(),
+        }
+    }
+
+    fn year_classes() -> Classes {
+        Classes(BTreeMap::from([
+            (path(&["211"]), StatementClass::Assets),
+            (path(&["501"]), StatementClass::Expenses),
+            (path(&["602"]), StatementClass::Revenue),
+        ]))
+    }
+
+    fn closing_year() -> BTreeMap<Vec<String>, IsoMoney> {
+        BTreeMap::from([
+            (path(&["211"]), eur(1_000)),
+            (path(&["501"]), eur(900)),
+            (path(&["501", "01"]), eur(200)),
+            (path(&["602"]), eur(-1_400)),
+            (path(&["548"]), eur(50)),
+        ])
+    }
+
+    #[test]
+    fn a_result_sums_the_chosen_classes_including_unclassified_subaccounts() {
+        let rules = [rule(1, result(&[StatementClass::Expenses, StatementClass::Revenue], &[]), &["431"])];
+
+        let openings = book_openings(&rules, &closing_year(), &year_classes(), "EUR").unwrap();
+
+        assert_eq!(openings[&path(&["431"])], eur(-500));
+    }
+
+    #[test]
+    fn a_result_may_add_chosen_accounts_and_leaves_the_rest_behind() {
+        let rules = [
+            rule(1, result(&[StatementClass::Expenses, StatementClass::Revenue], &[&["548"]]), &["431"]),
+            rule(2, balance(&["211"]), &["211"]),
+        ];
+        let direct = direct_account_balances(&closing_year()).unwrap();
+
+        let openings = book_openings(&rules, &closing_year(), &year_classes(), "EUR").unwrap();
+
+        assert_eq!(openings[&path(&["431"])], eur(-450));
+        assert!(left_behind_balances(&rules, &direct, &year_classes()).is_empty());
+        assert!(accounts_used_twice(&rules, &direct, &year_classes()).is_empty());
+    }
+
+    #[test]
+    fn a_closed_result_reads_zero_so_nothing_is_counted_twice() {
+        let closed = BTreeMap::from([
+            (path(&["431"]), eur(-500)),
+            (path(&["501"]), eur(0)),
+            (path(&["602"]), eur(0)),
+        ]);
+        let rules = [
+            rule(1, result(&[StatementClass::Expenses, StatementClass::Revenue], &[]), &["431"]),
+            rule(2, balance(&["431"]), &["431"]),
+        ];
+
+        let openings = book_openings(&rules, &closed, &year_classes(), "EUR").unwrap();
+
+        assert_eq!(openings[&path(&["431"])], eur(-500));
+    }
+
+    #[test]
+    fn a_balance_inside_a_result_is_used_twice() {
+        let rules = [
+            rule(1, result(&[StatementClass::Expenses], &[]), &["431"]),
+            rule(2, balance(&["501", "01"]), &["501"]),
+        ];
+        let direct = direct_account_balances(&closing_year()).unwrap();
+
+        assert_eq!(
+            accounts_used_twice(&rules, &direct, &year_classes()),
+            BTreeSet::from([path(&["501", "01"])])
+        );
+    }
+
+    #[test]
+    fn a_first_year_opens_from_manual_values_alone() {
+        let rules = [rule(1, manual(1_500), &["211"]), rule(2, manual(-1_500), &["411"])];
+
+        let openings = book_openings(&rules, &BTreeMap::new(), &Classes::default(), "EUR").unwrap();
+
+        assert_eq!(openings[&path(&["211"])], eur(1_500));
+        assert_eq!(openings[&path(&["411"])], eur(-1_500));
     }
 }

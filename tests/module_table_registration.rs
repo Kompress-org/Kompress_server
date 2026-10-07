@@ -2832,7 +2832,7 @@ async fn accounting_saves_generate_shared_profile_scoped_catalog_rows(pool: PgPo
     let internal_catalogs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM table_definitions WHERE table_name IN
          ('profile_account_definitions', 'table_accounting_definitions',
-          'table_accounting_transfer_definitions', 'accounting_carry_forward_rules')",
+          'accounting_carry_forward_rules')",
     ).fetch_one(&pool).await.unwrap();
     assert_eq!(internal_catalogs, 0);
 }

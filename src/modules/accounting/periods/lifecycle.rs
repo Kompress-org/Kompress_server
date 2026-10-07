@@ -63,9 +63,7 @@ pub async fn configure_accounting_period(
             "SELECT EXISTS (SELECT 1 FROM {})", relations.general_ledger()
         )))
         .fetch_one(&mut *tx).await.map_err(period_row_error)?;
-        if *status != PeriodStatus::Open || has_dependents || has_journals
-            || super::balance_carry_forward::has_transfer_records(&mut tx, relations.schema_id(), *id).await?
-        {
+        if *status != PeriodStatus::Open || has_dependents || has_journals {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-886d3f0afe50"));
         }
     }

@@ -188,7 +188,6 @@ pub(crate) async fn calculate_period_balances(
                     period_id,
                     schema_id,
                     previous_period_id,
-                    &known_paths,
                 )
                 .await?
             {

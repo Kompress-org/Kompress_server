@@ -1229,40 +1229,9 @@ mod tests {
     }
 
     #[test]
-    fn accounting_transfer_prepares_twelve_managed_columns() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            profile_name: "default".into(),
-            table_name: "period_transfers".into(),
-            columns: vec![ColumnDefinition {
-                name: "accounting_transfer".into(),
-                field_type: "accounting_transfer".into(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-                required: false,
-                linked_value: None,
-            }],
-            ..Default::default()
-        })
-        .unwrap();
-
-        assert!(accounting_definition(&prepared).accounting_transfer);
-        assert_eq!(prepared.stored_columns.len(), 12);
-        assert_eq!(
-            prepared
-                .stored_columns
-                .iter()
-                .map(|column| column.name.as_str())
-                .collect::<Vec<_>>(),
-            ACCOUNTING_TRANSFER_COLUMNS
-        );
-    }
-
-    #[test]
     fn creation_only_definition_rows_cannot_be_indexed() {
         for (definition_name, currency) in
-            [("accounting", "EUR"), (ACCOUNTING_TRANSFER_FIELD_TYPE, "")]
+            [("accounting", "EUR")]
         {
             let error = prepare_table_definition(PostTableDefinitionRequest {
                 profile_name: "default".into(),

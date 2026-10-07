@@ -123,7 +123,6 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 mod tests {
     use super::list_column_types;
     use crate::column_types::registry::column_type_catalog;
-    use crate::modules::accounting::schema::ACCOUNTING_TRANSFER_COLUMNS;
     use common::proto::komp_ac::{
         common::Empty,
         table_definition::{ColumnTypeSpelling, list_column_types_response::ColumnType},
@@ -189,7 +188,7 @@ mod tests {
     #[tokio::test]
     async fn compound_types_are_creation_only_and_have_no_sql_type() {
         let types = column_types().await;
-        for name in ["accounting", "accounting_transfer"] {
+        for name in ["accounting"] {
             let entry = find(&types, name);
             assert!(entry.compound, "`{name}` should be compound");
             assert!(entry.creation_only, "`{name}` should be creation-only");
@@ -200,10 +199,8 @@ mod tests {
             assert!(entry.declarable, "`{name}` is chosen by a client");
         }
 
-        // ACCOUNTING keeps its DEBIT and CREDIT companions in one currency;
-        // ACCOUNTING_TRANSFER carries none of its own.
+        // ACCOUNTING keeps its DEBIT and CREDIT companions in one currency.
         assert!(find(&types, "accounting").requires_currency);
-        assert!(!find(&types, "accounting_transfer").requires_currency);
     }
 
     #[tokio::test]
@@ -213,8 +210,6 @@ mod tests {
             "phone_extension",
             "phone_country",
             "iban_bban",
-            "accounting_transfer_source_period",
-            "accounting_transfer_target_currency",
         ] {
             let entry = find(&types, name);
             assert!(!entry.declarable, "`{name}` must not be offered to a client");
@@ -253,15 +248,6 @@ mod tests {
                 ("credit", "money", true),
                 ("account", "link(ledger_accounts)", false),
             ]
-        );
-
-        assert_eq!(
-            find(&types, "accounting_transfer")
-                .generated_columns
-                .iter()
-                .map(|column| column.name.as_str())
-                .collect::<Vec<_>>(),
-            ACCOUNTING_TRANSFER_COLUMNS
         );
     }
 

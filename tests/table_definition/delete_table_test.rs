@@ -152,21 +152,6 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     )
     .await
     .expect("accounting table creation should succeed");
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            profile_name: profile_name.clone(),
-            table_name: "period_transfers".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "accounting_transfer".to_string(),
-                field_type: "accounting_transfer".to_string(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("accounting transfer table creation should succeed");
 
     let error = delete_table(
         &pool,
@@ -180,11 +165,10 @@ async fn accounting_dependencies_are_named_and_must_be_deleted_first() {
     .expect_err("accounting dependencies must block catalogue deletion");
 
     assert_eq!(error.code(), Code::FailedPrecondition);
-    assert!(error.message().contains("period_transfers (ACCOUNTING_TRANSFER)"));
     assert!(error.message().contains("posting_rows (ACCOUNTING)"));
     assert!(account_catalogue_exists(&pool, &profile_name).await);
 
-    for table_name in ["posting_rows", "period_transfers"] {
+    for table_name in ["posting_rows"] {
         delete_table(
             &pool,
             DeleteTableRequest {

@@ -1,4 +1,3 @@
-use crate::catalog::shared::object_naming::column_index_name;
 use std::collections::HashSet;
 
 use common::alias::canonical_table_name;
@@ -11,12 +10,11 @@ use crate::capabilities::contracts::{ColumnPolicy, DefinitionContext, Definition
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::ManagedColumnDefinition;
 use crate::table_definition::models::{GeneratedAliases, link_target};
-use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
 
 use super::schema::*;
 use super::{
     LEDGER_ACCOUNTS_TABLE_NAME, provision_accounts_system_table, provision_journal_system_table,
-    register_accounting_definition, register_accounting_transfer_definition,
+    register_accounting_definition,
 };
 
 pub(crate) const PROFILE_ACCOUNTING_LOCK_NAMESPACE: i32 = 20_260_813;
@@ -24,7 +22,6 @@ pub(crate) const PROFILE_ACCOUNTING_LOCK_NAMESPACE: i32 = 20_260_813;
 #[derive(Debug)]
 pub(crate) struct AccountingDefinition {
     pub(crate) accounting: bool,
-    pub(crate) accounting_transfer: bool,
     pub(crate) account_column: Option<String>,
     pub(crate) accounting_columns: AccountingColumnNames,
     pub(crate) accounting_currency: Option<String>,
@@ -64,11 +61,10 @@ pub(crate) fn prepare_definition(
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let accounting = has_accounting_column(&request.columns);
     let account = has_account_column(&request.columns);
-    let accounting_transfer = has_accounting_transfer_column(&request.columns);
-    if global && (account || accounting || accounting_transfer) {
+    if global && (account || accounting) {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-ab481b7b76e9"));
     }
-    if account && (accounting || accounting_transfer) {
+    if account && accounting {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-5a751e384624"));
     }
     let account_columns = request
@@ -99,28 +95,13 @@ pub(crate) fn prepare_definition(
     {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f3a5da396249"));
     }
-    if request
-        .columns
-        .iter()
-        .filter(|column| {
-            column
-                .field_type
-                .eq_ignore_ascii_case(ACCOUNTING_TRANSFER_FIELD_TYPE)
+    let definition_name = ACCOUNTING_FIELD_TYPE;
+    if request.indexes.iter().any(|index| index == definition_name)
+        && request.columns.iter().any(|column| {
+            column.name == definition_name && column.field_type.eq_ignore_ascii_case(definition_name)
         })
-        .count()
-        > 1
     {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-98c0b0af140d"));
-    }
-    for definition_name in ["accounting", ACCOUNTING_TRANSFER_FIELD_TYPE] {
-        if request.indexes.iter().any(|index| index == definition_name)
-            && request.columns.iter().any(|column| {
-                column.name == definition_name
-                    && column.field_type.eq_ignore_ascii_case(definition_name)
-            })
-        {
-            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-14d27d973b0c", &[("v0", format!("{}", definition_name))]));
-        }
+        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-14d27d973b0c", &[("v0", format!("{}", definition_name))]));
     }
     if let Some(account_column) = &account_column
         && request.indexes.iter().any(|index| index == account_column)
@@ -134,7 +115,6 @@ pub(crate) fn prepare_definition(
     };
     Ok(AccountingDefinition {
         accounting,
-        accounting_transfer,
         account_column,
         accounting_columns: AccountingColumnNames::resolve(&aliases),
         accounting_currency,
@@ -163,10 +143,6 @@ pub(crate) fn definition_column_names(
             .map(|generated_name| definition.aliases.of(generated_name).to_string()),
         );
     }
-    if definition.accounting_transfer {
-        requested_column_names.remove(ACCOUNTING_TRANSFER_FIELD_TYPE);
-        requested_column_names.extend(ACCOUNTING_TRANSFER_COLUMNS.into_iter().map(str::to_string));
-    }
 }
 
 pub(crate) fn column_policy(
@@ -174,9 +150,6 @@ pub(crate) fn column_policy(
     state: Option<&AccountingDefinition>,
 ) -> Result<ColumnPolicy, Status> {
     let definition = state;
-    if is_accounting_transfer_generated_type(&column.field_type) {
-        validate_exact_identifier(&column.name, "Column name")?;
-    }
     let is_account = definition.is_some_and(|definition| {
         definition.accounting && column.name == definition.accounting_columns.account
     });
@@ -257,7 +230,7 @@ pub(crate) async fn definition(
                     "Failed to lock profile accounting definition: {error}"
                 ))
             })?;
-        if definition.accounting || definition.accounting_transfer {
+        if definition.accounting {
             crate::modules::accounting::require_account_catalog(tx, schema_id).await?;
         }
         if definition.accounting {
@@ -284,7 +257,6 @@ pub(crate) async fn definition(
     let table_definition_id = stored_id(context)?;
     let account_column = &definition.account_column;
     let accounting = definition.accounting;
-    let accounting_transfer = definition.accounting_transfer;
     let accounting_columns = &definition.accounting_columns;
     if let Some(account_column) = &account_column {
         Box::pin(crate::modules::accounting::register_account_catalog(
@@ -321,25 +293,6 @@ pub(crate) async fn definition(
             physical_column(&accounting_columns.credit)?,
         )
         .await?;
-    }
-
-    if accounting_transfer {
-        let physical_columns = ACCOUNTING_TRANSFER_COLUMNS
-            .iter()
-            .map(|display_name| {
-                columns
-                    .iter()
-                    .find(|column| column.display_name == *display_name)
-                    .map(|column| column.physical_name.clone())
-                    .ok_or_else(|| {
-                        crate::error::internal(format!(
-                            "Generated accounting transfer column '{}' is missing",
-                            display_name
-                        ))
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        register_accounting_transfer_definition(tx, table_definition_id, &physical_columns).await?;
     }
 
     crate::modules::accounting::periods::revaluation::validate_catalogue(
@@ -385,18 +338,12 @@ async fn before_delete(
             })?;
 
         let dependencies = sqlx::query(
-            r#"SELECT definition.table_name,
-                      accounting.table_definition_id IS NOT NULL AS uses_accounting,
-                      transfer.table_definition_id IS NOT NULL AS uses_accounting_transfer
+            r#"SELECT definition.table_name
                FROM table_definitions definition
-               LEFT JOIN table_accounting_definitions accounting
+               JOIN table_accounting_definitions accounting
                  ON accounting.table_definition_id = definition.id
-               LEFT JOIN table_accounting_transfer_definitions transfer
-                 ON transfer.table_definition_id = definition.id
                WHERE definition.schema_id = $1
                  AND definition.deleted = FALSE
-                 AND (accounting.table_definition_id IS NOT NULL
-                      OR transfer.table_definition_id IS NOT NULL)
                ORDER BY definition.canonical_table_name"#,
         )
         .bind(schema_id)
@@ -410,14 +357,7 @@ async fn before_delete(
                 .into_iter()
                 .map(|dependency| {
                     let table_name: String = dependency.get("table_name");
-                    let mut features = Vec::new();
-                    if dependency.get::<bool, _>("uses_accounting") {
-                        features.push("ACCOUNTING");
-                    }
-                    if dependency.get::<bool, _>("uses_accounting_transfer") {
-                        features.push("ACCOUNTING_TRANSFER");
-                    }
-                    format!("{table_name} ({})", features.join(", "))
+                    format!("{table_name} (ACCOUNTING)")
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -436,43 +376,4 @@ async fn before_delete(
         })?;
 
     Ok(())
-}
-
-pub(crate) fn accounting_transfer_index_sql(
-    profile_name: &str,
-    table_name: &str,
-    columns: &[(&str, &str)],
-    indexes: &[String],
-) -> Result<Vec<String>, Status> {
-    let qualified_table = format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(table_name)
-    );
-    [TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN]
-        .into_iter()
-        .filter(|display_name| !indexes.iter().any(|index| index == display_name))
-        .map(|display_name| {
-            let physical_name = columns
-                .iter()
-                .find(|(column_name, _)| *column_name == display_name)
-                .map(|(_, physical_name)| *physical_name)
-                .ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "Generated accounting transfer column '{}' is missing",
-                        display_name
-                    ))
-                })?;
-            Ok(format!(
-                "CREATE INDEX {} ON {} ({}) WHERE deleted = FALSE",
-                quote_identifier(&column_index_name(table_name, physical_name)),
-                qualified_table,
-                quote_identifier(physical_name)
-            ))
-        })
-        .collect()
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

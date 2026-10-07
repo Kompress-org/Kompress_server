@@ -381,8 +381,6 @@ fn managed_sql_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use crate::modules::accounting::schema::{TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN};
-    use crate::modules::accounting::table_definition::accounting_transfer_index_sql;
     use super::*;
 
     #[test]
@@ -391,26 +389,6 @@ mod tests {
         assert!(!ddl.leading_columns.iter().any(|column| column.contains("account_id")));
         assert!(ddl.index_statements.is_empty());
         assert_eq!(ddl.post_create_statements.len(), 1);
-    }
-
-    #[test]
-    fn accounting_transfer_adds_active_period_indexes() {
-        assert_eq!(
-            accounting_transfer_index_sql(
-                "default",
-                "period_transfers",
-                &[
-                    (TRANSFER_SOURCE_PERIOD_COLUMN, "1"),
-                    (TRANSFER_TARGET_PERIOD_COLUMN, "7"),
-                ],
-                &[],
-            )
-            .unwrap(),
-            vec![
-                r#"CREATE INDEX "idx_period_transfers_1" ON "default"."period_transfers" ("1") WHERE deleted = FALSE"#,
-                r#"CREATE INDEX "idx_period_transfers_7" ON "default"."period_transfers" ("7") WHERE deleted = FALSE"#,
-            ]
-        );
     }
 
     #[test]
