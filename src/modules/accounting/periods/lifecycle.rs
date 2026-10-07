@@ -56,7 +56,7 @@ pub async fn configure_accounting_period(
         }
         let has_dependents = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE previous_period_id = $1 OR financial_year_id = $1)
-                 OR EXISTS (SELECT 1 FROM accounting_period_account_mappings WHERE target_period_id = $1)",
+                 OR EXISTS (SELECT 1 FROM accounting_carry_forward_rules WHERE target_period_id = $1)",
         )
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -153,7 +153,7 @@ pub async fn close_accounting_period(
         })?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
-    super::balance_carry_forward::lock_opening_balance_mappings(&mut tx, request.period_id).await?;
+    super::balance_carry_forward::lock_carry_forward_rules(&mut tx, request.period_id).await?;
     close_period_in_transaction(&mut tx, &request, closed_by_user_id, CloseMode::Requested).await?;
     tx.commit().await.map_err(period_row_error)?;
     load_period(db_pool, request.period_id).await

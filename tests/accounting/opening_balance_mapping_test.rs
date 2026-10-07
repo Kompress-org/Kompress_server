@@ -2,11 +2,12 @@ use crate::common::close_balance_only_fixture as close_accounting_period;
 use server::db::DatabaseContext;
 use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest, CorrectJournalRequest,
-    ConfigureAccountingPeriodRequest, GenerateAccountingTransferRequest,
-    JournalLineCorrection, JournalLineInput, JournalSide, ListOpeningBalanceAccountsRequest,
-    ListPeriodBalancesRequest, MapOpeningBalanceAccountRequest, OpeningBalanceStatus,
-    PostJournalRequest, ReopenAccountingPeriodRequest, UnmapOpeningBalanceAccountRequest,
+    AccountingPeriodType, CarryForwardValueKind, CloseAccountingPeriodRequest, CloseJournalRequest,
+    CorrectJournalRequest, ConfigureAccountingPeriodRequest, DeleteCarryForwardRuleRequest,
+    GenerateAccountingTransferRequest, JournalLineCorrection, JournalLineInput, JournalSide,
+    ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
+    OpeningBalanceStatus, PostJournalRequest, ReopenAccountingPeriodRequest,
+    SaveCarryForwardRuleRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
@@ -16,14 +17,31 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use server::modules::accounting::{
     close_journal, configure_accounting_period,
-    correct_journal, generate_accounting_transfer, list_opening_balance_accounts,
-    list_period_balances, map_opening_balance_account, post_journal_for_actor,
-    reopen_accounting_period, unmap_opening_balance_account,
+    correct_journal, delete_carry_forward_rule, generate_accounting_transfer, list_carry_forward,
+    list_period_balances, post_journal_for_actor, reopen_accounting_period,
+    save_carry_forward_rule,
 };
 use server::table_definition::post_table_definition;
 use sqlx::Executor;
 use tonic::Code;
 use uuid::Uuid;
+
+fn balance_rule(target_period_id: i64, source: &str, target: &str) -> SaveCarryForwardRuleRequest {
+    SaveCarryForwardRuleRequest {
+        target_period_id,
+        kind: CarryForwardValueKind::Balance.into(),
+        source_account: source.to_string(),
+        manual_amount: String::new(),
+        manual_quantity: String::new(),
+        target_account: target.to_string(),
+    }
+}
+
+async fn carry_forward(pool: &DatabaseContext, target_period_id: i64) -> ListCarryForwardResponse {
+    list_carry_forward(pool, ListCarryForwardRequest { target_period_id })
+        .await
+        .expect("carry-forward rules must list")
+}
 
 async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: bool) {
     let mut tx = pool.begin().await.expect("profile transaction must start");
@@ -397,64 +415,41 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .await
     .expect("foreign-currency target account must exist");
 
-    let mapping_request = MapOpeningBalanceAccountRequest {
-        target_period_id: target_period.id,
-        source_account: ["311".to_string()].join("/"),
-        target_account: ["311".to_string()].join("/"),
-    };
-    let january = map_opening_balance_account(&pool, mapping_request.clone(), admin_id)
+    let january = save_carry_forward_rule(&pool, balance_rule(target_period.id, "311", "311"), admin_id)
         .await
-        .expect("an active target account may be mapped");
-    assert_eq!(january.opening_balance, "10000");
-    assert_eq!(january.period_credit, "2000");
-    assert_eq!(january.current_balance, "8000");
-    assert_eq!(january.status, i32::from(OpeningBalanceStatus::Provisional));
-
-    let duplicate = map_opening_balance_account(&pool, mapping_request, admin_id)
-        .await
-        .expect("the same mapping must be idempotent");
-    assert_eq!(duplicate.target_account, "311");
-    let denomination_mismatch = map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: target_period.id,
-            source_account: ["321".to_string()].join("/"),
-            target_account: ["315".to_string(), "CZK".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect_err("EUR source account must not map to a CZK target account");
-    assert_eq!(denomination_mismatch.code(), Code::FailedPrecondition);
-    assert!(
-        denomination_mismatch
-            .message()
-            .contains("matching denomination currencies")
+        .expect("an active target account may receive a value");
+    assert_eq!(january.amount, "10000");
+    assert_eq!(january.inputs.len(), 1);
+    assert_eq!(
+        carry_forward(&pool, target_period.id).await.status,
+        i32::from(OpeningBalanceStatus::Provisional)
     );
-    let target_conflict = map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
+
+    let twice = save_carry_forward_rule(&pool, balance_rule(target_period.id, "311", "315"), admin_id)
+        .await
+        .expect("a source read twice is reported, not rejected");
+    assert_eq!(carry_forward(&pool, target_period.id).await.accounts_used_twice, ["311"]);
+    assert!(
+        delete_carry_forward_rule(&pool, DeleteCarryForwardRuleRequest {
             target_period_id: target_period.id,
-            source_account: ["321".to_string()].join("/"),
-            target_account: ["311".to_string()].join("/"),
+            rule_id: twice.rule_id,
+        })
+        .await
+        .expect("the second rule must delete")
+        .removed
+    );
+    let missing_quantity = save_carry_forward_rule(
+        &pool,
+        SaveCarryForwardRuleRequest {
+            kind: CarryForwardValueKind::Manual.into(),
+            manual_amount: "5".to_string(),
+            ..balance_rule(target_period.id, "", "315/CZK")
         },
         admin_id,
     )
     .await
-    .expect_err("one target account cannot have two sources");
-    assert_eq!(target_conflict.code(), Code::AlreadyExists);
-    let source_conflict = map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: target_period.id,
-            source_account: ["311".to_string()].join("/"),
-            target_account: ["315".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect_err("one source account cannot feed two targets");
-    assert_eq!(source_conflict.code(), Code::AlreadyExists);
+    .expect_err("a manual value for a CZK account needs its quantity");
+    assert_eq!(missing_quantity.code(), Code::InvalidArgument);
 
     post_closed(
         &pool,
@@ -465,19 +460,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         accountant_id,
     )
     .await;
-    let march = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: target_period.id,
-        },
-    )
-    .await
-    .expect("provisional mappings must list")
-    .mappings
-    .pop()
-    .expect("mapping must exist");
-    assert_eq!(march.opening_balance, "10500");
-    assert_eq!(march.current_balance, "8500");
+    let march = carry_forward(&pool, target_period.id).await;
+    assert_eq!(march.lines[0].amount, "10500");
     assert_eq!(march.status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
@@ -490,20 +474,10 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("source year must close");
-    let june = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: target_period.id,
-        },
-    )
-    .await
-    .expect("final mappings must list")
-    .mappings
-    .pop()
-    .expect("mapping must exist");
-    assert_eq!(june.opening_balance, "10500");
-    assert_eq!(june.current_balance, "8500");
+    let june = carry_forward(&pool, target_period.id).await;
+    assert_eq!(june.lines[0].amount, "10500");
     assert_eq!(june.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(june.opening_total, "10500");
 
     create_account_fixture(
         &pool,
@@ -515,17 +489,12 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("balancing target account must exist");
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: target_period.id,
-            source_account: ["602".to_string()].join("/"),
-            target_account: ["602".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("the balancing source account must map");
+    save_carry_forward_rule(&pool, balance_rule(target_period.id, "602", "602"), admin_id)
+        .await
+        .expect("the balancing source account must carry");
+    let complete = carry_forward(&pool, target_period.id).await;
+    assert_eq!(complete.opening_total, "0");
+    assert!(complete.left_behind_balances.is_empty());
 
     set_manual_revaluation(&pool, &target_profile, &["315/CZK"]).await;
     close_accounting_period(
@@ -537,7 +506,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         accountant_id,
     )
     .await
-    .expect("target year must close from mapped openings");
+    .expect("target year must close from carried openings");
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
@@ -600,15 +569,12 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
     }).await.unwrap();
     create_accounts(&pool, &profile, "EUR", &["311", "602"]).await;
     post_closed(&pool, &profile, "AUTOCARRY", "2027-01-15", lines("311", "602", "10000"), actor).await;
-    let openings = list_opening_balance_accounts(&pool, ListOpeningBalanceAccountsRequest {
-        target_period_id: february.id,
-    }).await.unwrap();
-    assert!(openings.mappings.is_empty());
-    assert!(openings.unmapped_source_balances.is_empty());
-    assert!(openings.unmapped_source_denomination_balances.is_empty());
-    let error = map_opening_balance_account(&pool, MapOpeningBalanceAccountRequest {
-        target_period_id: february.id, source_account: "311".into(), target_account: "311".into(),
-    }, actor).await.unwrap_err();
+    let openings = carry_forward(&pool, february.id).await;
+    assert!(openings.lines.is_empty());
+    assert!(openings.left_behind_balances.is_empty());
+    assert!(openings.left_behind_quantities.is_empty());
+    let error = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "311"), actor)
+        .await.unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
     for source_closed in [false, true] {
         if source_closed {
@@ -721,19 +687,14 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
     .await
     .expect("target account must exist");
 
-    let mapping = map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: ["311".to_string()].join("/"),
-            target_account: ["315".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("successor profile may map opening balances");
-    assert_eq!(mapping.opening_balance, "10000");
-    assert_eq!(mapping.status, i32::from(OpeningBalanceStatus::Provisional));
+    let line = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "315"), admin_id)
+        .await
+        .expect("successor profile may carry opening balances");
+    assert_eq!(line.amount, "10000");
+    assert_eq!(
+        carry_forward(&pool, february.id).await.status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
 
     close_accounting_period(
         &pool,
@@ -755,30 +716,17 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         accountant_id,
     )
     .await;
-    let incomplete = close_accounting_period(
-        &pool,
-        CloseAccountingPeriodRequest {
-            revaluation_preview: String::new(),
-            period_id: february.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect_err("February must not close while January has an unmapped balance");
-    assert_eq!(incomplete.code(), Code::FailedPrecondition);
-    assert!(incomplete.message().contains("unmapped nonzero balance"));
+    let pending = carry_forward(&pool, february.id).await;
+    assert_eq!(
+        pending.left_behind_balances.iter().map(|row| row.source_account.as_str()).collect::<Vec<_>>(),
+        ["602"],
+        "a balance without a rule is reported, not enforced"
+    );
+    assert_eq!(pending.opening_total, "10000");
 
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: ["602".to_string()].join("/"),
-            target_account: ["602".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("the balancing January account must map");
+    save_carry_forward_rule(&pool, balance_rule(february.id, "602", "602"), admin_id)
+        .await
+        .expect("the balancing January account must carry");
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -788,7 +736,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         accountant_id,
     )
     .await
-    .expect("February must close once every January balance is mapped");
+    .expect("February must close once every January balance is carried");
 
     let balances = list_period_balances(
         &pool,
@@ -803,7 +751,7 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
         .balances
         .iter()
         .find(|balance| balance.account == ["315"].join("/"))
-        .expect("mapped target account must be present");
+        .expect("carried target account must be present");
     assert_eq!(receivable.opening_balance, "10000");
     assert_eq!(receivable.period_credit, "2000");
     assert_eq!(receivable.closing_balance, "8000");
@@ -895,55 +843,35 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("target account must exist");
 
-    let unmapped = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("February must list before any balance is mapped");
+    let unmapped = carry_forward(&pool, february.id).await;
     assert_eq!(
-        unmapped.unmapped_source_balances.iter()
+        unmapped.left_behind_balances.iter()
             .map(|account| account.source_account.as_str()).collect::<Vec<_>>(),
         ["311/10", "602"],
-        "different profiles require explicit mappings for every source balance"
+        "without rules every source balance is left behind"
     );
 
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: ["311".to_string()].join("/"),
-            target_account: ["315".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("the receivable parent must map");
+    let parent = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "315"), admin_id)
+        .await
+        .expect("the receivable parent must carry");
+    assert_eq!(parent.amount, "10000");
+    assert_eq!(parent.inputs.iter().map(|input| input.account.as_str()).collect::<Vec<_>>(), ["311/10"]);
 
-    let provisional = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("February must list once it carries balances by mapping");
+    let provisional = carry_forward(&pool, february.id).await;
     assert_eq!(
         provisional
-            .unmapped_source_balances
+            .left_behind_balances
             .iter()
             .map(|account| account.source_account.clone())
             .collect::<Vec<_>>(),
         vec!["602".to_string()],
-        "the mapped parent covers 311/10, so only revenue is left behind"
+        "the parent value includes 311/10, so only revenue is left behind"
     );
-    let revenue = &provisional.unmapped_source_balances[0];
-    assert_eq!(revenue.unmapped_balance, "-10000");
+    let revenue = &provisional.left_behind_balances[0];
+    assert_eq!(revenue.balance, "-10000");
     assert_eq!(revenue.currency, "EUR");
-    assert_eq!(revenue.source_period_id, january.id);
-    assert_eq!(revenue.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(provisional.source_period_id, january.id);
+    assert_eq!(provisional.status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -955,47 +883,20 @@ async fn unmapped_source_balances_report_value_left_behind() {
     )
     .await
     .expect("January must close");
-    let frozen = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("February must list against the frozen January snapshot");
-    assert_eq!(frozen.unmapped_source_balances.len(), 1);
-    assert_eq!(
-        frozen.unmapped_source_balances[0].unmapped_balance,
-        "-10000"
-    );
-    assert_eq!(
-        frozen.unmapped_source_balances[0].status,
-        i32::from(OpeningBalanceStatus::Final),
-    );
+    let frozen = carry_forward(&pool, february.id).await;
+    assert_eq!(frozen.left_behind_balances.len(), 1);
+    assert_eq!(frozen.left_behind_balances[0].balance, "-10000");
+    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
 
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: ["602".to_string()].join("/"),
-            target_account: ["602".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("revenue must map");
-    let complete = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("February must list once every balance is carried");
+    save_carry_forward_rule(&pool, balance_rule(february.id, "602", "602"), admin_id)
+        .await
+        .expect("revenue must carry");
+    let complete = carry_forward(&pool, february.id).await;
     assert!(
-        complete.unmapped_source_balances.is_empty(),
-        "nothing is left behind once every source balance is mapped"
+        complete.left_behind_balances.is_empty(),
+        "nothing is left behind once every source balance is carried"
     );
+    assert_eq!(complete.opening_total, "0");
 }
 
 #[tokio::test]
@@ -1107,18 +1008,12 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     .await
     .expect("target year must configure");
     for account in ["311", "602"] {
-        map_opening_balance_account(
-            &pool,
-            MapOpeningBalanceAccountRequest {
-                target_period_id: target_period.id,
-                source_account: [account.to_string()].join("/"),
-                target_account: [account.to_string()].join("/"),
-            },
-            admin_id,
-        )
-        .await
-        .expect("matching CZK accounts must map");
+        let line = save_carry_forward_rule(&pool, balance_rule(target_period.id, account, account), admin_id)
+            .await
+            .expect("matching CZK accounts must carry");
+        assert_eq!(line.denomination_currency, "CZK");
     }
+    assert!(carry_forward(&pool, target_period.id).await.left_behind_quantities.is_empty());
     set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
@@ -1493,33 +1388,18 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("target account must exist");
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: ["311".to_string(), "10".to_string()].join("/"),
-            target_account: ["315".to_string()].join("/"),
-        },
-        admin_id,
-    )
-    .await
-    .expect("the child account must map");
+    save_carry_forward_rule(&pool, balance_rule(february.id, "311/10", "315"), admin_id)
+        .await
+        .expect("the child account must carry");
 
-    let provisional = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("unmapped source balances must list");
+    let provisional = carry_forward(&pool, february.id).await;
     let parent = provisional
-        .unmapped_source_balances
+        .left_behind_balances
         .iter()
         .find(|account| account.source_account == ["311"].join("/"))
         .expect("the parent's direct balance must not be hidden by its child");
-    assert_eq!(parent.unmapped_balance, "3000");
-    assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(parent.balance, "3000");
+    assert_eq!(provisional.status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -1531,21 +1411,14 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("January must close");
-    let frozen = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("frozen unmapped source balances must list");
+    let frozen = carry_forward(&pool, february.id).await;
     let parent = frozen
-        .unmapped_source_balances
+        .left_behind_balances
         .iter()
         .find(|account| account.source_account == ["311"].join("/"))
         .expect("the frozen parent's direct balance must remain visible");
-    assert_eq!(parent.unmapped_balance, "3000");
-    assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(parent.balance, "3000");
+    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
 }
 
 #[tokio::test]
@@ -1610,33 +1483,18 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .await;
 
     for account in ["311", "602"] {
-        map_opening_balance_account(
-            &pool,
-            MapOpeningBalanceAccountRequest {
-                target_period_id: february.id,
-                source_account: account.to_string(),
-                target_account: account.to_string(),
-            },
-            admin_id,
-        )
-        .await
-        .expect("successor opening account must map");
+        save_carry_forward_rule(&pool, balance_rule(february.id, account, account), admin_id)
+            .await
+            .expect("successor opening account must carry");
     }
-    let before = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("provisional openings must list");
+    let before = carry_forward(&pool, february.id).await;
     assert_eq!(
         before
-            .mappings
+            .lines
             .iter()
-            .find(|mapping| mapping.target_account == "311")
-            .expect("receivable mapping must exist")
-            .opening_balance,
+            .find(|line| line.target_account == "311")
+            .expect("receivable rule must exist")
+            .amount,
         "100"
     );
 
@@ -1667,24 +1525,14 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .await
     .expect("balanced predecessor journal correction must succeed");
 
-    let corrected = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("corrected provisional openings must list");
+    let corrected = carry_forward(&pool, february.id).await;
     let corrected_receivable = corrected
-        .mappings
+        .lines
         .iter()
-        .find(|mapping| mapping.target_account == "311")
-        .expect("receivable mapping must remain");
-    assert_eq!(corrected_receivable.opening_balance, "150");
-    assert_eq!(
-        corrected_receivable.status,
-        i32::from(OpeningBalanceStatus::Provisional)
-    );
+        .find(|line| line.target_account == "311")
+        .expect("receivable rule must remain");
+    assert_eq!(corrected_receivable.amount, "150");
+    assert_eq!(corrected.status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -1696,24 +1544,14 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     )
     .await
     .expect("corrected predecessor must close");
-    let frozen = list_opening_balance_accounts(
-        &pool,
-        ListOpeningBalanceAccountsRequest {
-            target_period_id: february.id,
-        },
-    )
-    .await
-    .expect("frozen openings must list");
+    let frozen = carry_forward(&pool, february.id).await;
     let frozen_receivable = frozen
-        .mappings
+        .lines
         .iter()
-        .find(|mapping| mapping.target_account == "311")
-        .expect("frozen receivable mapping must remain");
-    assert_eq!(frozen_receivable.opening_balance, "150");
-    assert_eq!(
-        frozen_receivable.status,
-        i32::from(OpeningBalanceStatus::Final)
-    );
+        .find(|line| line.target_account == "311")
+        .expect("frozen receivable rule must remain");
+    assert_eq!(frozen_receivable.amount, "150");
+    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
 }
 
 #[tokio::test]
@@ -1798,18 +1636,12 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     )
     .await
     .expect("January must close");
+    let mut rule_ids = Vec::new();
     for (source, target) in [("311", "315"), ("602", "602")] {
-        map_opening_balance_account(
-            &pool,
-            MapOpeningBalanceAccountRequest {
-                target_period_id: february.id,
-                source_account: source.to_string(),
-                target_account: target.to_string(),
-            },
-            admin_id,
-        )
-        .await
-        .expect("initial opening mapping must succeed");
+        let line = save_carry_forward_rule(&pool, balance_rule(february.id, source, target), admin_id)
+            .await
+            .expect("initial carry-forward rule must save");
+        rule_ids.push(line.rule_id);
     }
     close_accounting_period(
         &pool,
@@ -1820,7 +1652,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         accountant_id,
     )
     .await
-    .expect("February must close with initial mappings");
+    .expect("February must close with initial rules");
 
     reopen_accounting_period(
         &pool,
@@ -1832,28 +1664,20 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     .await
     .expect("February must reopen for remapping");
     assert!(
-        unmap_opening_balance_account(
+        delete_carry_forward_rule(
             &pool,
-            UnmapOpeningBalanceAccountRequest {
+            DeleteCarryForwardRuleRequest {
                 target_period_id: february.id,
-                target_account: "315".to_string(),
+                rule_id: rule_ids[0],
             },
         )
         .await
-        .expect("old mapping must unmap")
+        .expect("old rule must delete")
         .removed
     );
-    map_opening_balance_account(
-        &pool,
-        MapOpeningBalanceAccountRequest {
-            target_period_id: february.id,
-            source_account: "311".to_string(),
-            target_account: "316".to_string(),
-        },
-        admin_id,
-    )
-    .await
-    .expect("replacement mapping must succeed");
+    save_carry_forward_rule(&pool, balance_rule(february.id, "311", "316"), admin_id)
+        .await
+        .expect("replacement rule must save");
 
     for _ in 0..2 {
         close_accounting_period(
@@ -1904,12 +1728,12 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
             (vec!["602".to_string()], Decimal::new(-100, 0)),
         ]
     );
-    let mapping_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM accounting_period_account_mappings WHERE target_period_id = $1",
+    let rule_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM accounting_carry_forward_rules WHERE target_period_id = $1",
     )
     .bind(february.id)
     .fetch_one(&pool)
     .await
-    .expect("opening mappings must be countable");
-    assert_eq!(mapping_count, 2);
+    .expect("carry-forward rules must be countable");
+    assert_eq!(rule_count, 2);
 }

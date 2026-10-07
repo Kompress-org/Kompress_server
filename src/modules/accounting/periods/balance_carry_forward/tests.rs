@@ -210,35 +210,6 @@ fn explicit_mappings_require_matching_denomination_currencies() {
     }
 }
 
-#[test]
-fn parent_mapping_preserves_descendant_path() {
-    let mappings = vec![(path(&["311"]), path(&["315"]))];
-
-    assert_eq!(
-        translated_target_path(&path(&["311", "01"]), &mappings),
-        Some(path(&["315", "01"]))
-    );
-    assert_eq!(
-        translated_target_path(&path(&["602"]), &mappings),
-        None
-    );
-}
-
-#[test]
-fn denomination_coverage_is_checked_independently_from_book_balances() {
-    let balances = BTreeMap::from([
-        ((path(&["311", "01"]), "CZK".to_string()), foreign(26_000, "CZK")),
-        ((path(&["321", "01"]), "USD".to_string()), foreign(0, "USD")),
-    ]);
-
-    let uncovered = uncovered_denomination_balances(&balances, &[]);
-
-    assert_eq!(uncovered.len(), 1);
-    assert_eq!(uncovered[0].0.0, path(&["311", "01"]));
-    assert_eq!(uncovered[0].0.1, "CZK");
-    assert_eq!(uncovered[0].1, foreign(26_000, "CZK"));
-}
-
 #[sqlx::test(migrations = false)]
 async fn carry_periods_require_accounting_in_each_profile_even_when_it_is_a_default(pool: sqlx::PgPool) {
     crate::db::migrate(&pool).await.unwrap();

@@ -8,9 +8,9 @@ pub(crate) mod revaluation_setup;
 pub(crate) mod lifecycle;
 
 pub use balance_carry_forward::{
-    clone_accounting_transfer_definitions, generate_accounting_transfer,
-    list_opening_balance_accounts, map_opening_balance_account,
-    register_accounting_transfer_definition, unmap_opening_balance_account,
+    clone_accounting_transfer_definitions, delete_carry_forward_rule,
+    generate_accounting_transfer, list_carry_forward, register_accounting_transfer_definition,
+    save_carry_forward_rule,
 };
 pub use closing::{configure_closing_period, list_closing_periods};
 pub use lifecycle::{

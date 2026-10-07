@@ -2,18 +2,17 @@ use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    CorrectJournalRequest, ConfigureClosingPeriodRequest,
-    EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
+    CarryForwardLine, CorrectJournalRequest, ConfigureClosingPeriodRequest,
+    DeleteCarryForwardRuleRequest, DeleteCarryForwardRuleResponse, EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
     GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
     GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
     ListAccountingPeriodsRequest,
-    ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
-    ListOpeningBalanceAccountsResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
-    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, MapOpeningBalanceAccountRequest,
-    OpeningBalanceAccountMapping, PostJournalRequest, ProfileApproval,
-    ReopenAccountingPeriodRequest, ReopenJournalRequest, SearchJournalsRequest,
-    SearchJournalsResponse, SoftDeleteJournalLineRequest, UnmapOpeningBalanceAccountRequest,
-    UnmapOpeningBalanceAccountResponse,
+    ListAccountingPeriodsResponse, ListCarryForwardRequest, ListCarryForwardResponse,
+    ListPeriodBalancesRequest, ListPeriodBalancesResponse,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
+    PostJournalRequest, ProfileApproval,
+    ReopenAccountingPeriodRequest, ReopenJournalRequest, SaveCarryForwardRuleRequest,
+    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -21,15 +20,13 @@ use tonic::{Request, Response, Status};
 
 use crate::modules::accounting::{
     approve_profile, close_accounting_period, configure_accounting_period,
-    correct_journal,
+    correct_journal, delete_carry_forward_rule,
     ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
     get_journal,
     get_profile_approval, list_accounting_periods,
-    list_opening_balance_accounts, list_period_balances, list_unbalanced_journals,
-    map_opening_balance_account,
-    post_journal_for_actor, reopen_accounting_period, search_journals,
+    list_carry_forward, list_period_balances, list_unbalanced_journals,
+    post_journal_for_actor, reopen_accounting_period, save_carry_forward_rule, search_journals,
     soft_delete_journal_line,
-    unmap_opening_balance_account,
 };
 use crate::auth::jwt::Claims;
 use crate::auth::rbac;
@@ -435,36 +432,36 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(response))
     }
 
-    async fn map_opening_balance_account(
+    async fn save_carry_forward_rule(
         &self,
-        request: Request<MapOpeningBalanceAccountRequest>,
-    ) -> Result<Response<OpeningBalanceAccountMapping>, Status> {
+        request: Request<SaveCarryForwardRuleRequest>,
+    ) -> Result<Response<CarryForwardLine>, Status> {
         let created_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().target_period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().target_period_id))?;
         crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
-        let mapping =
-            map_opening_balance_account(&self.db_pool, request.into_inner(), created_by_user_id)
+        let line =
+            save_carry_forward_rule(&self.db_pool, request.into_inner(), created_by_user_id)
                 .await?;
-        Ok(Response::new(mapping))
+        Ok(Response::new(line))
     }
 
-    async fn unmap_opening_balance_account(
+    async fn delete_carry_forward_rule(
         &self,
-        request: Request<UnmapOpeningBalanceAccountRequest>,
-    ) -> Result<Response<UnmapOpeningBalanceAccountResponse>, Status> {
+        request: Request<DeleteCarryForwardRuleRequest>,
+    ) -> Result<Response<DeleteCarryForwardRuleResponse>, Status> {
         authorize_accounting_setup(&self.db_pool, &request).await?;
         let profile_name = profile_of_period(&self.db_pool, request.get_ref().target_period_id).await?
             .ok_or_else(|| unknown_period(request.get_ref().target_period_id))?;
         crate::capabilities::runtime::selection::require_enabled(&self.db_pool, &profile_name, "accounting").await?;
-        let response = unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
+        let response = delete_carry_forward_rule(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
-    async fn list_opening_balance_accounts(
+    async fn list_carry_forward(
         &self,
-        request: Request<ListOpeningBalanceAccountsRequest>,
-    ) -> Result<Response<ListOpeningBalanceAccountsResponse>, Status> {
+        request: Request<ListCarryForwardRequest>,
+    ) -> Result<Response<ListCarryForwardResponse>, Status> {
         authorize_period(
             &self.db_pool,
             &request,
@@ -472,7 +469,7 @@ impl Accounting for AccountingServiceImpl {
             rbac::action::READ,
         )
         .await?;
-        let response = list_opening_balance_accounts(&self.db_pool, request.into_inner()).await?;
+        let response = list_carry_forward(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 }
