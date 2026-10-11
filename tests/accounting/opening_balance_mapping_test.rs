@@ -160,14 +160,14 @@ async fn carry_balance(
     carry(pool, profile_name, vec![("take", text("all"))], &[("account", "under", source)], target).await
 }
 
-/// Carries a typed amount: a line without conditions.
+/// Carries a typed amount: an explicit manual line without conditions.
 async fn carry_manual(
     pool: &DatabaseContext,
     profile_name: &str,
     amount: &str,
     target: &str,
 ) -> Result<Carried, tonic::Status> {
-    carry(pool, profile_name, vec![("take", text("fixed")), ("take_amount", text(amount))], &[], target).await
+    carry(pool, profile_name, vec![("kind", text("manual")), ("take", text("fixed")), ("take_amount", text(amount))], &[], target).await
 }
 
 async fn uncarry(pool: &DatabaseContext, profile_name: &str, carried: Carried) {

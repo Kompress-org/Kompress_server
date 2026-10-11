@@ -3,9 +3,9 @@
 //! A transfer reads one predecessor year (none for a first year). Each of its
 //! lines is a small query over that year's account balances: conditions pick
 //! the accounts, the line takes all, a percent, a fixed amount or the rest of
-//! them, and says which account of the new year receives it. A line without
-//! conditions carries a typed amount. Every line produces allocations, which
-//! part of which predecessor account went to which account, and every check
+//! them, and says which account of the new year receives it. A manual line
+//! carries a typed amount without conditions. Every line produces allocations:
+//! which part of which predecessor account went to which account, and every check
 //! reads those allocations. They are stored when the predecessor year closes
 //! and the new year opens from them. Checks never stop a year from opening;
 //! they are reported.
@@ -50,7 +50,7 @@ pub(crate) const TARGET_MODE_TYPE: &str = "carry_forward_target_mode";
 pub(crate) const ATTRIBUTE_TYPE: &str = "carry_forward_attribute";
 pub(crate) const OPERATOR_TYPE: &str = "carry_forward_operator";
 
-const LINE_KINDS: [&str; 1] = ["query"];
+const LINE_KINDS: [&str; 2] = ["query", "manual"];
 const GROUP_BYS: [&str; 2] = ["total", "account"];
 const TAKES: [&str; 4] = ["all", "percent", "fixed", "rest"];
 const WHENS: [&str; 3] = ["any", "positive", "negative"];
@@ -70,6 +70,12 @@ pub(crate) fn enum_values(field_type: &str) -> Option<&'static [&'static str]> {
         OPERATOR_TYPE => Some(&OPERATORS),
         _ => None,
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineKind {
+    Query,
+    Manual,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -507,8 +513,7 @@ struct LineRow {
 fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> {
     let id = row.id;
     let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
-    // Only queries exist yet; other kinds of line plug in as another `LineReader`.
-    parse_choice(id, "kind", row.kind.trim(), &[("query", ())])?;
+    let kind = parse_choice(id, "kind", row.kind.trim(), &[("query", LineKind::Query), ("manual", LineKind::Manual)])?;
     let group_by = parse_choice(id, "group_by", row.group_by.trim(), &[("total", GroupBy::Total), ("account", GroupBy::Account)])?;
     let when = parse_choice(id, "when_sign", row.when.trim(), &[("any", When::Any), ("positive", When::Positive), ("negative", When::Negative)])?;
     let target = match (row.target_mode.trim(), row.target_account, present(row.rewrite_from)) {
@@ -523,12 +528,15 @@ fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> 
         }
         (other, ..) => return Err(refuse(&format!("unknown target_mode '{other}'; use fixed, same or rewrite"))),
     };
-    if conditions.is_empty() && row.take.trim() == "fixed" {
+    if kind == LineKind::Manual {
+        if !conditions.is_empty() {
+            return Err(refuse("a manual line takes no source conditions"));
+        }
         let Target::Fixed(target) = target else {
-            return Err(refuse("a line without conditions carries a typed amount to one fixed target account"));
+            return Err(refuse("a manual line carries a typed amount to one fixed target account"));
         };
         if row.take.trim() != "fixed" || group_by != GroupBy::Total || when != When::Any {
-            return Err(refuse("a typed amount is grouped as total and taken for any sign"));
+            return Err(refuse("a manual line uses fixed take, total grouping and any sign"));
         }
         let amount = row
             .take_amount
@@ -537,7 +545,7 @@ fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> 
         return Ok(Line { id, label: present(row.label), body: Body::Typed { amount, quantity: row.take_quantity, target } });
     }
     if row.take_quantity.is_some() {
-        return Err(refuse("only a typed amount takes a quantity"));
+        return Err(refuse("only a manual line takes a quantity"));
     }
     if group_by == GroupBy::Total && !matches!(target, Target::Fixed(_)) {
         return Err(refuse("the same account and a rewrite need group_by account"));
@@ -1929,6 +1937,29 @@ mod tests {
     }
 
     #[test]
+    fn deleting_fixed_query_conditions_does_not_create_a_manual_amount() {
+        let query_row = || LineRow {
+            group_by: "total".into(),
+            ..row("fixed", Some(d(600)), "fixed", Some(&["411"]), None)
+        };
+        let selected = parse_line(query_row(), vec![under(&["311"])]).unwrap();
+        let cleared = parse_line(query_row(), Vec::new()).unwrap();
+        let targets = eur(&[&["411"]]);
+
+        let selected = evaluate(&[selected], vec![record(&["311"], -1000)], "EUR", &targets).unwrap();
+        assert_eq!(landed(&selected), vec![(1, path(&["411"]), d(-600))]);
+
+        assert_eq!(cleared.body, Body::Incomplete);
+        let cleared = evaluate(&[cleared], vec![record(&["311"], -1000)], "EUR", &targets).unwrap();
+        assert!(cleared.allocations.is_empty());
+        assert_eq!(cleared.taken_share, vec![Decimal::ZERO]);
+        assert!(cleared.issues.contains(&Issue::MatchesNothing { line_id: 1 }));
+        assert!(cleared.issues.contains(&Issue::LeftBehind {
+            account: path(&["311"]), amount: d(-1000), quantity: None,
+        }));
+    }
+
+    #[test]
     fn lines_and_conditions_are_parsed_strictly() {
         let conditions = || vec![under(&["311"])];
         assert!(parse_line(row("all", None, "same", None, None), conditions()).is_ok());
@@ -1942,12 +1973,16 @@ mod tests {
         assert!(parse_line(LineRow { group_by: "total".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
         assert!(parse_line(LineRow { kind: "steel".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
 
-        let typed_row = || LineRow { group_by: "total".into(), ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None) };
+        let typed_row = || LineRow { kind: "manual".into(), group_by: "total".into(), ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None) };
         assert_eq!(
             parse_line(typed_row(), Vec::new()).unwrap().body,
             Body::Typed { amount: d(-1500), quantity: None, target: path(&["411"]) }
         );
-        assert_eq!(parse_line(LineRow { take: "all".into(), ..typed_row() }, Vec::new()).unwrap().body, Body::Incomplete);
+        assert!(parse_line(LineRow { take: "all".into(), ..typed_row() }, Vec::new()).is_err());
+        assert!(parse_line(typed_row(), conditions()).is_err());
+        assert!(parse_line(LineRow { take_amount: None, ..typed_row() }, Vec::new()).is_err());
+        assert!(parse_line(LineRow { group_by: "account".into(), ..typed_row() }, Vec::new()).is_err());
+        assert!(parse_line(LineRow { when: "negative".into(), ..typed_row() }, Vec::new()).is_err());
         assert!(parse_line(LineRow { target_mode: "same".into(), target_account: None, ..typed_row() }, Vec::new()).is_err());
         assert!(parse_line(LineRow { take_quantity: Some(d(1)), ..typed_row() }, conditions()).is_err());
 
