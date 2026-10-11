@@ -87,7 +87,7 @@ pub(super) fn calculate(
     let controls: BTreeSet<_> = journals.iter().map(|j| j.account.clone()).collect();
     for (path, (debit, credit)) in &input.closing_activity {
         let raw = raw_direct.get(path).ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2f1cea6a9919"))?;
-        if debit.amount() > raw.period_debit.amount() || credit.amount() > raw.period_credit.amount() {
+        if debit.gt(&raw.period_debit).map_err(crate::error::internal)? || credit.gt(&raw.period_credit).map_err(crate::error::internal)? {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
         }
         if !controls.contains(path) && !raw.closing_balance.is_zero() {
@@ -107,7 +107,7 @@ pub(super) fn calculate(
         if debit.currency() != zero.currency() || credit.currency() != zero.currency() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-9c520fb28579"));
         }
-        if debit.amount().is_sign_negative() || credit.amount().is_sign_negative() {
+        if debit.is_negative() || credit.is_negative() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-b9d044784756"));
         }
         for aggregate in adjusted.balances.iter_mut().filter(|b| path.starts_with(&b.account_segments)) {
@@ -188,8 +188,8 @@ pub(super) fn calculate(
                 .map_err(crate::error::internal)?;
         }
         let unexpected = match side {
-            Some(AccountBalanceSide::Debit) => balance.closing_balance.amount() < &Decimal::ZERO,
-            Some(AccountBalanceSide::Credit) => balance.closing_balance.amount() > &Decimal::ZERO,
+            Some(AccountBalanceSide::Debit) => balance.closing_balance.is_negative(),
+            Some(AccountBalanceSide::Credit) => balance.closing_balance.is_positive(),
             Some(AccountBalanceSide::Either) | None => false,
         };
         if unexpected {

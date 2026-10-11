@@ -90,7 +90,7 @@ pub(super) fn allocate_charge(
                             crate::i18n::status(tonic::Code::Internal, "server-4ed969af47ab")
                         })?
                     };
-                    Ok(if *amount.amount() < Decimal::ZERO {
+                    Ok(if amount.is_negative() {
                         magnitude.negated()
                     } else {
                         magnitude
@@ -110,13 +110,13 @@ pub(super) fn allocate_charge(
                 }
                 validate_amount(value.abs())?;
                 if !value.is_zero()
-                    && value.amount().is_sign_negative() != amount.amount().is_sign_negative()
+                    && value.is_negative() != amount.is_negative()
                 {
                     return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-3c13c847f551"));
                 }
                 total = add_money(total, *value).map_err(Status::invalid_argument)?;
             }
-            if total.amount() != amount.amount() {
+            if !total.eq(&amount).map_err(Status::invalid_argument)? {
                 return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-d45ade90cd5d"));
             }
             targets

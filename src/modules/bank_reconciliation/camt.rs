@@ -205,7 +205,7 @@ fn amount(node: &Node, currency: &str) -> Result<Decimal, Status> {
         return Err(invalid(crate::i18n::text("server-extra-336bd04466be").as_str()));
     }
     let value = model::decimal(node.text.trim())?;
-    if value < Decimal::ZERO {
+    if model::money(value, currency)?.is_negative() {
         return Err(invalid(
             crate::i18n::text("server-extra-72e14a84cdbb").as_str(),
         ));
@@ -213,10 +213,10 @@ fn amount(node: &Node, currency: &str) -> Result<Decimal, Status> {
     Ok(value)
 }
 
-fn direction(node: &Node, amount: Decimal) -> Result<Decimal, Status> {
+fn direction(node: &Node, amount: Decimal, currency: &str) -> Result<Decimal, Status> {
     match node.required("CdtDbtInd")? {
         "CRDT" => Ok(amount),
-        "DBIT" => Ok(-amount),
+        "DBIT" => Ok(*model::money(amount, currency)?.negated().amount()),
         _ => Err(invalid(crate::i18n::text("server-extra-d06c6cb4d109").as_str())),
     }
 }
@@ -253,7 +253,7 @@ fn balance(statement: &Node, code: &str, currency: &str) -> Result<(Decimal, Str
             .ok_or_else(|| invalid(crate::i18n::text("server-extra-fdcbdddf4da6").as_str()))?,
         currency,
     )?;
-    Ok((direction(balance, value)?, calendar(balance, "Dt")?))
+    Ok((direction(balance, value, currency)?, calendar(balance, "Dt")?))
 }
 
 fn reference(node: &Node) -> String {
@@ -369,6 +369,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         .ok_or_else(|| invalid(crate::i18n::text("server-extra-0e9909c6d855").as_str()))?,
                     currency,
                 )?,
+                currency,
             )?;
             let booking_date = calendar(entry, "BookgDt")?;
             if booking_date < from_date || booking_date > to_date {
@@ -406,9 +407,9 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         currency,
                     )?;
                     if detail.at("CdtDbtInd").is_some() {
-                        direction(detail, value)?
-                    } else if entry_amount < Decimal::ZERO {
-                        -value
+                        direction(detail, value, currency)?
+                    } else if model::money(entry_amount, currency)?.is_negative() {
+                        *model::money(value, currency)?.negated().amount()
                     } else {
                         value
                     }
@@ -424,7 +425,7 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                         reference
                     }
                 };
-                let party = if value < Decimal::ZERO {
+                let party = if model::money(value, currency)?.is_negative() {
                     "Cdtr"
                 } else {
                     "Dbtr"
@@ -476,12 +477,12 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                     ..Default::default()
                 });
             }
-            if model::sum(
+            if !model::money(model::sum(currency,
                 normalized
                     .iter()
                     .map(|entry| model::decimal(&entry.amount))
                     .collect::<Result<Vec<_>, _>>()?,
-            )? != entry_amount
+            )?, currency)?.eq(&model::money(entry_amount, currency)?).map_err(Status::out_of_range)?
             {
                 return Err(invalid(
                     crate::i18n::text("server-extra-42ca4c23f0dd").as_str(),
@@ -492,13 +493,14 @@ pub(super) fn parse(contents: &[u8]) -> Result<Vec<api::PreviewStatement>, Statu
                 return Err(invalid(crate::i18n::text("server-extra-ac7167ba3bec").as_str()));
             }
         }
-        let total = model::sum(
+        let total = model::sum(currency,
             entries
                 .iter()
                 .map(|entry| model::decimal(&entry.amount))
                 .collect::<Result<Vec<_>, _>>()?,
         )?;
-        if model::sum([opening, total])? != closing {
+        if !model::money(model::sum(currency, [opening, total])?, currency)?
+            .eq(&model::money(closing, currency)?).map_err(Status::out_of_range)? {
             return Err(invalid(
                 crate::i18n::text("server-extra-3a2f20be1521").as_str(),
             ));

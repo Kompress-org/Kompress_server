@@ -10,7 +10,7 @@ use super::allocation::{
 };
 use super::model::*;
 
-pub(super) const CALCULATION_POLICY_VERSION: u32 = 1;
+pub(super) const CALCULATION_POLICY_VERSION: u32 = 2;
 
 struct Returnable {
     receipt: EventId,
@@ -543,10 +543,10 @@ impl Replay<'_> {
             }
         }
         if reversal.is_some() {
-            let reversible = weights
-                .iter()
-                .try_fold(Decimal::ZERO, |sum, amount| add(sum, *amount))?;
-            if *amount.amount() > reversible {
+            let reversible = weights.iter().try_fold(IsoMoney::from_decimal(Decimal::ZERO, amount.currency()), |sum, value| {
+                sum.add(IsoMoney::from_decimal(*value, amount.currency())).map_err(Status::out_of_range)
+            })?;
+            if amount.gt(&reversible).map_err(Status::out_of_range)? {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-871d1561522a"));
             }
         }
@@ -557,7 +557,7 @@ impl Replay<'_> {
                 continue;
             }
             let layer = &mut self.layers[index];
-            let delta = if *amount.amount() < Decimal::ZERO {
+            let delta = if amount.is_negative() {
                 magnitude.negated()
             } else {
                 magnitude

@@ -100,13 +100,14 @@ pub(crate) async fn source_posting(
     let currency = super::relations::accounting_currency(tx, &relations).await?;
     let amount = crate::column_types::stored_decimal::read(&posting, "amount").map_err(crate::error::internal)?;
     let side: super::posting::AccountSide = posting.try_get::<String, _>("side").map_err(crate::error::internal)?.parse().map_err(Status::data_loss)?;
-    let amount = match side { super::posting::AccountSide::Debit => amount, super::posting::AccountSide::Credit => -amount };
+    let amount = crate::column_types::money::money_from_decimal(amount, &currency).map_err(Status::data_loss)?;
+    let amount = match side { super::posting::AccountSide::Debit => amount, super::posting::AccountSide::Credit => amount.negated() };
     Ok(Some(DocumentPosting {
         source: RecordIdentity { table_id: table, row_id: row },
         line_id: posting.try_get("id").map_err(crate::error::internal)?,
         account: posting.try_get("account_ref").map_err(crate::error::internal)?,
         date: BusinessDate(posting.try_get::<jiff_sqlx::Date, _>("business_date").map_err(crate::error::internal)?.to_jiff()),
-        amount: crate::column_types::money::money_from_decimal(amount, &currency).map_err(Status::data_loss)?,
+        amount,
     }))
 }
 

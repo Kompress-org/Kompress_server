@@ -436,12 +436,12 @@ pub(super) fn record(
                 .as_ref()
                 .ok_or_else(|| crate::i18n::status(tonic::Code::FailedPrecondition, "server-2523913722ff"))?,
         )?;
-        if debit < Decimal::ZERO || credit < Decimal::ZERO {
+        if model::money(debit, currency)?.is_negative() || model::money(credit, currency)?.is_negative() {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-f83eb8a5e5ea"));
         }
-        model::subtract(debit, credit)?
+        model::subtract(currency, debit, credit)?
     } else {
-        model::signed(model::decimal(text(row, &source.amount)?)?, source.flow)?
+        model::signed(currency, model::decimal(text(row, &source.amount)?)?, source.flow)?
     };
     let date = model::date(text(row, &source.date)?)?.to_string();
     let optional = |column: &Option<Column>| {

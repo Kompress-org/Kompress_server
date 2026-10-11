@@ -87,7 +87,9 @@ async fn column(tx: &mut Transaction<'_, Postgres>, schema: i64, id: i64) -> Res
 }
 
 fn validate_increment(increment: Decimal) -> Result<(), Status> {
-    if increment <= Decimal::ZERO || increment > Decimal::ONE || increment.round_dp(2) != increment {
+    let money = crate::column_types::money::money_from_decimal(increment, "EUR").map_err(Status::invalid_argument)?;
+    let rounded = money.round(money.currency().exponent, rusty_money::Round::HalfUp);
+    if !money.is_positive() || money.gt(&crate::column_types::money::IsoMoney::from_decimal(Decimal::ONE, money.currency())).map_err(Status::invalid_argument)? || !money.eq(&rounded).map_err(Status::invalid_argument)? {
         return Err(Status::invalid_argument("Cash rounding increment must be a positive whole number of cents, at most 1 EUR"));
     }
     Ok(())
@@ -211,20 +213,21 @@ fn difference(due: Decimal, paid: Option<Decimal>, method: PaymentMethod, increm
     validate_increment(increment)?;
     if method != PaymentMethod::Cash { return Ok(None); }
     let Some(paid) = paid else { return Ok(None); };
-    if due.round_dp(2) != due || paid.round_dp(2) != paid {
+    let due = crate::column_types::money::money_from_decimal(due, "EUR").map_err(Status::invalid_argument)?;
+    let paid = crate::column_types::money::money_from_decimal(paid, "EUR").map_err(Status::invalid_argument)?;
+    if !due.eq(&due.round(2, rusty_money::Round::HalfUp)).map_err(Status::invalid_argument)?
+        || !paid.eq(&paid.round(2, rusty_money::Round::HalfUp)).map_err(Status::invalid_argument)? {
         return Err(Status::invalid_argument("Cash settlement amounts must be whole cents"));
     }
-    let remainder = due.checked_rem(increment).ok_or_else(|| Status::out_of_range("Cash rounding overflow"))?;
-    let adjustment = if remainder.abs() >= increment / Decimal::from(2) {
-        if remainder.is_sign_negative() { -increment - remainder } else { increment - remainder }
-    } else { -remainder };
-    let rounded = due.checked_add(adjustment).ok_or_else(|| Status::out_of_range("Cash rounding overflow"))?;
-    if paid != rounded || adjustment.is_zero() { return Ok(None); }
-    Ok(Some(adjustment))
+    let rounded = due.div(increment).map_err(Status::out_of_range)?
+        .round(0, rusty_money::Round::HalfUp).mul(increment).map_err(Status::out_of_range)?;
+    let adjustment = rounded.sub(due).map_err(Status::out_of_range)?;
+    if !paid.eq(&rounded).map_err(Status::out_of_range)? || adjustment.is_zero() { return Ok(None); }
+    Ok(Some(*adjustment.amount()))
 }
 
 fn adjustment_sides(side: AccountSide, difference: Decimal) -> (AccountSide, AccountSide) {
-    let settlement = match (side, difference.is_sign_negative()) {
+    let settlement = match (side, crate::column_types::money::IsoMoney::from_decimal(difference, rusty_money::iso::EUR).is_negative()) {
         (AccountSide::Debit, false) | (AccountSide::Credit, true) => AccountSide::Debit,
         _ => AccountSide::Credit,
     };
@@ -281,7 +284,7 @@ pub(super) async fn prepare(
     let path: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT full_path FROM {} WHERE id = $1 AND NOT deleted", tracking.table())))
         .bind(result_account).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let result_path = super::AccountPath::parse(&path).map_err(Status::invalid_argument)?;
-    let amount = money_from_decimal(delta.abs(), "EUR").map_err(Status::invalid_argument)?;
+    let amount = money_from_decimal(delta, "EUR").map_err(Status::invalid_argument)?.abs();
     let make = |path, side| -> Result<ValidatedPosting, Status> {
         let line = match side {
             AccountSide::Debit => PostingLine::debit(path, amount, "Cash rounding".into()),

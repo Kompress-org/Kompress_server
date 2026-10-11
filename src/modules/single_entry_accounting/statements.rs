@@ -111,7 +111,7 @@ fn income(
             Item::OtherExpense,
         ],
     )?;
-    let difference = model::add(totals[&Item::TotalIncome], -totals[&Item::TotalExpense])?;
+    let difference = model::subtract(totals[&Item::TotalIncome], totals[&Item::TotalExpense])?;
     totals.insert(Item::IncomeLessExpense, difference);
     let allocations = categories
         .into_iter()
@@ -173,8 +173,8 @@ fn assets(
         let amount = model::eur(&account.balance_eur)?;
         match model::choice::<api::CashAccountKind>(account.kind, "cash account kind")? {
             api::CashAccountKind::Cash => add(&mut totals, Item::Cash, amount)?,
-            api::CashAccountKind::Bank if amount < Decimal::ZERO => {
-                add(&mut totals, Item::Loans, -amount)?
+            api::CashAccountKind::Bank if model::money(amount, "EUR")?.is_negative() => {
+                add(&mut totals, Item::Loans, model::negate(amount, "EUR")?)?
             }
             api::CashAccountKind::Bank => add(&mut totals, books::cash_statement_item(api::CashAccountKind::Bank, account.statement_item)?, amount)?,
             api::CashAccountKind::Unspecified => {
@@ -241,7 +241,7 @@ fn asset_lines(mut totals: Totals, previous: Option<&api::Statements>) -> Result
             Item::PassiveValuationAdjustment,
         ],
     )?;
-    let difference = model::add(totals[&Item::TotalAssets], -totals[&Item::TotalLiabilities])?;
+    let difference = model::subtract(totals[&Item::TotalAssets], totals[&Item::TotalLiabilities])?;
     totals.insert(Item::AssetsLessLiabilities, difference);
     Ok(lines(
         &totals,
@@ -293,7 +293,7 @@ fn normalize_comparatives(values: &[api::StatementLine]) -> Result<Vec<api::Stat
             | Item::InventoryGoods | Item::InventoryOther | Item::Receivables | Item::Cash | Item::BankBalances
             | Item::OtherShortTermFinancialAssets | Item::TransfersInTransit | Item::ActiveValuationAdjustment
             | Item::Provisions | Item::Payables | Item::Loans | Item::PassiveValuationAdjustment => {
-                if amount < Decimal::ZERO && item != Item::TransfersInTransit {
+                if model::money(amount, "EUR")?.is_negative() && item != Item::TransfersInTransit {
                     return Err(Status::invalid_argument("Comparative assets and liabilities must be nonnegative; use the appropriate liability category for an overdraft"));
                 }
                 totals.insert(item, amount);
@@ -306,7 +306,7 @@ fn normalize_comparatives(values: &[api::StatementLine]) -> Result<Vec<api::Stat
     for line in &result {
         let item = model::choice(line.item, "comparative statement item")?;
         if let Some(amount) = supplied.get(&item) {
-            if *amount != model::eur(&line.amount_eur)? {
+            if !model::money(*amount, "EUR")?.eq(&model::money(model::eur(&line.amount_eur)?, "EUR")?).map_err(Status::out_of_range)? {
                 return Err(Status::invalid_argument("Comparative totals do not match the individual balances"));
             }
         }

@@ -65,7 +65,7 @@ pub(super) async fn run(
         .bind(schema).bind(model::id(&binding.id)?).bind(start.to_sqlx()).bind(end.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let opening = model::decimal(&binding.ledger_opening_balance)?;
     let closing =
-        model::sum(std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)))?;
+        model::sum(&binding.currency, std::iter::once(opening).chain(ledger.iter().map(|record| record.amount)))?;
     let mut report = api::Reconciliation {
         binding_id: binding.id.clone(),
         through_date: input.through_date.clone(),
@@ -109,7 +109,7 @@ pub(super) async fn run(
             issue.blocking = true;
             report.issues.push(issue);
         }
-        let ledger_opening = model::sum(
+        let ledger_opening = model::sum(&binding.currency,
             std::iter::once(opening).chain(
                 ledger
                     .iter()
@@ -117,7 +117,7 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        let ledger_closing = model::sum(
+        let ledger_closing = model::sum(&binding.currency,
             std::iter::once(ledger_opening).chain(
                 ledger
                     .iter()
@@ -127,7 +127,8 @@ pub(super) async fn run(
                     .map(|record| record.amount),
             ),
         )?;
-        if model::decimal(&statement.opening_balance)? != ledger_opening {
+        if !model::money(model::decimal(&statement.opening_balance)?, &binding.currency)?
+            .eq(&model::money(ledger_opening, &binding.currency)?).map_err(Status::out_of_range)? {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
                 crate::i18n::text_args("server-bank-opening-difference", &[
@@ -137,7 +138,8 @@ pub(super) async fn run(
                 true,
             ));
         }
-        if model::decimal(&statement.closing_balance)? != ledger_closing {
+        if !model::money(model::decimal(&statement.closing_balance)?, &binding.currency)?
+            .eq(&model::money(ledger_closing, &binding.currency)?).map_err(Status::out_of_range)? {
             report.issues.push(model::issue(
                 api::IssueKind::BalanceDifference,
                 crate::i18n::text_args("server-bank-closing-difference", &[
@@ -210,10 +212,10 @@ pub(super) async fn run(
                     let key = (reference.table_id.clone(), reference.row_id.clone());
                     let amount = model::decimal(&allocation.amount)?;
                     let current = statement_ledger.entry(key.clone()).or_default();
-                    *current = model::sum([*current, amount])?;
+                    *current = model::sum(&binding.currency, [*current, amount])?;
                     if first_seen {
                         let current = covered_ledger.entry(key).or_default();
-                        *current = model::sum([*current, amount])?;
+                        *current = model::sum(&binding.currency, [*current, amount])?;
                     }
                     if !ledger.iter().any(|record| {
                         record.reference.table_id == reference.table_id
@@ -237,8 +239,10 @@ pub(super) async fn run(
                 ))
                 .copied()
                 .unwrap_or_default();
-            if amount != record.amount.abs() {
-                let kind = if amount.is_zero() {
+            let record_amount = model::money(record.amount, &record.currency)?.abs();
+            let allocated = model::money(amount, &record.currency)?;
+            if !allocated.eq(&record_amount).map_err(Status::out_of_range)? {
+                let kind = if allocated.is_zero() {
                     api::IssueKind::MissingBank
                 } else {
                     api::IssueKind::AmountDifference
@@ -248,7 +252,7 @@ pub(super) async fn run(
                     ..model::issue(
                         kind,
                         crate::i18n::text_args("server-bank-allocation-difference", &[
-                            ("id", record.reference.row_id.clone()), ("record", record.amount.abs().to_string()),
+                            ("id", record.reference.row_id.clone()), ("record", record_amount.amount().to_string()),
                             ("allocated", amount.to_string()),
                         ]),
                         true,

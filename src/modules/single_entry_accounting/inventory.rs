@@ -132,7 +132,7 @@ pub(super) async fn save(
         let item = storage::register_item(connection, schema, item_id, Some(period.ends_on)).await?;
         let counted_quantity = model::decimal(&line.counted_quantity, "counted quantity")?;
         let counted_value = model::eur(&line.counted_value_eur)?;
-        if counted_quantity.is_sign_negative() || counted_value.is_sign_negative() {
+        if counted_quantity.is_sign_negative() || model::money(counted_value, "EUR")?.is_negative() {
             return Err(Status::invalid_argument(
                 "A counted quantity or value cannot be negative",
             ));

@@ -87,7 +87,10 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
     }
 
     let amount = entry.change.amount();
-    if amount <= Decimal::ZERO {
+    let positive = if entry.quantity_type == QuantityType::Money {
+        money_from_decimal(amount, &entry.unit).map_err(Status::invalid_argument)?.is_positive()
+    } else { amount > Decimal::ZERO };
+    if !positive {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-38d6de93f1b6"));
     }
 
@@ -100,7 +103,7 @@ pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEnt
                 require_iso_currency_code(&entry.unit).map_err(Status::invalid_argument)?;
             let money =
                 money_from_decimal(amount, &entry.unit).map_err(Status::invalid_argument)?;
-            if money.round(currency.exponent, Round::HalfUp) != money {
+            if !money.round(currency.exponent, Round::HalfUp).eq(&money).map_err(Status::out_of_range)? {
                 return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-4482cb874b03", &[("v0", format!("{}", currency.exponent)), ("v1", format!("{}", currency.iso_alpha_code))]));
             }
         }

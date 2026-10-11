@@ -204,18 +204,19 @@ fn validate_movement(
             | api::RegisterKind::ActiveValuationAdjustment
             | api::RegisterKind::PassiveValuationAdjustment
     );
+    let money = model::money(value, "EUR")?;
     let valid = match kind {
         Acquisition | OpeningBalance => {
             quantity >= Decimal::ZERO
-                && value >= Decimal::ZERO
+                && !money.is_negative()
                 && (!quantity.is_zero() || !value.is_zero())
         }
         Disposal => {
             quantity <= Decimal::ZERO
-                && value <= Decimal::ZERO
+                && !money.is_positive()
                 && (!quantity.is_zero() || !value.is_zero())
         }
-        Depreciation => depreciable && quantity.is_zero() && value < Decimal::ZERO,
+        Depreciation => depreciable && quantity.is_zero() && money.is_negative(),
         Adjustment => !quantity.is_zero() || !value.is_zero() || !tax.is_empty(),
         Unspecified => false,
     };

@@ -1,4 +1,7 @@
 use common::proto::komp_ac::table_definition::MoneyRounding;
+use num_bigint::BigInt;
+use num_rational::BigRational;
+use num_traits::{ToPrimitive, Zero};
 use rust_decimal::Decimal;
 use rusty_money::{Exchange, ExchangeRate, Money, MoneyError, Round, iso};
 use tonic::Status;
@@ -25,15 +28,43 @@ impl IsoMoney {
     pub fn is_positive(&self) -> bool { self.0.is_positive() }
     pub fn is_negative(&self) -> bool { self.0.is_negative() }
     pub fn abs(&self) -> Self { Self(self.0.abs()) }
-    pub fn negated(&self) -> Self { Self::from_decimal(-*self.amount(), self.currency()) }
+    pub fn negated(&self) -> Self { Self(-self.0) }
     pub fn round(&self, digits: u32, strategy: Round) -> Self {
         Self(self.0.round(digits, strategy))
     }
+    pub fn add(&self, other: Self) -> Result<Self, String> {
+        if self.currency() == other.currency() {
+            self.amount().checked_add(*other.amount()).ok_or_else(|| MoneyError::Overflow.to_string())?;
+        }
+        self.0.add(other.0).map(Self).map_err(|error| error.to_string())
+    }
+    pub fn sub(&self, other: Self) -> Result<Self, String> {
+        if self.currency() == other.currency() {
+            self.amount().checked_sub(*other.amount()).ok_or_else(|| MoneyError::Overflow.to_string())?;
+        }
+        self.0.sub(other.0).map(Self).map_err(|error| error.to_string())
+    }
     pub fn mul(&self, scalar: Decimal) -> Result<Self, String> {
-        MoneyCalculation::from(*self).mul(scalar)?.finish(MoneyRounding::None)
+        self.0.mul(scalar).map(Self).map_err(|error| error.to_string())
+    }
+    pub fn div(&self, scalar: Decimal) -> Result<Self, String> {
+        if scalar.is_zero() { return Err(MoneyError::DivisionByZero.to_string()); }
+        self.amount().checked_div(scalar).ok_or_else(|| MoneyError::Overflow.to_string())?;
+        self.0.div(scalar).map(Self).map_err(|error| error.to_string())
     }
     pub fn compare(&self, other: &Self) -> Result<std::cmp::Ordering, String> {
         self.0.compare(&other.0).map_err(|error| error.to_string())
+    }
+
+    pub fn min(&self, other: Self) -> Result<Self, String> {
+        Ok(if self.lte(&other)? { *self } else { other })
+    }
+    pub fn max(&self, other: Self) -> Result<Self, String> {
+        Ok(if self.gte(&other)? { *self } else { other })
+    }
+    pub fn clamp(&self, minimum: Self, maximum: Self) -> Result<Self, String> {
+        if minimum.gt(&maximum)? { return Err("Invalid money bounds".into()); }
+        self.max(minimum)?.min(maximum)
     }
 
     /// Splits whole minor units equally, using rusty-money's remainder order.
@@ -70,6 +101,28 @@ impl IsoMoney {
                 allocated.next().ok_or_else(|| "Money allocation returned too few shares".to_string())
             }
         }).collect()
+    }
+
+    /// Converts decimal ratios to exact native weights before allocating money.
+    pub fn allocate_decimal(&self, shares: Vec<Decimal>) -> Result<Vec<Self>, String> {
+        if shares.iter().any(|share| *share < Decimal::ZERO) {
+            return Err(MoneyError::InvalidRatio.to_string());
+        }
+        let shares = shares.into_iter().map(|share| share.normalize()).collect::<Vec<_>>();
+        let scale = shares.iter().map(Decimal::scale).max().unwrap_or(0);
+        let shares = shares.iter().map(|share| {
+            BigInt::from(share.mantissa()) * BigInt::from(10).pow(scale - share.scale())
+        }).collect::<Vec<_>>();
+        let mut divisor = shares.iter().find(|share| !share.is_zero()).cloned()
+            .ok_or_else(|| MoneyError::InvalidRatio.to_string())?;
+        for share in shares.iter().filter(|share| !share.is_zero()) {
+            let reduced = BigRational::new(divisor.clone(), share.clone());
+            divisor /= reduced.numer();
+        }
+        let shares = shares.into_iter().map(|share| {
+            (share / &divisor).to_u32().ok_or_else(|| "Allocation ratio exceeds rusty-money's u32 weight range".to_string())
+        }).collect::<Result<Vec<_>, _>>()?;
+        self.allocate(shares)
     }
 
     fn allocation_minor_units(&self) -> Result<Decimal, String> {
@@ -126,15 +179,15 @@ pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMo
 }
 
 pub fn add_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    MoneyCalculation::from(left).add(MoneyCalculation::from(right))?.finish(MoneyRounding::None)
+    left.add(right)
 }
 
 pub fn subtract_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    MoneyCalculation::from(left).sub(MoneyCalculation::from(right))?.finish(MoneyRounding::None)
+    left.sub(right)
 }
 
 pub fn divide_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String> {
-    MoneyCalculation::from(money).div(scalar)?.finish(MoneyRounding::None)
+    money.div(scalar)
 }
 
 pub use super::money_calculation::MoneyCalculation;
@@ -210,6 +263,10 @@ mod tests {
         let zero_weight = total.allocate(vec![0, 1, 1]).unwrap();
         assert!(zero_weight[0].is_zero());
         assert_eq!(&zero_weight[1..], allocated.as_slice());
+        assert_eq!(total.allocate_decimal(vec![dec!(0.5), dec!(0.5)]).unwrap(), allocated);
+        assert_eq!(total.allocate_decimal(vec![dec!(5000000000), dec!(5000000000)]).unwrap(), allocated);
+        assert!(total.allocate_decimal(vec![dec!(-1), dec!(1)]).is_err());
+        assert!(total.allocate_decimal(vec![dec!(0.0000000000000000000000000001), dec!(1)]).is_err());
     }
 
     #[test]
@@ -423,9 +480,10 @@ mod tests {
     }
 
     #[test]
-    fn repeating_division_requires_an_explicit_rounding_boundary() {
+    fn repeating_division_uses_native_decimal_precision_and_explicit_currency_rounding() {
         let ten = IsoMoney::from_decimal(dec!(10), iso::EUR);
-        assert!(divide_money(ten, dec!(3)).is_err());
+        let native = Money::from_decimal(dec!(10), iso::EUR).div(dec!(3)).unwrap();
+        assert_eq!(*divide_money(ten, dec!(3)).unwrap().amount(), *native.amount());
         let result = MoneyCalculation::from(ten).div(dec!(3)).unwrap()
             .finish(MoneyRounding::HalfUp).unwrap();
         assert_eq!(*result.amount(), dec!(3.33));

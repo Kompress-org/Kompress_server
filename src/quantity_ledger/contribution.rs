@@ -83,14 +83,12 @@ pub async fn reconcile_script_effects(
         .await?;
         let signed_amount = match effect.operation {
             QuantityLedgerOperation::Add => effect.amount,
-            QuantityLedgerOperation::Subtract => negate(effect.amount)?,
+            QuantityLedgerOperation::Subtract => negate(effect.amount, target.quantity_type, &target.unit)?,
         };
 
         if let Some(previous) = existing.remove(&effect_index) {
             if same_target(&previous, &target) {
-                let delta = signed_amount
-                    .exact_sub(previous.signed_amount)
-                    .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))?;
+                let delta = subtract(signed_amount, previous.signed_amount, target.quantity_type, &target.unit)?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
                 let previous_target = resolve_stored_target(
@@ -106,7 +104,7 @@ pub async fn reconcile_script_effects(
                     tx,
                     profile_name,
                     &previous_target,
-                    negate(previous.signed_amount)?,
+                    negate(previous.signed_amount, previous_target.quantity_type, &previous_target.unit)?,
                 )
                 .await?;
                 apply_delta(tx, profile_name, &target, signed_amount).await?;
@@ -163,7 +161,7 @@ pub async fn reconcile_script_effects(
             tx,
             profile_name,
             &previous_target,
-            negate(previous.signed_amount)?,
+            negate(previous.signed_amount, previous_target.quantity_type, &previous_target.unit)?,
         )
         .await?;
         sqlx::query(
@@ -227,7 +225,7 @@ pub async fn reverse_row_effects(
             tx,
             profile_name,
             &target,
-            negate(contribution.signed_amount)?,
+            negate(contribution.signed_amount, target.quantity_type, &target.unit)?,
         )
         .await?;
     }
@@ -439,10 +437,13 @@ async fn apply_delta(
         return Ok(());
     }
     lock_target_row(tx, profile_name, target).await?;
-    let change = if delta.is_sign_positive() {
+    let positive = if target.quantity_type == QuantityType::Money {
+        crate::column_types::money::money_from_decimal(delta, &target.unit).map_err(Status::invalid_argument)?.is_positive()
+    } else { delta.is_sign_positive() };
+    let change = if positive {
         QuantityChange::Add(delta)
     } else {
-        QuantityChange::Subtract(negate(delta)?)
+        QuantityChange::Subtract(negate(delta, target.quantity_type, &target.unit)?)
     };
     let request = PostQuantityEntry {
             profile_name: profile_name.to_string(),
@@ -495,10 +496,20 @@ fn same_target(previous: &StoredContribution, target: &ResolvedTarget) -> bool {
         && previous.unit == target.unit
 }
 
-fn negate(value: Decimal) -> Result<Decimal, Status> {
-    Decimal::ZERO
-        .exact_sub(value)
-        .ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
+fn subtract(left: Decimal, right: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
+    if quantity_type == QuantityType::Money {
+        let left = crate::column_types::money::money_from_decimal(left, unit).map_err(Status::invalid_argument)?;
+        let right = crate::column_types::money::money_from_decimal(right, unit).map_err(Status::invalid_argument)?;
+        return Ok(*left.sub(right).map_err(Status::out_of_range)?.amount());
+    }
+    left.exact_sub(right).ok_or_else(|| crate::i18n::status(tonic::Code::InvalidArgument, "server-809bfc37da46"))
+}
+
+fn negate(value: Decimal, quantity_type: QuantityType, unit: &str) -> Result<Decimal, Status> {
+    if quantity_type == QuantityType::Money {
+        return Ok(*crate::column_types::money::money_from_decimal(value, unit).map_err(Status::invalid_argument)?.negated().amount());
+    }
+    subtract(Decimal::ZERO, value, quantity_type, unit)
 }
 
 fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {

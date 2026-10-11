@@ -97,20 +97,22 @@ pub(super) async fn save(
         input.currency != "EUR",
         4096,
     )?;
-    if amount <= Decimal::ZERO || amount_eur <= Decimal::ZERO {
+    if !model::money(amount, &input.currency)?.is_positive() || !model::money(amount_eur, "EUR")?.is_positive() {
         return Err(Status::invalid_argument(
             "A receivable or payable must have a positive amount",
         ));
     }
     if (input.currency == "EUR" && rate != Decimal::ONE)
-        || model::converted(amount, rate)? != amount_eur
+        || !model::money(model::converted(amount, &input.currency, rate)?, "EUR")?
+            .eq(&model::money(amount_eur, "EUR")?).map_err(Status::out_of_range)?
     {
         return Err(Status::invalid_argument(
             "The obligation's EUR value must match its amount and exchange rate",
         ));
     }
     let allocations = model::allocations(&input.allocations)?;
-    if effect(&allocations)? != amount_eur * direction(kind)? {
+    if !model::money(effect(&allocations)?, "EUR")?
+        .eq(&model::money(amount_eur, "EUR")?.mul(direction(kind)?).map_err(Status::out_of_range)?).map_err(Status::out_of_range)? {
         return Err(Status::invalid_argument(
             "Classify the full obligation value, including amounts outside the tax base",
         ));
@@ -208,7 +210,7 @@ async fn remaining_allocations(
             let amount = remaining.get_mut(&value.category).ok_or_else(|| {
                 Status::data_loss("A settlement has an unknown principal classification")
             })?;
-            *amount = model::add(*amount, -value.amount)?;
+            *amount = model::subtract(*amount, value.amount)?;
         }
     }
     Ok(remaining
@@ -219,45 +221,56 @@ async fn remaining_allocations(
 }
 
 fn principal_split(
+    currency: &str,
     remaining: &[Allocation],
     outstanding: Decimal,
     outstanding_eur: Decimal,
     paid: Decimal,
     kind: api::ObligationKind,
 ) -> Result<(Decimal, Vec<Allocation>), Status> {
-    if outstanding <= Decimal::ZERO || paid <= Decimal::ZERO || paid > outstanding {
+    let outstanding_money = model::money(outstanding, currency)?;
+    let paid_money = model::money(paid, currency)?;
+    if !outstanding_money.is_positive() || !paid_money.is_positive()
+        || paid_money.gt(&outstanding_money).map_err(Status::out_of_range)? {
         return Err(Status::invalid_argument(
             "The settled amount must be positive and cannot exceed the outstanding debt",
         ));
     }
     let sign = direction(kind)?;
-    if effect(remaining)? * sign < Decimal::ZERO || outstanding_eur < Decimal::ZERO {
+    let principal = model::money(effect(remaining)?, "EUR")?;
+    if principal.mul(sign).map_err(Status::out_of_range)?.is_negative()
+        || model::money(outstanding_eur, "EUR")?.is_negative() {
         return Err(Status::data_loss(
             "The outstanding principal or classification has an invalid sign",
         ));
     }
-    if paid == outstanding {
+    if paid_money.eq(&outstanding_money).map_err(Status::out_of_range)? {
         return Ok((outstanding_eur, remaining.to_vec()));
     }
     let paid_eur = model::prorate(outstanding_eur, paid, outstanding)?;
-    let mut cumulative = Decimal::ZERO;
-    let mut distributed = Decimal::ZERO;
-    let mut result = Vec::with_capacity(remaining.len());
-    for value in remaining {
-        cumulative = model::add(cumulative, value.cash_effect()?)?;
-        let target = model::prorate(cumulative, paid, outstanding)?;
-        let cash_share = model::add(target, -distributed)?;
-        let amount = if model::category_flow(value.category)? == Flow::Income {
-            cash_share
-        } else {
-            -cash_share
-        };
-        result.push(Allocation {
-            category: value.category,
-            amount,
-        });
-        distributed = target;
+    let cash_values = remaining.iter().map(|value| model::money(value.cash_effect()?, "EUR"))
+        .collect::<Result<Vec<_>, Status>>()?;
+    let mut negative = model::money(Decimal::ZERO, "EUR")?;
+    for value in cash_values.iter().filter(|value| value.is_negative()) {
+        negative = negative.add(value.abs()).map_err(Status::out_of_range)?;
     }
+    let negative_target = model::money(model::prorate(*negative.amount(), paid, outstanding)?, "EUR")?;
+    let wanted = model::money(model::prorate(*principal.amount(), paid, outstanding)?, "EUR")?;
+    let positive_target = wanted.add(negative_target).map_err(Status::out_of_range)?;
+    let mut assigned = vec![model::money(Decimal::ZERO, "EUR")?; remaining.len()];
+    for (target, negative) in [(positive_target, false), (negative_target, true)] {
+        let indices = cash_values.iter().enumerate().filter(|(_, value)| !value.is_zero() && value.is_negative() == negative)
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        if indices.is_empty() { continue; }
+        let weights = indices.iter().map(|&index| *cash_values[index].abs().amount()).collect();
+        for (&index, part) in indices.iter().zip(target.allocate_decimal(weights).map_err(Status::out_of_range)?) {
+            assigned[index] = if negative { part.negated() } else { part };
+        }
+    }
+    let mut result = remaining.iter().zip(assigned).map(|(value, cash_share)| {
+        let amount = if model::category_flow(value.category)? == Flow::Income { cash_share } else { cash_share.negated() };
+        Ok(Allocation { category: value.category, amount: *amount.amount() })
+    }).collect::<Result<Vec<_>, Status>>()?;
     result.retain(|value| !value.amount.is_zero());
     Ok((paid_eur, result))
 }
@@ -318,7 +331,8 @@ pub(super) async fn settle(
     if !noncash {
         let account = storage::cash_account(connection, schema, model::id(&input.cash_account_id, "cash account")?, None).await?;
         let cash = model::currency_amount(&input.amount, &account.currency)?;
-        if account.currency == obligation.currency && cash.abs() != paid {
+        if account.currency == obligation.currency && !model::money(cash, &account.currency)?.abs()
+            .eq(&model::money(paid, &obligation.currency)?).map_err(Status::out_of_range)? {
             return Err(Status::invalid_argument("The payment and settled amount must match when their currencies are the same"));
         }
         if input.allocations.is_empty() {
@@ -328,6 +342,7 @@ pub(super) async fn settle(
     let outstanding = model::currency_amount(&obligation.outstanding, &obligation.currency)?;
     let remaining = remaining_allocations(connection, schema, &obligation).await?;
     let (_, principal) = principal_split(
+        &obligation.currency,
         &remaining,
         outstanding,
         model::eur(&obligation.outstanding_eur)?,
@@ -336,10 +351,10 @@ pub(super) async fn settle(
     )?;
     let at_payment = storage::obligation(connection, schema, obligation_id, Some(date)).await?;
     let due_at_payment = model::currency_amount(&at_payment.outstanding, &obligation.currency)?;
-    if due_at_payment < paid {
+    if model::money(due_at_payment, &obligation.currency)?.lt(&model::money(paid, &obligation.currency)?).map_err(Status::out_of_range)? {
         return Err(Status::failed_precondition("The payment exceeds the debt outstanding on its booking date"));
     }
-    let principal_eur = if paid == due_at_payment { model::eur(&at_payment.outstanding_eur)? }
+    let principal_eur = if model::money(paid, &obligation.currency)?.eq(&model::money(due_at_payment, &obligation.currency)?).map_err(Status::out_of_range)? { model::eur(&at_payment.outstanding_eur)? }
         else { model::prorate(model::eur(&at_payment.outstanding_eur)?, paid, due_at_payment)? };
     let mut entry = journal::prepare(connection, schema, &input).await?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
@@ -410,6 +425,7 @@ mod tests {
             },
         ];
         let (eur, first) = principal_split(
+            "EUR",
             &remaining,
             dec!(123),
             dec!(123),
@@ -432,6 +448,7 @@ mod tests {
             })
             .collect();
         let (eur, last) = principal_split(
+            "EUR",
             &rest,
             dec!(73),
             dec!(73),
@@ -470,6 +487,7 @@ mod tests {
             },
         ];
         let (eur, split) = principal_split(
+            "EUR",
             &remaining,
             dec!(0.02),
             dec!(0.02),
@@ -489,6 +507,7 @@ mod tests {
             amount: dec!(90),
         }];
         let (eur, split) = principal_split(
+            "EUR",
             &remaining,
             dec!(100),
             dec!(90),
@@ -501,6 +520,7 @@ mod tests {
         assert_eq!(split[0].category, api::TaxCategory::ProductsAndServices);
         assert!(
             principal_split(
+            "EUR",
                 &remaining,
                 dec!(100),
                 dec!(90),
@@ -511,6 +531,7 @@ mod tests {
         );
         assert!(
             principal_split(
+            "EUR",
                 &remaining,
                 dec!(100),
                 dec!(90),
@@ -524,28 +545,20 @@ mod tests {
     #[test]
     fn debt_revaluation_does_not_reclassify_the_original_payment_categories() {
         let remaining = vec![Allocation { category: api::TaxCategory::ProductsAndServices, amount: dec!(90) }];
-        let (book_value, principal) = principal_split(&remaining, dec!(100), dec!(95), dec!(50), api::ObligationKind::Receivable).unwrap();
+        let (book_value, principal) = principal_split("EUR", &remaining, dec!(100), dec!(95), dec!(50), api::ObligationKind::Receivable).unwrap();
         assert_eq!(book_value, dec!(47.5));
         assert_eq!(principal[0].amount, dec!(45));
         assert_eq!(principal[0].category, api::TaxCategory::ProductsAndServices);
     }
 
     #[test]
-    fn proportional_rounding_does_not_round_an_intermediate_ratio() {
-        assert_eq!(
-            model::prorate(
-                dec!(0.03),
-                Decimal::ONE,
-                dec!(2.0000000000000000000000000001)
-            )
-            .unwrap(),
-            dec!(0.01)
-        );
-        assert_eq!(
-            model::prorate(Decimal::MAX, Decimal::MAX, Decimal::MAX).unwrap(),
-            Decimal::MAX
-        );
-        assert!(model::add(dec!(792281625142643375935439503.35), dec!(0.01)).is_err());
+    fn proportional_rounding_uses_native_money_precision_and_overflow_errors() {
+        let denominator = dec!(2.0000000000000000000000000001);
+        let native = rusty_money::Money::from_decimal(dec!(0.03), rusty_money::iso::EUR)
+            .mul(Decimal::ONE).unwrap().div(denominator).unwrap().round(2, rusty_money::Round::HalfUp);
+        assert_eq!(model::prorate(dec!(0.03), Decimal::ONE, denominator).unwrap(), *native.amount());
+        assert!(model::prorate(Decimal::MAX, Decimal::MAX, Decimal::MAX).is_err());
+        assert!(model::add(Decimal::MAX, Decimal::ONE).is_err());
     }
 
     #[test]
@@ -565,6 +578,7 @@ mod tests {
         })
         .collect();
         let (_, split) = principal_split(
+            "EUR",
             &remaining,
             dec!(0.06),
             dec!(0.06),

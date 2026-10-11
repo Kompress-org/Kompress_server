@@ -923,7 +923,7 @@ async fn post_adjustments(
         if amount.is_zero() {
             continue;
         }
-        let gain = amount.amount().is_sign_positive();
+        let gain = amount.is_positive();
         let offset = if gain {
             &valuation.rule.gain_account
         } else {

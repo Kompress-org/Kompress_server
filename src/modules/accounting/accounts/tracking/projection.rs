@@ -610,10 +610,10 @@ async fn post_account_change(
     if amount.is_zero() {
         return Ok(());
     }
-    let change = if amount.amount().is_sign_positive() {
+    let change = if amount.is_positive() {
         QuantityChange::Add(*amount.amount())
     } else {
-        QuantityChange::Subtract(-*amount.amount())
+        QuantityChange::Subtract(*amount.negated().amount())
     };
     let balance = post_quantity_entry_in_transaction(
         tx,

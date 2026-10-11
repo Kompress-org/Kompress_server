@@ -138,15 +138,15 @@ pub(crate) async fn ensure_account_not_configured(tx: &mut Transaction<'_, Postg
 }
 
 fn direct_balances(balances: &[super::CalculatedAccountBalance]) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
-    let mut direct: BTreeMap<_, _> = balances.iter().map(|b| (b.account_segments.clone(), *b.closing.amount())).collect();
+    let mut direct: BTreeMap<_, _> = balances.iter().map(|b| (b.account_segments.clone(), b.closing)).collect();
     for balance in balances {
         let path = &balance.account_segments;
         if path.len() > 1 {
             let parent = direct.get_mut(&path[..path.len() - 1]).ok_or_else(|| crate::error::internal("Missing balance ancestor"))?;
-            *parent = parent.checked_sub(*balance.closing.amount()).ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-5aa1756abe7e"))?;
+            *parent = parent.sub(balance.closing).map_err(Status::out_of_range)?;
         }
     }
-    Ok(direct)
+    Ok(direct.into_iter().map(|(path, money)| (path, *money.amount())).collect())
 }
 
 pub(crate) async fn post_close(
@@ -213,24 +213,33 @@ pub(crate) async fn reverse_on_reopen(tx: &mut Transaction<'_, Postgres>, relati
     Ok(())
 }
 
-fn source_is_credit(balance: Decimal, quantity: Decimal) -> bool {
-    if balance.is_zero() { quantity.is_sign_negative() } else { balance.is_sign_negative() }
+fn source_is_credit(balance: crate::column_types::money::IsoMoney, quantity: crate::column_types::money::IsoMoney) -> bool {
+    if balance.is_zero() { quantity.is_negative() } else { balance.is_negative() }
 }
 
-fn transfer_lines(transfer: &Transfer, reverse: bool) -> Vec<(i64, &'static str, Decimal)> {
+fn source_values(transfer: &Transfer, source: i64, balance: Decimal) -> Result<(crate::column_types::money::IsoMoney, crate::column_types::money::IsoMoney), Status> {
+    let balance = crate::column_types::money::money_from_decimal(balance, &transfer.currency).map_err(Status::invalid_argument)?;
+    let quantity = match transfer.denominations.get(&source) {
+        Some((currency, quantity)) => crate::column_types::money::money_from_decimal(*quantity, currency).map_err(Status::invalid_argument)?,
+        None => crate::column_types::money::IsoMoney::from_decimal(Decimal::ZERO, balance.currency()),
+    };
+    Ok((balance, quantity))
+}
+
+fn transfer_lines(transfer: &Transfer, reverse: bool) -> Result<Vec<(i64, &'static str, Decimal)>, Status> {
     let mut lines = Vec::new();
     for &(source, balance) in &transfer.balances {
-        let quantity = transfer.denominations.get(&source).map(|(_, quantity)| *quantity).unwrap_or_default();
+        let (balance, quantity) = source_values(transfer, source, balance)?;
         if balance.is_zero() && quantity.is_zero() { continue; }
         let debit_source = source_is_credit(balance, quantity) != reverse;
-        lines.push((source, if debit_source { "debit" } else { "credit" }, balance.abs()));
-        lines.push((transfer.result_account, if debit_source { "credit" } else { "debit" }, balance.abs()));
+        lines.push((source, if debit_source { "debit" } else { "credit" }, *balance.abs().amount()));
+        lines.push((transfer.result_account, if debit_source { "credit" } else { "debit" }, *balance.abs().amount()));
     }
-    lines
+    Ok(lines)
 }
 
 async fn post_transfer(tx: &mut Transaction<'_, Postgres>, relations: &AccountingRelations, run: i64, transfer: &Transfer, actor: Uuid, reverse: bool) -> Result<Option<i64>, Status> {
-    let lines = transfer_lines(transfer, reverse);
+    let lines = transfer_lines(transfer, reverse)?;
     if lines.is_empty() { return Ok(None); }
     let date = super::lifecycle::parse_accounting_date(&transfer.date, "transfer date")?;
     let period = super::lifecycle::lookup_accounting_period(tx, relations.schema_id(), date).await?;
@@ -246,10 +255,11 @@ async fn post_transfer(tx: &mut Transaction<'_, Postgres>, relations: &Accountin
     let source_balances: BTreeMap<_, _> = transfer.balances.iter().copied().collect();
     let mut ids = Vec::new();
     for (index, (account, side, amount)) in lines.into_iter().enumerate() {
-        let original = transfer.denominations.get(&account).map(|(currency, quantity)| {
-            let balance = source_balances.get(&account).copied().unwrap_or_default();
-            (currency.as_str(), if source_is_credit(balance, *quantity) { -*quantity } else { *quantity })
-        });
+        let original = transfer.denominations.get(&account).map(|(currency, _)| -> Result<_, Status> {
+            let (balance, quantity) = source_values(transfer, account, source_balances.get(&account).copied().unwrap_or_default())?;
+            let quantity = if source_is_credit(balance, quantity) { quantity.negated() } else { quantity };
+            Ok((currency.as_str(), *quantity.amount()))
+        }).transpose()?;
         let id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "INSERT INTO {} (schema_id, journal_entry_id, line_number, account_ref, side, amount, description, original_currency, original_amount, conversion_evidence_id, conversion_table_definition_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id", relations.journal_lines_storage(),
         ))).bind(relations.schema_id()).bind(journal).bind(i32::try_from(index + 1).map_err(|_| crate::i18n::status(tonic::Code::OutOfRange, "server-718c6afaef6f"))?)
@@ -285,7 +295,7 @@ mod tests {
         for amounts in [[700, -1000], [1000, -700], [700, -700], [-50, 20], [0, 0]] {
             let transfer = Transfer { result_account: 99, currency: "EUR".into(), date: "2026-12-31".into(), balances: vec![(1, Decimal::from(amounts[0])), (2, Decimal::from(amounts[1]))], denominations: BTreeMap::new() };
             let mut posted = BTreeMap::<i64, Decimal>::new();
-            for (account, side, amount) in transfer_lines(&transfer, false) {
+            for (account, side, amount) in transfer_lines(&transfer, false).unwrap() {
                 assert!(amount > Decimal::ZERO);
                 *posted.entry(account).or_default() += if side == "debit" { amount } else { -amount };
             }
@@ -294,7 +304,7 @@ mod tests {
                 assert_eq!(balance + posted.get(&account).copied().unwrap_or_default(), Decimal::ZERO);
             }
             assert_eq!(posted.get(&99).copied().unwrap_or_default(), Decimal::from(amounts[0] + amounts[1]));
-            for (account, side, amount) in transfer_lines(&transfer, true) {
+            for (account, side, amount) in transfer_lines(&transfer, true).unwrap() {
                 *posted.entry(account).or_default() += if side == "debit" { amount } else { -amount };
             }
             assert!(posted.values().all(Decimal::is_zero));
@@ -325,13 +335,14 @@ mod tests {
                 result_account: 99, currency: "EUR".into(), date: "2026-12-31".into(),
                 balances: vec![(1, book)], denominations: BTreeMap::from([(1, ("CZK".into(), quantity))]),
             };
-            let original = if source_is_credit(book, quantity) { -quantity } else { quantity };
-            let lines = transfer_lines(&transfer, false);
+            let (book_money, quantity_money) = source_values(&transfer, 1, book).unwrap();
+            let original = if source_is_credit(book_money, quantity_money) { -quantity } else { quantity };
+            let lines = transfer_lines(&transfer, false).unwrap();
             assert_eq!(lines.len(), 2);
             let sign = if lines[0].1 == "debit" { Decimal::ONE } else { -Decimal::ONE };
             assert_eq!(book + sign * lines[0].2, Decimal::ZERO);
             assert_eq!(quantity + sign * original, Decimal::ZERO);
-            let reversal = transfer_lines(&transfer, true);
+            let reversal = transfer_lines(&transfer, true).unwrap();
             assert_ne!(lines[0].1, reversal[0].1);
             assert_eq!(lines[0].2, reversal[0].2);
         }

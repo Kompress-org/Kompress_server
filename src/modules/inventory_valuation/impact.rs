@@ -141,14 +141,14 @@ fn same_allocations(left: &[Allocation], right: &[Allocation]) -> bool {
                 && left.receipt == right.receipt
                 && left.finality == right.finality
                 && left.quantity == right.quantity
-                && left.acquisition.amount() == right.acquisition.amount()
-                && left.carrying.amount() == right.carrying.amount()
+                && left.acquisition == right.acquisition
+                && left.carrying == right.carrying
                 && left.adjustments.len() == right.adjustments.len()
                 && left.adjustments.iter().all(|(event, amount)| {
                     right
                         .adjustments
                         .get(event)
-                        .is_some_and(|other| amount.amount() == other.amount())
+                        .is_some_and(|other| amount == other)
                 })
         })
 }

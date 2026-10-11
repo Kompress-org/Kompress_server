@@ -62,9 +62,9 @@ pub(super) async fn revalue_obligation(
         4096,
     )?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
-    let delta = model::add(
-        model::converted(outstanding, rate)?,
-        -model::eur(&current.outstanding_eur)?,
+    let delta = model::subtract(
+        model::converted(outstanding, &current.currency, rate)?,
+        model::eur(&current.outstanding_eur)?,
     )?;
     let revision = revision
         .checked_add(1)

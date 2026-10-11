@@ -24,19 +24,39 @@ struct Flow {
 }
 
 impl Flow {
-    fn add(&mut self, change: Decimal, opening: bool) -> Result<(), Status> {
+    fn add_quantity(&mut self, change: Decimal, opening: bool) -> Result<(), Status> {
         if opening {
-            self.opening = model::add(self.opening, change)?;
+            self.opening = model::add_quantity(self.opening, change)?;
         } else if change > Decimal::ZERO {
-            self.increases = model::add(self.increases, change)?;
+            self.increases = model::add_quantity(self.increases, change)?;
         } else {
-            self.decreases = model::add(self.decreases, -change)?;
+            self.decreases = model::add_quantity(self.decreases, -change)?;
         }
         Ok(())
     }
 
-    fn closing(self) -> Result<Decimal, Status> {
-        model::add(model::add(self.opening, self.increases)?, -self.decreases)
+    fn closing_quantity(self) -> Result<Decimal, Status> {
+        model::add_quantity(model::add_quantity(self.opening, self.increases)?, -self.decreases)
+    }
+
+    fn add_money(&mut self, change: Decimal, opening: bool, currency: &str) -> Result<(), Status> {
+        let change = model::money(change, currency)?;
+        let (total, change) = if opening {
+            (&mut self.opening, change)
+        } else if change.is_positive() {
+            (&mut self.increases, change)
+        } else {
+            (&mut self.decreases, change.negated())
+        };
+        *total = *model::money(*total, currency)?.add(change).map_err(Status::out_of_range)?.amount();
+        Ok(())
+    }
+
+    fn closing_money(self, currency: &str) -> Result<Decimal, Status> {
+        let opening = model::money(self.opening, currency)?;
+        let increases = model::money(self.increases, currency)?;
+        let decreases = model::money(self.decreases, currency)?;
+        Ok(*opening.add(increases).and_then(|value| value.sub(decreases)).map_err(Status::out_of_range)?.amount())
     }
 
     fn is_empty(self) -> bool {
@@ -46,6 +66,7 @@ impl Flow {
 
 #[derive(Default)]
 struct Item {
+    currency: String,
     amount: Flow,
     eur: Flow,
     quantity: Flow,
@@ -60,13 +81,13 @@ fn line(base: api::BookLine, item: &Item, quantities: bool) -> Result<api::BookL
         opening: text(item.amount.opening),
         increases: text(item.amount.increases),
         decreases: text(item.amount.decreases),
-        closing: text(item.amount.closing()?),
+        closing: text(item.amount.closing_money(&base.currency)?),
         opening_eur: text(item.eur.opening),
         increases_eur: text(item.eur.increases),
         decreases_eur: text(item.eur.decreases),
-        closing_eur: text(item.eur.closing()?),
+        closing_eur: text(item.eur.closing_money("EUR")?),
         opening_quantity: if quantities { text(item.quantity.opening) } else { String::new() },
-        closing_quantity: if quantities { text(item.quantity.closing()?) } else { String::new() },
+        closing_quantity: if quantities { text(item.quantity.closing_quantity()?) } else { String::new() },
         ..base
     })
 }
@@ -79,18 +100,20 @@ pub(super) async fn summary(
     let period = storage::period(connection, schema, period_id).await?;
     let mut lines = Vec::new();
 
-    let rows: Vec<(i64, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT entry.cash_account_id, entry.amount, entry.amount_eur,
+    let rows: Vec<(i64, String, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
+        "SELECT entry.cash_account_id, account.currency, entry.amount, entry.amount_eur,
                 entry.booked_on < $2 OR entry.kind = 'opening_balance' OR original.kind IS NOT DISTINCT FROM 'opening_balance'
          FROM single_entry_journal entry
+         JOIN single_entry_cash_accounts account ON account.schema_id = entry.schema_id AND account.id = entry.cash_account_id
          LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
          WHERE entry.schema_id = $1 AND entry.cash_account_id IS NOT NULL AND entry.booked_on <= $3",
     ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut items: BTreeMap<i64, Item> = BTreeMap::new();
-    for (id, amount, amount_eur, opening) in rows {
+    for (id, currency, amount, amount_eur, opening) in rows {
         let item = items.entry(id).or_default();
-        item.amount.add(amount.0, opening)?;
-        item.eur.add(amount_eur.0, opening)?;
+        item.currency = currency;
+        item.amount.add_money(amount.0, opening, &item.currency)?;
+        item.eur.add_money(amount_eur.0, opening, "EUR")?;
     }
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_cash_accounts WHERE schema_id = $1 ORDER BY name, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
@@ -121,8 +144,8 @@ pub(super) async fn summary(
     let mut transit: BTreeMap<String, Item> = BTreeMap::new();
     for (reference, amount, opening) in rows {
         let item = transit.entry(reference).or_default();
-        item.amount.add(amount.0, opening)?;
-        item.eur.add(amount.0, opening)?;
+        item.amount.add_money(amount.0, opening, "EUR")?;
+        item.eur.add_money(amount.0, opening, "EUR")?;
     }
     for (reference, item) in transit.into_iter().filter(|(_, item)| !item.eur.is_empty()) {
         let base = api::BookLine {
@@ -145,9 +168,9 @@ pub(super) async fn summary(
     let mut items: BTreeMap<i64, Item> = BTreeMap::new();
     for (id, quantity, value, opening) in rows {
         let item = items.entry(id).or_default();
-        item.quantity.add(quantity.0, opening)?;
-        item.amount.add(value.0, opening)?;
-        item.eur.add(value.0, opening)?;
+        item.quantity.add_quantity(quantity.0, opening)?;
+        item.amount.add_money(value.0, opening, "EUR")?;
+        item.eur.add_money(value.0, opening, "EUR")?;
     }
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY kind, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
@@ -187,8 +210,8 @@ async fn obligation_lines(
     ends_on: Date,
     period_id: i64,
 ) -> Result<Vec<api::BookLine>, Status> {
-    let rows: Vec<(i64, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT obligation.id, obligation.amount, obligation.amount_eur,
+    let rows: Vec<(i64, String, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
+        "SELECT obligation.id, obligation.currency, obligation.amount, obligation.amount_eur,
                 COALESCE(opening.starts_on, obligation.issued_on) < $2 OR obligation.opening_period_id IS NOT DISTINCT FROM $4
          FROM single_entry_obligations obligation
          LEFT JOIN single_entry_periods opening ON opening.schema_id = obligation.schema_id AND opening.id = obligation.opening_period_id
@@ -197,11 +220,12 @@ async fn obligation_lines(
     ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).bind(period_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut order = Vec::with_capacity(rows.len());
     let mut items: BTreeMap<i64, Item> = BTreeMap::new();
-    for (id, amount, amount_eur, opening) in rows {
+    for (id, currency, amount, amount_eur, opening) in rows {
         order.push(id);
         let item = items.entry(id).or_default();
-        item.amount.add(amount.0, opening)?;
-        item.eur.add(amount_eur.0, opening)?;
+        item.currency = currency;
+        item.amount.add_money(amount.0, opening, &item.currency)?;
+        item.eur.add_money(amount_eur.0, opening, "EUR")?;
     }
     let settlements: Vec<(i64, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
         "SELECT obligation_id, obligation_amount, obligation_amount_eur, booked_on < $2
@@ -209,8 +233,8 @@ async fn obligation_lines(
     ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for (id, amount, amount_eur, opening) in settlements {
         if let Some(item) = items.get_mut(&id) {
-            item.amount.add(-amount.0, opening)?;
-            item.eur.add(-amount_eur.0, opening)?;
+            item.amount.add_money(*model::money(amount.0, &item.currency)?.negated().amount(), opening, &item.currency)?;
+            item.eur.add_money(*model::money(amount_eur.0, "EUR")?.negated().amount(), opening, "EUR")?;
         }
     }
     let valuations: Vec<(i64, StoredDecimal, bool)> = sqlx::query_as(
@@ -219,7 +243,7 @@ async fn obligation_lines(
     ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for (id, change, opening) in valuations {
         if let Some(item) = items.get_mut(&id) {
-            item.eur.add(change.0, opening)?;
+            item.eur.add_money(change.0, opening, "EUR")?;
         }
     }
     let mut lines = Vec::new();
@@ -259,19 +283,19 @@ mod tests {
     #[test]
     fn opening_entries_are_part_of_the_opening_state() {
         let mut flow = Flow::default();
-        flow.add(dec!(1000), true).unwrap();
-        flow.add(dec!(250), false).unwrap();
-        flow.add(dec!(-400), false).unwrap();
+        flow.add_money(dec!(1000), true, "EUR").unwrap();
+        flow.add_money(dec!(250), false, "EUR").unwrap();
+        flow.add_money(dec!(-400), false, "EUR").unwrap();
         assert_eq!(flow, Flow { opening: dec!(1000), increases: dec!(250), decreases: dec!(400) });
-        assert_eq!(flow.closing().unwrap(), dec!(850));
+        assert_eq!(flow.closing_money("EUR").unwrap(), dec!(850));
     }
 
     #[test]
     fn a_reversal_shows_as_the_opposite_movement() {
         let mut flow = Flow::default();
-        flow.add(dec!(120), false).unwrap();
-        flow.add(dec!(-120), false).unwrap();
-        assert_eq!(flow.closing().unwrap(), Decimal::ZERO);
+        flow.add_money(dec!(120), false, "EUR").unwrap();
+        flow.add_money(dec!(-120), false, "EUR").unwrap();
+        assert_eq!(flow.closing_money("EUR").unwrap(), Decimal::ZERO);
         assert!(!flow.is_empty());
     }
 }

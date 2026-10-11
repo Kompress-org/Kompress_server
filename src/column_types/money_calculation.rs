@@ -7,61 +7,26 @@ use rusty_money::iso;
 
 use super::money::IsoMoney;
 
-const MAX_CALCULATION_BITS: u64 = 4096;
-
-/// Exact, currency-tagged intermediate value. Only `finish` produces a
-/// storable decimal; it requires exact representability unless rounding is selected.
+/// Currency-tagged calculation backed by rusty-money; `finish` selects currency rounding.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MoneyCalculation {
-    amount: BigRational,
-    currency: &'static iso::Currency,
+    money: IsoMoney,
 }
 
 impl From<IsoMoney> for MoneyCalculation {
-    fn from(money: IsoMoney) -> Self {
-        Self { amount: rational(*money.amount()), currency: money.currency() }
-    }
+    fn from(money: IsoMoney) -> Self { Self { money } }
 }
 
 impl MoneyCalculation {
-    pub fn currency(&self) -> &'static iso::Currency { self.currency }
-    pub fn is_zero(&self) -> bool { self.amount.is_zero() }
-    pub fn abs(&self) -> Self {
-        Self { amount: self.amount.abs(), currency: self.currency }
-    }
-
-    fn checked(self) -> Result<Self, String> {
-        if self.amount.numer().bits() > MAX_CALCULATION_BITS || self.amount.denom().bits() > MAX_CALCULATION_BITS {
-            return Err("Money calculation exceeds the exact arithmetic size limit".into());
-        }
-        Ok(self)
-    }
-
-    fn same_currency(&self, other: &Self) -> Result<(), String> {
-        if self.currency != other.currency {
-            return Err(crate::i18n::text_args("server-template-731540d4bec3", &[("v0", format!("{}", self.currency.iso_alpha_code)), ("v1", format!("{}", other.currency.iso_alpha_code))]));
-        }
-        Ok(())
-    }
-
-    pub fn add(self, other: Self) -> Result<Self, String> {
-        self.same_currency(&other)?;
-        Self { amount: self.amount + other.amount, currency: self.currency }.checked()
-    }
-
-    pub fn sub(self, other: Self) -> Result<Self, String> {
-        self.same_currency(&other)?;
-        Self { amount: self.amount - other.amount, currency: self.currency }.checked()
-    }
-
-    pub fn mul(self, scalar: Decimal) -> Result<Self, String> {
-        Self { amount: self.amount * rational(scalar), currency: self.currency }.checked()
-    }
-
-    pub fn div(self, scalar: Decimal) -> Result<Self, String> {
-        if scalar.is_zero() { return Err("Money division by zero".into()); }
-        Self { amount: self.amount / rational(scalar), currency: self.currency }.checked()
-    }
+    pub fn currency(&self) -> &'static iso::Currency { self.money.currency() }
+    pub fn is_zero(&self) -> bool { self.money.is_zero() }
+    pub fn is_positive(&self) -> bool { self.money.is_positive() }
+    pub fn is_negative(&self) -> bool { self.money.is_negative() }
+    pub fn abs(&self) -> Self { Self::from(self.money.abs()) }
+    pub fn add(self, other: Self) -> Result<Self, String> { self.money.add(other.money).map(Self::from) }
+    pub fn sub(self, other: Self) -> Result<Self, String> { self.money.sub(other.money).map(Self::from) }
+    pub fn mul(self, scalar: Decimal) -> Result<Self, String> { self.money.mul(scalar).map(Self::from) }
+    pub fn div(self, scalar: Decimal) -> Result<Self, String> { self.money.div(scalar).map(Self::from) }
 
     pub(crate) fn convert(
         money: IsoMoney,
@@ -75,30 +40,21 @@ impl MoneyCalculation {
         {
             return Err("Invalid conversion currency pair or units".into());
         }
-        let result = Self::from(money).mul(accounting_units)?.div(foreign_units)?;
-        Ok(Self { amount: result.amount, currency: accounting })
+        let rate = IsoMoney::from_decimal(accounting_units, accounting).div(foreign_units)?;
+        if !rate.is_positive() { return Err("Exchange rate is below supported decimal precision".into()); }
+        let rate = super::money::IsoExchangeRate::new(foreign, accounting, *rate.amount())
+            .map_err(|error| error.to_string())?;
+        let mut exchange = super::money::IsoExchange::new();
+        exchange.set_rate(&rate);
+        money.exchange_to(accounting, &exchange).map(Self::from)
     }
 
     pub fn finish(&self, rounding: MoneyRounding) -> Result<IsoMoney, String> {
-        let amount = match rounding {
-            MoneyRounding::None => exact_decimal(&self.amount)?,
-            MoneyRounding::HalfUp => {
-                let scale = self.currency.exponent;
-                let scaled = self.amount.abs() * BigInt::from(10).pow(scale);
-                let mut coefficient = scaled.numer() / scaled.denom();
-                if (scaled.numer() % scaled.denom()) * 2 >= *scaled.denom() {
-                    coefficient += 1;
-                }
-                if self.amount.is_negative() { coefficient = -coefficient; }
-                decimal_from_coefficient(coefficient, scale)?
-            }
-        };
-        Ok(IsoMoney::from_decimal(amount, self.currency))
+        Ok(super::money::round_money(self.money, rounding))
     }
 
     pub fn compare(&self, other: &Self) -> Result<std::cmp::Ordering, String> {
-        self.same_currency(other)?;
-        Ok(self.amount.cmp(&other.amount))
+        self.money.compare(&other.money)
     }
 }
 
@@ -153,11 +109,13 @@ mod tests {
     use rust_decimal_macros::dec;
 
     #[test]
-    fn money_precision_loss_is_an_error() {
+    fn exact_numeric_helpers_and_native_money_keep_their_precision_contracts() {
         let maximum_cents = dec!(792281625142643375935439503.35);
         assert!(exact_add(maximum_cents, dec!(0.01)).is_none());
         assert!(exact_sub(-maximum_cents, dec!(0.01)).is_none());
-        assert!(IsoMoney::from_decimal(dec!(0.0000000000000000000000000001), iso::EUR).mul(dec!(0.1)).is_err());
+        let amount = dec!(0.0000000000000000000000000001);
+        let native = rusty_money::Money::from_decimal(amount, iso::EUR).mul(dec!(0.1)).unwrap();
+        assert_eq!(*IsoMoney::from_decimal(amount, iso::EUR).mul(dec!(0.1)).unwrap().amount(), *native.amount());
     }
 
     #[test]
@@ -173,20 +131,25 @@ mod tests {
     }
 
     #[test]
-    fn money_rounds_the_exact_quotient_once() {
+    fn money_rounds_the_native_quotient_at_the_explicit_boundary() {
         for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
             let result = MoneyCalculation::from(IsoMoney::from_decimal(dec!(0.03) * sign, iso::EUR))
                 .div(dec!(2.0000000000000000000000000001)).unwrap();
-            assert!(result.finish(MoneyRounding::None).is_err());
-            assert_eq!(*result.finish(MoneyRounding::HalfUp).unwrap().amount(), dec!(0.01) * sign);
+            let native = rusty_money::Money::from_decimal(dec!(0.03) * sign, iso::EUR)
+                .div(dec!(2.0000000000000000000000000001)).unwrap();
+            assert_eq!(*result.finish(MoneyRounding::None).unwrap().amount(), *native.amount());
+            assert_eq!(*result.finish(MoneyRounding::HalfUp).unwrap().amount(),
+                *native.round(2, rusty_money::Round::HalfUp).amount());
         }
     }
 
     #[test]
-    fn money_repeating_intermediates_cancel_exactly() {
+    fn money_repeating_intermediates_follow_native_arithmetic() {
         let result = MoneyCalculation::from(IsoMoney::from_decimal(dec!(10), iso::EUR))
             .div(dec!(3)).unwrap().mul(dec!(3)).unwrap();
-        assert_eq!(*result.finish(MoneyRounding::None).unwrap().amount(), dec!(10));
+        let native = rusty_money::Money::from_decimal(dec!(10), iso::EUR)
+            .div(dec!(3)).unwrap().mul(dec!(3)).unwrap();
+        assert_eq!(*result.finish(MoneyRounding::None).unwrap().amount(), *native.amount());
     }
 
     #[test]

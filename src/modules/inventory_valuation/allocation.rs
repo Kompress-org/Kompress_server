@@ -34,20 +34,13 @@ impl ValueBalance {
         Ok(if quantity == available {
             self.remaining
         } else {
-            let proportional = MoneyCalculation::from(self.original)
-                .mul(quantity)
-                .and_then(|value| value.div(self.original_quantity))
-                .and_then(|value| value.finish(MoneyRounding::HalfUp))
-                .map_err(Status::out_of_range)?;
-            IsoMoney::from_decimal(
-                (*proportional.amount()).min(*self.remaining.amount()),
-                self.original.currency(),
-            )
+            self.original.allocate_decimal(vec![quantity, subtract(self.original_quantity, quantity)?])
+                .and_then(|parts| parts[0].min(self.remaining)).map_err(Status::out_of_range)?
         })
     }
 
     fn debit(&mut self, allocated: IsoMoney) -> Result<(), Status> {
-        if *allocated.amount() < Decimal::ZERO || allocated.amount() > self.remaining.amount() {
+        if allocated.is_negative() || allocated.gt(&self.remaining).map_err(Status::out_of_range)? {
             return Err(crate::i18n::status(tonic::Code::Internal, "server-3cb742e0d4a1"));
         }
         self.remaining = subtract_money(self.remaining, allocated).map_err(Status::out_of_range)?;
@@ -100,7 +93,7 @@ impl CostBalance {
         if acquisition.currency() != carrying.currency() {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-03bbe9bb3fe6"));
         }
-        if acquisition.amount() != carrying.amount() {
+        if !acquisition.eq(&carrying).map_err(Status::out_of_range)? {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-2fedaa71a220"));
         }
         Ok(Self {
@@ -116,17 +109,17 @@ impl CostBalance {
         for (event, amount) in cost
             .adjustments
             .iter()
-            .filter(|(_, amount)| *amount.amount() >= Decimal::ZERO)
+            .filter(|(_, amount)| !amount.is_negative())
             .chain(
                 cost.adjustments
                     .iter()
-                    .filter(|(_, amount)| *amount.amount() < Decimal::ZERO),
+                    .filter(|(_, amount)| amount.is_negative()),
             )
         {
             result.adjust(*event, *amount)?;
         }
         if result.carrying().currency() != cost.carrying.currency()
-            || result.carrying().amount() != cost.carrying.amount()
+            || !result.carrying().eq(&cost.carrying).map_err(Status::out_of_range)?
         {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-84ce2bba31dc"));
         }
@@ -163,46 +156,43 @@ impl CostBalance {
         let mut next = self.clone();
         let carrying = next.carrying.portion(quantity, next.available)?;
         let ideal_acquisition = next.acquisition.portion(quantity, next.available)?;
-        let mut increases = Decimal::ZERO;
-        let mut decreases = Decimal::ZERO;
+        let zero = IsoMoney::from_decimal(Decimal::ZERO, carrying.currency());
+        let mut increases = zero;
+        let mut decreases = zero;
         let mut adjustments = BTreeMap::new();
-        let mut adjustment_total = Decimal::ZERO;
+        let mut adjustment_total = zero;
         for (id, component) in &next.adjustments {
-            let magnitude = *component.value.remaining().amount();
+            let magnitude = component.value.remaining();
             match component.direction {
-                Direction::Increase => increases = add(increases, magnitude)?,
-                Direction::Decrease => decreases = add(decreases, magnitude)?,
+                Direction::Increase => increases = increases.add(magnitude).map_err(Status::out_of_range)?,
+                Direction::Decrease => decreases = decreases.add(magnitude).map_err(Status::out_of_range)?,
             }
             let allocated = component.signed(component.value.portion(quantity, next.available)?);
-            adjustment_total = add(adjustment_total, *allocated.amount())?;
+            adjustment_total = adjustment_total.add(allocated).map_err(Status::out_of_range)?;
             adjustments.insert(*id, allocated);
         }
-        let minimum = subtract(*carrying.amount(), increases)?.max(Decimal::ZERO);
-        let maximum = add(*carrying.amount(), decreases)?.min(*next.acquisition().amount());
-        if minimum > maximum {
+        let minimum = carrying.sub(increases).and_then(|value| value.max(zero)).map_err(Status::out_of_range)?;
+        let maximum = carrying.add(decreases).and_then(|value| value.min(next.acquisition())).map_err(Status::out_of_range)?;
+        if minimum.gt(&maximum).map_err(Status::out_of_range)? {
             return Err(crate::i18n::status(tonic::Code::Internal, "server-5a47d76b16da"));
         }
-        let acquisition = IsoMoney::from_decimal(
-            (*ideal_acquisition.amount()).clamp(minimum, maximum),
-            carrying.currency(),
-        );
-        let required = subtract(*carrying.amount(), *acquisition.amount())?;
-        let mut delta = subtract(required, adjustment_total)?;
+        let acquisition = ideal_acquisition.clamp(minimum, maximum).map_err(Status::out_of_range)?;
+        let required = carrying.sub(acquisition).map_err(Status::out_of_range)?;
+        let mut delta = required.sub(adjustment_total).map_err(Status::out_of_range)?;
         for (id, allocated) in &mut adjustments {
             let component = &next.adjustments[id];
-            let remaining = *component.value.remaining().amount();
+            let remaining = component.value.remaining();
             let (minimum, maximum) = match component.direction {
-                Direction::Increase => (Decimal::ZERO, remaining),
-                Direction::Decrease => (-remaining, Decimal::ZERO),
+                Direction::Increase => (zero, remaining),
+                Direction::Decrease => (remaining.negated(), zero),
             };
-            let current = *allocated.amount();
-            let change = if delta >= Decimal::ZERO {
-                delta.min(subtract(maximum, current)?)
+            let change = if !delta.is_negative() {
+                delta.min(maximum.sub(*allocated).map_err(Status::out_of_range)?)
             } else {
-                delta.max(subtract(minimum, current)?)
-            };
-            *allocated = IsoMoney::from_decimal(add(current, change)?, carrying.currency());
-            delta = subtract(delta, change)?;
+                delta.max(minimum.sub(*allocated).map_err(Status::out_of_range)?)
+            }.map_err(Status::out_of_range)?;
+            *allocated = allocated.add(change).map_err(Status::out_of_range)?;
+            delta = delta.sub(change).map_err(Status::out_of_range)?;
         }
         if !delta.is_zero() {
             return Err(crate::i18n::status(tonic::Code::Internal, "server-dea0a26cdce7"));
@@ -233,7 +223,7 @@ impl CostBalance {
         let total = add_money(self.carrying(), amount).map_err(Status::invalid_argument)?;
         let carrying = ValueBalance::new(self.available, total)?;
         let component = Component {
-            direction: if *amount.amount() < Decimal::ZERO {
+            direction: if amount.is_negative() {
                 Direction::Decrease
             } else {
                 Direction::Increase
@@ -256,7 +246,7 @@ impl CostBalance {
     pub fn reverse_reduction(&mut self, event: EventId, amount: IsoMoney) -> Result<(), Status> {
         validate_amount(amount)?;
         if amount.currency() != self.carrying().currency()
-            || amount.amount() > self.remaining_reduction(event).amount()
+            || amount.gt(&self.remaining_reduction(event)).map_err(Status::out_of_range)?
         {
             return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-3dcb04748f79"));
         }
@@ -283,13 +273,13 @@ pub(super) fn positive(quantity: Decimal) -> Result<(), Status> {
 }
 
 pub(super) fn validate_amount(amount: IsoMoney) -> Result<(), Status> {
-    if *amount.amount() < Decimal::ZERO {
+    if amount.is_negative() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-7805a83b31d0"));
     }
     let rounded = MoneyCalculation::from(amount)
         .finish(MoneyRounding::HalfUp)
         .map_err(Status::out_of_range)?;
-    if rounded.amount() != amount.amount() {
+    if !rounded.eq(&amount).map_err(Status::out_of_range)? {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-af5e02e96f1e"));
     }
     Ok(())
@@ -309,13 +299,26 @@ pub(super) fn distribute(total: IsoMoney, weights: &[Decimal]) -> Result<Vec<Iso
     if weights.is_empty() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c284f28377b8"));
     }
-    let sum = weights.iter().try_fold(Decimal::ZERO, |sum, weight| {
-        positive(*weight)?;
-        add(sum, *weight)
-    })?;
-    let mut balance = CostBalance::new(sum, total, total)?;
-    weights
-        .iter()
-        .map(|weight| balance.take(*weight).map(|(amount, _)| amount))
-        .collect()
+    validate_amount(total)?;
+    for weight in weights { positive(*weight)?; }
+    total.allocate_decimal(weights.to_vec()).map_err(Status::out_of_range)
+}
+
+#[cfg(test)]
+mod native_money_tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    #[test]
+    fn native_inventory_distribution_preserves_indivisible_cents() {
+        let total = IsoMoney::from_decimal(dec!(0.03), rusty_money::iso::EUR);
+        assert_eq!(distribute(total, &[dec!(0.5), dec!(0.5)]).unwrap(), total.allocate(vec![1, 1]).unwrap());
+        let mut balance = ValueBalance::new(dec!(2), total).unwrap();
+        let first = balance.portion(dec!(1), dec!(2)).unwrap();
+        balance.debit(first).unwrap();
+        let last = balance.portion(dec!(1), dec!(1)).unwrap();
+        assert_eq!(first.add(last).unwrap(), total);
+        assert_eq!(*first.amount(), dec!(0.02));
+        assert_eq!(*last.amount(), dec!(0.01));
+    }
 }

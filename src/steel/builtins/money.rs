@@ -167,10 +167,10 @@ mod tests {
                 script_money(Decimal::MAX, "EUR"),
                 script_money(Decimal::ONE, "EUR"),
             )
-            .unwrap().inner().finish(MoneyRounding::None).is_err()
+            .is_err()
         );
-        assert!(money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).unwrap().inner().finish(MoneyRounding::None).is_err());
-        assert!(money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).unwrap().inner().finish(MoneyRounding::None).is_err());
+        assert!(money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).is_err());
+        assert!(money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err());
         assert!(money_div(script_money(dec!(10), "EUR"), "0".to_string()).is_err());
     }
 
@@ -180,7 +180,7 @@ mod tests {
             let result = std::panic::catch_unwind(|| money_abs(script_money(amount, "EUR")))
                 .expect("money absolute value must not panic");
             assert_eq!(result.inner().currency(), rusty_money::iso::EUR);
-            assert!(!result.inner().finish(MoneyRounding::None).unwrap().amount().is_sign_negative() || result.inner().is_zero());
+            assert!(!result.inner().is_negative());
         }
     }
 }

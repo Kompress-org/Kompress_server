@@ -2,6 +2,7 @@ use common::proto::komp_ac::bank_reconciliation as api;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use tonic::Status;
+use crate::column_types::money::{IsoMoney, money_from_decimal};
 
 pub(super) fn id(value: &str) -> Result<i64, Status> {
     if value.is_empty()
@@ -38,33 +39,19 @@ pub(super) fn date(value: &str) -> Result<Date, Status> {
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-466a497febf5"))
 }
 
-pub(super) fn sum(values: impl IntoIterator<Item = Decimal>) -> Result<Decimal, Status> {
-    values.into_iter().try_fold(Decimal::ZERO, exact_add)
+pub(super) fn money(value: Decimal, currency: &str) -> Result<IsoMoney, Status> {
+    money_from_decimal(value, currency).map_err(Status::invalid_argument)
 }
 
-pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    exact_add(left, -right)
+pub(super) fn sum(currency: &str, values: impl IntoIterator<Item = Decimal>) -> Result<Decimal, Status> {
+    let total = values.into_iter().try_fold(money(Decimal::ZERO, currency)?, |total, value| {
+        total.add(money(value, currency)?).map_err(Status::out_of_range)
+    })?;
+    Ok(*total.amount())
 }
 
-fn exact_add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    let error = || crate::i18n::status(tonic::Code::InvalidArgument, "server-83f2e52efe2e");
-    let left = left.normalize();
-    let right = right.normalize();
-    let mut scale = left.scale().max(right.scale());
-    let scaled = |value: Decimal| {
-        value
-            .mantissa()
-            .checked_mul(10_i128.pow(scale - value.scale()))
-    };
-    let mut mantissa = scaled(left)
-        .ok_or_else(error)?
-        .checked_add(scaled(right).ok_or_else(error)?)
-        .ok_or_else(error)?;
-    while scale > 0 && mantissa % 10 == 0 {
-        mantissa /= 10;
-        scale -= 1;
-    }
-    Decimal::try_from_i128_with_scale(mantissa, scale).map_err(|_| error())
+pub(super) fn subtract(currency: &str, left: Decimal, right: Decimal) -> Result<Decimal, Status> {
+    Ok(*money(left, currency)?.sub(money(right, currency)?).map_err(Status::out_of_range)?.amount())
 }
 
 pub(super) fn kind(value: i32) -> Result<api::SourceKind, Status> {
@@ -88,11 +75,12 @@ pub(super) fn flow(value: i32) -> Result<api::Flow, Status> {
     }
 }
 
-pub(super) fn signed(amount: Decimal, flow: api::Flow) -> Result<Decimal, Status> {
+pub(super) fn signed(currency: &str, amount: Decimal, flow: api::Flow) -> Result<Decimal, Status> {
+    let money = money(amount, currency)?;
     match flow {
         api::Flow::Signed => Ok(amount),
-        api::Flow::Incoming if amount >= Decimal::ZERO => Ok(amount),
-        api::Flow::Outgoing if amount >= Decimal::ZERO => Ok(-amount),
+        api::Flow::Incoming if !money.is_negative() => Ok(amount),
+        api::Flow::Outgoing if !money.is_negative() => Ok(*money.negated().amount()),
         _ => Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-e0f862b4f7be")),
     }
 }
@@ -127,15 +115,16 @@ pub(super) fn sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub(super) fn allocation_total(allocations: &[api::Allocation]) -> Result<Decimal, Status> {
-    sum(allocations
+pub(super) fn allocation_total(currency: &str, allocations: &[api::Allocation]) -> Result<Decimal, Status> {
+    sum(currency, allocations
         .iter()
         .map(|allocation| decimal(&allocation.amount))
         .collect::<Result<Vec<_>, _>>()?)
 }
 
-pub(super) fn require_allocation(available: Decimal, amount: Decimal) -> Result<(), Status> {
-    if amount <= Decimal::ZERO || amount > available {
+pub(super) fn require_allocation(currency: &str, available: Decimal, amount: Decimal) -> Result<(), Status> {
+    let amount = money(amount, currency)?;
+    if !amount.is_positive() || amount.gt(&money(available, currency)?).map_err(Status::out_of_range)? {
         return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-5cc1964725cb"));
     }
     Ok(())
@@ -202,22 +191,26 @@ mod tests {
     #[test]
     fn allocations_are_exact_and_bounded() {
         assert_eq!(
-            sum([decimal("0.1").unwrap(), decimal("0.2").unwrap()]).unwrap(),
+            sum("EUR", [decimal("0.1").unwrap(), decimal("0.2").unwrap()]).unwrap(),
             decimal("0.3").unwrap()
         );
-        assert!(require_allocation(decimal("12.50").unwrap(), decimal("12.51").unwrap()).is_err());
-        assert!(require_allocation(Decimal::ONE, Decimal::ZERO).is_err());
-        assert!(sum([Decimal::MAX, Decimal::ONE]).is_err());
-        assert!(sum([Decimal::MAX, decimal("0.1").unwrap()]).is_err());
-        assert!(subtract(Decimal::MAX, decimal("0.1").unwrap()).is_err());
+        assert!(require_allocation("EUR", decimal("12.50").unwrap(), decimal("12.51").unwrap()).is_err());
+        assert!(require_allocation("EUR", Decimal::ONE, Decimal::ZERO).is_err());
+        assert!(sum("EUR", [Decimal::MAX, Decimal::ONE]).is_err());
+        assert!(sum("AAA", [Decimal::ONE]).is_err());
+        assert!(subtract("AAA", Decimal::ONE, Decimal::ZERO).is_err());
+        let maximum = rusty_money::Money::from_decimal(Decimal::MAX, rusty_money::iso::EUR);
+        let fraction = rusty_money::Money::from_decimal(decimal("0.1").unwrap(), rusty_money::iso::EUR);
+        assert_eq!(sum("EUR", [Decimal::MAX, *fraction.amount()]).unwrap(), *maximum.add(fraction).unwrap().amount());
+        assert_eq!(subtract("EUR", Decimal::MAX, *fraction.amount()).unwrap(), *maximum.sub(fraction).unwrap().amount());
         assert_eq!(
-            sum([decimal("7922816251426433759354395033.5").unwrap(); 2]).unwrap(),
+            sum("EUR", [decimal("7922816251426433759354395033.5").unwrap(); 2]).unwrap(),
             decimal("15845632502852867518708790067").unwrap()
         );
         assert!(decimal("1e2").is_err());
         assert!(kind(99).is_err());
         assert!(flow(0).is_err());
-        assert!(signed(-Decimal::ONE, api::Flow::Incoming).is_err());
+        assert!(signed("EUR", -Decimal::ONE, api::Flow::Incoming).is_err());
     }
 
     #[test]

@@ -121,7 +121,7 @@ fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
             .iter()
             .map(|money| *money.amount())
             .collect::<Vec<_>>(),
-        vec![dec!(3.33), dec!(3.33), dec!(3.34)]
+        vec![dec!(3.34), dec!(3.33), dec!(3.33)]
     );
     let tiny = distribute(money(dec!(0.02)), &[dec!(1), dec!(1), dec!(1), dec!(1)]).unwrap();
     assert_eq!(
@@ -150,10 +150,10 @@ fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
 fn fractional_quantities_and_exhaustion_are_exact() {
     let mut balance = CostBalance::new(dec!(0.3), money(dec!(10)), money(dec!(10))).unwrap();
     balance.adjust(EventId(1), money(dec!(-1))).unwrap();
-    assert_eq!(*balance.take(dec!(0.1)).unwrap().0.amount(), dec!(3.33));
+    assert_eq!(*balance.take(dec!(0.1)).unwrap().0.amount(), dec!(3.34));
     assert_eq!(*balance.take(dec!(0.1)).unwrap().1.amount(), dec!(3));
     let last = balance.take(dec!(0.1)).unwrap();
-    assert_eq!(*last.0.amount(), dec!(3.34));
+    assert_eq!(*last.0.amount(), dec!(3.32));
     assert!(balance.available().is_zero());
     assert!(balance.carrying().is_zero());
     assert!(balance.acquisition().is_zero());

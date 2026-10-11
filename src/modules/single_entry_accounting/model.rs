@@ -126,18 +126,41 @@ pub(super) fn eur(value: &str) -> Result<Decimal, Status> {
     currency_amount(value, "EUR")
 }
 
-pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
-    exact_add(left, right)
-        .ok_or_else(|| Status::out_of_range("Single-entry amount exceeds supported precision"))
+pub(super) fn money(value: Decimal, currency: &str) -> Result<crate::column_types::money::IsoMoney, Status> {
+    crate::column_types::money::money_from_decimal(value, currency).map_err(Status::invalid_argument)
 }
 
-pub(super) fn converted(amount: Decimal, rate: Decimal) -> Result<Decimal, Status> {
+pub(super) fn add(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
+    Ok(*money(left, "EUR")?.add(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+}
+
+pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
+    Ok(*money(left, "EUR")?.sub(money(right, "EUR")?).map_err(Status::out_of_range)?.amount())
+}
+
+pub(super) fn negate(value: Decimal, currency: &str) -> Result<Decimal, Status> {
+    Ok(*money(value, currency)?.negated().amount())
+}
+
+pub(super) fn add_quantity(left: Decimal, right: Decimal) -> Result<Decimal, Status> {
+    exact_add(left, right).ok_or_else(|| Status::out_of_range("Single-entry quantity exceeds supported precision"))
+}
+
+pub(super) fn converted(amount: Decimal, currency: &str, rate: Decimal) -> Result<Decimal, Status> {
     if rate <= Decimal::ZERO {
         return Err(Status::invalid_argument(
             "The EUR exchange rate must be positive",
         ));
     }
-    prorate(amount, rate, Decimal::ONE)
+    let source = money(amount, currency)?;
+    if currency == "EUR" {
+        if rate != Decimal::ONE { return Err(Status::invalid_argument("The exchange rate for EUR must be one")); }
+        return Ok(amount);
+    }
+    let result = MoneyCalculation::convert(source, source.currency(), rusty_money::iso::EUR, rate, Decimal::ONE)
+        .and_then(|value| value.finish(common::proto::komp_ac::table_definition::MoneyRounding::HalfUp))
+        .map_err(Status::out_of_range)?;
+    Ok(*result.amount())
 }
 
 pub(super) fn prorate(amount: Decimal, numerator: Decimal, denominator: Decimal) -> Result<Decimal, Status> {
@@ -183,7 +206,7 @@ impl Allocation {
     pub(super) fn cash_effect(&self) -> Result<Decimal, Status> {
         Ok(match category_flow(self.category)? {
             Flow::Income => self.amount,
-            Flow::Expense => -self.amount,
+            Flow::Expense => *money(self.amount, "EUR")?.negated().amount(),
         })
     }
 
@@ -286,19 +309,20 @@ impl Entry {
             ));
         }
         if kind != EntryKind::CurrencyRevaluation
-            && converted(entry.amount, entry.exchange_rate)? != entry.amount_eur
+            && !money(converted(entry.amount, currency, entry.exchange_rate)?, "EUR")?
+                .eq(&money(entry.amount_eur, "EUR")?).map_err(Status::out_of_range)?
         {
             return Err(Status::invalid_argument(
                 "The EUR amount does not match the original amount and exchange rate",
             ));
         }
         match kind {
-            EntryKind::Receipt | EntryKind::TransferIn if entry.amount <= Decimal::ZERO => {
+            EntryKind::Receipt | EntryKind::TransferIn if !money(entry.amount, currency)?.is_positive() => {
                 return Err(Status::invalid_argument(
                     "A receipt must increase the cash or bank balance",
                 ));
             }
-            EntryKind::Payment | EntryKind::TransferOut if entry.amount >= Decimal::ZERO => {
+            EntryKind::Payment | EntryKind::TransferOut if !money(entry.amount, currency)?.is_negative() => {
                 return Err(Status::invalid_argument(
                     "A payment must decrease the cash or bank balance",
                 ));
@@ -363,7 +387,7 @@ impl Entry {
                     || !entry.amount.is_zero()
                     || entry.exchange_rate <= Decimal::ZERO
                     || booked_on != ends_on
-                    || allocation_effect != entry.amount_eur
+                    || !money(allocation_effect, "EUR")?.eq(&money(entry.amount_eur, "EUR")?).map_err(Status::out_of_range)?
                 {
                     return Err(Status::invalid_argument(
                         "Currency revaluation needs a foreign cash account, the closing date, and matching tax allocations",
@@ -373,7 +397,7 @@ impl Entry {
             EntryKind::Receipt | EntryKind::Payment => {
                 if entry.cash_account_id.is_none()
                     || entry.allocations.is_empty()
-                    || allocation_effect != entry.amount_eur
+                    || !money(allocation_effect, "EUR")?.eq(&money(entry.amount_eur, "EUR")?).map_err(Status::out_of_range)?
                 {
                     return Err(Status::invalid_argument(
                         "Tax allocations must explain the entire cash movement, including amounts outside the tax base",
@@ -545,6 +569,6 @@ mod tests {
         assert!(eur("0.001").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());
-        assert!(converted(Decimal::MAX, Decimal::from(2)).is_err());
+        assert!(converted(Decimal::MAX, "USD", Decimal::from(2)).is_err());
     }
 }

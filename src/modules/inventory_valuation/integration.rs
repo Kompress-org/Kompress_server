@@ -74,8 +74,12 @@ impl InventoryResult {
                 });
                 let signed = |value: Decimal| value.checked_mul(sign).ok_or_else(|| Status::out_of_range("Inventory result overflow"));
                 change.quantity = super::allocation::add(change.quantity, signed(quantity)?)?;
-                change.acquisition = super::allocation::add(change.acquisition, signed(*effect.acquisition.amount())?)?;
-                change.carrying = super::allocation::add(change.carrying, signed(*effect.carrying.amount())?)?;
+                let acquisition = if sign.is_sign_negative() { effect.acquisition.negated() } else { effect.acquisition };
+                let carrying = if sign.is_sign_negative() { effect.carrying.negated() } else { effect.carrying };
+                change.acquisition = *crate::column_types::money::IsoMoney::from_decimal(change.acquisition, acquisition.currency())
+                    .add(acquisition).map_err(Status::out_of_range)?.amount();
+                change.carrying = *crate::column_types::money::IsoMoney::from_decimal(change.carrying, carrying.currency())
+                    .add(carrying).map_err(Status::out_of_range)?.amount();
                 change.provisional = effect.provisional;
             }
         }

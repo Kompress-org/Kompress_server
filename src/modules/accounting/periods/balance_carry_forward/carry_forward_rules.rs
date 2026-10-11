@@ -17,7 +17,7 @@ use common::proto::komp_ac::accounting::{
     CarryForwardSourceAccount, ListCarryForwardRequest, ListCarryForwardResponse,
     OpeningBalanceStatus,
 };
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -30,7 +30,8 @@ use super::{
 };
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
-use crate::column_types::money::{IsoMoney, money_from_decimal};
+use crate::column_types::money::{IsoMoney, MoneyCalculation, add_money, money_from_decimal, round_money, subtract_money};
+use common::proto::komp_ac::table_definition::MoneyRounding;
 use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 
@@ -89,21 +90,21 @@ enum Side {
 struct Record {
     account: Vec<String>,
     /// In the predecessor's currency.
-    amount: Decimal,
+    amount: IsoMoney,
     /// The amount in this profile's currency.
-    converted: Decimal,
+    converted: IsoMoney,
     /// Currency the account is kept in.
     denomination: String,
     /// Foreign quantity; zero for an account kept in the predecessor's currency.
-    quantity: Decimal,
+    quantity: IsoMoney,
     class: Option<StatementClass>,
 }
 
 impl Record {
     fn side(&self) -> Option<Side> {
-        if self.amount > Decimal::ZERO {
+        if self.amount.is_positive() {
             Some(Side::Debit)
-        } else if self.amount < Decimal::ZERO {
+        } else if self.amount.is_negative() {
             Some(Side::Credit)
         } else {
             None
@@ -185,11 +186,11 @@ enum When {
 }
 
 impl When {
-    fn accepts(self, total: Decimal) -> bool {
+    fn accepts(self, total: IsoMoney) -> bool {
         match self {
             Self::Any => true,
-            Self::Positive => total > Decimal::ZERO,
-            Self::Negative => total < Decimal::ZERO,
+            Self::Positive => total.is_positive(),
+            Self::Negative => total.is_negative(),
         }
     }
 }
@@ -367,8 +368,8 @@ enum Issue {
 #[derive(Clone, Debug, Default)]
 struct Evaluation {
     records: Vec<Record>,
-    taken: Vec<Decimal>,
-    taken_quantity: Vec<Decimal>,
+    taken: Vec<IsoMoney>,
+    taken_quantity: Vec<IsoMoney>,
     /// Fraction of each account the lines took; above one it is used twice.
     taken_share: Vec<Decimal>,
     takers: Vec<Vec<i64>>,
@@ -431,11 +432,6 @@ fn write_error(error: sqlx::Error) -> Status {
 fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
     *total = crate::column_types::money::add_money(*total, amount).map_err(crate::error::internal)?;
     Ok(())
-}
-
-fn round(amount: Decimal, currency: &str) -> Result<Decimal, Status> {
-    let exponent = zero_money(currency)?.currency().exponent;
-    Ok(amount.round_dp_with_strategy(exponent, RoundingStrategy::MidpointAwayFromZero))
 }
 
 fn present(text: Option<String>) -> Option<String> {
@@ -872,7 +868,7 @@ async fn undo_income_transfer(
             let balance = aggregates
                 .entry(segments[..depth].to_vec())
                 .or_insert(zero_money(&source.currency)?);
-            *balance = money_from_decimal(*balance.amount() - moved, &source.currency)
+            *balance = subtract_money(*balance, money_from_decimal(moved, &source.currency).map_err(crate::error::internal)?)
                 .map_err(crate::error::internal)?;
         }
     }
@@ -884,246 +880,371 @@ fn records(source: &SourceData, rate: Option<Decimal>, currency: &str) -> Result
     let mut accounts = source.direct.keys().cloned().collect::<BTreeSet<_>>();
     accounts.extend(source.quantities.keys().map(|(path, _)| path.clone()));
     let mut records = Vec::new();
+    let target_currency = zero_money(currency)?.currency();
     for account in accounts {
-        let amount = source.direct.get(&account).map(|balance| *balance.amount()).unwrap_or_default();
-        let denomination = source
-            .denominations
-            .get(&account)
-            .cloned()
-            .unwrap_or_else(|| source.currency.clone());
+        let amount = source.direct.get(&account).copied().unwrap_or(zero_money(&source.currency)?);
+        let denomination = source.denominations.get(&account).cloned().unwrap_or_else(|| source.currency.clone());
         let quantity = if denomination == source.currency {
-            Decimal::ZERO
+            zero_money(&denomination)?
         } else {
-            source
-                .quantities
-                .get(&(account.clone(), denomination.clone()))
-                .map(|quantity| *quantity.amount())
-                .unwrap_or_default()
+            source.quantities.get(&(account.clone(), denomination.clone())).copied().unwrap_or(zero_money(&denomination)?)
         };
-        if amount.is_zero() && quantity.is_zero() {
-            continue;
-        }
+        if amount.is_zero() && quantity.is_zero() { continue; }
         let converted = match rate {
-            Some(rate) => amount
-                .checked_div(rate)
-                .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-5aa1756abe7e"))?,
+            Some(rate) => MoneyCalculation::convert(amount, amount.currency(), target_currency, Decimal::ONE, rate)
+                .and_then(|value| value.finish(MoneyRounding::HalfUp)).map_err(Status::out_of_range)?,
             None => amount,
         };
         records.push(Record {
-            class: source.classes.of(&account),
-            account,
-            amount,
-            converted: round(converted, currency)?,
-            denomination,
-            quantity,
+            class: source.classes.of(&account), account, amount,
+            converted: round_money(converted, MoneyRounding::HalfUp), denomination, quantity,
         });
     }
     Ok(records)
 }
 
-/// Splits `wanted` over the records of a group in proportion to what each
-/// holds; the largest record takes the rounding.
-fn apportion(group: &[usize], records: &[Record], share: Decimal, wanted: Decimal, currency: &str) -> Result<Vec<Decimal>, Status> {
-    let mut parts = Vec::with_capacity(group.len());
-    for &index in group {
-        parts.push(round(records[index].converted * share, currency)?);
+fn sum_money(values: impl IntoIterator<Item = IsoMoney>, currency: &str) -> Result<IsoMoney, Status> {
+    values.into_iter().try_fold(zero_money(currency)?, |total, value| add_money(total, value).map_err(Status::out_of_range))
+}
+
+/// Apportions a fixed line across its debit and credit contributors using native allocation.
+fn apportion_fixed(group: &[usize], values: &[IsoMoney], share: Decimal, wanted: IsoMoney) -> Result<Vec<IsoMoney>, Status> {
+    let currency = wanted.currency().iso_alpha_code;
+    let positive = group.iter().copied().filter(|&index| values[index].is_positive()).collect::<Vec<_>>();
+    let negative = group.iter().copied().filter(|&index| values[index].is_negative()).collect::<Vec<_>>();
+    let negative_wanted = if positive.is_empty() { wanted.abs() } else {
+        round_money(sum_money(negative.iter().map(|&index| values[index].abs()), currency)?
+            .mul(share).map_err(Status::out_of_range)?, MoneyRounding::HalfUp)
+    };
+    let positive_wanted = if negative.is_empty() { wanted } else {
+        add_money(wanted, negative_wanted).map_err(Status::out_of_range)?
+    };
+    let mut assigned = BTreeMap::new();
+    for (indices, total, credit) in [(&positive, positive_wanted, false), (&negative, negative_wanted, true)] {
+        if indices.is_empty() { continue; }
+        let weights = indices.iter().map(|&index| *values[index].abs().amount()).collect();
+        let parts = total.allocate_decimal(weights).map_err(Status::out_of_range)?;
+        for (&index, part) in indices.iter().zip(parts) {
+            assigned.insert(index, if credit { part.negated() } else { part });
+        }
     }
-    let difference = wanted - parts.iter().copied().sum::<Decimal>();
-    if !difference.is_zero()
-        && let Some(largest) = (0..group.len()).max_by_key(|&position| records[group[position]].converted.abs())
-    {
-        parts[largest] += difference;
+    group.iter().map(|index| Ok(assigned.get(index).copied().unwrap_or(zero_money(currency)?))).collect()
+}
+
+struct PendingAllocation {
+    line_id: i64,
+    share: Decimal,
+    amount: IsoMoney,
+    quantity: IsoMoney,
+    target: Vec<String>,
+}
+
+fn allocate_requests(original: IsoMoney, requests: &[IsoMoney], overdrawn: bool) -> Result<Vec<IsoMoney>, Status> {
+    let currency = original.currency().iso_alpha_code;
+    if original.is_zero() {
+        return Ok(vec![original; requests.len() + 1]);
     }
-    Ok(parts)
+    let demand = sum_money(requests.iter().map(|value| value.abs()), currency)?;
+    let magnitude = original.abs();
+    let budget = if overdrawn { round_money(demand, MoneyRounding::HalfUp) } else { magnitude };
+    let remainder = if overdrawn { zero_money(currency)? } else {
+        subtract_money(magnitude, demand).and_then(|value| value.max(IsoMoney::from_decimal(Decimal::ZERO, original.currency())))
+            .map_err(Status::out_of_range)?
+    };
+    let mut weights = requests.iter().map(|value| *value.abs().amount()).collect::<Vec<_>>();
+    weights.push(*remainder.amount());
+    let budget = if original.is_negative() { budget.negated() } else { budget };
+    budget.allocate_decimal(weights).map_err(Status::out_of_range)
+}
+
+struct PlannedTargets {
+    book: BTreeMap<(i64, Vec<usize>), IsoMoney>,
+    quantities: BTreeMap<(i64, Vec<usize>, String), IsoMoney>,
+}
+
+fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominations: &BTreeMap<Vec<String>, String>) -> Result<PlannedTargets, Status> {
+    let mut book = BTreeMap::<Vec<usize>, Vec<(i64, Decimal, IsoMoney)>>::new();
+    let mut quantities = BTreeMap::<(Vec<usize>, String), Vec<(i64, Decimal, IsoMoney)>>::new();
+    for line in lines {
+        let Body::Read { reader, take, when } = &line.body else { continue; };
+        if *take == Take::Rest { continue; }
+        for group in reader.groups(records) {
+            if !denominations.contains_key(&group.target) { continue; }
+            let total = sum_money(group.records.iter().map(|&index| records[index].converted), currency)?;
+            if !when.accepts(total) { continue; }
+            let share = match *take {
+                Take::All => Decimal::ONE,
+                Take::Percent(percent) => percent / Decimal::ONE_HUNDRED,
+                Take::Fixed(_) if total.is_zero() => continue,
+                Take::Fixed(amount) => *money_from_decimal(amount, currency).map_err(invalid)?
+                    .div(*total.abs().amount()).map_err(Status::out_of_range)?.amount(),
+                Take::Rest => unreachable!(),
+            };
+            let wanted = match *take {
+                Take::Fixed(amount) => {
+                    let wanted = money_from_decimal(amount, currency).map_err(invalid)?;
+                    if total.is_negative() { wanted.negated() } else { wanted }
+                }
+                _ => total.mul(share).map_err(Status::out_of_range)?,
+            };
+            book.entry(group.records.clone()).or_default().push((line.id, share, wanted));
+            let mut by_currency = BTreeMap::<String, Vec<usize>>::new();
+            for &index in &group.records {
+                by_currency.entry(records[index].denomination.clone()).or_default().push(index);
+            }
+            for (denomination, _) in by_currency {
+                quantities.entry((group.records.clone(), denomination)).or_default()
+                    .push((line.id, share, wanted));
+            }
+        }
+    }
+    let mut planned = PlannedTargets { book: BTreeMap::new(), quantities: BTreeMap::new() };
+    let fixed = lines.iter().filter(|line| matches!(&line.body, Body::Read { take: Take::Fixed(_) | Take::All, .. }))
+        .map(|line| line.id).collect::<BTreeSet<_>>();
+    for (indices, requests) in book {
+        let total = sum_money(indices.iter().map(|&index| records[index].converted), currency)?;
+        let mut reserved = zero_money(currency)?;
+        let mut percentages = Vec::new();
+        for (id, _, wanted) in requests {
+            if fixed.contains(&id) {
+                let wanted = wanted.allocate(vec![1]).map_err(Status::out_of_range)?[0];
+                reserved = reserved.add(wanted).map_err(Status::out_of_range)?;
+                planned.book.insert((id, indices.clone()), wanted);
+            } else { percentages.push((id, wanted)); }
+        }
+        if percentages.is_empty() { continue; }
+        let remaining = total.sub(reserved).map_err(Status::out_of_range)?;
+        let requests = percentages.iter().map(|(_, wanted)| *wanted).collect::<Vec<_>>();
+        let demand = sum_money(requests.iter().map(|wanted| wanted.abs()), currency)?;
+        let usable = !remaining.is_zero() && remaining.is_negative() == total.is_negative();
+        let parts = if usable {
+            allocate_requests(remaining, &requests, demand.gt(&remaining.abs()).map_err(Status::out_of_range)?)?
+        } else { allocate_requests(total, &requests, true)? };
+        for ((id, _), part) in percentages.into_iter().zip(parts) {
+            planned.book.insert((id, indices.clone()), part);
+        }
+    }
+    for ((indices, denomination), requests) in quantities {
+        let total = sum_money(indices.iter().filter(|&&index| records[index].denomination == denomination)
+            .map(|&index| records[index].quantity), &denomination)?;
+        let shares = requests.iter().try_fold(Decimal::ZERO, |sum, (_, share, _)| sum.checked_add(*share))
+            .ok_or_else(|| Status::out_of_range("Carry-forward share overflow"))?;
+        let basis = sum_money(indices.iter().map(|&index| records[index].converted), currency)?.abs();
+        let mut weights = if basis.is_zero() {
+            requests.iter().map(|(_, share, _)| *share).collect::<Vec<_>>()
+        } else { requests.iter().map(|(_, _, wanted)| *wanted.abs().amount()).collect::<Vec<_>>() };
+        let remainder = if basis.is_zero() {
+            Decimal::ONE.checked_sub(shares).ok_or_else(|| Status::out_of_range("Carry-forward share overflow"))?.max(Decimal::ZERO)
+        } else {
+            let demand = sum_money(requests.iter().map(|(_, _, wanted)| wanted.abs()), currency)?;
+            *basis.sub(demand).and_then(|value| value.max(IsoMoney::from_decimal(Decimal::ZERO, basis.currency())))
+                .map_err(Status::out_of_range)?.amount()
+        };
+        weights.push(remainder);
+        let budget = if shares > Decimal::ONE {
+            round_money(total.mul(shares).map_err(Status::out_of_range)?, MoneyRounding::HalfUp)
+        } else { total };
+        let parts = if total.is_zero() { vec![total; requests.len() + 1] } else {
+            budget.allocate_decimal(weights).map_err(Status::out_of_range)?
+        };
+        for ((id, _, _), part) in requests.into_iter().zip(parts) {
+            planned.quantities.insert((id, indices.clone(), denomination.clone()), part);
+        }
+    }
+    Ok(planned)
+}
+
+fn apportion_remaining(group: &[usize], original: &[IsoMoney], reserved: &[IsoMoney], share: Decimal, wanted: IsoMoney) -> Result<Vec<IsoMoney>, Status> {
+    let available = original.iter().zip(reserved).map(|(value, reserved)| value.sub(*reserved).map_err(Status::out_of_range))
+        .collect::<Result<Vec<_>, _>>()?;
+    let total = sum_money(group.iter().map(|&index| available[index]), wanted.currency().iso_alpha_code)?;
+    let use_available = wanted.is_zero() || (!total.is_zero() && wanted.is_negative() == total.is_negative()
+        && wanted.abs().lte(&total.abs()).map_err(Status::out_of_range)?);
+    let factor = if use_available && !total.is_zero() {
+        *wanted.abs().div(*total.abs().amount()).map_err(Status::out_of_range)?.amount()
+    } else if use_available && total.is_zero() {
+        let currency = wanted.currency().iso_alpha_code;
+        let negative_original = sum_money(group.iter().filter(|&&index| original[index].is_negative())
+            .map(|&index| original[index].abs()), currency)?;
+        let negative_available = sum_money(group.iter().filter(|&&index| available[index].is_negative())
+            .map(|&index| available[index].abs()), currency)?;
+        let desired = round_money(negative_original.mul(share).map_err(Status::out_of_range)?, MoneyRounding::HalfUp);
+        if negative_available.is_zero() { share } else {
+            *desired.div(*negative_available.amount()).map_err(Status::out_of_range)?.amount()
+        }
+    } else { share };
+    apportion_fixed(group, if use_available { &available } else { original }, factor, wanted)
 }
 
 /// Runs every line of a transfer over the predecessor's records: parts first,
 /// then the rest, then the checks.
-fn evaluate(
-    lines: &[Line],
-    records: Vec<Record>,
-    currency: &str,
-    denominations: &BTreeMap<Vec<String>, String>,
-) -> Result<Evaluation, Status> {
+fn evaluate(lines: &[Line], records: Vec<Record>, currency: &str, denominations: &BTreeMap<Vec<String>, String>) -> Result<Evaluation, Status> {
     let count = records.len();
     let mut evaluation = Evaluation {
-        taken: vec![Decimal::ZERO; count],
-        taken_quantity: vec![Decimal::ZERO; count],
-        taken_share: vec![Decimal::ZERO; count],
-        takers: vec![Vec::new(); count],
-        ..Default::default()
+        taken: vec![zero_money(currency)?; count],
+        taken_quantity: records.iter().map(|record| IsoMoney::from_decimal(Decimal::ZERO, record.quantity.currency())).collect(),
+        taken_share: vec![Decimal::ZERO; count], takers: vec![Vec::new(); count], ..Default::default()
     };
-
     for line in lines {
-        let Body::Typed { amount, quantity, target } = &line.body else {
-            continue;
-        };
+        let Body::Typed { amount, quantity, target } = &line.body else { continue; };
         if !denominations.contains_key(target) {
             evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: target.clone() });
             continue;
         }
         evaluation.allocations.push(Allocation {
-            line_id: line.id,
-            source: None,
-            source_amount: None,
-            share: None,
-            target: target.clone(),
-            amount: *amount,
+            line_id: line.id, source: None, source_amount: None, share: None,
+            target: target.clone(), amount: *amount,
             quantity: typed_quantity(line.id, *quantity, target, currency, denominations)?,
         });
     }
-
-    let take = |evaluation: &mut Evaluation, line_id: i64, index: usize, share: Decimal, amount: Decimal, quantity: Decimal, target: &[String]| {
+    let take = |evaluation: &mut Evaluation, line_id: i64, index: usize, share: Decimal, amount: IsoMoney, quantity: IsoMoney, target: &[String]| -> Result<(), Status> {
         let record = &records[index];
-        evaluation.taken[index] += amount;
-        evaluation.taken_quantity[index] += quantity;
-        evaluation.taken_share[index] += share;
+        evaluation.taken[index] = add_money(evaluation.taken[index], amount).map_err(Status::out_of_range)?;
+        evaluation.taken_quantity[index] = add_money(evaluation.taken_quantity[index], quantity).map_err(Status::out_of_range)?;
+        evaluation.taken_share[index] = evaluation.taken_share[index].checked_add(share).ok_or_else(|| Status::out_of_range("Carry-forward share overflow"))?;
         evaluation.takers[index].push(line_id);
         let target_denomination = &denominations[target];
         let quantity = if record.denomination == *target_denomination && *target_denomination != currency {
-            Some((target_denomination.clone(), quantity))
+            Some((target_denomination.clone(), *quantity.amount()))
         } else {
             if !quantity.is_zero() && record.denomination != currency {
                 evaluation.issues.push(Issue::QuantityNotCarried {
-                    line_id,
-                    account: target.to_vec(),
-                    currency: record.denomination.clone(),
-                    quantity,
+                    line_id, account: target.to_vec(), currency: record.denomination.clone(), quantity: *quantity.amount(),
                 });
             }
             None
         };
         evaluation.allocations.push(Allocation {
-            line_id,
-            source: Some(record.account.clone()),
-            source_amount: Some(record.amount),
-            share: Some(share),
-            target: target.to_vec(),
-            amount,
-            quantity,
+            line_id, source: Some(record.account.clone()), source_amount: Some(*record.amount.amount()),
+            share: Some(share), target: target.to_vec(), amount: *amount.amount(), quantity,
         });
+        Ok(())
     };
-
+    let mut pending = (0..count).map(|_| Vec::<PendingAllocation>::new()).collect::<Vec<_>>();
+    let book_values = records.iter().map(|record| record.converted).collect::<Vec<_>>();
+    let quantity_values = records.iter().map(|record| record.quantity).collect::<Vec<_>>();
+    let mut reserved_book = vec![zero_money(currency)?; count];
+    let mut reserved_quantity = quantity_values.iter().map(|value| IsoMoney::from_decimal(Decimal::ZERO, value.currency())).collect::<Vec<_>>();
+    let planned = planned_targets(lines, &records, currency, denominations)?;
     let mut rest = Vec::new();
     for line in lines {
         let (reader, line_take, when) = match &line.body {
             Body::Read { reader, take, when } => (reader, take, when),
-            Body::Incomplete => {
-                evaluation.issues.push(Issue::MatchesNothing { line_id: line.id });
-                continue;
-            }
+            Body::Incomplete => { evaluation.issues.push(Issue::MatchesNothing { line_id: line.id }); continue; }
             Body::Typed { .. } => continue,
         };
         let groups = reader.groups(&records);
-        if groups.is_empty() {
-            evaluation.issues.push(Issue::MatchesNothing { line_id: line.id });
-            continue;
-        }
-        if *line_take == Take::Rest {
-            rest.push((line, reader, *when, groups));
-            continue;
-        }
+        if groups.is_empty() { evaluation.issues.push(Issue::MatchesNothing { line_id: line.id }); continue; }
+        if *line_take == Take::Rest { rest.push((line, reader, *when, groups)); continue; }
         for group in groups {
             if !denominations.contains_key(&group.target) {
                 evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target });
                 continue;
             }
-            let total: Decimal = group.records.iter().map(|&index| records[index].converted).sum();
-            if !when.accepts(total) {
-                continue;
-            }
-            let (share, wanted) = match *line_take {
-                Take::All => (Decimal::ONE, total),
-                Take::Percent(percent) => {
-                    let share = percent / Decimal::ONE_HUNDRED;
-                    (share, round(total * share, currency)?)
-                }
-                Take::Fixed(_) if total.is_zero() => {
-                    evaluation.issues.push(Issue::FixedFromZero { line_id: line.id });
-                    continue;
-                }
-                Take::Fixed(amount) => (amount / total.abs(), amount * total.signum()),
+            let total = sum_money(group.records.iter().map(|&index| records[index].converted), currency)?;
+            if !when.accepts(total) { continue; }
+            let share = match *line_take {
+                Take::All => Decimal::ONE,
+                Take::Percent(percent) => percent / Decimal::ONE_HUNDRED,
+                Take::Fixed(_) if total.is_zero() => { evaluation.issues.push(Issue::FixedFromZero { line_id: line.id }); continue; }
+                Take::Fixed(amount) => *money_from_decimal(amount, currency).map_err(invalid)?
+                    .div(*total.abs().amount()).map_err(Status::out_of_range)?.amount(),
                 Take::Rest => unreachable!("rest lines are taken after every part"),
             };
-            let parts = apportion(&group.records, &records, share, wanted, currency)?;
-            for (&index, amount) in group.records.iter().zip(parts) {
-                let quantity = round(records[index].quantity * share, &records[index].denomination)?;
-                take(&mut evaluation, line.id, index, share, amount, quantity, &group.target);
+            let wanted = planned.book[&(line.id, group.records.clone())];
+            let parts = apportion_remaining(&group.records, &book_values, &reserved_book, share, wanted)?;
+            let mut by_currency = BTreeMap::<String, Vec<usize>>::new();
+            for &index in &group.records {
+                by_currency.entry(records[index].denomination.clone()).or_default().push(index);
+            }
+            let mut assigned = BTreeMap::new();
+            for (denomination, indices) in by_currency {
+                let wanted = planned.quantities[&(line.id, group.records.clone(), denomination)];
+                for (&index, value) in indices.iter().zip(apportion_remaining(&indices, &quantity_values, &reserved_quantity, share, wanted)?) {
+                    assigned.insert(index, value);
+                }
+            }
+            let quantities = group.records.iter().map(|&index| assigned[&index]).collect::<Vec<_>>();
+            for ((&index, amount), quantity) in group.records.iter().zip(&parts).zip(&quantities) {
+                reserved_book[index] = reserved_book[index].add(*amount).map_err(Status::out_of_range)?;
+                reserved_quantity[index] = reserved_quantity[index].add(*quantity).map_err(Status::out_of_range)?;
+            }
+            for ((&index, amount), quantity) in group.records.iter().zip(parts).zip(quantities) {
+                pending[index].push(PendingAllocation { line_id: line.id, share, amount, quantity, target: group.target.clone() });
             }
         }
     }
-
+    for (index, requests) in pending.iter().enumerate() {
+        if requests.is_empty() { continue; }
+        let record = &records[index];
+        let shares = requests.iter().try_fold(Decimal::ZERO, |total, request| total.checked_add(request.share))
+            .ok_or_else(|| Status::out_of_range("Carry-forward share overflow"))?;
+        let amounts_requested = requests.iter().map(|request| request.amount).collect::<Vec<_>>();
+        let quantities_requested = requests.iter().map(|request| request.quantity).collect::<Vec<_>>();
+        let book_overdrawn = sum_money(amounts_requested.iter().map(|amount| amount.abs()), currency)?
+            .gt(&record.converted.abs()).map_err(Status::out_of_range)?;
+        let quantity_overdrawn = sum_money(quantities_requested.iter().map(|amount| amount.abs()), record.denomination.as_str())?
+            .gt(&record.quantity.abs()).map_err(Status::out_of_range)?;
+        let amounts = allocate_requests(record.converted, &amounts_requested, shares > Decimal::ONE || book_overdrawn)?;
+        let quantities = allocate_requests(record.quantity, &quantities_requested, shares > Decimal::ONE || quantity_overdrawn)?;
+        for ((request, amount), quantity) in requests.iter().zip(amounts).zip(quantities) {
+            take(&mut evaluation, request.line_id, index, request.share, amount, quantity, &request.target)?;
+        }
+    }
     // Each account goes to the rest line that names it most precisely.
     let mut winners = vec![None; count];
     for (index, record) in records.iter().enumerate() {
-        let candidates = rest
-            .iter()
-            .enumerate()
-            .flat_map(|(position, (_, reader, _, groups))| {
-                groups
-                    .iter()
-                    .position(|group| group.records.contains(&index))
-                    .map(|group| (position, group, reader.precision(record)))
-            })
-            .collect::<Vec<_>>();
-        let Some(best) = candidates.iter().map(|(_, _, precision)| *precision).max() else {
-            continue;
-        };
+        let candidates = rest.iter().enumerate().flat_map(|(position, (_, reader, _, groups))| {
+            groups.iter().position(|group| group.records.contains(&index)).map(|group| (position, group, reader.precision(record)))
+        }).collect::<Vec<_>>();
+        let Some(best) = candidates.iter().map(|(_, _, precision)| *precision).max() else { continue; };
         let best = candidates.iter().filter(|(_, _, precision)| *precision == best).collect::<Vec<_>>();
         match best.as_slice() {
             [(position, group, _)] => winners[index] = Some((*position, *group)),
             tied => evaluation.issues.push(Issue::RestConflict {
-                account: record.account.clone(),
-                line_ids: tied.iter().map(|(position, _, _)| rest[*position].0.id).collect(),
+                account: record.account.clone(), line_ids: tied.iter().map(|(position, _, _)| rest[*position].0.id).collect(),
             }),
         }
     }
     for (position, (line, _, when, groups)) in rest.iter().enumerate() {
         for (group_position, group) in groups.iter().enumerate() {
-            let won = group
-                .records
-                .iter()
-                .copied()
-                .filter(|&index| winners[index] == Some((position, group_position)))
-                .filter(|&index| evaluation.taken_share[index] < Decimal::ONE)
-                .collect::<Vec<_>>();
-            if won.is_empty() {
-                continue;
-            }
+            let won = group.records.iter().copied().filter(|&index| winners[index] == Some((position, group_position)))
+                .filter(|&index| evaluation.taken_share[index] < Decimal::ONE).collect::<Vec<_>>();
+            if won.is_empty() { continue; }
             if !denominations.contains_key(&group.target) {
                 evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target.clone() });
                 continue;
             }
-            let total: Decimal = won.iter().map(|&index| records[index].converted - evaluation.taken[index]).sum();
-            if !when.accepts(total) {
-                continue;
-            }
+            let total = sum_money(won.iter().map(|&index| subtract_money(records[index].converted, evaluation.taken[index]).map_err(Status::out_of_range))
+                .collect::<Result<Vec<_>, _>>()?, currency)?;
+            if !when.accepts(total) { continue; }
             for index in won {
-                let amount = records[index].converted - evaluation.taken[index];
-                let quantity = records[index].quantity - evaluation.taken_quantity[index];
-                if amount.is_zero() && quantity.is_zero() {
-                    continue;
-                }
+                let amount = subtract_money(records[index].converted, evaluation.taken[index]).map_err(Status::out_of_range)?;
+                let quantity = subtract_money(records[index].quantity, evaluation.taken_quantity[index]).map_err(Status::out_of_range)?;
+                if amount.is_zero() && quantity.is_zero() { continue; }
                 let share = Decimal::ONE - evaluation.taken_share[index];
-                take(&mut evaluation, line.id, index, share, amount, quantity, &group.target);
+                take(&mut evaluation, line.id, index, share, amount, quantity, &group.target)?;
             }
         }
     }
-
+    let order = lines.iter().enumerate().map(|(position, line)| {
+        let phase = match &line.body { Body::Typed { .. } => 0, Body::Read { take: Take::Rest, .. } => 2, _ => 1 };
+        (line.id, (phase, position))
+    }).collect::<BTreeMap<_, _>>();
+    evaluation.allocations.sort_by_key(|allocation| order[&allocation.line_id]);
     for (index, record) in records.iter().enumerate() {
-        let amount = record.converted - evaluation.taken[index];
-        let quantity = record.quantity - evaluation.taken_quantity[index];
-        if evaluation.taken_share[index] > Decimal::ONE {
+        let amount = subtract_money(record.converted, evaluation.taken[index]).map_err(Status::out_of_range)?;
+        let quantity = subtract_money(record.quantity, evaluation.taken_quantity[index]).map_err(Status::out_of_range)?;
+        if evaluation.taken_share[index] > Decimal::ONE
+            || evaluation.taken[index].abs().gt(&record.converted.abs()).map_err(Status::out_of_range)?
+            || evaluation.taken_quantity[index].abs().gt(&record.quantity.abs()).map_err(Status::out_of_range)? {
             evaluation.issues.push(Issue::UsedTwice {
-                account: record.account.clone(),
-                amount: -amount,
-                line_ids: evaluation.takers[index].clone(),
+                account: record.account.clone(), amount: *amount.negated().amount(), line_ids: evaluation.takers[index].clone(),
             });
         } else if !amount.is_zero() || !quantity.is_zero() {
             evaluation.issues.push(Issue::LeftBehind {
-                account: record.account.clone(),
-                amount,
-                quantity: (!quantity.is_zero()).then(|| (record.denomination.clone(), quantity)),
+                account: record.account.clone(), amount: *amount.amount(),
+                quantity: (!quantity.is_zero()).then(|| (record.denomination.clone(), *quantity.amount())),
             });
         }
     }
@@ -1493,13 +1614,13 @@ fn report_accounts(evaluation: &Evaluation) -> Result<Vec<CarryForwardSourceAcco
             let foreign = !record.quantity.is_zero();
             Ok(CarryForwardSourceAccount {
                 account: path_text(&record.account)?,
-                balance: record.amount.normalize().to_string(),
-                converted: record.converted.normalize().to_string(),
-                taken: evaluation.taken[index].normalize().to_string(),
+                balance: record.amount.amount().normalize().to_string(),
+                converted: record.converted.amount().normalize().to_string(),
+                taken: evaluation.taken[index].amount().normalize().to_string(),
                 denomination_currency: if foreign { record.denomination.clone() } else { String::new() },
-                quantity: if foreign { record.quantity.normalize().to_string() } else { String::new() },
+                quantity: if foreign { record.quantity.amount().normalize().to_string() } else { String::new() },
                 taken_quantity: if foreign {
-                    evaluation.taken_quantity[index].normalize().to_string()
+                    evaluation.taken_quantity[index].amount().normalize().to_string()
                 } else {
                     String::new()
                 },
@@ -1594,10 +1715,10 @@ mod tests {
     fn record(account: &[&str], amount: i64) -> Record {
         Record {
             account: path(account),
-            amount: d(amount),
-            converted: d(amount),
+            amount: money_from_decimal(d(amount), "EUR").unwrap(),
+            converted: money_from_decimal(d(amount), "EUR").unwrap(),
             denomination: "EUR".into(),
-            quantity: Decimal::ZERO,
+            quantity: money_from_decimal(Decimal::ZERO, "EUR").unwrap(),
             class: None,
         }
     }
@@ -1685,6 +1806,107 @@ mod tests {
     }
 
     #[test]
+    fn native_allocation_preserves_three_cents_across_two_half_lines() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+        ];
+        for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
+            let money = money_from_decimal(cents(3) * sign, "EUR").unwrap();
+            let source = Record { amount: money, converted: money, ..record(&["311"], 0) };
+            let evaluation = evaluate(&lines, vec![source], "EUR", &eur(&[&["315"], &["316"]])).unwrap();
+            let native = money.allocate(vec![1, 1]).unwrap();
+            assert_eq!(evaluation.allocations.iter().map(|allocation| allocation.amount).collect::<Vec<_>>(),
+                native.iter().map(|part| *part.amount()).collect::<Vec<_>>());
+            assert!(evaluation.issues.is_empty());
+        }
+    }
+
+    #[test]
+    fn fixed_group_allocation_preserves_its_amount_and_source_totals() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Same),
+        ];
+        let cent = money_from_decimal(cents(1), "EUR").unwrap();
+        let sources = ["01", "02"].into_iter().map(|leaf| Record {
+            amount: cent, converted: cent, ..record(&["311", leaf], 0)
+        }).collect();
+        let evaluation = evaluate(&lines, sources, "EUR", &eur(&[&["315"], &["311", "01"], &["311", "02"]])).unwrap();
+        assert_eq!(evaluation.allocations.iter().filter(|allocation| allocation.line_id == 1)
+            .map(|allocation| allocation.amount).sum::<Decimal>(), cents(1));
+        assert!(evaluation.issues.is_empty());
+    }
+
+    #[test]
+    fn native_group_percentages_preserve_source_and_line_totals() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+        ];
+        for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
+            let cent = money_from_decimal(cents(1) * sign, "EUR").unwrap();
+            let sources = ["01", "02", "03"].into_iter().map(|leaf| Record {
+                amount: cent, converted: cent, ..record(&["311", leaf], 0)
+            }).collect();
+            let evaluation = evaluate(&lines, sources, "EUR", &eur(&[&["315"], &["316"]])).unwrap();
+            let native = cent.mul(d(3)).unwrap().allocate(vec![1, 1]).unwrap();
+            for (line_id, wanted) in [1, 2].into_iter().zip(native) {
+                assert_eq!(evaluation.allocations.iter().filter(|allocation| allocation.line_id == line_id)
+                    .map(|allocation| allocation.amount).sum::<Decimal>(), *wanted.amount());
+            }
+            assert!(evaluation.issues.is_empty());
+        }
+    }
+
+    #[test]
+    fn native_fixed_lines_preserve_each_fixed_total_and_foreign_quantity() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["316"]))),
+        ];
+        let cent = money_from_decimal(cents(1), "EUR").unwrap();
+        let sources = ["01", "02"].into_iter().map(|leaf| Record {
+            amount: cent, converted: cent, denomination: "CZK".into(),
+            quantity: money_from_decimal(d(100), "CZK").unwrap(), ..record(&["311", leaf], 0)
+        }).collect();
+        let denominations = BTreeMap::from([(path(&["315"]), "CZK".into()), (path(&["316"]), "CZK".into())]);
+        let evaluation = evaluate(&lines, sources, "EUR", &denominations).unwrap();
+        for line_id in [1, 2] {
+            let allocations = evaluation.allocations.iter().filter(|allocation| allocation.line_id == line_id).collect::<Vec<_>>();
+            assert_eq!(allocations.iter().map(|allocation| allocation.amount).sum::<Decimal>(), cents(1));
+            assert_eq!(allocations.iter().map(|allocation| allocation.quantity.as_ref().unwrap().1).sum::<Decimal>(), d(100));
+        }
+        assert!(evaluation.issues.is_empty());
+    }
+
+    #[test]
+    fn native_percentage_rounding_does_not_change_a_fixed_amount() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(cents(1)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(25)), When::Any, Target::Fixed(path(&["316"]))),
+            read(3, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["317"]))),
+        ];
+        let money = money_from_decimal(cents(3), "EUR").unwrap();
+        let source = Record { amount: money, converted: money, ..record(&["311"], 0) };
+        let evaluation = evaluate(&lines, vec![source], "EUR", &eur(&[&["315"], &["316"], &["317"]])).unwrap();
+        assert_eq!(landed(&evaluation), vec![(1, path(&["315"]), cents(1)), (2, path(&["316"]), cents(1)), (3, path(&["317"]), cents(1))]);
+        assert!(evaluation.issues.is_empty());
+    }
+
+    #[test]
+    fn native_percentages_preserve_a_group_with_a_zero_net_balance() {
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["315"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(50)), When::Any, Target::Fixed(path(&["316"]))),
+        ];
+        let evaluation = evaluate(&lines, vec![record(&["311", "01"], 100), record(&["311", "02"], -100)],
+            "EUR", &eur(&[&["315"], &["316"]])).unwrap();
+        assert_eq!(evaluation.taken, vec![money_from_decimal(d(100), "EUR").unwrap(), money_from_decimal(d(-100), "EUR").unwrap()]);
+        assert!(evaluation.issues.is_empty());
+    }
+
+    #[test]
     fn a_fixed_part_follows_the_sign_of_a_credit_value() {
         let lines = [
             read(1, vec![under(&["321"])], GroupBy::Total, Take::Fixed(d(300)), When::Any, Target::Fixed(path(&["321", "01"]))),
@@ -1727,7 +1949,8 @@ mod tests {
         let evaluation = evaluate(&lines, records, "EUR", &eur(&[&["211"], &["411"], &["431"]])).unwrap();
 
         assert_eq!(landed(&evaluation), vec![
-            (2, path(&["431"]), d(-500)),
+            (2, path(&["431"]), d(900)),
+            (2, path(&["431"]), d(-1400)),
             (1, path(&["211"]), d(1000)),
             (1, path(&["411"]), d(-500)),
         ]);
@@ -1755,8 +1978,8 @@ mod tests {
         let profit = evaluate(&lines, year(800, -1000), "EUR", &targets).unwrap();
         let loss = evaluate(&lines, year(1300, -1000), "EUR", &targets).unwrap();
 
-        assert_eq!(landed(&profit), vec![(1, path(&["428"]), d(-200))]);
-        assert_eq!(landed(&loss), vec![(2, path(&["429"]), d(300))]);
+        assert_eq!(landed(&profit), vec![(1, path(&["428"]), d(800)), (1, path(&["428"]), d(-1000))]);
+        assert_eq!(landed(&loss), vec![(2, path(&["429"]), d(1300)), (2, path(&["429"]), d(-1000))]);
         assert!(profit.issues.is_empty() && loss.issues.is_empty());
     }
 
@@ -1884,7 +2107,7 @@ mod tests {
 
     #[test]
     fn foreign_quantities_follow_the_share_and_land_only_on_their_currency() {
-        let foreign = Record { denomination: "CZK".into(), quantity: d(25_000), ..record(&["221"], 1000) };
+        let foreign = Record { denomination: "CZK".into(), quantity: money_from_decimal(d(25_000), "CZK").unwrap(), ..record(&["221"], 1000) };
         let lines = [
             read(1, vec![under(&["221"])], GroupBy::Total, Take::Percent(d(40)), When::Any, Target::Fixed(path(&["221", "01"]))),
             read(2, vec![under(&["221"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["221", "02"]))),

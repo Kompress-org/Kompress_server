@@ -99,23 +99,25 @@ pub(super) async fn prepare(
         let account = account
             .as_ref()
             .ok_or_else(|| Status::invalid_argument("Select an account to revalue"))?;
-        let expected = model::add(model::converted(
+        let expected = model::subtract(model::converted(
             model::decimal(&account.balance, "account balance")?,
+            &account.currency,
             entry.exchange_rate,
-        )?, -model::eur(&account.balance_eur)?)?;
-        if entry.amount_eur != expected {
+        )?, model::eur(&account.balance_eur)?)?;
+        let expected_money = model::money(expected, "EUR")?;
+        if !model::money(entry.amount_eur, "EUR")?.eq(&expected_money).map_err(Status::out_of_range)? {
             return Err(Status::invalid_argument(
                 "The revaluation amount must equal the closing-rate value less the recorded EUR balance",
             ));
         }
-        let valid_category = if expected > Decimal::ZERO {
+        let valid_category = if expected_money.is_positive() {
             api::TaxCategory::OtherTaxableIncome
         } else {
             api::TaxCategory::OtherDeductibleExpense
         };
         if (!expected.is_zero() && (entry.allocations.len() != 1
             || entry.allocations[0].category != valid_category
-            || entry.allocations[0].amount != expected.abs()))
+            || !model::money(entry.allocations[0].amount, "EUR")?.eq(&expected_money.abs()).map_err(Status::out_of_range)?))
             || (expected.is_zero() && !entry.allocations.is_empty())
         {
             return Err(Status::invalid_argument(
@@ -294,25 +296,32 @@ async fn reverse_one(
             "Correct closing operations on the closing date of an open period",
         ));
     }
-    let row = sqlx::query("SELECT obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision FROM single_entry_journal WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT entry.obligation_amount, entry.obligation_amount_eur, entry.obligation_allocations,
+            entry.source_table_id, entry.source_record_id, entry.source_revision,
+            COALESCE(account.currency, 'EUR') AS currency, COALESCE(obligation.currency, 'EUR') AS obligation_currency
+         FROM single_entry_journal entry
+         LEFT JOIN single_entry_cash_accounts account ON account.schema_id = entry.schema_id AND account.id = entry.cash_account_id
+         LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = entry.schema_id AND obligation.id = entry.obligation_id
+         WHERE entry.schema_id = $1 AND entry.id = $2")
         .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let principal: Vec<api::Allocation> =
         serde_json::from_value(storage::field(&row, "obligation_allocations")?)
             .map_err(crate::error::internal)?;
+    let currency: String = storage::field(&row, "currency")?;
+    let obligation_currency: String = storage::field(&row, "obligation_currency")?;
     let settlement = Settlement {
         obligation_id: model::optional_id(&original.obligation_id, "obligation")?,
-        amount: -storage::amount(&row, "obligation_amount")?,
-        amount_eur: -storage::amount(&row, "obligation_amount_eur")?,
+        amount: model::negate(storage::amount(&row, "obligation_amount")?, &obligation_currency)?,
+        amount_eur: model::negate(storage::amount(&row, "obligation_amount_eur")?, "EUR")?,
         allocations: model::allocations(&principal)?
             .iter()
             .map(|allocation| {
-                model::Allocation {
+                Ok(model::Allocation {
                     category: allocation.category,
-                    amount: -allocation.amount,
-                }
-                .to_proto()
+                    amount: model::negate(allocation.amount, "EUR")?,
+                }.to_proto())
             })
-            .collect(),
+            .collect::<Result<_, Status>>()?,
     };
     let source = original
         .source
@@ -332,17 +341,17 @@ async fn reverse_one(
         description: reason.into(),
         kind: api::EntryKind::Reversal,
         cash_account_id: model::optional_id(&original.cash_account_id, "cash account")?,
-        amount: -model::decimal(&original.amount, "original amount")?,
-        amount_eur: -model::eur(&original.amount_eur)?,
+        amount: model::negate(model::decimal(&original.amount, "original amount")?, &currency)?,
+        amount_eur: model::negate(model::eur(&original.amount_eur)?, "EUR")?,
         exchange_rate: model::decimal(&original.exchange_rate, "exchange rate")?,
         exchange_rate_evidence: original.exchange_rate_evidence,
         allocations: model::allocations(&original.allocations)?
             .into_iter()
-            .map(|allocation| model::Allocation {
+            .map(|allocation| Ok(model::Allocation {
                 category: allocation.category,
-                amount: -allocation.amount,
-            })
-            .collect(),
+                amount: model::negate(allocation.amount, "EUR")?,
+            }))
+            .collect::<Result<_, Status>>()?,
         transfer_reference: original.transfer_reference,
         closes_entry_id: None,
     };

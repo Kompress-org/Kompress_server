@@ -55,7 +55,7 @@ pub(super) fn validate_revision(list: &PriceListRevision) -> Result<(), Status> 
         if entry.minimum_quantity <= Decimal::ZERO {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-a550baf78167"));
         }
-        if *entry.unit_price.amount() < Decimal::ZERO {
+        if entry.unit_price.is_negative() {
             return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-4ae54e7a0828"));
         }
         if entry.unit_price.currency().iso_alpha_code != list.currency {
@@ -192,13 +192,13 @@ pub(super) fn accept(
     if money.currency().iso_alpha_code != currency {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-f1632b918670"));
     }
-    if *money.amount() < Decimal::ZERO {
+    if money.is_negative() {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-847cd9add2fc"));
     }
     let unit_price = MoneyCalculation::from(money)
         .finish(policy.rounding)
         .map_err(Status::invalid_argument)?;
-    if origin != PriceOrigin::Rule && unit_price.amount() != money.amount() {
+    if origin != PriceOrigin::Rule && !unit_price.eq(&money).map_err(Status::invalid_argument)? {
         return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-85e2f0807376"));
     }
     Ok(AcceptedPrice {

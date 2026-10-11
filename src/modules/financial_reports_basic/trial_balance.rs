@@ -122,7 +122,7 @@ pub(super) fn build_trial_balance(
 
 fn split_signed_balance(amount: IsoMoney) -> Result<(IsoMoney, IsoMoney), Status> {
     let zero = IsoMoney::from_decimal(Decimal::ZERO, amount.currency());
-    if amount.amount().is_sign_negative() {
+    if amount.is_negative() {
         Ok((zero, amount.negated()))
     } else {
         Ok((amount, zero))
