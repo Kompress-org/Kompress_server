@@ -52,8 +52,9 @@ fn propose(
         let certain = kind != api::SourceKind::Invoice
             && available.eq(&remaining_money).map_err(Status::out_of_range)?
             && has(candidate, api::MatchEvidence::Date);
+        let amount = if remaining_money.lte(&available).map_err(Status::out_of_range)? { remaining_money } else { available };
         return Ok((
-            vec![allocation(candidate, *remaining_money.min(available).map_err(Status::out_of_range)?.amount())],
+            vec![allocation(candidate, *amount.amount())],
             certain,
         ));
     }
@@ -80,10 +81,12 @@ fn propose(
         }
     }
     if candidates.len() == 1 {
+        let available = model::money(model::decimal(&candidates[0].remaining_amount)?, currency)?;
+        let amount = if remaining_money.lte(&available).map_err(Status::out_of_range)? { remaining_money } else { available };
         return Ok((
             vec![allocation(
                 &candidates[0],
-                *remaining_money.min(model::money(model::decimal(&candidates[0].remaining_amount)?, currency)?).map_err(Status::out_of_range)?.amount(),
+                *amount.amount(),
             )],
             false,
         ));

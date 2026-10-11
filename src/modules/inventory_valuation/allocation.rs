@@ -34,8 +34,15 @@ impl ValueBalance {
         Ok(if quantity == available {
             self.remaining
         } else {
-            self.original.allocate_decimal(vec![quantity, subtract(self.original_quantity, quantity)?])
-                .and_then(|parts| parts[0].min(self.remaining)).map_err(Status::out_of_range)?
+            let weights = vec![quantity, subtract(self.original_quantity, quantity)?];
+            let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+            let weights = weights.into_iter().map(|value| {
+                let mut value = value.normalize();
+                value.rescale(scale);
+                u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+            }).collect::<Result<Vec<_>, _>>()?;
+            let first = self.original.allocate(weights).map_err(Status::out_of_range)?[0];
+            if first.lte(&self.remaining).map_err(Status::out_of_range)? { first } else { self.remaining }
         })
     }
 
@@ -171,12 +178,16 @@ impl CostBalance {
             adjustment_total = adjustment_total.add(allocated).map_err(Status::out_of_range)?;
             adjustments.insert(*id, allocated);
         }
-        let minimum = carrying.sub(increases).and_then(|value| value.max(zero)).map_err(Status::out_of_range)?;
-        let maximum = carrying.add(decreases).and_then(|value| value.min(next.acquisition())).map_err(Status::out_of_range)?;
+        let minimum = carrying.sub(increases).map_err(Status::out_of_range)?;
+        let minimum = if minimum.is_negative() { zero } else { minimum };
+        let maximum = carrying.add(decreases).map_err(Status::out_of_range)?;
+        let maximum = if maximum.gt(&next.acquisition()).map_err(Status::out_of_range)? { next.acquisition() } else { maximum };
         if minimum.gt(&maximum).map_err(Status::out_of_range)? {
             return Err(crate::i18n::status(tonic::Code::Internal, "server-5a47d76b16da"));
         }
-        let acquisition = ideal_acquisition.clamp(minimum, maximum).map_err(Status::out_of_range)?;
+        let acquisition = if ideal_acquisition.lt(&minimum).map_err(Status::out_of_range)? { minimum }
+            else if ideal_acquisition.gt(&maximum).map_err(Status::out_of_range)? { maximum }
+            else { ideal_acquisition };
         let required = carrying.sub(acquisition).map_err(Status::out_of_range)?;
         let mut delta = required.sub(adjustment_total).map_err(Status::out_of_range)?;
         for (id, allocated) in &mut adjustments {
@@ -187,10 +198,12 @@ impl CostBalance {
                 Direction::Decrease => (remaining.negated(), zero),
             };
             let change = if !delta.is_negative() {
-                delta.min(maximum.sub(*allocated).map_err(Status::out_of_range)?)
+                let capacity = maximum.sub(*allocated).map_err(Status::out_of_range)?;
+                if delta.lte(&capacity).map_err(Status::out_of_range)? { delta } else { capacity }
             } else {
-                delta.max(minimum.sub(*allocated).map_err(Status::out_of_range)?)
-            }.map_err(Status::out_of_range)?;
+                let capacity = minimum.sub(*allocated).map_err(Status::out_of_range)?;
+                if delta.gte(&capacity).map_err(Status::out_of_range)? { delta } else { capacity }
+            };
             *allocated = allocated.add(change).map_err(Status::out_of_range)?;
             delta = delta.sub(change).map_err(Status::out_of_range)?;
         }
@@ -295,13 +308,8 @@ pub(super) fn subtract(left: Decimal, right: Decimal) -> Result<Decimal, Status>
         .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-d85f70af97a5"))
 }
 
-pub(super) fn distribute(total: IsoMoney, weights: &[Decimal]) -> Result<Vec<IsoMoney>, Status> {
-    if weights.is_empty() {
-        return Err(crate::i18n::status(tonic::Code::InvalidArgument, "server-c284f28377b8"));
-    }
-    validate_amount(total)?;
-    for weight in weights { positive(*weight)?; }
-    total.allocate_decimal(weights.to_vec()).map_err(Status::out_of_range)
+pub(super) fn distribute(total: IsoMoney, weights: &[u32]) -> Result<Vec<IsoMoney>, Status> {
+    total.allocate(weights.to_vec()).map_err(Status::out_of_range)
 }
 
 #[cfg(test)]
@@ -312,7 +320,7 @@ mod native_money_tests {
     #[test]
     fn native_inventory_distribution_preserves_indivisible_cents() {
         let total = IsoMoney::from_decimal(dec!(0.03), rusty_money::iso::EUR);
-        assert_eq!(distribute(total, &[dec!(0.5), dec!(0.5)]).unwrap(), total.allocate(vec![1, 1]).unwrap());
+        assert_eq!(distribute(total, &[1, 1]).unwrap(), total.allocate(vec![1, 1]).unwrap());
         let mut balance = ValueBalance::new(dec!(2), total).unwrap();
         let first = balance.portion(dec!(1), dec!(2)).unwrap();
         balance.debit(first).unwrap();

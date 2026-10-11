@@ -922,8 +922,14 @@ fn apportion_fixed(group: &[usize], values: &[IsoMoney], share: Decimal, wanted:
     let mut assigned = BTreeMap::new();
     for (indices, total, credit) in [(&positive, positive_wanted, false), (&negative, negative_wanted, true)] {
         if indices.is_empty() { continue; }
-        let weights = indices.iter().map(|&index| *values[index].abs().amount()).collect();
-        let parts = total.allocate_decimal(weights).map_err(Status::out_of_range)?;
+        let weights = indices.iter().map(|&index| *values[index].abs().amount()).collect::<Vec<_>>();
+        let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+        let weights = weights.into_iter().map(|value| {
+            let mut value = value.normalize();
+            value.rescale(scale);
+            u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        let parts = total.allocate(weights).map_err(Status::out_of_range)?;
         for (&index, part) in indices.iter().zip(parts) {
             assigned.insert(index, if credit { part.negated() } else { part });
         }
@@ -948,13 +954,19 @@ fn allocate_requests(original: IsoMoney, requests: &[IsoMoney], overdrawn: bool)
     let magnitude = original.abs();
     let budget = if overdrawn { round_money(demand, MoneyRounding::HalfUp) } else { magnitude };
     let remainder = if overdrawn { zero_money(currency)? } else {
-        subtract_money(magnitude, demand).and_then(|value| value.max(IsoMoney::from_decimal(Decimal::ZERO, original.currency())))
-            .map_err(Status::out_of_range)?
+        let remaining = subtract_money(magnitude, demand).map_err(Status::out_of_range)?;
+        if remaining.is_negative() { zero_money(currency)? } else { remaining }
     };
     let mut weights = requests.iter().map(|value| *value.abs().amount()).collect::<Vec<_>>();
     weights.push(*remainder.amount());
     let budget = if original.is_negative() { budget.negated() } else { budget };
-    budget.allocate_decimal(weights).map_err(Status::out_of_range)
+    let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+    let weights = weights.into_iter().map(|value| {
+        let mut value = value.normalize();
+        value.rescale(scale);
+        u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    budget.allocate(weights).map_err(Status::out_of_range)
 }
 
 struct PlannedTargets {
@@ -1037,15 +1049,21 @@ fn planned_targets(lines: &[Line], records: &[Record], currency: &str, denominat
             Decimal::ONE.checked_sub(shares).ok_or_else(|| Status::out_of_range("Carry-forward share overflow"))?.max(Decimal::ZERO)
         } else {
             let demand = sum_money(requests.iter().map(|(_, _, wanted)| wanted.abs()), currency)?;
-            *basis.sub(demand).and_then(|value| value.max(IsoMoney::from_decimal(Decimal::ZERO, basis.currency())))
-                .map_err(Status::out_of_range)?.amount()
+            let remaining = basis.sub(demand).map_err(Status::out_of_range)?;
+            if remaining.is_negative() { Decimal::ZERO } else { *remaining.amount() }
         };
         weights.push(remainder);
         let budget = if shares > Decimal::ONE {
             round_money(total.mul(shares).map_err(Status::out_of_range)?, MoneyRounding::HalfUp)
         } else { total };
         let parts = if total.is_zero() { vec![total; requests.len() + 1] } else {
-            budget.allocate_decimal(weights).map_err(Status::out_of_range)?
+            let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+            let weights = weights.into_iter().map(|value| {
+                let mut value = value.normalize();
+                value.rescale(scale);
+                u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+            }).collect::<Result<Vec<_>, _>>()?;
+            budget.allocate(weights).map_err(Status::out_of_range)?
         };
         for ((id, _, _), part) in requests.into_iter().zip(parts) {
             planned.quantities.insert((id, indices.clone(), denomination.clone()), part);

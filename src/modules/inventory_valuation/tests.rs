@@ -115,7 +115,7 @@ fn fifo_baseline_uses_accepted_totals() {
 
 #[test]
 fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
-    let amounts = distribute(money(dec!(10)), &[dec!(1), dec!(1), dec!(1)]).unwrap();
+    let amounts = distribute(money(dec!(10)), &[1, 1, 1]).unwrap();
     assert_eq!(
         amounts
             .iter()
@@ -123,7 +123,7 @@ fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
             .collect::<Vec<_>>(),
         vec![dec!(3.34), dec!(3.33), dec!(3.33)]
     );
-    let tiny = distribute(money(dec!(0.02)), &[dec!(1), dec!(1), dec!(1), dec!(1)]).unwrap();
+    let tiny = distribute(money(dec!(0.02)), &[1, 1, 1, 1]).unwrap();
     assert_eq!(
         tiny.iter().map(|money| *money.amount()).collect::<Vec<_>>(),
         vec![dec!(0.01), dec!(0.01), dec!(0), dec!(0)]
@@ -136,7 +136,7 @@ fn rounding_conserves_every_cent_and_caps_intermediate_allocations() {
         };
         let amounts = distribute(
             IsoMoney::from_decimal(unit, currency),
-            &[dec!(1), dec!(1), dec!(1)],
+            &[1, 1, 1],
         )
         .unwrap();
         assert_eq!(

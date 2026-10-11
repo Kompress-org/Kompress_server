@@ -78,6 +78,12 @@ pub(super) fn allocate_charge(
                 .copied()
                 .filter(|weight| *weight > Decimal::ZERO)
                 .collect::<Vec<_>>();
+            let scale = positive_weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+            let positive_weights = positive_weights.into_iter().map(|value| {
+                let mut value = value.normalize();
+                value.rescale(scale);
+                u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+            }).collect::<Result<Vec<_>, _>>()?;
             let allocated = distribute(amount.abs(), &positive_weights)?;
             let mut allocated = allocated.into_iter();
             weights

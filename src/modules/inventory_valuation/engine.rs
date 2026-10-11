@@ -550,6 +550,12 @@ impl Replay<'_> {
                 return Err(crate::i18n::status(tonic::Code::FailedPrecondition, "server-871d1561522a"));
             }
         }
+        let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+        let weights = weights.into_iter().map(|value| {
+            let mut value = value.normalize();
+            value.rescale(scale);
+            u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+        }).collect::<Result<Vec<_>, _>>()?;
         let allocated = distribute(amount.abs(), &weights)?;
         let mut layers = Vec::new();
         for (index, magnitude) in selected.into_iter().zip(allocated) {

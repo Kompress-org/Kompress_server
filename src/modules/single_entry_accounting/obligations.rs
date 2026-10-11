@@ -262,8 +262,14 @@ fn principal_split(
         let indices = cash_values.iter().enumerate().filter(|(_, value)| !value.is_zero() && value.is_negative() == negative)
             .map(|(index, _)| index).collect::<Vec<_>>();
         if indices.is_empty() { continue; }
-        let weights = indices.iter().map(|&index| *cash_values[index].abs().amount()).collect();
-        for (&index, part) in indices.iter().zip(target.allocate_decimal(weights).map_err(Status::out_of_range)?) {
+        let weights = indices.iter().map(|&index| *cash_values[index].abs().amount()).collect::<Vec<_>>();
+        let scale = weights.iter().map(|value| value.normalize().scale()).max().unwrap_or(0);
+        let weights = weights.into_iter().map(|value| {
+            let mut value = value.normalize();
+            value.rescale(scale);
+            u32::try_from(value.mantissa()).map_err(|_| Status::out_of_range("Allocation weight exceeds rusty-money u32 range"))
+        }).collect::<Result<Vec<_>, _>>()?;
+        for (&index, part) in indices.iter().zip(target.allocate(weights).map_err(Status::out_of_range)?) {
             assigned[index] = if negative { part.negated() } else { part };
         }
     }

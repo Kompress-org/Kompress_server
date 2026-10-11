@@ -1,9 +1,6 @@
 use common::proto::komp_ac::table_definition::MoneyRounding;
-use num_bigint::BigInt;
-use num_rational::BigRational;
-use num_traits::{ToPrimitive, Zero};
 use rust_decimal::Decimal;
-use rusty_money::{Exchange, ExchangeRate, Money, MoneyError, Round, iso};
+use rusty_money::{Exchange, ExchangeRate, Money, Round, iso};
 use tonic::Status;
 
 /// The canonical decimal parser and currency validator live in `common` so the
@@ -33,136 +30,40 @@ impl IsoMoney {
         Self(self.0.round(digits, strategy))
     }
     pub fn add(&self, other: Self) -> Result<Self, String> {
-        if self.currency() == other.currency() {
-            self.amount().checked_add(*other.amount()).ok_or_else(|| MoneyError::Overflow.to_string())?;
-        }
         self.0.add(other.0).map(Self).map_err(|error| error.to_string())
     }
     pub fn sub(&self, other: Self) -> Result<Self, String> {
-        if self.currency() == other.currency() {
-            self.amount().checked_sub(*other.amount()).ok_or_else(|| MoneyError::Overflow.to_string())?;
-        }
         self.0.sub(other.0).map(Self).map_err(|error| error.to_string())
     }
     pub fn mul(&self, scalar: Decimal) -> Result<Self, String> {
         self.0.mul(scalar).map(Self).map_err(|error| error.to_string())
     }
     pub fn div(&self, scalar: Decimal) -> Result<Self, String> {
-        if scalar.is_zero() { return Err(MoneyError::DivisionByZero.to_string()); }
-        self.amount().checked_div(scalar).ok_or_else(|| MoneyError::Overflow.to_string())?;
         self.0.div(scalar).map(Self).map_err(|error| error.to_string())
     }
     pub fn compare(&self, other: &Self) -> Result<std::cmp::Ordering, String> {
         self.0.compare(&other.0).map_err(|error| error.to_string())
     }
 
-    pub fn min(&self, other: Self) -> Result<Self, String> {
-        Ok(if self.lte(&other)? { *self } else { other })
-    }
-    pub fn max(&self, other: Self) -> Result<Self, String> {
-        Ok(if self.gte(&other)? { *self } else { other })
-    }
-    pub fn clamp(&self, minimum: Self, maximum: Self) -> Result<Self, String> {
-        if minimum.gt(&maximum)? { return Err("Invalid money bounds".into()); }
-        self.max(minimum)?.min(maximum)
-    }
-
-    /// Splits whole minor units equally, using rusty-money's remainder order.
     pub fn split(&self, count: u32) -> Result<Vec<Self>, String> {
-        if count == 0 { return Err(MoneyError::InvalidRatio.to_string()); }
-        let minor = self.allocation_minor_units()?;
-        let count_decimal = Decimal::from(count);
-        minor.abs().checked_add(count_decimal).ok_or("Money split exceeds Decimal range")?;
-        let base = minor.checked_div(count_decimal)
-            .ok_or("Money split exceeds Decimal range")?.floor();
-        base.checked_mul(count_decimal).ok_or("Money split exceeds Decimal range")?;
-        base.checked_add(Decimal::ONE).ok_or("Money split exceeds Decimal range")?;
-        let parts = self.0.split(count).map_err(|error| error.to_string())?;
-        self.allocated_parts(parts)
+        self.0.split(count).map(|parts| parts.into_iter().map(Self).collect())
+            .map_err(|error| error.to_string())
     }
 
-    /// Allocates whole minor units by relative weights; zero weights receive nothing.
     pub fn allocate(&self, shares: Vec<u32>) -> Result<Vec<Self>, String> {
-        let positive = shares.iter().copied().filter(|share| *share > 0).collect::<Vec<_>>();
-        if positive.is_empty() { return Err(MoneyError::InvalidRatio.to_string()); }
-        positive.iter().try_fold(0_u64, |sum, share| sum.checked_add(u64::from(*share)))
-            .ok_or("Money allocation weights exceed u64 range")?;
-        let minor = self.allocation_minor_units()?;
-        let largest = positive.iter().copied().max().unwrap();
-        minor.checked_mul(Decimal::from(largest)).ok_or("Money allocation exceeds Decimal range")?;
-        minor.abs().checked_add(Decimal::from(positive.len() as u64))
-            .ok_or("Money allocation exceeds Decimal range")?;
-        let parts = self.0.allocate(positive).map_err(|error| error.to_string())?;
-        let mut allocated = self.allocated_parts(parts)?.into_iter();
-        shares.into_iter().map(|share| {
-            if share == 0 {
-                Ok(Self::from_decimal(Decimal::ZERO, self.currency()))
-            } else {
-                allocated.next().ok_or_else(|| "Money allocation returned too few shares".to_string())
-            }
-        }).collect()
-    }
-
-    /// Converts decimal ratios to exact native weights before allocating money.
-    pub fn allocate_decimal(&self, shares: Vec<Decimal>) -> Result<Vec<Self>, String> {
-        if shares.iter().any(|share| *share < Decimal::ZERO) {
-            return Err(MoneyError::InvalidRatio.to_string());
-        }
-        let shares = shares.into_iter().map(|share| share.normalize()).collect::<Vec<_>>();
-        let scale = shares.iter().map(Decimal::scale).max().unwrap_or(0);
-        let shares = shares.iter().map(|share| {
-            BigInt::from(share.mantissa()) * BigInt::from(10).pow(scale - share.scale())
-        }).collect::<Vec<_>>();
-        let mut divisor = shares.iter().find(|share| !share.is_zero()).cloned()
-            .ok_or_else(|| MoneyError::InvalidRatio.to_string())?;
-        for share in shares.iter().filter(|share| !share.is_zero()) {
-            let reduced = BigRational::new(divisor.clone(), share.clone());
-            divisor /= reduced.numer();
-        }
-        let shares = shares.into_iter().map(|share| {
-            (share / &divisor).to_u32().ok_or_else(|| "Allocation ratio exceeds rusty-money's u32 weight range".to_string())
-        }).collect::<Result<Vec<_>, _>>()?;
-        self.allocate(shares)
-    }
-
-    fn allocation_minor_units(&self) -> Result<Decimal, String> {
-        let factor = Decimal::from(10_u64.pow(self.currency().exponent));
-        let minor = self.amount().checked_mul(factor).ok_or("Money allocation exceeds Decimal range")?;
-        if !minor.fract().is_zero() {
-            return Err("Money allocation requires whole minor units; select rounding first".into());
-        }
-        Ok(minor)
-    }
-
-    fn allocated_parts(&self, parts: Vec<Money<'static, iso::Currency>>) -> Result<Vec<Self>, String> {
-        let parts = parts.into_iter().map(Self).collect::<Vec<_>>();
-        let total = parts.iter().try_fold(Self::from_decimal(Decimal::ZERO, self.currency()), |total, part| {
-            add_money(total, *part)
-        })?;
-        if total != *self {
-            return Err("Money allocation did not preserve the original total".into());
-        }
-        Ok(parts)
+        self.0.allocate(shares).map(|parts| parts.into_iter().map(Self).collect())
+            .map_err(|error| error.to_string())
     }
 
     /// Applies a native decimal exchange rate without implicit currency rounding.
     pub fn convert_with_rate(&self, rate: &IsoExchangeRate) -> Result<Self, String> {
-        self.validate_exchange_rate(rate)?;
         rate.convert(&self.0).map(Self).map_err(|error| error.to_string())
     }
 
     pub fn exchange_to(&self, target: &'static iso::Currency, exchange: &IsoExchange) -> Result<Self, String> {
-        let rate = exchange.get_rate(self.currency(), target)
-            .ok_or_else(|| MoneyError::InvalidCurrency.to_string())?;
-        self.validate_exchange_rate(&rate)?;
         self.0.exchange_to(target, exchange).map(Self).map_err(|error| error.to_string())
     }
 
-    fn validate_exchange_rate(&self, rate: &IsoExchangeRate) -> Result<(), String> {
-        let unit = Money::from_decimal(Decimal::ONE, self.currency());
-        let multiplier = rate.convert(&unit).map_err(|error| error.to_string())?;
-        self.0.mul(*multiplier.amount()).map(|_| ()).map_err(|error| error.to_string())
-    }
     pub fn eq(&self, other: &Self) -> Result<bool, String> { self.0.eq(&other.0).map_err(|e| e.to_string()) }
     pub fn gt(&self, other: &Self) -> Result<bool, String> { self.0.gt(&other.0).map_err(|e| e.to_string()) }
     pub fn gte(&self, other: &Self) -> Result<bool, String> { self.0.gte(&other.0).map_err(|e| e.to_string()) }
@@ -263,10 +164,6 @@ mod tests {
         let zero_weight = total.allocate(vec![0, 1, 1]).unwrap();
         assert!(zero_weight[0].is_zero());
         assert_eq!(&zero_weight[1..], allocated.as_slice());
-        assert_eq!(total.allocate_decimal(vec![dec!(0.5), dec!(0.5)]).unwrap(), allocated);
-        assert_eq!(total.allocate_decimal(vec![dec!(5000000000), dec!(5000000000)]).unwrap(), allocated);
-        assert!(total.allocate_decimal(vec![dec!(-1), dec!(1)]).is_err());
-        assert!(total.allocate_decimal(vec![dec!(0.0000000000000000000000000001), dec!(1)]).is_err());
     }
 
     #[test]
@@ -288,27 +185,37 @@ mod tests {
     }
 
     #[test]
-    fn native_money_allocation_rejects_truncation_invalid_weights_and_overflow() {
-        for (currency, amount) in [("EUR", dec!(0.015)), ("JPY", dec!(0.5)), ("KWD", dec!(0.0005))] {
-            for sign in [Decimal::ONE, Decimal::NEGATIVE_ONE] {
-                let money = money_from_decimal(amount * sign, currency).unwrap();
-                assert!(money.split(2).is_err());
-                assert!(money.allocate(vec![1, 1]).is_err());
+    fn native_money_allocation_follows_currency_flooring_and_invalid_weights() {
+        for (currency, amount, floored) in [
+            ("EUR", dec!(0.015), dec!(0.01)),
+            ("EUR", dec!(-0.015), dec!(-0.02)),
+            ("JPY", dec!(0.5), dec!(0)),
+            ("JPY", dec!(-0.5), dec!(-1)),
+            ("KWD", dec!(0.0005), dec!(0)),
+            ("KWD", dec!(-0.0005), dec!(-0.001)),
+        ] {
+            let money = money_from_decimal(amount, currency).unwrap();
+            for parts in [money.split(2).unwrap(), money.allocate(vec![1, 1]).unwrap()] {
+                assert_eq!(parts.iter().map(|part| *part.amount()).sum::<Decimal>(), floored);
             }
         }
         let cent = money_from_decimal(dec!(0.01), "EUR").unwrap();
         assert!(cent.split(0).is_err());
         assert!(cent.allocate(Vec::new()).is_err());
         assert!(cent.allocate(vec![0, 0]).is_err());
+    }
+
+    #[test]
+    fn native_money_allocation_accepts_large_integer_currencies_without_panicking() {
         for amount in [Decimal::MIN, Decimal::MAX] {
-            for currency in ["EUR", "JPY"] {
-                let money = money_from_decimal(amount, currency).unwrap();
-                assert!(catch_unwind(AssertUnwindSafe(|| money.split(2))).unwrap().is_err());
-                assert!(catch_unwind(AssertUnwindSafe(|| money.allocate(vec![1, 1]))).unwrap().is_err());
+            let money = money_from_decimal(amount, "JPY").unwrap();
+            for parts in [money.split(2).unwrap(), money.allocate(vec![1, 1]).unwrap()] {
+                assert_eq!(parts.iter().map(|part| *part.amount()).sum::<Decimal>(), amount);
             }
         }
-        let money = money_from_decimal(Decimal::MAX / dec!(1000), "EUR").unwrap();
-        assert!(catch_unwind(AssertUnwindSafe(|| money.allocate(vec![u32::MAX, 1]))).unwrap().is_err());
+        let money = money_from_decimal(Decimal::MAX, "EUR").unwrap();
+        assert!(money.split(2).is_err());
+        assert!(money.allocate(vec![1, 1]).is_err());
     }
 
     #[test]
@@ -465,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_money_wrappers_contain_upstream_overflow_panics() {
+    fn native_money_arithmetic_returns_overflow_errors() {
         let max = IsoMoney::from_decimal(Decimal::MAX, iso::EUR);
         let min = IsoMoney::from_decimal(Decimal::MIN, iso::EUR);
         let one = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
@@ -490,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_money_wrappers_reject_currency_mismatch() {
+    fn native_money_arithmetic_rejects_currency_mismatch() {
         let eur = IsoMoney::from_decimal(Decimal::ONE, iso::EUR);
         let usd = IsoMoney::from_decimal(Decimal::ONE, iso::USD);
 
