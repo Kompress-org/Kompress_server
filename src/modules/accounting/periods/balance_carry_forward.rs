@@ -16,6 +16,7 @@ pub(crate) use carry_forward_rules::{
     VALUES as CARRY_FORWARD_VALUES, row as carry_forward_row, row_input as carry_forward_row_input,
 };
 pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
+pub(super) use carry_forward_rules::clear_after_reopen as clear_carry_forward_after_reopen;
 
 use super::PeriodStatus;
 use carry_forward_rules::YearOpenings;

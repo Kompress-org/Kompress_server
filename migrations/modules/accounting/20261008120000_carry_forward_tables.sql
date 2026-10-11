@@ -67,8 +67,13 @@ CREATE INDEX accounting_carry_forward_destinations_value
     ON accounting_carry_forward_destinations (schema_id, value_id);
 
 -- Existing rules become one transfer per opening year, one value per rule
--- and one whole destination per value. A former result rule that also summed
--- listed accounts keeps each of them as a balance value on the same target.
+-- and one whole destination per value. A former result rule that summed listed
+-- accounts keeps each of them as a balance value on the same target; of nested
+-- listed accounts only the outermost stays, since its balance holds the rest.
+-- A former rule counted an account matching both its classes and its listed
+-- accounts once. Split apart they would count it twice, and which accounts the
+-- classes hold is known only from the predecessor's catalogue, so a rule with
+-- both stops the migration.
 DO $$
 DECLARE
     rule RECORD;
@@ -83,6 +88,11 @@ BEGIN
         JOIN accounting_periods period ON period.id = stored.target_period_id
         ORDER BY stored.id
     LOOP
+        IF cardinality(COALESCE(rule.result_classes, '{}')) > 0
+           AND cardinality(COALESCE(rule.result_accounts, '{}')) > 0 THEN
+            RAISE EXCEPTION 'Carry-forward rule % sums statement classes and listed accounts together; split it into separate rules before migrating', rule.id;
+        END IF;
+
         SELECT id INTO found_transfer
         FROM accounting_carry_forward_transfers
         WHERE schema_id = rule.schema_id
@@ -118,7 +128,10 @@ BEGIN
             ) VALUES (rule.schema_id, found_value, found_target, 1, 'whole');
         END IF;
 
-        FOREACH extra IN ARRAY COALESCE(rule.result_accounts, '{}') LOOP
+        FOR extra IN
+            SELECT DISTINCT listed FROM unnest(rule.result_accounts) listed
+            WHERE NOT EXISTS (SELECT 1 FROM unnest(rule.result_accounts) other WHERE starts_with(listed, other || '/'))
+        LOOP
             INSERT INTO accounting_carry_forward_values (schema_id, transfer_id, kind, source_account)
             VALUES (rule.schema_id, found_transfer, 'balance', extra)
             RETURNING id INTO found_value;

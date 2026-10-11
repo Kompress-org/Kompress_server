@@ -431,6 +431,7 @@ pub async fn reopen_accounting_period(
     super::profit_loss::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
     super::revaluation::reverse_on_reopen(&mut tx, &relations, request.period_id, reopened_by_user_id).await?;
     super::closing::reopen_children(&mut tx, request.period_id, reopened_by_user_id).await?;
+    super::balance_carry_forward::clear_carry_forward_after_reopen(&mut tx, request.period_id).await?;
     tx.commit()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit period reopen: {error}")))?;

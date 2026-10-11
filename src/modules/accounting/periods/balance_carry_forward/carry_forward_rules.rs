@@ -450,18 +450,24 @@ async fn profile_year(
     }
 }
 
-/// Checks what only the database can tell: predecessor years, currencies and
-/// source accounts.
+/// Checks what only the database can tell: predecessor years, currencies,
+/// source accounts and the currencies target accounts are kept in.
 async fn validate(
     tx: &mut Transaction<'_, Postgres>,
     year: &PeriodContext,
     transfers: &[Transfer],
 ) -> Result<(), Status> {
+    let denominations = load_account_denomination_currencies(tx, year).await?;
     let mut sources = BTreeSet::new();
     for transfer in transfers {
         let refuse = |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
         for value in &transfer.values {
             validate_destinations(value)?;
+            if let Value::Manual { quantity, .. } = &value.value
+                && !value.destinations.is_empty()
+            {
+                manual_quantity(value, *quantity, &year.currency, &denominations)?;
+            }
         }
         let Some(source_id) = transfer.source_period_id else {
             if transfer.values.iter().any(|value| !matches!(value.value, Value::Manual { .. })) {
@@ -719,6 +725,35 @@ fn split(total: Decimal, value: Decimal, shares: &[Share], currency: &str) -> Re
     Ok(parts)
 }
 
+/// Foreign quantity of a manual value with destinations. One quantity belongs
+/// to destinations kept in one foreign currency; destinations kept in this
+/// profile's currency take none.
+fn manual_quantity<'a>(
+    value: &ValueRule,
+    quantity: Option<Decimal>,
+    currency: &str,
+    denominations: &'a BTreeMap<Vec<String>, String>,
+) -> Result<Option<(&'a String, Decimal)>, Status> {
+    let refuse = |what: String| invalid(format!("Carry-forward value {}: {what}", value.id));
+    let mut kept = BTreeSet::new();
+    for destination in &value.destinations {
+        kept.insert(denominations.get(&destination.target).ok_or_else(|| missing_target(&destination.target))?);
+    }
+    let foreign = kept.iter().copied().filter(|denomination| *denomination != currency).collect::<Vec<_>>();
+    match (quantity, foreign.as_slice()) {
+        (None, []) => Ok(None),
+        (None, [denomination, ..]) => {
+            Err(refuse(format!("a destination is kept in {denomination}; enter the value's quantity")))
+        }
+        (Some(_), []) => Err(refuse(format!("its destinations are kept in {currency}; a quantity does not apply"))),
+        (Some(quantity), [denomination]) if kept.len() == 1 => Ok(Some((*denomination, quantity))),
+        (Some(_), _) => Err(refuse(format!(
+            "its destinations are kept in {}; one quantity needs destinations kept in one foreign currency",
+            kept.iter().map(|denomination| denomination.as_str()).collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
 /// What every destination of a transfer carries, with the checks of its year.
 fn resolve(
     transfer: &Transfer,
@@ -752,11 +787,10 @@ fn resolve(
                 money_from_decimal(unassigned, currency).map_err(crate::error::internal)?,
             ));
         }
-        if let Value::Manual { quantity: Some(quantity), .. } = &value.value {
-            let first = denominations.get(&value.destinations[0].target);
-            if let Some(denomination) = first.filter(|denomination| *denomination != currency) {
-                quantities.insert(denomination.clone(), *quantity);
-            }
+        if let Value::Manual { quantity, .. } = &value.value
+            && let Some((denomination, quantity)) = manual_quantity(value, *quantity, currency, denominations)?
+        {
+            quantities.insert(denomination.clone(), quantity);
         }
         let inputs = value_inputs(value, source)?;
         let mut quantity_parts = BTreeMap::<String, Vec<Decimal>>::new();
@@ -1004,6 +1038,27 @@ pub(crate) async fn store_after_close(
             }
         }
     }
+    Ok(())
+}
+
+/// Clears what every transfer reading `period_id` stored at its close, now
+/// that the year is open again, so the years it opens calculate live until it
+/// closes once more.
+pub(crate) async fn clear_after_reopen(
+    tx: &mut Transaction<'_, Postgres>,
+    period_id: i64,
+) -> Result<(), Status> {
+    sqlx::query(
+        r#"UPDATE accounting_carry_forward_destinations
+           SET stored_amount = NULL, stored_quantity = NULL, stored_from = NULL, stored_at = NULL
+           WHERE stored_at IS NOT NULL
+             AND value_id IN (SELECT id FROM accounting_carry_forward_values
+                              WHERE transfer_id IN (SELECT id FROM accounting_carry_forward_transfers WHERE source_period_id = $1))"#,
+    )
+    .bind(period_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(write_error)?;
     Ok(())
 }
 
@@ -1417,6 +1472,53 @@ mod tests {
             resolved.left_quantities,
             BTreeMap::from([((path(&["221"]), "CZK".to_string()), Decimal::from(15_000))])
         );
+    }
+
+    fn manual(quantity: Option<i64>, first: &[&str], second: &[&str]) -> Transfer {
+        let entered = Value::Manual { amount: Decimal::from(1000), quantity: quantity.map(Decimal::from) };
+        transfer(vec![value(1, entered, vec![
+            destination(1, first, Share::Percent(Decimal::from(40))),
+            destination(2, second, Share::Rest),
+        ])])
+    }
+
+    fn kept_in() -> BTreeMap<Vec<String>, String> {
+        BTreeMap::from([
+            (path(&["211"]), "EUR".to_string()),
+            (path(&["221", "01"]), "CZK".to_string()),
+            (path(&["221", "02"]), "CZK".to_string()),
+            (path(&["222"]), "USD".to_string()),
+        ])
+    }
+
+    #[test]
+    fn a_manual_quantity_splits_over_destinations_kept_in_its_currency() {
+        let rules = manual(Some(25_000), &["221", "01"], &["221", "02"]);
+
+        let resolved = resolve(&rules, &source(&[]), "EUR", &kept_in()).unwrap();
+
+        let czk = |amount: i64| money_from_decimal(Decimal::from(amount), "CZK").unwrap();
+        assert_eq!(
+            resolved.lines.iter().map(|line| line.quantity).collect::<Vec<_>>(),
+            vec![Some(czk(10_000)), Some(czk(15_000))]
+        );
+        assert!(resolved.left_quantities.is_empty());
+    }
+
+    #[test]
+    fn a_manual_quantity_needs_destinations_kept_in_one_foreign_currency() {
+        let refused = [
+            manual(Some(500), &["211"], &["211"]),
+            manual(Some(500), &["211"], &["221", "01"]),
+            manual(None, &["221", "01"], &["221", "02"]),
+            manual(None, &["211"], &["221", "01"]),
+            manual(Some(500), &["221", "01"], &["222"]),
+        ];
+        for rules in refused {
+            let error = resolve(&rules, &source(&[]), "EUR", &kept_in()).err().unwrap();
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        }
+        assert!(resolve(&manual(None, &["211"], &["211"]), &source(&[]), "EUR", &kept_in()).is_ok());
     }
 
     #[test]
