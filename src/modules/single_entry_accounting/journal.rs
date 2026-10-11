@@ -6,8 +6,8 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::model::{self, StoredChoice};
-use super::posting::{Kind, Line, Plan, Posting, Target};
+use super::model;
+use super::posting::{Flow, Kind, Line, Plan, Posting, Target};
 use super::storage::{self, Operation, Period, RequestKey, Source};
 
 /// The header of a posting the engine writes.
@@ -150,10 +150,10 @@ async fn line_from_api(
     );
     if (!has_item && !input.item_id.is_empty())
         || (target != LineTarget::Transit && !input.transfer_reference.is_empty())
-        || (target != LineTarget::TaxCategory && input.category != 0)
+        || (target != LineTarget::Category && !input.category_id.is_empty())
     {
         return Err(Status::invalid_argument(
-            "A posting line names only the book item or tax category it moves",
+            "A posting line names only the book item or category it moves",
         ));
     }
     let (target, currency, unit) = match target {
@@ -182,11 +182,17 @@ async fn line_from_api(
             let item = storage::register_item(connection, schema, id, None).await?;
             (Target::Register(id), "EUR".into(), Some(item.quantity_unit))
         }
-        LineTarget::TaxCategory => (
-            Target::Category(model::choice(input.category, "tax category")?),
-            "EUR".into(),
-            None,
-        ),
+        LineTarget::Category => {
+            let id = model::id(&input.category_id, "category")?;
+            let category = storage::category(connection, schema, id).await?;
+            if category.archived {
+                return Err(Status::failed_precondition(
+                    "The category is archived; select a current category",
+                ));
+            }
+            let kind = model::choice(category.kind, "category kind")?;
+            (Target::Category(id, Flow::from_api(kind)?), "EUR".into(), None)
+        }
         LineTarget::Unspecified => {
             return Err(Status::invalid_argument("Select what the line moves"));
         }
@@ -225,7 +231,7 @@ impl Item<'_> {
             Target::Transit(reference) => Some(Item::Reference(reference)),
             Target::Obligation(id) => Some(Item::Id("obligation_id", *id)),
             Target::Register(id) => Some(Item::Id("register_item_id", *id)),
-            Target::Category(_) => None,
+            Target::Category(..) => None,
         }
     }
 
@@ -355,17 +361,17 @@ pub(super) async fn insert(
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for line in posting.lines() {
-        let (cash, transit, obligation, register, category) = match line.target() {
-            Target::Cash(id) => (Some(*id), None, None, None, None),
-            Target::Transit(reference) => (None, Some(reference.as_str()), None, None, None),
-            Target::Obligation(id) => (None, None, Some(*id), None, None),
-            Target::Register(id) => (None, None, None, Some(*id), None),
-            Target::Category(category) => (None, None, None, None, Some(category.storage())),
+        let (cash, transit, obligation, register, category) = match *line.target() {
+            Target::Cash(id) => (Some(id), None, None, None, None),
+            Target::Transit(ref reference) => (None, Some(reference.as_str()), None, None, None),
+            Target::Obligation(id) => (None, None, Some(id), None, None),
+            Target::Register(id) => (None, None, None, Some(id), None),
+            Target::Category(id, _) => (None, None, None, None, Some(id)),
         };
         let amount = line.foreign().map_or(line.amount_eur(), |foreign| foreign.amount);
         sqlx::query(
             "INSERT INTO single_entry_posting_lines
-                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category, amount, amount_eur, quantity)
+                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category_id, amount, amount_eur, quantity)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
             .bind(amount).bind(line.amount_eur()).bind(line.quantity())
@@ -404,7 +410,7 @@ async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> R
             "quantity < 0 OR amount_eur < 0",
             "The posting would create a negative register quantity or value; check its date and later postings",
         ),
-        Target::Transit(_) | Target::Category(_) => return Ok(()),
+        Target::Transit(_) | Target::Category(..) => return Ok(()),
     };
     if item.ever(connection, schema, condition).await? {
         return Err(Status::failed_precondition(message));

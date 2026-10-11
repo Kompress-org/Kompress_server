@@ -1,8 +1,8 @@
 -- Single-entry books post general lines, the counterpart of double-entry
 -- journal lines. A posting moves cash and bank accounts, money in transit,
--- receivables and payables, register items and tax categories by signed
--- amounts; it does not record which business event it is. Rules per posting
--- kind are checked in Rust. Existing book data is not converted.
+-- receivables and payables, register items and income and expense categories
+-- by signed amounts; it does not record which business event it is. Rules per
+-- posting kind are checked in Rust. Existing book data is not converted.
 UPDATE table_definitions SET deleted = TRUE
 WHERE canonical_table_name IN ('single_entry_journal', 'single_entry_allocations',
                                'single_entry_register_movements', 'single_entry_obligation_valuations');
@@ -36,6 +36,32 @@ ALTER TABLE single_entry_obligations
     DROP COLUMN exchange_rate,
     DROP COLUMN exchange_rate_evidence,
     DROP COLUMN opening_period_id;
+
+-- The profile's income and expense categories, the counterpart of double-entry
+-- revenue and expense accounts. `statement_item` is the statement line the
+-- category feeds; 0 keeps it outside the tax base.
+CREATE TABLE single_entry_categories (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    statement_item INTEGER NOT NULL DEFAULT 0,
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Names identify categories to people, also under concurrent writers.
+    UNIQUE (schema_id, name),
+    UNIQUE (schema_id, id)
+);
+
+CREATE TABLE single_entry_category_history (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    category_id BIGINT NOT NULL,
+    snapshot JSONB NOT NULL,
+    changed_by UUID NOT NULL REFERENCES users(id),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (schema_id, category_id) REFERENCES single_entry_categories(schema_id, id)
+);
 
 CREATE TABLE single_entry_postings (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -77,16 +103,18 @@ CREATE TABLE single_entry_posting_lines (
     transfer_reference TEXT,
     obligation_id BIGINT,
     register_item_id BIGINT,
-    category TEXT,
+    category_id BIGINT,
     amount NUMERIC NOT NULL,
     amount_eur NUMERIC NOT NULL,
     quantity NUMERIC,
     FOREIGN KEY (schema_id, posting_id) REFERENCES single_entry_postings(schema_id, id),
     FOREIGN KEY (schema_id, cash_account_id) REFERENCES single_entry_cash_accounts(schema_id, id),
     FOREIGN KEY (schema_id, obligation_id) REFERENCES single_entry_obligations(schema_id, id),
-    FOREIGN KEY (schema_id, register_item_id) REFERENCES single_entry_register_items(schema_id, id)
+    FOREIGN KEY (schema_id, register_item_id) REFERENCES single_entry_register_items(schema_id, id),
+    FOREIGN KEY (schema_id, category_id) REFERENCES single_entry_categories(schema_id, id)
 );
 CREATE INDEX single_entry_posting_lines_posting ON single_entry_posting_lines (schema_id, posting_id);
 CREATE INDEX single_entry_posting_lines_cash_account ON single_entry_posting_lines (schema_id, cash_account_id) WHERE cash_account_id IS NOT NULL;
 CREATE INDEX single_entry_posting_lines_obligation ON single_entry_posting_lines (schema_id, obligation_id) WHERE obligation_id IS NOT NULL;
 CREATE INDEX single_entry_posting_lines_register_item ON single_entry_posting_lines (schema_id, register_item_id) WHERE register_item_id IS NOT NULL;
+CREATE INDEX single_entry_posting_lines_category ON single_entry_posting_lines (schema_id, category_id) WHERE category_id IS NOT NULL;

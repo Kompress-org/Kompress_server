@@ -147,6 +147,55 @@ pub(super) async fn save_cash_account(
     Ok(account)
 }
 
+/// Saves an income or expense category. A category keeps its kind once
+/// postings use it; its name and statement line may change, and closed
+/// periods keep the figures they were closed with.
+pub(super) async fn save_category(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::SaveCategoryRequest,
+) -> Result<api::Category, Status> {
+    let input = request
+        .category
+        .ok_or_else(|| Status::invalid_argument("An income or expense category is required"))?;
+    let id = model::optional_id(&input.id, "category")?;
+    let kind: api::CategoryKind = model::choice(input.kind, "category kind")?;
+    model::category_statement_item(kind, input.statement_item)?;
+    let name = model::text(&input.name, "category name", true, 256)?;
+    if let Some(id) = id {
+        if storage::category(connection, schema, id).await?.kind != input.kind {
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND category_id = $2)")
+                .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            if used {
+                return Err(Status::failed_precondition(
+                    "A category with postings must remain income or expense; create another category",
+                ));
+            }
+        }
+    }
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
+        .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if taken {
+        return Err(Status::already_exists("Another category already has this name"));
+    }
+    let id = if let Some(id) = id {
+        sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        id
+    } else {
+        sqlx::query_scalar("INSERT INTO single_entry_categories (schema_id, name, kind, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+            .bind(schema).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
+    };
+    let category = storage::category(connection, schema, id).await?;
+    sqlx::query("INSERT INTO single_entry_category_history (schema_id, category_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(id).bind(serde_json::to_value(&category).map_err(crate::error::internal)?).bind(actor)
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(category)
+}
+
 pub(super) async fn save_register_item(
     connection: &mut PgConnection,
     schema: i64,
@@ -206,6 +255,7 @@ pub(super) async fn workspace(
         periods,
         settings: Some(settings(connection, schema).await?),
         comparatives: match selected { Some(period) => super::statements::comparatives(connection, schema, period.id).await?, None => None },
+        categories: storage::categories(connection, schema).await?,
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(

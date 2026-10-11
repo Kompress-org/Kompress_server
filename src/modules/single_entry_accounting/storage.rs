@@ -8,7 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
-use super::posting::{self, Line, Target};
+use super::posting::{self, Flow, Line, Target};
 use crate::column_types::stored_decimal;
 
 pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result<i64, Status> {
@@ -216,6 +216,29 @@ pub(super) async fn cash_account(
     })
 }
 
+pub(super) fn category_from_row(row: &PgRow) -> Result<api::Category, Status> {
+    Ok(api::Category {
+        id: id_text(row, "id")?,
+        name: field(row, "name")?,
+        kind: api::CategoryKind::from_storage(&field::<String>(row, "kind")?)? as i32,
+        statement_item: field(row, "statement_item")?,
+        archived: field(row, "archived")?,
+    })
+}
+
+pub(super) async fn category(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::Category, Status> {
+    let row = sqlx::query("SELECT id, name, kind, statement_item, archived FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
+    category_from_row(&row)
+}
+
+pub(super) async fn categories(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::Category>, Status> {
+    sqlx::query("SELECT id, name, kind, statement_item, archived FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
+        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
+        .iter().map(category_from_row).collect()
+}
+
 /// The lines of a posting as the engine reads them.
 pub(super) async fn lines(
     connection: &mut PgConnection,
@@ -223,11 +246,13 @@ pub(super) async fn lines(
     posting_id: i64,
 ) -> Result<Vec<Line>, Status> {
     let rows = sqlx::query(
-        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category,
-                line.amount, line.amount_eur, line.quantity, COALESCE(account.currency, obligation.currency, 'EUR') AS currency
+        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category_id,
+                category.kind AS category_kind, line.amount, line.amount_eur, line.quantity,
+                COALESCE(account.currency, obligation.currency, 'EUR') AS currency
          FROM single_entry_posting_lines line
          LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
          LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
+         LEFT JOIN single_entry_categories category ON category.schema_id = line.schema_id AND category.id = line.category_id
          WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id",
     ).bind(schema).bind(posting_id).fetch_all(connection).await.map_err(crate::error::internal)?;
     rows.iter().map(|row| {
@@ -236,13 +261,16 @@ pub(super) async fn lines(
             field::<Option<String>>(row, "transfer_reference")?,
             field::<Option<i64>>(row, "obligation_id")?,
             field::<Option<i64>>(row, "register_item_id")?,
-            field::<Option<String>>(row, "category")?,
+            field::<Option<i64>>(row, "category_id")?,
         ) {
             (Some(id), None, None, None, None) => Target::Cash(id),
             (None, Some(reference), None, None, None) => Target::Transit(reference),
             (None, None, Some(id), None, None) => Target::Obligation(id),
             (None, None, None, Some(id), None) => Target::Register(id),
-            (None, None, None, None, Some(category)) => Target::Category(api::TaxCategory::from_storage(&category)?),
+            (None, None, None, None, Some(id)) => {
+                let kind = api::CategoryKind::from_storage(&field::<String>(row, "category_kind")?)?;
+                Target::Category(id, Flow::from_api(kind)?)
+            }
             _ => return Err(Status::data_loss("A single-entry posting line has no single target")),
         };
         let mut line = Line::new(target, amount(row, "amount_eur")?)?;
@@ -269,7 +297,7 @@ pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
         Target::Transit(reference) => { result.target = api::LineTarget::Transit as i32; result.transfer_reference = reference.clone(); }
         Target::Obligation(id) => { result.target = api::LineTarget::Obligation as i32; result.item_id = id.to_string(); }
         Target::Register(id) => { result.target = api::LineTarget::RegisterItem as i32; result.item_id = id.to_string(); }
-        Target::Category(category) => { result.target = api::LineTarget::TaxCategory as i32; result.category = *category as i32; }
+        Target::Category(id, _) => { result.target = api::LineTarget::Category as i32; result.category_id = id.to_string(); }
     }
     result
 }

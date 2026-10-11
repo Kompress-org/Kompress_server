@@ -97,6 +97,26 @@ mod single_entry_scenarios {
             })).await.unwrap().into_inner()
         }
 
+        async fn category(&self, name: &str, kind: book::CategoryKind, item: book::StatementItem) -> String {
+            self.service.save_category(self.request(book::SaveCategoryRequest {
+                profile_name: self.profile.clone(), category: Some(book::Category {
+                    name: name.into(), kind: kind as i32, statement_item: item as i32, ..Default::default()
+                }),
+            })).await.unwrap().into_inner().id
+        }
+
+        /// The categories of the scenarios, created as the client's standard set would be.
+        async fn categories(&self) -> Categories {
+            use book::{CategoryKind as C, StatementItem as S};
+            Categories {
+                goods_sales: self.category("Goods sales", C::Income, S::GoodsSales).await,
+                products_and_services: self.category("Products and services", C::Income, S::ProductsAndServices).await,
+                other_income: self.category("Other taxable income", C::Income, S::OtherIncome).await,
+                services: self.category("Services", C::Expense, S::Services).await,
+                other_expense: self.category("Other deductible expense", C::Expense, S::OtherExpense).await,
+            }
+        }
+
         async fn post(&self, input: book::Posting) -> book::Posting {
             self.service.post(self.request(book::PostRequest {
                 profile_name: self.profile.clone(), request_key: Uuid::new_v4().to_string(), posting: Some(input),
@@ -133,8 +153,16 @@ mod single_entry_scenarios {
         }
     }
 
-    fn category(category: book::TaxCategory, amount: &str) -> book::PostingLine {
-        book::PostingLine { target: book::LineTarget::TaxCategory as i32, category: category as i32, amount_eur: amount.into(), ..Default::default() }
+    struct Categories {
+        goods_sales: String,
+        products_and_services: String,
+        other_income: String,
+        services: String,
+        other_expense: String,
+    }
+
+    fn category(id: &str, amount: &str) -> book::PostingLine {
+        book::PostingLine { target: book::LineTarget::Category as i32, category_id: id.into(), amount_eur: amount.into(), ..Default::default() }
     }
 
     fn cash(account: &str, amount: &str) -> book::PostingLine {
@@ -160,11 +188,12 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn refunds_are_corrected_at_closing_and_closed_statements_remain_unchanged() {
-        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S};
         scenario(|fixture| async move {
+        let t = fixture.categories().await;
         let prior = fixture.period("2025-01-01", "2025-12-31").await;
         let bank = fixture.account("EUR bank", "EUR", S::BankBalances).await;
-        fixture.post(posting(&prior, "2025-06-01", K::Ordinary, vec![cash(&bank.id, "100"), category(T::GoodsSales, "100")])).await;
+        fixture.post(posting(&prior, "2025-06-01", K::Ordinary, vec![cash(&bank.id, "100"), category(&t.goods_sales, "100")])).await;
         let prior_closed = fixture.close(&fixture.preview(&prior).await).await.unwrap();
         assert!(prior_closed.r#final);
         assert_eq!(amount(&prior_closed.income_and_expenses, S::TotalIncome), "100");
@@ -174,15 +203,15 @@ mod single_entry_scenarios {
         })).await.unwrap_err().code(), Code::FailedPrecondition);
 
         let current = fixture.period("2026-01-01", "2026-12-31").await;
-        fixture.post(posting(&current, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-40"), category(T::GoodsSales, "-40")])).await;
-        fixture.post(posting(&current, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(T::Services, "-20")])).await;
+        fixture.post(posting(&current, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-40"), category(&t.goods_sales, "-40")])).await;
+        fixture.post(posting(&current, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(&t.services, "-20")])).await;
         let before = fixture.preview(&current).await;
         assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
         assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
         // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
         fixture.post(posting(&current, "2026-12-31", K::Closing, vec![
-            category(T::GoodsSales, "40"), category(T::OtherDeductibleExpense, "40"),
-            category(T::Services, "20"), category(T::OtherTaxableIncome, "20"),
+            category(&t.goods_sales, "40"), category(&t.other_expense, "40"),
+            category(&t.services, "20"), category(&t.other_income, "20"),
         ])).await;
         assert_eq!(fixture.close(&before).await.unwrap_err().code(), Code::Aborted);
         let closed = fixture.close(&fixture.preview(&current).await).await.unwrap();
@@ -198,13 +227,14 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn negative_categories_close_without_reclassification_and_preserve_signed_amounts() {
-        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S};
         scenario(|fixture| async move {
+        let t = fixture.categories().await;
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let bank = fixture.account("Bank", "EUR", S::BankBalances).await;
-        fixture.post(posting(&period, "2026-01-02", K::Ordinary, vec![cash(&bank.id, "1000"), category(T::ProductsAndServices, "1000")])).await;
-        fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-50"), category(T::GoodsSales, "-50")])).await;
-        fixture.post(posting(&period, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(T::Services, "-20")])).await;
+        fixture.post(posting(&period, "2026-01-02", K::Ordinary, vec![cash(&bank.id, "1000"), category(&t.products_and_services, "1000")])).await;
+        fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-50"), category(&t.goods_sales, "-50")])).await;
+        fixture.post(posting(&period, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(&t.services, "-20")])).await;
         let preview = fixture.preview(&period).await;
         assert_eq!(amount(&preview.income_and_expenses, S::GoodsSales), "-50");
         assert_eq!(amount(&preview.income_and_expenses, S::Services), "-20");
@@ -225,8 +255,9 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn currencies_transit_comparatives_and_next_year_preserve_separate_balances() {
-        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S};
         scenario(|fixture| async move {
+        let t = fixture.categories().await;
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let bank = fixture.account("EUR", "EUR", S::BankBalances).await;
         let usd = fixture.account("USD", "USD", S::BankBalances).await;
@@ -260,6 +291,7 @@ mod single_entry_scenarios {
             profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), period_id: period.id.clone(),
             target: book::LineTarget::CashAccount as i32, item_id: usd.id.clone(), exchange_rate: "1".into(),
             exchange_rate_evidence: "Closing rate evidence".into(), document_number: "FX-2026".into(), description: "Closing-rate valuation".into(),
+            gain_category_id: t.other_income.clone(), loss_category_id: t.other_expense.clone(),
         })).await.unwrap().into_inner();
         assert_eq!(valuation.lines.len(), 2);
         let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
@@ -275,7 +307,7 @@ mod single_entry_scenarios {
         let next = fixture.period("2027-01-01", "2027-12-31").await;
         fixture.post(posting(&next, "2027-01-02", K::Ordinary, vec![cash(&deposit.id, "100"), transit("YEAR-END", "-100")])).await;
         // A fee charged on the transfer leaves the transit only through its classification.
-        let corrected = fixture.post(posting(&next, "2027-02-01", K::Ordinary, vec![transit("YEAR-END", "-5"), category(T::Services, "5")])).await;
+        let corrected = fixture.post(posting(&next, "2027-02-01", K::Ordinary, vec![transit("YEAR-END", "-5"), category(&t.services, "5")])).await;
         let after = fixture.preview(&next).await;
         assert_eq!(after.transfers_in_transit_eur, "-5");
         assert_eq!(amount(&after.income_and_expenses, S::TotalIncome), "0");
@@ -318,12 +350,13 @@ mod single_entry_scenarios {
             fields.push(book::WorkflowMapping { field: F::Kind as i32, value: constant(&(book::PostingKind::Ordinary as i32).to_string()) });
             fields.push(book::WorkflowMapping { field: F::Document as i32, value: Some(book::WorkflowValue { column_id: column("Receipt number"), ..Default::default() }) });
             let gross = || Some(book::WorkflowValue { column_id: column("Gross amount"), ..Default::default() });
+            let sales = fixture.category("Products and services", book::CategoryKind::Income, S::ProductsAndServices).await;
             fixture.configure_workflow(book::TableWorkflow {
                     table_id: table_id.to_string(), enabled: true, operation: book::WorkflowOperation::Post as i32,
                     posting_column_id: column("Post"), fields,
                     lines: vec![
                         book::WorkflowLine { target: book::LineTarget::CashAccount as i32, item: constant(&bank.id), amount_eur: gross(), ..Default::default() },
-                        book::WorkflowLine { target: book::LineTarget::TaxCategory as i32, category: book::TaxCategory::ProductsAndServices as i32, amount_eur: gross(), ..Default::default() },
+                        book::WorkflowLine { target: book::LineTarget::Category as i32, category_id: sales.clone(), amount_eur: gross(), ..Default::default() },
                     ], ..Default::default()
             }).await;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(32);

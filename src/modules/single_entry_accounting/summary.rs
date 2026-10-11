@@ -86,7 +86,7 @@ pub(super) async fn summary(
          FROM single_entry_posting_lines line
          JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          LEFT JOIN single_entry_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
-         WHERE line.schema_id = $1 AND line.category IS NULL AND posting.booked_on <= $3",
+         WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
     ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let mut cash: BTreeMap<i64, Item> = BTreeMap::new();
     let mut transit: BTreeMap<String, Item> = BTreeMap::new();

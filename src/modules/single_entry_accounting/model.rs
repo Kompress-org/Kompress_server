@@ -29,13 +29,7 @@ macro_rules! stored_choice {
 
 stored_choice!(PeriodState { Open => "open", Closed => "closed" });
 stored_choice!(CashAccountKind { Cash => "cash", Bank => "bank" });
-stored_choice!(TaxCategory {
-    GoodsSales => "goods_sales", ProductsAndServices => "products_and_services", OtherTaxableIncome => "other_taxable_income",
-    StockPurchases => "stock_purchases", Services => "services", Wages => "wages",
-    InsuranceAndContributions => "insurance_and_contributions", SocialFund => "social_fund",
-    OtherDeductibleExpense => "other_deductible_expense", NonTaxableIncome => "non_taxable_income",
-    NonDeductibleExpense => "non_deductible_expense",
-});
+stored_choice!(CategoryKind { Income => "income", Expense => "expense" });
 stored_choice!(ObligationKind { Receivable => "receivable", Payable => "payable" });
 stored_choice!(ObligationClass {
     Trade => "trade", Loan => "loan", Advance => "advance", Employment => "employment", Tax => "tax", Other => "other",
@@ -137,49 +131,29 @@ pub(super) fn prorate(amount: Decimal, numerator: Decimal, denominator: Decimal)
     Ok(*result.amount())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Flow {
-    Income,
-    Expense,
-}
-
-pub(super) fn category_flow(category: api::TaxCategory) -> Result<Flow, Status> {
-    use api::TaxCategory::*;
-    match category {
-        GoodsSales | ProductsAndServices | OtherTaxableIncome | NonTaxableIncome => {
-            Ok(Flow::Income)
-        }
-        StockPurchases
-        | Services
-        | Wages
-        | InsuranceAndContributions
-        | SocialFund
-        | OtherDeductibleExpense
-        | NonDeductibleExpense => Ok(Flow::Expense),
-        Unspecified => Err(Status::invalid_argument("Select a tax category")),
+/// The statement line an income or expense category feeds, or `None` when it
+/// stays outside the tax base.
+pub(super) fn category_statement_item(kind: api::CategoryKind, value: i32) -> Result<Option<api::StatementItem>, Status> {
+    use api::StatementItem as Item;
+    if value == Item::Unspecified as i32 {
+        return Ok(None);
     }
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct Allocation {
-    pub category: api::TaxCategory,
-    pub amount: Decimal,
-}
-
-impl Allocation {
-    pub(super) fn cash_effect(&self) -> Result<Decimal, Status> {
-        Ok(match category_flow(self.category)? {
-            Flow::Income => self.amount,
-            Flow::Expense => -self.amount,
-        })
+    let item: Item = choice(value, "statement item")?;
+    let valid = match kind {
+        api::CategoryKind::Income => matches!(item, Item::GoodsSales | Item::ProductsAndServices | Item::OtherIncome),
+        api::CategoryKind::Expense => matches!(
+            item,
+            Item::StockPurchases | Item::Services | Item::Wages | Item::InsuranceAndContributions
+                | Item::SocialFundExpense | Item::OtherExpense
+        ),
+        api::CategoryKind::Unspecified => false,
+    };
+    if !valid {
+        return Err(Status::invalid_argument(
+            "An income category feeds an income line and an expense category an expense line of the statement",
+        ));
     }
-
-    pub(super) fn to_proto(&self) -> api::Allocation {
-        api::Allocation {
-            category: self.category as i32,
-            amount_eur: self.amount.normalize().to_string(),
-        }
-    }
+    Ok(Some(item))
 }
 
 #[cfg(test)]
@@ -188,12 +162,24 @@ mod tests {
 
     #[test]
     fn boundaries_reject_unknown_choices_and_fractional_cents() {
-        assert!(choice::<api::TaxCategory>(999, "tax category").is_err());
-        assert!(choice::<api::TaxCategory>(0, "tax category").is_err());
+        assert!(choice::<api::CategoryKind>(999, "category kind").is_err());
+        assert!(choice::<api::CategoryKind>(0, "category kind").is_err());
         assert!(eur("0.001").is_err());
         assert!(currency_amount("0.5", "JPY").is_err());
         assert!(id("9007199254740993", "record").is_ok());
         assert!(id("9223372036854775808", "record").is_err());
         assert!(converted(Decimal::MAX, Decimal::from(2)).is_err());
+    }
+
+    #[test]
+    fn categories_feed_only_statement_lines_of_their_own_side() {
+        use api::{CategoryKind as Kind, StatementItem as Item};
+        assert_eq!(category_statement_item(Kind::Income, 0).unwrap(), None);
+        assert_eq!(category_statement_item(Kind::Expense, Item::Services as i32).unwrap(), Some(Item::Services));
+        assert_eq!(category_statement_item(Kind::Income, Item::OtherIncome as i32).unwrap(), Some(Item::OtherIncome));
+        assert!(category_statement_item(Kind::Income, Item::Services as i32).is_err());
+        assert!(category_statement_item(Kind::Expense, Item::TotalExpense as i32).is_err());
+        assert!(category_statement_item(Kind::Expense, Item::Cash as i32).is_err());
+        assert!(category_statement_item(Kind::Income, 999).is_err());
     }
 }

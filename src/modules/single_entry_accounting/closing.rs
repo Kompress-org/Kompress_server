@@ -6,14 +6,15 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::journal::{self, Header};
-use super::posting::{Kind, Line, Plan, Target};
+use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
 
 /// Values a foreign cash account or obligation at the closing rate on the
 /// period's closing date (§ 8(4) of the decree). An exchange difference on
-/// cash is other taxable income or other deductible expense; a receivable or
-/// payable changes its EUR value only. A zero difference is recorded too.
+/// cash goes to the requested income category for a gain or expense category
+/// for a loss; a receivable or payable changes its EUR value only. A zero
+/// difference is recorded too.
 pub(super) async fn revalue(
     connection: &mut PgConnection,
     schema: i64,
@@ -69,12 +70,22 @@ pub(super) async fn revalue(
     let difference = model::add(model::converted(balance, rate)?, -balance_eur)?;
     let mut lines = vec![Line::new(target.clone(), difference)?.with_foreign(&currency, Decimal::ZERO)?];
     if matches!(target, Target::Cash(_)) && !difference.is_zero() {
-        let category = if difference > Decimal::ZERO {
-            api::TaxCategory::OtherTaxableIncome
+        let (value, flow) = if difference > Decimal::ZERO {
+            (&request.gain_category_id, Flow::Income)
         } else {
-            api::TaxCategory::OtherDeductibleExpense
+            (&request.loss_category_id, Flow::Expense)
         };
-        lines.push(Line::new(Target::Category(category), difference.abs())?);
+        let id = model::id(value, "exchange difference category")?;
+        let category = storage::category(connection, schema, id).await?;
+        if category.archived || Flow::from_api(model::choice(category.kind, "category kind")?)? != flow {
+            return Err(Status::invalid_argument(
+                "Select a current income category for an exchange gain and an expense category for a loss",
+            ));
+        }
+        lines.push(Line::new(Target::Category(id, flow), difference.abs())?);
+    } else if !request.gain_category_id.is_empty() || !request.loss_category_id.is_empty() {
+        model::optional_id(&request.gain_category_id, "exchange gain category")?;
+        model::optional_id(&request.loss_category_id, "exchange loss category")?;
     }
     let posting = Plan::new(lines).validate(Kind::Revaluation)?;
     let header = Header {

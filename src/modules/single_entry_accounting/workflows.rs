@@ -19,7 +19,7 @@ pub(super) async fn authorize(connection: &mut PgConnection, schema: i64, role: 
 
 pub(super) async fn execute(connection: &mut PgConnection, schema: i64, role: &str, actor: Uuid, profile: &str, command: api::AccountingCommand) -> Result<api::AccountingResult, Status> {
     let operation = command.operation.ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
-    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_obligations", "single_entry_postings", "single_entry_register_items"] {
+    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_categories", "single_entry_obligations", "single_entry_postings", "single_entry_register_items"] {
         authorize(connection, schema, role, table, action::READ).await?;
     }
     let output = match operation {
@@ -116,14 +116,14 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
     for line in &workflow.lines {
         use api::LineTarget as Target;
         let target: Target = model::choice(line.target, "line target")?;
-        let category = line.category != 0;
-        if category { model::choice::<api::TaxCategory>(line.category, "tax category")?; }
+        // The category row itself is checked when the posting is recorded.
+        let category = model::optional_id(&line.category_id, "category")?.is_some();
         match target {
-            Target::TaxCategory if !category || line.item.is_some() => return Err(Status::invalid_argument("A tax category line names its category and no book item")),
-            Target::TaxCategory => {}
+            Target::Category if !category || line.item.is_some() => return Err(Status::invalid_argument("A category line names its category and no book item")),
+            Target::Category => {}
             // The obligation saved by this workflow is the default item of its lines.
             Target::Obligation if operation == api::WorkflowOperation::SaveObligation && line.item.is_none() && !category => {}
-            _ if category => return Err(Status::invalid_argument("Only a tax category line names a category")),
+            _ if category => return Err(Status::invalid_argument("Only a category line names a category")),
             _ => validate_value(line.item.as_ref())?,
         }
         if line.amount_eur.is_none() && line.quantity.is_none() { return Err(Status::invalid_argument("Bind the EUR amount or quantity of every posting line")); }
@@ -196,7 +196,7 @@ fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) ->
             target: line.target,
             item_id: if transit { String::new() } else { item.clone() },
             transfer_reference: if transit { item } else { String::new() },
-            category: line.category,
+            category_id: line.category_id.clone(),
             amount_eur: if amount_eur.is_empty() { "0".into() } else { amount_eur },
             amount,
             quantity,

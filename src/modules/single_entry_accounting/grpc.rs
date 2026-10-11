@@ -194,6 +194,34 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
+    async fn save_category(
+        &self,
+        request: Request<api::SaveCategoryRequest>,
+    ) -> Result<Response<api::Category>, Status> {
+        let operation = save_action(
+            request
+                .get_ref()
+                .category
+                .as_ref()
+                .map(|value| value.id.as_str()),
+        );
+        let (_, actor) = self.authorize(
+            &request,
+            &request.get_ref().profile_name,
+            &[
+                ("single_entry_categories", action::READ),
+                ("single_entry_categories", operation),
+            ],
+        )
+        .await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = books::save_category(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_categories", &result.id)]).await?;
+        Ok(Response::new(result))
+    }
+
     async fn post(
         &self,
         request: Request<api::PostRequest>,

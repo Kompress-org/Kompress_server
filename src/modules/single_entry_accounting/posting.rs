@@ -1,6 +1,6 @@
 //! Policy-neutral single-entry postings, the counterpart of the double-entry
-//! `PostingLine` and `PostingPlan`. A line moves one book item or one tax
-//! category by a signed EUR amount; a posting does not know which business
+//! `PostingLine` and `PostingPlan`. A line moves one book item or one income
+//! or expense category by a signed EUR amount; a posting does not know which business
 //! event it records.
 //!
 //! Single-entry has no full balance identity: books other than money change
@@ -20,7 +20,24 @@ use tonic::Status;
 
 use crate::column_types::money::require_iso_currency_code;
 
-use super::model::{self, Allocation};
+use super::model;
+
+/// Whether a category counts as income or expense in the result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Flow {
+    Income,
+    Expense,
+}
+
+impl Flow {
+    pub(super) fn from_api(kind: api::CategoryKind) -> Result<Self, Status> {
+        match kind {
+            api::CategoryKind::Income => Ok(Self::Income),
+            api::CategoryKind::Expense => Ok(Self::Expense),
+            api::CategoryKind::Unspecified => Err(Status::invalid_argument("Select income or expense")),
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -30,8 +47,8 @@ pub(super) enum Target {
     Transit(String),
     Obligation(i64),
     Register(i64),
-    /// A positive amount increases the category.
-    Category(api::TaxCategory),
+    /// An income or expense category; a positive amount increases it.
+    Category(i64, Flow),
 }
 
 impl Target {
@@ -74,9 +91,6 @@ impl Line {
                 return Err(Status::invalid_argument(
                     "Money in transit needs a transfer reference",
                 ));
-            }
-            Target::Category(category) => {
-                model::category_flow(*category)?;
             }
             _ => {}
         }
@@ -172,19 +186,22 @@ impl Plan {
         let mut money = Decimal::ZERO;
         let mut result = Decimal::ZERO;
         for line in &self.lines {
-            if let Target::Category(category) = line.target {
-                if !categories.insert(category) {
+            if let Target::Category(id, flow) = line.target {
+                if !categories.insert(id) {
                     return Err(Status::invalid_argument(
-                        "A tax category may appear only once per posting",
+                        "A category may appear only once per posting",
                     ));
                 }
-                let effect = Allocation { category, amount: line.amount_eur }.cash_effect()?;
+                let effect = match flow {
+                    Flow::Income => line.amount_eur,
+                    Flow::Expense => -line.amount_eur,
+                };
                 result = model::add(result, effect)?;
             } else if line.target.is_money() {
                 money = model::add(money, line.amount_eur)?;
             }
         }
-        let items = || self.lines.iter().filter(|line| !matches!(line.target, Target::Category(_)));
+        let items = || self.lines.iter().filter(|line| !matches!(line.target, Target::Category(..)));
         match kind {
             Kind::Ordinary => {}
             Kind::Opening => {
@@ -223,7 +240,7 @@ impl Plan {
         }
         if matches!(kind, Kind::Ordinary | Kind::Revaluation) && money != result {
             return Err(Status::invalid_argument(
-                "The change in cash, bank and money in transit must equal the income less expense of the tax categories",
+                "The change in cash, bank and money in transit must equal the income less expense of the categories",
             ));
         }
         Ok(Posting { lines: self.lines })
@@ -236,7 +253,7 @@ pub(super) enum Kind {
     Ordinary,
     /// The opening state of a book item in the initial period.
     Opening,
-    /// A change of books or tax categories on the closing date, without money.
+    /// A change of books or categories on the closing date, without money.
     Closing,
     /// The EUR value of a foreign item at the closing rate.
     Revaluation,
@@ -303,15 +320,29 @@ impl Posting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use api::TaxCategory as T;
     use rust_decimal_macros::dec;
+
+    /// Category ids of the tests.
+    #[derive(Clone, Copy)]
+    enum T {
+        GoodsSales = 1,
+        ProductsAndServices = 2,
+        OtherTaxableIncome = 3,
+        StockPurchases = 4,
+        Services = 5,
+        OtherDeductibleExpense = 9,
+    }
 
     fn line(target: Target, amount: Decimal) -> Line {
         Line::new(target, amount).unwrap()
     }
 
     fn category(category: T, amount: Decimal) -> Line {
-        line(Target::Category(category), amount)
+        let flow = match category {
+            T::GoodsSales | T::ProductsAndServices | T::OtherTaxableIncome => Flow::Income,
+            T::StockPurchases | T::Services | T::OtherDeductibleExpense => Flow::Expense,
+        };
+        line(Target::Category(category as i64, flow), amount)
     }
 
     fn post(lines: Vec<Line>) -> Result<Posting, Status> {
@@ -419,7 +450,7 @@ mod tests {
         assert!(line(Target::Cash(1), dec!(1)).with_quantity(dec!(1)).is_err());
         assert!(line(Target::Cash(1), dec!(1)).with_foreign("USD", dec!(0.001)).is_err());
         assert!(Line::new(Target::Cash(1), dec!(0.001)).is_err());
-        assert!(Line::new(Target::Category(T::Unspecified), dec!(1)).is_err());
+        assert!(Flow::from_api(api::CategoryKind::Unspecified).is_err());
     }
 
     #[test]
