@@ -466,20 +466,34 @@ pub(super) async fn reverse(
     let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2")
         .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     let mut reversals = Vec::new();
+    let mut original_reversal = None;
     if let Some(closing) = closing {
         // The closing operation of a reversed posting is corrected on the
-        // closing date of the period that contains the correction, and so is
-        // the posting itself: reversing the closing operation first means no
-        // booking date shows the closing operation without its posting.
-        if booked_on != storage::require_open_date(connection, schema, booked_on).await?.ends_on {
-            return Err(Status::invalid_argument(
-                "A posting completed at closing is corrected on the closing date of an open period",
-            ));
-        }
+        // closing date of the period that contains the correction.
+        let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
+        let moves_items = storage::lines(connection, schema, closing).await?
+            .iter().any(|line| Item::of(line.target()).is_some() && !line.moves_nothing());
         let closing = storage::posting(connection, schema, closing).await?;
-        reversals.push(reverse_one(connection, schema, actor, &closing, booked_on, &document, &reason).await?.1);
+        if moves_items {
+            // A closing operation that moves a book item would stand alone
+            // between the two reversals; both are dated on the closing date
+            // and the closing operation is reversed first.
+            if booked_on != ends_on {
+                return Err(Status::invalid_argument(
+                    "A posting whose closing operation moves a book item is corrected on the closing date of an open period",
+                ));
+            }
+            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+        } else {
+            // Category lines have no balance, so the posting keeps its own correction date.
+            original_reversal = Some(reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?);
+            reversals.push(reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?.1);
+        }
     }
-    let (id, reversal) = reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?;
+    let (id, reversal) = match original_reversal {
+        Some(value) => value,
+        None => reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?,
+    };
     reversals.push(reversal);
     // Balances are checked once both reversals are recorded.
     for reversal in &reversals {

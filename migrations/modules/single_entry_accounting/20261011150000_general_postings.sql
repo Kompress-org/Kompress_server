@@ -47,11 +47,15 @@ CREATE TABLE single_entry_categories (
     kind TEXT NOT NULL,
     statement_item INTEGER NOT NULL DEFAULT 0,
     archived BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Names identify categories to people, also under concurrent writers.
     UNIQUE (schema_id, name),
     UNIQUE (schema_id, id)
 );
+
+CREATE TRIGGER single_entry_categories_bump_revision BEFORE UPDATE ON single_entry_categories
+FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
 
 CREATE TABLE single_entry_category_history (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

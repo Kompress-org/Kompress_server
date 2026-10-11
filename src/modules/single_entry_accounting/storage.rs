@@ -223,18 +223,19 @@ pub(super) fn category_from_row(row: &PgRow) -> Result<api::Category, Status> {
         kind: api::CategoryKind::from_storage(&field::<String>(row, "kind")?)? as i32,
         statement_item: field(row, "statement_item")?,
         archived: field(row, "archived")?,
+        revision: id_text(row, "row_revision")?,
     })
 }
 
 pub(super) async fn category(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::Category, Status> {
-    let row = sqlx::query("SELECT id, name, kind, statement_item, archived FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
+    let row = sqlx::query("SELECT id, name, kind, statement_item, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 AND id = $2")
         .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Income or expense category not found"))?;
     category_from_row(&row)
 }
 
 pub(super) async fn categories(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::Category>, Status> {
-    sqlx::query("SELECT id, name, kind, statement_item, archived FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
+    sqlx::query("SELECT id, name, kind, statement_item, archived, row_revision FROM single_entry_categories WHERE schema_id = $1 ORDER BY kind DESC, name, id")
         .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
         .iter().map(category_from_row).collect()
 }

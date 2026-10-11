@@ -149,7 +149,7 @@ impl Line {
         }
     }
 
-    fn moves_nothing(&self) -> bool {
+    pub(super) fn moves_nothing(&self) -> bool {
         self.amount_eur.is_zero()
             && self.foreign.as_ref().is_none_or(|foreign| foreign.amount.is_zero())
             && self.quantity.is_none_or(|quantity| quantity.is_zero())

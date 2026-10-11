@@ -164,7 +164,8 @@ pub(super) async fn save_category(
     model::category_statement_item(kind, input.statement_item)?;
     let name = model::text(&input.name, "category name", true, 256)?;
     if let Some(id) = id {
-        if storage::category(connection, schema, id).await?.kind != input.kind {
+        let previous = storage::category(connection, schema, id).await?;
+        if previous.kind != input.kind {
             let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND category_id = $2)")
                 .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
             if used {
@@ -180,9 +181,14 @@ pub(super) async fn save_category(
         return Err(Status::already_exists("Another category already has this name"));
     }
     let id = if let Some(id) = id {
-        sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2")
+        // The revision is compared in the update itself so concurrent saves cannot both pass.
+        let updated = sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
             .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+            .bind(model::id(&input.revision, "revision")?)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        if updated.rows_affected() == 0 {
+            return Err(crate::tables_data::status::row_stale("This category has changed; reload it before saving".into()));
+        }
         id
     } else {
         sqlx::query_scalar("INSERT INTO single_entry_categories (schema_id, name, kind, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")

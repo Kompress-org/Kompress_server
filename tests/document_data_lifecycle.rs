@@ -184,6 +184,132 @@ mod single_entry_scenarios {
         &lines.iter().find(|line| line.item == item as i32).unwrap().amount_eur
     }
 
+    async fn assert_midyear_category_only_reversal(fixture: Fixture, zero_book_line: bool) {
+        use book::{CategoryKind as C, LineTarget as L, PostingKind as K, StatementItem as S};
+        let period = fixture.period("2026-01-01", "2026-12-31").await;
+        let income = fixture.category("Closing income", C::Income, S::OtherIncome).await;
+        let expense = fixture.category("Closing expense", C::Expense, S::OtherExpense).await;
+        let item = fixture.service.save_register_item(fixture.request(book::SaveRegisterItemRequest {
+            profile_name: fixture.profile.clone(), item: Some(book::RegisterItem {
+                kind: book::RegisterKind::InventoryGoods as i32, name: "Goods".into(),
+                reference: "GOODS".into(), quantity_unit: "pcs".into(), ..Default::default()
+            }),
+        })).await.unwrap().into_inner();
+        let original = fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![book::PostingLine {
+            target: L::RegisterItem as i32, item_id: item.id.clone(), amount_eur: "100".into(),
+            quantity: "10".into(), ..Default::default()
+        }])).await;
+        let mut closing_lines = vec![category(&income, "40"), category(&expense, "40")];
+        if zero_book_line {
+            closing_lines.push(book::PostingLine {
+                target: L::RegisterItem as i32, item_id: item.id.clone(), amount_eur: "0".into(),
+                quantity: "0".into(), ..Default::default()
+            });
+        }
+        let closing = fixture.post(book::Posting {
+            closes_posting_id: original.id.clone(),
+            ..posting(&period, "2026-12-31", K::Closing, closing_lines)
+        }).await;
+        let before = fixture.preview(&period).await;
+        assert_eq!(amount(&before.income_and_expenses, S::OtherIncome), "40");
+        assert_eq!(amount(&before.income_and_expenses, S::OtherExpense), "40");
+
+        let request = book::ReverseRequest {
+            profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(),
+            posting_id: original.id.clone(), booked_on: "2026-06-15".into(),
+            document_number: "EVENT-REVERSAL".into(), reason: "The book event was recorded in error".into(),
+        };
+        let reversal = fixture.service.reverse(fixture.request(request.clone())).await.unwrap().into_inner();
+        assert_eq!(reversal.reverses_posting_id, original.id);
+        assert_eq!(reversal.booked_on, "2026-06-15");
+        assert_eq!(reversal.kind, K::Reversal as i32);
+        assert_eq!(reversal.lines[0].amount_eur, "-100");
+        assert_eq!(reversal.lines[0].quantity, "-10");
+        assert_eq!(fixture.service.reverse(fixture.request(request)).await.unwrap().into_inner(), reversal);
+
+        let workspace = fixture.workspace(&period).await;
+        let closing_reversals: Vec<_> = workspace.postings.iter()
+            .filter(|value| value.reverses_posting_id == closing.id).collect();
+        assert_eq!(closing_reversals.len(), 1);
+        let closing_reversal = closing_reversals[0];
+        assert_eq!(closing_reversal.booked_on, "2026-12-31");
+        assert_eq!(closing_reversal.kind, K::Reversal as i32);
+        for id in [&income, &expense] {
+            let line = closing_reversal.lines.iter().find(|line| line.category_id == *id).unwrap();
+            assert_eq!(line.amount_eur, "-40");
+        }
+        if zero_book_line {
+            let line = closing_reversal.lines.iter().find(|line| line.target == L::RegisterItem as i32).unwrap();
+            assert_eq!(line.amount_eur, "0");
+            assert_eq!(line.quantity, "0");
+        }
+        assert_eq!(workspace.postings.len(), 4, "retrying the reversal must not duplicate either posting");
+        let item = workspace.register_items.iter().find(|value| value.id == item.id).unwrap();
+        assert_eq!(item.quantity, "0");
+        assert_eq!(item.value_eur, "0");
+        let after = fixture.preview(&period).await;
+        assert_eq!(amount(&after.income_and_expenses, S::OtherIncome), "0");
+        assert_eq!(amount(&after.income_and_expenses, S::OtherExpense), "0");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn stale_category_rename_cannot_undo_another_editors_archive() {
+        scenario(|fixture| async move {
+            let created = fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
+                profile_name: fixture.profile.clone(), category: Some(book::Category {
+                    name: "Consulting".into(), kind: book::CategoryKind::Income as i32,
+                    statement_item: book::StatementItem::ProductsAndServices as i32, ..Default::default()
+                }),
+            })).await.unwrap().into_inner();
+            assert_eq!(created.revision, "1");
+            let other_actor: Uuid = sqlx::query_scalar("INSERT INTO users (username, role, phone_country) VALUES ($1, 'accountant', 'SK') RETURNING id")
+                .bind(format!("category_editor_{}", Uuid::new_v4().simple())).fetch_one(&fixture.db).await.unwrap();
+            let archived = fixture.service.save_category(fixture.request(book::SaveCategoryRequest {
+                profile_name: fixture.profile.clone(), category: Some(book::Category { archived: true, ..created.clone() }),
+            })).await.unwrap().into_inner();
+            assert_eq!(archived.revision, "2");
+            assert!(archived.archived);
+
+            let mut stale = fixture.request(book::SaveCategoryRequest {
+                profile_name: fixture.profile.clone(), category: Some(book::Category { name: "Consulting renamed".into(), ..created }),
+            });
+            stale.extensions_mut().get_mut::<Claims>().unwrap().sub = other_actor;
+            assert_eq!(fixture.service.save_category(stale).await.unwrap_err().code(), Code::Aborted);
+            let workspace = fixture.service.get_workspace(fixture.request(book::WorkspaceRequest {
+                profile_name: fixture.profile.clone(), period_id: String::new(),
+            })).await.unwrap().into_inner();
+            assert_eq!(workspace.categories.iter().find(|value| value.id == archived.id).unwrap(), &archived);
+            let history: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM single_entry_category_history WHERE category_id = $1")
+                .bind(archived.id.parse::<i64>().unwrap()).fetch_one(&fixture.db).await.unwrap();
+            assert_eq!(history, 2, "a rejected edit must not create category history");
+
+            let mut current = fixture.request(book::SaveCategoryRequest {
+                profile_name: fixture.profile.clone(), category: Some(book::Category { name: "Consulting renamed".into(), ..archived }),
+            });
+            current.extensions_mut().get_mut::<Claims>().unwrap().sub = other_actor;
+            let renamed = fixture.service.save_category(current).await.unwrap().into_inner();
+            assert_eq!(renamed.revision, "3");
+            assert_eq!(renamed.name, "Consulting renamed");
+            assert!(renamed.archived);
+        }).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn linked_category_only_posting_can_be_reversed_midyear() {
+        scenario(|fixture| assert_midyear_category_only_reversal(fixture, false)).await;
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
+    async fn zero_valued_book_line_does_not_force_year_end_reversal() {
+        scenario(|fixture| assert_midyear_category_only_reversal(fixture, true)).await;
+    }
+
     #[tokio::test]
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]

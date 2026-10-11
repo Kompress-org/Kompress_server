@@ -493,6 +493,7 @@ mod tests {
             kind: kind as i32,
             statement_item: item,
             archived: false,
+            revision: "1".into(),
         };
         let workspace = api::Workspace {
             categories: vec![
