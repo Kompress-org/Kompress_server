@@ -6,6 +6,7 @@ mod inventory;
 mod journal;
 mod model;
 mod obligations;
+mod posting;
 mod statements;
 mod storage;
 mod summary;

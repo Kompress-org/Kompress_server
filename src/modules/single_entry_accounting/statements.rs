@@ -58,37 +58,36 @@ fn lines(
 
 fn income(
     workspace: &api::Workspace,
-) -> Result<(Vec<api::StatementLine>, Vec<api::Allocation>), Status> {
+) -> Result<(Vec<api::StatementLine>, Vec<api::CategoryTotal>), Status> {
     use api::StatementItem as Item;
-    let mut categories = BTreeMap::new();
-    for entry in &workspace.entries {
-        for allocation in model::allocations(&entry.allocations)? {
-            let value = categories
-                .entry(allocation.category)
-                .or_insert(Decimal::ZERO);
-            *value = model::add(*value, allocation.amount)?;
+    let mut amounts: BTreeMap<String, Decimal> = BTreeMap::new();
+    for posting in &workspace.postings {
+        for line in &posting.lines {
+            if line.target != api::LineTarget::Category as i32 {
+                continue;
+            }
+            let value = amounts.entry(line.category_id.clone()).or_insert(Decimal::ZERO);
+            *value = model::add(*value, model::eur(&line.amount_eur)?)?;
         }
     }
     let mut totals = Totals::new();
-    for (category, amount) in &categories {
-        let item = match category {
-            api::TaxCategory::GoodsSales => Item::GoodsSales,
-            api::TaxCategory::ProductsAndServices => Item::ProductsAndServices,
-            api::TaxCategory::OtherTaxableIncome => Item::OtherIncome,
-            api::TaxCategory::StockPurchases => Item::StockPurchases,
-            api::TaxCategory::Services => Item::Services,
-            api::TaxCategory::Wages => Item::Wages,
-            api::TaxCategory::InsuranceAndContributions => Item::InsuranceAndContributions,
-            api::TaxCategory::SocialFund => Item::SocialFundExpense,
-            api::TaxCategory::OtherDeductibleExpense => Item::OtherExpense,
-            api::TaxCategory::NonTaxableIncome | api::TaxCategory::NonDeductibleExpense => continue,
-            api::TaxCategory::Unspecified => {
-                return Err(Status::data_loss(
-                    "An entry has an unspecified tax classification",
-                ));
-            }
-        };
-        add(&mut totals, item, *amount)?;
+    let mut categories = Vec::new();
+    for category in &workspace.categories {
+        let Some(amount) = amounts.remove(&category.id) else { continue };
+        let kind = model::choice(category.kind, "category kind")?;
+        if let Some(item) = model::category_statement_item(kind, category.statement_item)? {
+            add(&mut totals, item, amount)?;
+        }
+        categories.push(api::CategoryTotal {
+            category_id: category.id.clone(),
+            name: category.name.clone(),
+            kind: category.kind,
+            statement_item: category.statement_item,
+            amount_eur: amount.normalize().to_string(),
+        });
+    }
+    if !amounts.is_empty() {
+        return Err(Status::data_loss("A posting line refers to an unknown category"));
     }
     subtotal(
         &mut totals,
@@ -113,10 +112,6 @@ fn income(
     )?;
     let difference = model::subtract(totals[&Item::TotalIncome], totals[&Item::TotalExpense])?;
     totals.insert(Item::IncomeLessExpense, difference);
-    let allocations = categories
-        .into_iter()
-        .map(|(category, amount)| model::Allocation { category, amount }.to_proto())
-        .collect();
     Ok((
         lines(
             &totals,
@@ -136,7 +131,7 @@ fn income(
                 Item::IncomeLessExpense,
             ],
         ),
-        allocations,
+        categories,
     ))
 }
 
@@ -374,10 +369,9 @@ pub(super) async fn preview(
     }
     let workspace = books::workspace(connection, schema, &period_id.to_string()).await?;
     let row = sqlx::query(
-        "SELECT COALESCE(SUM(CASE WHEN entry.kind IN ('opening_transfer', 'transfer_adjustment') OR original.kind IN ('opening_transfer', 'transfer_adjustment') THEN entry.amount_eur ELSE -entry.amount_eur END), 0) AS transit FROM single_entry_journal entry
-         LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
-         WHERE entry.schema_id = $1 AND entry.booked_on <= $2
-           AND (entry.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment') OR original.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment'))",
+        "SELECT COALESCE(SUM(line.amount_eur), 0) AS transit FROM single_entry_posting_lines line
+         JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+         WHERE line.schema_id = $1 AND line.transfer_reference IS NOT NULL AND posting.booked_on <= $2",
     ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let transit = storage::amount(&row, "transit")?;
     let previous: Option<serde_json::Value> = sqlx::query_scalar("SELECT statements FROM single_entry_periods WHERE schema_id = $1 AND ends_on < $2 ORDER BY ends_on DESC LIMIT 1")
@@ -395,7 +389,7 @@ pub(super) async fn preview(
             });
         }
     }
-    let (income_and_expenses, tax_categories) = income(&workspace)?;
+    let (income_and_expenses, categories) = income(&workspace)?;
     let assets_and_liabilities = assets(&workspace, transit, previous.as_ref())?;
     let mut cash = Decimal::ZERO;
     let mut bank = Decimal::ZERO;
@@ -417,7 +411,7 @@ pub(super) async fn preview(
             .cloned(),
         income_and_expenses,
         assets_and_liabilities,
-        tax_categories,
+        categories,
         cash_balance_eur: cash.normalize().to_string(),
         bank_balance_eur: bank.normalize().to_string(),
         transfers_in_transit_eur: transit.normalize().to_string(),
@@ -487,47 +481,54 @@ mod tests {
 
     #[test]
     fn income_report_excludes_vat_and_includes_signed_corrections_and_closing_expenses() {
+        let category = |id: &str, amount: &str| api::PostingLine {
+            target: api::LineTarget::Category as i32,
+            category_id: id.into(),
+            amount_eur: amount.into(),
+            ..Default::default()
+        };
+        let row = |id: &str, kind: api::CategoryKind, item: i32| api::Category {
+            id: id.into(),
+            name: format!("Category {id}"),
+            kind: kind as i32,
+            statement_item: item,
+            archived: false,
+            revision: "1".into(),
+        };
         let workspace = api::Workspace {
-            entries: vec![
-                api::JournalEntry {
-                    allocations: vec![
-                        model::Allocation {
-                            category: api::TaxCategory::ProductsAndServices,
-                            amount: dec!(100),
-                        }
-                        .to_proto(),
-                        model::Allocation {
-                            category: api::TaxCategory::NonTaxableIncome,
-                            amount: dec!(23),
-                        }
-                        .to_proto(),
+            categories: vec![
+                row("1", api::CategoryKind::Income, api::StatementItem::ProductsAndServices as i32),
+                row("2", api::CategoryKind::Income, 0),
+                row("3", api::CategoryKind::Expense, api::StatementItem::OtherExpense as i32),
+            ],
+            postings: vec![
+                api::Posting {
+                    lines: vec![
+                        api::PostingLine {
+                            target: api::LineTarget::CashAccount as i32,
+                            item_id: "1".into(),
+                            amount_eur: "123".into(),
+                            ..Default::default()
+                        },
+                        category("1", "100"),
+                        category("2", "23"),
                     ],
                     ..Default::default()
                 },
-                api::JournalEntry {
-                    allocations: vec![
-                        model::Allocation {
-                            category: api::TaxCategory::ProductsAndServices,
-                            amount: dec!(-20),
-                        }
-                        .to_proto(),
-                    ],
+                api::Posting {
+                    lines: vec![category("1", "-20")],
                     ..Default::default()
                 },
-                api::JournalEntry {
-                    allocations: vec![
-                        model::Allocation {
-                            category: api::TaxCategory::OtherDeductibleExpense,
-                            amount: dec!(30),
-                        }
-                        .to_proto(),
-                    ],
+                api::Posting {
+                    lines: vec![category("3", "30")],
                     ..Default::default()
                 },
             ],
             ..Default::default()
         };
-        let (lines, _) = income(&workspace).unwrap();
+        let (lines, categories) = income(&workspace).unwrap();
+        // The category outside the tax base is reported but not in the result.
+        assert_eq!(categories.iter().map(|total| total.amount_eur.as_str()).collect::<Vec<_>>(), ["80", "23", "30"]);
         assert_eq!(amount(&lines, api::StatementItem::TotalIncome), dec!(80));
         assert_eq!(amount(&lines, api::StatementItem::TotalExpense), dec!(30));
         assert_eq!(

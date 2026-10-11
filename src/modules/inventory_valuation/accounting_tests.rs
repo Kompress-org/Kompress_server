@@ -262,19 +262,24 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     }).await.unwrap();
     use single::WorkflowField as F;
     let mut fields = vec![];
-    for (field, value) in [(F::Period, period.id.clone()), (F::RegisterItem, item.id.clone()),
-        (F::Kind, (single::RegisterMovementKind::Adjustment as i32).to_string())] {
+    for (field, value) in [(F::Period, period.id.clone()), (F::Kind, (single::PostingKind::Ordinary as i32).to_string())] {
         fields.push(single::WorkflowMapping { field: field as i32,
             value: Some(single::WorkflowValue { constant: value, ..Default::default() }) });
     }
-    for (field, name) in [(F::Quantity, "Quantity"), (F::AmountEur, "Value"), (F::Date, "Date"), (F::Document, "Document"), (F::Description, "Reason")] {
+    for (field, name) in [(F::Date, "Date"), (F::Document, "Document"), (F::Description, "Reason")] {
         fields.push(single::WorkflowMapping { field: field as i32,
             value: Some(single::WorkflowValue { column_id: column(name), ..Default::default() }) });
     }
     service.save_table_workflow(authenticated(&fixture, single::SaveTableWorkflowRequest {
         profile_name: "inventory_first".into(), workflow: Some(single::TableWorkflow {
-            table_id: table.to_string(), enabled: true, operation: single::WorkflowOperation::PostRegisterMovement as i32,
-            posting_column_id: column("Post"), fields, ..Default::default()
+            table_id: table.to_string(), enabled: true, operation: single::WorkflowOperation::Post as i32,
+            posting_column_id: column("Post"), fields, lines: vec![single::WorkflowLine {
+                target: single::LineTarget::RegisterItem as i32,
+                item: Some(single::WorkflowValue { constant: item.id.clone(), ..Default::default() }),
+                amount_eur: Some(single::WorkflowValue { column_id: column("Value"), ..Default::default() }),
+                quantity: Some(single::WorkflowValue { column_id: column("Quantity"), ..Default::default() }),
+                ..Default::default()
+            }], ..Default::default()
         }),
     })).await.unwrap();
     let (original, _) = post(&pool, &fixture, movements(&fixture, vec![receipt(1, dec!(10), dec!(50))])).await;
@@ -300,8 +305,9 @@ async fn neutral_results_feed_configured_single_entry_tables_once_and_retain_cor
     })).await.unwrap().into_inner();
     assert_eq!(workspace.register_items[0].quantity, "10");
     assert_eq!(workspace.register_items[0].value_eur, "60");
-    assert_eq!(workspace.register_movements.len(), 2);
-    assert!(workspace.entries.is_empty());
+    assert_eq!(workspace.postings.len(), 2);
+    assert!(workspace.postings.iter().all(|posting| posting.lines.len() == 1
+        && posting.lines[0].target == single::LineTarget::RegisterItem as i32));
     let original_value: rust_decimal::Decimal = sqlx::query_scalar("SELECT carrying_change FROM inventory_results WHERE id = $1")
         .bind(original_result).fetch_one(&pool).await.unwrap();
     assert_eq!(original_value, dec!(50));

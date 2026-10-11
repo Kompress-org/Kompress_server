@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::single_entry_accounting::{self as api, accounting_command::Operation, accounting_result::Result as Output, WorkflowField as Field};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Row, Transaction, TypeInfo, ValueRef};
 use tonic::Status;
@@ -9,7 +10,7 @@ use uuid::Uuid;
 use crate::auth::rbac::{self, action};
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::{column_mapping::load_table_column_mappings, row_data::PhysicalRow};
-use super::{books, journal, model, obligations, storage};
+use super::{journal, model, obligations, storage};
 
 pub(super) async fn authorize(connection: &mut PgConnection, schema: i64, role: &str, table: &str, operation: &str) -> Result<(), Status> {
     let id: i64 = sqlx::query_scalar("SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND NOT deleted")
@@ -19,42 +20,28 @@ pub(super) async fn authorize(connection: &mut PgConnection, schema: i64, role: 
 
 pub(super) async fn execute(connection: &mut PgConnection, schema: i64, role: &str, actor: Uuid, profile: &str, command: api::AccountingCommand) -> Result<api::AccountingResult, Status> {
     let operation = command.operation.ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
-    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_obligations", "single_entry_journal", "single_entry_register_items"] {
+    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_categories", "single_entry_obligations", "single_entry_postings", "single_entry_register_items"] {
         authorize(connection, schema, role, table, action::READ).await?;
     }
     let output = match operation {
-        Operation::PostEntry(mut input) => {
+        Operation::Post(mut input) => {
             input.profile_name = profile.into();
             input.request_key = Uuid::new_v4().to_string();
-            authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?;
-            Output::Entry(journal::post(connection, schema, role, actor, input).await?)
+            authorize(connection, schema, role, "single_entry_postings", action::INSERT).await?;
+            Output::Posting(journal::post(connection, schema, role, actor, input).await?)
         }
         Operation::SaveObligation(mut input) => {
             input.profile_name = profile.into();
             let update = input.obligation.as_ref().is_some_and(|value| !value.id.is_empty());
             authorize(connection, schema, role, "single_entry_obligations", if update { action::UPDATE } else { action::INSERT }).await?;
+            if input.posting.is_some() { authorize(connection, schema, role, "single_entry_postings", action::INSERT).await?; }
             Output::Obligation(obligations::save(connection, schema, role, actor, input).await?)
         }
-        Operation::SettleObligation(mut input) => {
+        Operation::Reverse(mut input) => {
             input.profile_name = profile.into();
             input.request_key = Uuid::new_v4().to_string();
-            authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?;
-            authorize(connection, schema, role, "single_entry_obligations", action::UPDATE).await?;
-            Output::Entry(obligations::settle(connection, schema, role, actor, input).await?)
-        }
-        Operation::PostRegisterMovement(mut input) => {
-            input.profile_name = profile.into();
-            input.request_key = Uuid::new_v4().to_string();
-            authorize(connection, schema, role, "single_entry_register_movements", action::INSERT).await?;
-            if !input.closing_allocations.is_empty() { authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?; }
-            Output::RegisterMovement(books::post_register_movement(connection, schema, role, actor, input).await?)
-        }
-        Operation::ReverseEntry(mut input) => {
-            input.profile_name = profile.into();
-            input.request_key = Uuid::new_v4().to_string();
-            authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?;
-            authorize(connection, schema, role, "single_entry_obligations", action::UPDATE).await?;
-            Output::Entry(journal::reverse(connection, schema, actor, input).await?)
+            authorize(connection, schema, role, "single_entry_postings", action::INSERT).await?;
+            Output::Posting(journal::reverse(connection, schema, actor, input).await?)
         }
     };
     Ok(api::AccountingResult { result: Some(output) })
@@ -96,11 +83,9 @@ pub(super) async fn get(connection: &mut PgConnection, schema: i64, table: i64) 
 fn allowed(operation: api::WorkflowOperation, field: Field) -> bool {
     use api::WorkflowOperation as Op;
     match operation {
-        Op::PostEntry => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::CashAccount | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::TransferReference),
-        Op::SettleObligation => allowed(Op::PostEntry, field) || matches!(field, Field::Obligation | Field::Revision | Field::SettledAmount),
-        Op::SaveObligation => matches!(field, Field::Date | Field::Document | Field::Description | Field::Kind | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::OpeningPeriod),
-        Op::PostRegisterMovement => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::AmountEur | Field::RegisterItem | Field::Quantity),
-        Op::ReverseEntry => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalEntry),
+        Op::Post => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence),
+        Op::SaveObligation => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence | Field::ObligationKind | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::IssueDate),
+        Op::Reverse => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalPosting),
         Op::Unspecified => false,
     }
 }
@@ -114,25 +99,37 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
         if !allowed(operation, field) || !fields.insert(field) { return Err(Status::invalid_argument("An accounting field is duplicated or does not belong to this operation")); }
         validate_value(mapping.value.as_ref())?;
     }
+    // Every posting needs a description, so a workflow that posts binds one.
+    let posting: &[Field] = &[Field::Period, Field::Date, Field::Document, Field::Description, Field::Kind];
     let required: &[Field] = match operation {
-        api::WorkflowOperation::PostEntry => &[Field::Period, Field::Date, Field::Document, Field::Kind, Field::Amount, Field::AmountEur, Field::ExchangeRate],
-        api::WorkflowOperation::SettleObligation => &[Field::Period, Field::Date, Field::Document, Field::Kind, Field::Amount, Field::AmountEur, Field::ExchangeRate, Field::Obligation, Field::Revision, Field::SettledAmount],
-        api::WorkflowOperation::SaveObligation => &[Field::Date, Field::DueDate, Field::Document, Field::Kind, Field::Counterparty, Field::Currency, Field::Amount, Field::AmountEur, Field::ExchangeRate, Field::Classification],
-        api::WorkflowOperation::PostRegisterMovement => &[Field::Period, Field::Date, Field::Document, Field::Description, Field::Kind, Field::RegisterItem, Field::Quantity, Field::AmountEur],
-        api::WorkflowOperation::ReverseEntry => &[Field::Date, Field::Document, Field::Description, Field::OriginalEntry],
+        api::WorkflowOperation::Post => posting,
+        api::WorkflowOperation::SaveObligation => &[Field::Date, Field::DueDate, Field::Document, Field::ObligationKind, Field::Counterparty, Field::Currency, Field::Classification],
+        api::WorkflowOperation::Reverse => &[Field::Date, Field::Document, Field::Description, Field::OriginalPosting],
         api::WorkflowOperation::Unspecified => unreachable!(),
     };
-    for field in required {
+    for field in required.iter().chain(if operation == api::WorkflowOperation::SaveObligation && !workflow.lines.is_empty() { posting } else { &[] }) {
         if !fields.contains(field) { return Err(Status::invalid_argument(format!("Bind the accounting field {field:?}"))); }
     }
-    let mut categories = BTreeSet::new();
-    for allocation in &workflow.allocations {
-        let category: api::TaxCategory = model::choice(allocation.category, "tax category")?;
-        if !categories.insert(category) { return Err(Status::invalid_argument("A tax category is mapped twice")); }
-        validate_value(allocation.value.as_ref())?;
+    match operation {
+        api::WorkflowOperation::Post if workflow.lines.is_empty() => return Err(Status::invalid_argument("Bind at least one posting line")),
+        api::WorkflowOperation::Reverse if !workflow.lines.is_empty() => return Err(Status::invalid_argument("A reversal inherits the lines of the original posting")),
+        _ => {}
     }
-    if operation == api::WorkflowOperation::ReverseEntry && !categories.is_empty() {
-        return Err(Status::invalid_argument("A reversal inherits the original classifications"));
+    for line in &workflow.lines {
+        use api::LineTarget as Target;
+        let target: Target = model::choice(line.target, "line target")?;
+        // The category row itself is checked when the posting is recorded.
+        let category = model::optional_id(&line.category_id, "category")?.is_some();
+        match target {
+            Target::Category if !category || line.item.is_some() => return Err(Status::invalid_argument("A category line names its category and no book item")),
+            Target::Category => {}
+            // The obligation saved by this workflow is the default item of its lines.
+            Target::Obligation if operation == api::WorkflowOperation::SaveObligation && line.item.is_none() && !category => {}
+            _ if category => return Err(Status::invalid_argument("Only a category line names a category")),
+            _ => validate_value(line.item.as_ref())?,
+        }
+        if line.amount_eur.is_none() && line.quantity.is_none() { return Err(Status::invalid_argument("Bind the EUR amount or quantity of every posting line")); }
+        for value in [&line.amount_eur, &line.amount, &line.quantity].into_iter().flatten() { validate_value(Some(value))?; }
     }
     Ok(())
 }
@@ -155,7 +152,7 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
     let posting = columns.iter().find(|column| column.id.to_string() == input.posting_column_id)
         .ok_or_else(|| Status::invalid_argument("Posting flag column is missing"))?;
     if !posting.field_type.eq_ignore_ascii_case("boolean") { return Err(Status::invalid_argument("The posting flag must be a boolean column")); }
-    for value in input.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(input.allocations.iter().filter_map(|mapping| mapping.value.as_ref())) {
+    for value in input.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(input.lines.iter().flat_map(line_values)) {
         if !value.column_id.is_empty() && !columns.iter().any(|column| column.id.to_string() == value.column_id) {
             return Err(Status::invalid_argument("A mapped column does not belong to this table"));
         }
@@ -163,7 +160,7 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
     let revision = if previous.revision.is_empty() { 1 } else { model::id(&previous.revision, "workflow revision")?.checked_add(1).ok_or_else(|| Status::out_of_range("Workflow revision overflow"))? };
     let posted: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1)")
         .bind(table).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if posted && (input.operation != previous.operation || input.posting_column_id != previous.posting_column_id || input.fields != previous.fields || input.allocations != previous.allocations) {
+    if posted && (input.operation != previous.operation || input.posting_column_id != previous.posting_column_id || input.fields != previous.fields || input.lines != previous.lines) {
         return Err(Status::failed_precondition("This workflow has posted evidence; create a new table or retain its mappings. It can still be disabled."));
     }
     input.revision = revision.to_string();
@@ -176,34 +173,66 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
     Ok(input)
 }
 
-fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, allocations: Vec<api::Allocation>, source: Option<api::SourceRecord>) -> Result<api::AccountingCommand, Status> {
+fn line_values(line: &api::WorkflowLine) -> impl Iterator<Item = &api::WorkflowValue> {
+    [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten()
+}
+
+/// Resolves the bound lines of a row. A line whose values are all blank or
+/// zero is left out; otherwise an explicit zero is kept, such as the foreign
+/// amount of a change in EUR value only.
+fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) -> Result<String, Status>) -> Result<Vec<api::PostingLine>, Status> {
+    let value = |mapping: &Option<api::WorkflowValue>, negate: bool| -> Result<Option<Decimal>, Status> {
+        let Some(mapping) = mapping else { return Ok(None) };
+        let value = resolve(mapping)?;
+        if value.is_empty() { return Ok(None); }
+        let number = model::decimal(&value, "posting line value")?;
+        Ok(Some(if negate { -number } else { number }))
+    };
+    let text = |value: Option<Decimal>| value.map(|number| number.normalize().to_string()).unwrap_or_default();
+    let mut result = Vec::new();
+    for line in &workflow.lines {
+        let amount_eur = value(&line.amount_eur, line.negate)?;
+        let amount = value(&line.amount, line.negate)?;
+        let quantity = value(&line.quantity, line.negate)?;
+        if [amount_eur, amount, quantity].iter().all(|value| value.is_none_or(|number| number.is_zero())) { continue; }
+        let (amount_eur, amount, quantity) = (text(amount_eur), text(amount), text(quantity));
+        let item = line.item.as_ref().map(&resolve).transpose()?.unwrap_or_default();
+        let transit = line.target == api::LineTarget::Transit as i32;
+        result.push(api::PostingLine {
+            target: line.target,
+            item_id: if transit { String::new() } else { item.clone() },
+            transfer_reference: if transit { item } else { String::new() },
+            category_id: line.category_id.clone(),
+            amount_eur: if amount_eur.is_empty() { "0".into() } else { amount_eur },
+            amount,
+            quantity,
+        });
+    }
+    Ok(result)
+}
+
+fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, lines: Vec<api::PostingLine>, source: Option<api::SourceRecord>) -> Result<api::AccountingCommand, Status> {
     let text = |field| values.get(&field).cloned().unwrap_or_default();
     let number = |field| text(field).parse::<i32>().map_err(|_| Status::invalid_argument(format!("{field:?} must contain a numeric enum value")));
     let operation = model::choice::<api::WorkflowOperation>(workflow.operation, "table operation")?;
-    let entry = || -> Result<api::JournalEntry, Status> { Ok(api::JournalEntry {
+    let posting = || -> Result<api::Posting, Status> { Ok(api::Posting {
         period_id: text(Field::Period), booked_on: text(Field::Date), document_number: text(Field::Document), description: text(Field::Description),
-        kind: number(Field::Kind)?, cash_account_id: text(Field::CashAccount), amount: text(Field::Amount), amount_eur: text(Field::AmountEur),
-        exchange_rate: text(Field::ExchangeRate), exchange_rate_evidence: text(Field::RateEvidence), allocations: allocations.clone(), transfer_reference: text(Field::TransferReference),
-        source: source.clone(), ..Default::default()
+        kind: number(Field::Kind)?, exchange_rate_evidence: text(Field::RateEvidence), lines: lines.clone(), source: source.clone(), ..Default::default()
     }) };
     let operation = match operation {
-        api::WorkflowOperation::PostEntry => Operation::PostEntry(api::PostEntryRequest { entry: Some(entry()?), ..Default::default() }),
-        api::WorkflowOperation::SettleObligation => Operation::SettleObligation(api::SettleObligationRequest {
-            obligation_id: text(Field::Obligation), expected_revision: text(Field::Revision), obligation_amount: text(Field::SettledAmount), entry: Some(entry()?), ..Default::default()
+        api::WorkflowOperation::Post => Operation::Post(api::PostRequest { posting: Some(posting()?), ..Default::default() }),
+        api::WorkflowOperation::SaveObligation => Operation::SaveObligation(api::SaveObligationRequest {
+            obligation: Some(api::Obligation {
+                kind: number(Field::ObligationKind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty),
+                issued_on: Some(text(Field::IssueDate)).filter(|value| !value.is_empty()).unwrap_or_else(|| text(Field::Date)), due_on: text(Field::DueDate),
+                description: text(Field::Description), currency: text(Field::Currency), classification: number(Field::Classification)?,
+                statement_item: if text(Field::StatementItem).is_empty() { 0 } else { number(Field::StatementItem)? }, source: source.clone(), ..Default::default()
+            }),
+            posting: if lines.is_empty() { None } else { Some(posting()?) },
+            ..Default::default()
         }),
-        api::WorkflowOperation::SaveObligation => Operation::SaveObligation(api::SaveObligationRequest { obligation: Some(api::Obligation {
-            kind: number(Field::Kind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty), issued_on: text(Field::Date), due_on: text(Field::DueDate),
-            description: text(Field::Description), currency: text(Field::Currency), amount: text(Field::Amount), amount_eur: text(Field::AmountEur), exchange_rate: text(Field::ExchangeRate),
-            exchange_rate_evidence: text(Field::RateEvidence), classification: number(Field::Classification)?, statement_item: if text(Field::StatementItem).is_empty() { 0 } else { number(Field::StatementItem)? },
-            opening_period_id: text(Field::OpeningPeriod), allocations, source, ..Default::default()
-        }), ..Default::default() }),
-        api::WorkflowOperation::PostRegisterMovement => Operation::PostRegisterMovement(api::PostRegisterMovementRequest {
-            movement: Some(api::RegisterMovement { item_id: text(Field::RegisterItem), period_id: text(Field::Period), effective_on: text(Field::Date), kind: number(Field::Kind)?,
-                quantity_change: text(Field::Quantity), value_change_eur: text(Field::AmountEur), document_number: text(Field::Document), reason: text(Field::Description), source, ..Default::default() }),
-            closing_allocations: allocations, ..Default::default()
-        }),
-        api::WorkflowOperation::ReverseEntry => Operation::ReverseEntry(api::ReverseEntryRequest {
-            entry_id: text(Field::OriginalEntry), booked_on: text(Field::Date), document_number: text(Field::Document), reason: text(Field::Description), ..Default::default()
+        api::WorkflowOperation::Reverse => Operation::Reverse(api::ReverseRequest {
+            posting_id: text(Field::OriginalPosting), booked_on: text(Field::Date), document_number: text(Field::Document), reason: text(Field::Description), ..Default::default()
         }),
         api::WorkflowOperation::Unspecified => unreachable!(),
     };
@@ -228,7 +257,7 @@ pub(super) async fn row(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, con
     let mut physical = HashMap::new();
     let used: BTreeSet<_> = std::iter::once(workflow.posting_column_id.as_str())
         .chain(workflow.fields.iter().filter_map(|v| v.value.as_ref()).map(|v| v.column_id.as_str()))
-        .chain(workflow.allocations.iter().filter_map(|v| v.value.as_ref()).map(|v| v.column_id.as_str())).filter(|v| !v.is_empty()).collect();
+        .chain(workflow.lines.iter().flat_map(line_values).map(|v| v.column_id.as_str())).filter(|v| !v.is_empty()).collect();
     for column in columns.iter().filter(|column| used.contains(column.id.to_string().as_str())) {
         let raw = row.try_get_raw(column.physical_name.as_str()).map_err(crate::error::internal)?;
         let value = if raw.is_null() { String::new() } else {
@@ -259,12 +288,8 @@ pub(super) async fn row(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, con
     for mapping in &workflow.fields {
         values.insert(model::choice(mapping.field, "accounting field")?, resolve(mapping.value.as_ref().ok_or_else(|| Status::data_loss("Missing workflow mapping"))?)?);
     }
-    let mut allocations = Vec::new();
-    for mapping in &workflow.allocations {
-        let amount = resolve(mapping.value.as_ref().ok_or_else(|| Status::data_loss("Missing allocation mapping"))?)?;
-        if !amount.is_empty() && !model::eur(&amount)?.is_zero() { allocations.push(api::Allocation { category: mapping.category, amount_eur: amount }); }
-    }
-    let evidence = serde_json::to_value(command(&workflow, &values, allocations.clone(), None)?).map_err(crate::error::internal)?;
+    let lines = lines(&workflow, resolve)?;
+    let evidence = serde_json::to_value(command(&workflow, &values, lines.clone(), None)?).map_err(crate::error::internal)?;
     if let Some(stored) = stored {
         if stored != evidence { return Err(Status::failed_precondition("Posted accounting values cannot be overwritten; record a reversal or a correcting document")); }
         return Ok(());
@@ -272,7 +297,7 @@ pub(super) async fn row(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, con
     let actor = context.actor_id.ok_or_else(|| Status::permission_denied("Accounting posting requires an authenticated user"))?;
     let role: String = sqlx::query_scalar("SELECT role FROM users WHERE id = $1").bind(actor).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     let source = api::SourceRecord { table_id: table.to_string(), record_id: record.to_string(), revision: context.revision.to_string() };
-    let result = execute(&mut **tx, context.table.schema_id, &role, actor, context.table.profile_name, command(&workflow, &values, allocations, Some(source))?).await?;
+    let result = execute(&mut **tx, context.table.schema_id, &role, actor, context.table.profile_name, command(&workflow, &values, lines, Some(source))?).await?;
     enqueue(tx, context.table.profile_name, &result).await?;
     sqlx::query("INSERT INTO single_entry_workflow_postings (schema_id, table_id, record_id, source_revision, workflow_revision, input, result, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)")
         .bind(context.table.schema_id).bind(table).bind(record).bind(context.revision).bind(model::id(&workflow.revision, "workflow revision")?)
@@ -282,9 +307,52 @@ pub(super) async fn row(tx: &mut Transaction<'_, Postgres>, phase: RowPhase, con
 
 pub(super) async fn enqueue(tx: &mut Transaction<'_, Postgres>, profile: &str, result: &api::AccountingResult) -> Result<(), Status> {
     let (table, id) = match result.result.as_ref().ok_or_else(|| Status::internal("Accounting result missing"))? {
-        Output::Entry(value) => ("single_entry_journal", &value.id),
+        Output::Posting(value) => ("single_entry_postings", &value.id),
         Output::Obligation(value) => ("single_entry_obligations", &value.id),
-        Output::RegisterMovement(value) => ("single_entry_register_movements", &value.id),
     };
     crate::search::enqueue_search_index_job(tx, profile, table, model::id(id, "posted record")?, crate::search::SearchIndexOperation::Upsert).await.map_err(crate::error::internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn constant(value: &str) -> Option<api::WorkflowValue> {
+        Some(api::WorkflowValue { constant: value.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn explicit_zero_amounts_are_kept_and_empty_lines_are_left_out() {
+        let line = |amount_eur: &str, amount: &str| api::WorkflowLine {
+            target: api::LineTarget::Obligation as i32,
+            item: constant("1"),
+            amount_eur: constant(amount_eur),
+            amount: constant(amount),
+            negate: true,
+            ..Default::default()
+        };
+        let workflow = api::TableWorkflow { lines: vec![line("12.50", "0"), line("0", ""), line("", "")], ..Default::default() };
+        let result = lines(&workflow, |value| Ok(value.constant.clone())).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].amount_eur, "-12.5");
+        assert_eq!(result[0].amount, "0", "a change in EUR value only keeps its zero foreign amount");
+    }
+
+    #[test]
+    fn an_obligation_may_be_issued_before_its_opening_posting() {
+        let mut values = BTreeMap::from([
+            (Field::Date, "2026-01-01".to_string()),
+            (Field::ObligationKind, "1".to_string()),
+            (Field::Classification, "1".to_string()),
+            (Field::Kind, "2".to_string()),
+        ]);
+        let workflow = api::TableWorkflow { operation: api::WorkflowOperation::SaveObligation as i32, ..Default::default() };
+        let issued = |values: &BTreeMap<Field, String>| match command(&workflow, values, vec![api::PostingLine::default()], None).unwrap().operation {
+            Some(Operation::SaveObligation(request)) => (request.obligation.unwrap().issued_on, request.posting.unwrap().booked_on),
+            _ => unreachable!(),
+        };
+        assert_eq!(issued(&values), ("2026-01-01".into(), "2026-01-01".into()));
+        values.insert(Field::IssueDate, "2025-11-15".into());
+        assert_eq!(issued(&values), ("2025-11-15".into(), "2026-01-01".into()));
+    }
 }

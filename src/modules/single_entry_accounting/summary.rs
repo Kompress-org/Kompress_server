@@ -5,13 +5,12 @@
 use std::collections::BTreeMap;
 
 use common::proto::komp_ac::single_entry_accounting as api;
-use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 
-use super::{books, model, obligations, statements, storage};
+use super::{books, model, statements, storage};
 use crate::column_types::stored_decimal::StoredDecimal;
 
 /// One measure of a book item over a period. Opening balances recorded in the
@@ -24,6 +23,22 @@ struct Flow {
 }
 
 impl Flow {
+    fn add_money(&mut self, change: Decimal, opening: bool, currency: &str) -> Result<(), Status> {
+        let change = model::money(change, currency)?;
+        let (total, change) = if opening { (&mut self.opening, change) }
+            else if change.is_positive() { (&mut self.increases, change) }
+            else { (&mut self.decreases, change.negated()) };
+        *total = *model::money(*total, currency)?.add(change).map_err(Status::out_of_range)?.amount();
+        Ok(())
+    }
+
+    fn closing_money(self, currency: &str) -> Result<Decimal, Status> {
+        let opening = model::money(self.opening, currency)?;
+        let increases = model::money(self.increases, currency)?;
+        let decreases = model::money(self.decreases, currency)?;
+        Ok(*opening.add(increases).and_then(|value| value.sub(decreases)).map_err(Status::out_of_range)?.amount())
+    }
+
     fn add_quantity(&mut self, change: Decimal, opening: bool) -> Result<(), Status> {
         if opening {
             self.opening = model::add_quantity(self.opening, change)?;
@@ -39,26 +54,6 @@ impl Flow {
         model::add_quantity(model::add_quantity(self.opening, self.increases)?, -self.decreases)
     }
 
-    fn add_money(&mut self, change: Decimal, opening: bool, currency: &str) -> Result<(), Status> {
-        let change = model::money(change, currency)?;
-        let (total, change) = if opening {
-            (&mut self.opening, change)
-        } else if change.is_positive() {
-            (&mut self.increases, change)
-        } else {
-            (&mut self.decreases, change.negated())
-        };
-        *total = *model::money(*total, currency)?.add(change).map_err(Status::out_of_range)?.amount();
-        Ok(())
-    }
-
-    fn closing_money(self, currency: &str) -> Result<Decimal, Status> {
-        let opening = model::money(self.opening, currency)?;
-        let increases = model::money(self.increases, currency)?;
-        let decreases = model::money(self.decreases, currency)?;
-        Ok(*opening.add(increases).and_then(|value| value.sub(decreases)).map_err(Status::out_of_range)?.amount())
-    }
-
     fn is_empty(self) -> bool {
         self.opening.is_zero() && self.increases.is_zero() && self.decreases.is_zero()
     }
@@ -66,7 +61,6 @@ impl Flow {
 
 #[derive(Default)]
 struct Item {
-    currency: String,
     amount: Flow,
     eur: Flow,
     quantity: Flow,
@@ -100,21 +94,37 @@ pub(super) async fn summary(
     let period = storage::period(connection, schema, period_id).await?;
     let mut lines = Vec::new();
 
-    let rows: Vec<(i64, String, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT entry.cash_account_id, account.currency, entry.amount, entry.amount_eur,
-                entry.booked_on < $2 OR entry.kind = 'opening_balance' OR original.kind IS NOT DISTINCT FROM 'opening_balance'
-         FROM single_entry_journal entry
-         JOIN single_entry_cash_accounts account ON account.schema_id = entry.schema_id AND account.id = entry.cash_account_id
-         LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
-         WHERE entry.schema_id = $1 AND entry.cash_account_id IS NOT NULL AND entry.booked_on <= $3",
+    // Opening balances, and reversals of them in the same period, belong to
+    // the opening state; a later period's reversal is a movement of that period.
+    let rows: Vec<(Option<i64>, Option<String>, Option<i64>, Option<i64>, String, StoredDecimal, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
+        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,
+                COALESCE(account.currency, obligation.currency, 'EUR'), line.amount, line.amount_eur, COALESCE(line.quantity, 0),
+                posting.booked_on < $2 OR posting.kind = 'opening'
+                    OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)
+         FROM single_entry_posting_lines line
+         JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+         LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
+         LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
+         LEFT JOIN single_entry_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
+         WHERE line.schema_id = $1 AND line.category_id IS NULL AND posting.booked_on <= $3",
     ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let mut items: BTreeMap<i64, Item> = BTreeMap::new();
-    for (id, currency, amount, amount_eur, opening) in rows {
-        let item = items.entry(id).or_default();
-        item.currency = currency;
-        item.amount.add_money(amount.0, opening, &item.currency)?;
+    let mut cash: BTreeMap<i64, Item> = BTreeMap::new();
+    let mut transit: BTreeMap<String, Item> = BTreeMap::new();
+    let mut obligations: BTreeMap<i64, Item> = BTreeMap::new();
+    let mut registers: BTreeMap<i64, Item> = BTreeMap::new();
+    for (account, reference, obligation, register, currency, amount, amount_eur, quantity, opening) in rows {
+        let item = match (account, reference, obligation, register) {
+            (Some(id), _, _, _) => cash.entry(id).or_default(),
+            (_, Some(reference), _, _) => transit.entry(reference).or_default(),
+            (_, _, Some(id), _) => obligations.entry(id).or_default(),
+            (_, _, _, Some(id)) => registers.entry(id).or_default(),
+            _ => return Err(Status::data_loss("A single-entry posting line has no book item")),
+        };
+        item.amount.add_money(amount.0, opening, &currency)?;
         item.eur.add_money(amount_eur.0, opening, "EUR")?;
+        item.quantity.add_quantity(quantity.0, opening)?;
     }
+
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_cash_accounts WHERE schema_id = $1 ORDER BY name, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
@@ -129,24 +139,9 @@ pub(super) async fn summary(
             statement_item: statement_item as i32,
             ..Default::default()
         };
-        lines.push(line(base, items.get(&id).unwrap_or(&Item::default()), false)?);
+        lines.push(line(base, cash.get(&id).unwrap_or(&Item::default()), false)?);
     }
 
-    let rows: Vec<(String, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT entry.transfer_reference,
-                CASE WHEN entry.kind IN ('opening_transfer', 'transfer_adjustment') OR original.kind IN ('opening_transfer', 'transfer_adjustment') THEN entry.amount_eur ELSE -entry.amount_eur END,
-                entry.booked_on < $2 OR entry.kind = 'opening_transfer' OR original.kind IS NOT DISTINCT FROM 'opening_transfer'
-         FROM single_entry_journal entry
-         LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
-         WHERE entry.schema_id = $1 AND entry.booked_on <= $3
-           AND (entry.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment') OR original.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment'))",
-    ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let mut transit: BTreeMap<String, Item> = BTreeMap::new();
-    for (reference, amount, opening) in rows {
-        let item = transit.entry(reference).or_default();
-        item.amount.add_money(amount.0, opening, "EUR")?;
-        item.eur.add_money(amount.0, opening, "EUR")?;
-    }
     for (reference, item) in transit.into_iter().filter(|(_, item)| !item.eur.is_empty()) {
         let base = api::BookLine {
             book: api::BookKind::Transit as i32,
@@ -159,23 +154,37 @@ pub(super) async fn summary(
         lines.push(line(base, &item, false)?);
     }
 
-    lines.extend(obligation_lines(connection, schema, period.starts_on, period.ends_on, period.id).await?);
-
-    let rows: Vec<(i64, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT item_id, quantity_change, value_change_eur, effective_on < $2 OR kind = 'opening_balance'
-         FROM single_entry_register_movements WHERE schema_id = $1 AND effective_on <= $3",
-    ).bind(schema).bind(period.starts_on.to_sqlx()).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let mut items: BTreeMap<i64, Item> = BTreeMap::new();
-    for (id, quantity, value, opening) in rows {
-        let item = items.entry(id).or_default();
-        item.quantity.add_quantity(quantity.0, opening)?;
-        item.amount.add_money(value.0, opening, "EUR")?;
-        item.eur.add_money(value.0, opening, "EUR")?;
+    // Items settled before the period carry nothing into it.
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 ORDER BY issued_on, id")
+        .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    for id in ids {
+        let Some(item) = obligations.get(&id).filter(|item| !item.amount.is_empty() || !item.eur.is_empty()) else {
+            continue;
+        };
+        let obligation = storage::obligation(connection, schema, id, Some(period.ends_on)).await?;
+        let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
+        let class: api::ObligationClass = model::choice(obligation.classification, "obligation classification")?;
+        let base = api::BookLine {
+            book: if kind == api::ObligationKind::Receivable {
+                api::BookKind::Receivable as i32
+            } else {
+                api::BookKind::Payable as i32
+            },
+            item_id: obligation.id,
+            label: obligation.document_number,
+            currency: obligation.currency,
+            obligation_class: class as i32,
+            counterparty: obligation.counterparty,
+            statement_item: super::obligations::statement_item(kind, class, obligation.statement_item)? as i32,
+            ..Default::default()
+        };
+        lines.push(line(base, item, false)?);
     }
+
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY kind, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
-        let Some(item) = items.get(&id).filter(|item| !item.eur.is_empty() || !item.quantity.is_empty()) else {
+        let Some(item) = registers.get(&id).filter(|item| !item.eur.is_empty() || !item.quantity.is_empty()) else {
             continue;
         };
         let register = storage::register_item(connection, schema, id, Some(period.ends_on)).await?;
@@ -201,80 +210,6 @@ pub(super) async fn summary(
     Ok(api::BookSummary { period: Some(period), lines })
 }
 
-/// Receivables and payables: the issued amount and positive valuations
-/// increase an item; settlements and negative valuations decrease it.
-async fn obligation_lines(
-    connection: &mut PgConnection,
-    schema: i64,
-    starts_on: Date,
-    ends_on: Date,
-    period_id: i64,
-) -> Result<Vec<api::BookLine>, Status> {
-    let rows: Vec<(i64, String, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT obligation.id, obligation.currency, obligation.amount, obligation.amount_eur,
-                COALESCE(opening.starts_on, obligation.issued_on) < $2 OR obligation.opening_period_id IS NOT DISTINCT FROM $4
-         FROM single_entry_obligations obligation
-         LEFT JOIN single_entry_periods opening ON opening.schema_id = obligation.schema_id AND opening.id = obligation.opening_period_id
-         WHERE obligation.schema_id = $1 AND COALESCE(opening.starts_on, obligation.issued_on) <= $3
-         ORDER BY obligation.issued_on, obligation.id",
-    ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).bind(period_id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let mut order = Vec::with_capacity(rows.len());
-    let mut items: BTreeMap<i64, Item> = BTreeMap::new();
-    for (id, currency, amount, amount_eur, opening) in rows {
-        order.push(id);
-        let item = items.entry(id).or_default();
-        item.currency = currency;
-        item.amount.add_money(amount.0, opening, &item.currency)?;
-        item.eur.add_money(amount_eur.0, opening, "EUR")?;
-    }
-    let settlements: Vec<(i64, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT obligation_id, obligation_amount, obligation_amount_eur, booked_on < $2
-         FROM single_entry_journal WHERE schema_id = $1 AND obligation_id IS NOT NULL AND booked_on <= $3",
-    ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    for (id, amount, amount_eur, opening) in settlements {
-        if let Some(item) = items.get_mut(&id) {
-            item.amount.add_money(*model::money(amount.0, &item.currency)?.negated().amount(), opening, &item.currency)?;
-            item.eur.add_money(*model::money(amount_eur.0, "EUR")?.negated().amount(), opening, "EUR")?;
-        }
-    }
-    let valuations: Vec<(i64, StoredDecimal, bool)> = sqlx::query_as(
-        "SELECT obligation_id, value_change_eur, effective_on < $2
-         FROM single_entry_obligation_valuations WHERE schema_id = $1 AND effective_on <= $3",
-    ).bind(schema).bind(starts_on.to_sqlx()).bind(ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    for (id, change, opening) in valuations {
-        if let Some(item) = items.get_mut(&id) {
-            item.eur.add_money(change.0, opening, "EUR")?;
-        }
-    }
-    let mut lines = Vec::new();
-    for id in order {
-        let item = &items[&id];
-        // Items settled before the period carry nothing into it.
-        if item.amount.is_empty() && item.eur.is_empty() {
-            continue;
-        }
-        let obligation = storage::obligation(connection, schema, id, Some(ends_on)).await?;
-        let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
-        let class: api::ObligationClass = model::choice(obligation.classification, "obligation classification")?;
-        let base = api::BookLine {
-            book: if kind == api::ObligationKind::Receivable {
-                api::BookKind::Receivable as i32
-            } else {
-                api::BookKind::Payable as i32
-            },
-            item_id: obligation.id,
-            label: obligation.document_number,
-            currency: obligation.currency,
-            obligation_class: class as i32,
-            counterparty: obligation.counterparty,
-            statement_item: obligations::statement_item(kind, class, obligation.statement_item)? as i32,
-            ..Default::default()
-        };
-        lines.push(line(base, item, false)?);
-    }
-    Ok(lines)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,6 +223,18 @@ mod tests {
         flow.add_money(dec!(-400), false, "EUR").unwrap();
         assert_eq!(flow, Flow { opening: dec!(1000), increases: dec!(250), decreases: dec!(400) });
         assert_eq!(flow.closing_money("EUR").unwrap(), dec!(850));
+    }
+
+    #[test]
+    fn native_money_flows_and_fractional_quantities_keep_their_units() {
+        let mut foreign = Flow::default();
+        foreign.add_money(dec!(100), true, "JPY").unwrap();
+        foreign.add_money(dec!(-25), false, "JPY").unwrap();
+        assert_eq!(foreign.closing_money("JPY").unwrap(), dec!(75));
+        let mut quantity = Flow::default();
+        quantity.add_quantity(dec!(0.125), true).unwrap();
+        quantity.add_quantity(dec!(-0.025), false).unwrap();
+        assert_eq!(quantity.closing_quantity().unwrap(), dec!(0.1));
     }
 
     #[test]

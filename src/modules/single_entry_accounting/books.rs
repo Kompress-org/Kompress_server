@@ -1,14 +1,12 @@
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
-use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::journal::{self, Settlement};
 use super::model::{self, StoredChoice};
-use super::storage::{self, Operation, RequestKey};
+use super::storage;
 
 fn period_dates(starts: &str, ends: &str, previous: Option<Date>) -> Result<(Date, Date), Status> {
     let starts = model::date(starts, "period start")?;
@@ -122,7 +120,7 @@ pub(super) async fn save_cash_account(
     }
     let id = if let Some(id) = id {
         let previous = storage::cash_account(connection, schema, id, None).await?;
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE schema_id = $1 AND cash_account_id = $2)")
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND cash_account_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if used
             && (previous.kind != input.kind
@@ -149,6 +147,61 @@ pub(super) async fn save_cash_account(
     Ok(account)
 }
 
+/// Saves an income or expense category. A category keeps its kind once
+/// postings use it; its name and statement line may change, and closed
+/// periods keep the figures they were closed with.
+pub(super) async fn save_category(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::SaveCategoryRequest,
+) -> Result<api::Category, Status> {
+    let input = request
+        .category
+        .ok_or_else(|| Status::invalid_argument("An income or expense category is required"))?;
+    let id = model::optional_id(&input.id, "category")?;
+    let kind: api::CategoryKind = model::choice(input.kind, "category kind")?;
+    model::category_statement_item(kind, input.statement_item)?;
+    let name = model::text(&input.name, "category name", true, 256)?;
+    if let Some(id) = id {
+        let previous = storage::category(connection, schema, id).await?;
+        if previous.kind != input.kind {
+            let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND category_id = $2)")
+                .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            if used {
+                return Err(Status::failed_precondition(
+                    "A category with postings must remain income or expense; create another category",
+                ));
+            }
+        }
+    }
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_categories WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
+        .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if taken {
+        return Err(Status::already_exists("Another category already has this name"));
+    }
+    let id = if let Some(id) = id {
+        // The revision is compared in the update itself so concurrent saves cannot both pass.
+        let updated = sqlx::query("UPDATE single_entry_categories SET name = $3, kind = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
+            .bind(schema).bind(id).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+            .bind(model::id(&input.revision, "revision")?)
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        if updated.rows_affected() == 0 {
+            return Err(crate::tables_data::status::row_stale("This category has changed; reload it before saving".into()));
+        }
+        id
+    } else {
+        sqlx::query_scalar("INSERT INTO single_entry_categories (schema_id, name, kind, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+            .bind(schema).bind(name).bind(kind.storage()).bind(input.statement_item).bind(input.archived)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
+    };
+    let category = storage::category(connection, schema, id).await?;
+    sqlx::query("INSERT INTO single_entry_category_history (schema_id, category_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(id).bind(serde_json::to_value(&category).map_err(crate::error::internal)?).bind(actor)
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(category)
+}
+
 pub(super) async fn save_register_item(
     connection: &mut PgConnection,
     schema: i64,
@@ -165,7 +218,7 @@ pub(super) async fn save_register_item(
     let unit = model::text(&input.quantity_unit, "quantity unit", false, 64)?;
     let id = if let Some(id) = id {
         let previous = storage::register_item(connection, schema, id, None).await?;
-        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1 AND item_id = $2)")
+        let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND register_item_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if used
             && (previous.kind != input.kind
@@ -173,7 +226,7 @@ pub(super) async fn save_register_item(
                 || previous.reference != reference)
         {
             return Err(Status::failed_precondition(
-                "An item with recorded movements must retain its register kind, reference and quantity unit",
+                "An item with postings must retain its register kind, reference and quantity unit",
             ));
         }
         sqlx::query("UPDATE single_entry_register_items SET kind = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2")
@@ -186,164 +239,6 @@ pub(super) async fn save_register_item(
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     storage::register_item(connection, schema, id, None).await
-}
-
-fn validate_movement(
-    kind: api::RegisterMovementKind,
-    register: api::RegisterKind,
-    quantity: Decimal,
-    value: Decimal,
-    tax: &[model::Allocation],
-) -> Result<(), Status> {
-    use api::RegisterMovementKind::*;
-    // Valuation adjustments are written off like depreciation (§ 16(3), § 16a(3)).
-    let depreciable = matches!(
-        register,
-        api::RegisterKind::TangibleAsset
-            | api::RegisterKind::IntangibleAsset
-            | api::RegisterKind::ActiveValuationAdjustment
-            | api::RegisterKind::PassiveValuationAdjustment
-    );
-    let money = model::money(value, "EUR")?;
-    let valid = match kind {
-        Acquisition | OpeningBalance => {
-            quantity >= Decimal::ZERO
-                && !money.is_negative()
-                && (!quantity.is_zero() || !value.is_zero())
-        }
-        Disposal => {
-            quantity <= Decimal::ZERO
-                && !money.is_positive()
-                && (!quantity.is_zero() || !value.is_zero())
-        }
-        Depreciation => depreciable && quantity.is_zero() && money.is_negative(),
-        Adjustment => !quantity.is_zero() || !value.is_zero() || !tax.is_empty(),
-        Unspecified => false,
-    };
-    if !valid {
-        return Err(Status::invalid_argument(
-            "The quantity and value changes do not match this register operation",
-        ));
-    }
-    if kind == OpeningBalance && !tax.is_empty() {
-        return Err(Status::invalid_argument(
-            "An opening value carries no tax effect",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) async fn post_register_movement(
-    connection: &mut PgConnection,
-    schema: i64,
-    role: &str,
-    actor: Uuid,
-    request: api::PostRegisterMovementRequest,
-) -> Result<api::RegisterMovement, Status> {
-    let key = RequestKey::new(
-        &request.request_key,
-        Operation::PostRegisterMovement,
-        &request,
-        actor,
-    )?;
-    if let Some(id) = key.existing(connection, schema).await? {
-        return storage::register_movement(connection, schema, id).await;
-    }
-    let input = request
-        .movement
-        .ok_or_else(|| Status::invalid_argument("A register movement is required"))?;
-    if !input.id.is_empty() || !input.journal_entry_id.is_empty() {
-        return Err(Status::invalid_argument(
-            "Register movements are immutable; record a correcting movement",
-        ));
-    }
-    let period =
-        storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
-    let date = model::date(&input.effective_on, "movement date")?;
-    if date < period.starts_on || date > period.ends_on {
-        return Err(Status::invalid_argument(
-            "The movement date is outside the selected period",
-        ));
-    }
-    let item_id = model::id(&input.item_id, "register item")?;
-    let item = storage::register_item(connection, schema, item_id, None).await?;
-    let register: api::RegisterKind = model::choice(item.kind, "register kind")?;
-    let kind: api::RegisterMovementKind = model::choice(input.kind, "movement kind")?;
-    let quantity = model::decimal(&input.quantity_change, "quantity change")?;
-    let value = model::eur(&input.value_change_eur)?;
-    if item.quantity_unit.is_empty() && !quantity.is_zero() {
-        return Err(Status::invalid_argument(
-            "Specify a quantity unit before recording quantity movements",
-        ));
-    }
-    let tax = model::allocations(&request.closing_allocations)?;
-    validate_movement(kind, register, quantity, value, &tax)?;
-    let document = model::text(&input.document_number, "document number", true, 256)?;
-    let reason = model::text(&input.reason, "movement reason", true, 4096)?;
-    let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
-    if kind == api::RegisterMovementKind::OpeningBalance {
-        let previous: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)
-                 OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1 AND item_id = $3)",
-        ).bind(schema).bind(period.starts_on.to_sqlx()).bind(item_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        if previous || date != period.starts_on {
-            return Err(Status::failed_precondition(
-                "An opening value is the item's first movement on the initial period's opening date",
-            ));
-        }
-    }
-    let journal_id = if !tax.is_empty() {
-        // A closing operation belongs to the closing date (§ 8(4) of the decree).
-        let entry = api::JournalEntry {
-            period_id: period.id.to_string(),
-            booked_on: period.ends_on.to_string(),
-            document_number: document.clone(),
-            description: reason.clone(),
-            kind: api::EntryKind::ClosingAdjustment as i32,
-            amount: "0".into(),
-            amount_eur: "0".into(),
-            exchange_rate: "1".into(),
-            allocations: tax.iter().map(model::Allocation::to_proto).collect(),
-            ..Default::default()
-        };
-        let entry = journal::prepare(connection, schema, &entry).await?;
-        Some(
-            journal::insert(
-                connection,
-                schema,
-                actor,
-                &entry,
-                source,
-                None,
-                &Settlement::default(),
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO single_entry_register_movements
-             (schema_id, period_id, item_id, effective_on, kind, quantity_change, value_change_eur, document_number, reason,
-              journal_entry_id, source_table_id, source_record_id, source_revision, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
-    ).bind(schema).bind(period.id).bind(item_id).bind(date.to_sqlx()).bind(kind.storage()).bind(quantity).bind(value).bind(document).bind(reason)
-        .bind(journal_id).bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    let negative: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM (
-             SELECT SUM(quantity_change) OVER (ORDER BY effective_on, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS quantity,
-                    SUM(value_change_eur) OVER (ORDER BY effective_on, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS value
-             FROM single_entry_register_movements WHERE schema_id = $1 AND item_id = $2
-         ) balances WHERE quantity < 0 OR value < 0)",
-    ).bind(schema).bind(item_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if negative {
-        return Err(Status::failed_precondition(
-            "The movement would create a negative register quantity or value; check its date and later movements",
-        ));
-    }
-    key.complete(connection, schema, id).await?;
-    storage::register_movement(connection, schema, id).await
 }
 
 pub(super) async fn workspace(
@@ -366,6 +261,7 @@ pub(super) async fn workspace(
         periods,
         settings: Some(settings(connection, schema).await?),
         comparatives: match selected { Some(period) => super::statements::comparatives(connection, schema, period.id).await?, None => None },
+        categories: storage::categories(connection, schema).await?,
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -380,14 +276,14 @@ pub(super) async fn workspace(
             .cash_accounts
             .push(storage::cash_account(connection, schema, id, as_of).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_journal WHERE schema_id = $1 AND period_id = $2 ORDER BY booked_on, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND period_id = $2 ORDER BY booked_on, id")
         .bind(schema).bind(selected.map(|period| period.id)).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
-            .entries
-            .push(storage::entry(connection, schema, id).await?);
+            .postings
+            .push(storage::posting(connection, schema, id).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR COALESCE((SELECT starts_on FROM single_entry_periods WHERE id = opening_period_id), issued_on) <= $2) ORDER BY issued_on, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 AND ($2::DATE IS NULL OR issued_on <= $2) ORDER BY issued_on, id")
         .bind(schema).bind(as_of.map(|date| date.to_sqlx())).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
@@ -401,13 +297,6 @@ pub(super) async fn workspace(
             .register_items
             .push(storage::register_item(connection, schema, id, as_of).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_movements WHERE schema_id = $1 AND period_id = $2 ORDER BY effective_on, id")
-        .bind(schema).bind(selected.map(|period| period.id)).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    for id in ids {
-        result
-            .register_movements
-            .push(storage::register_movement(connection, schema, id).await?);
-    }
     if let Some(period) = selected {
         result.inventory_counts = super::inventory::counts(connection, schema, period.id).await?;
     }
@@ -417,7 +306,6 @@ pub(super) async fn workspace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal_macros::dec;
 
     #[test]
     fn consecutive_periods_support_exceptional_periods_and_leap_days() {
@@ -446,31 +334,5 @@ mod tests {
         assert!(cash_statement_item(Kind::Bank, Item::Inventory as i32).is_err());
         assert!(cash_statement_item(Kind::Cash, Item::FinancialAssets as i32).is_err());
         assert!(cash_statement_item(Kind::Bank, 999).is_err());
-    }
-
-    #[test]
-    fn book_depreciation_and_tax_depreciation_can_have_different_amounts() {
-        use api::{RegisterKind as Register, RegisterMovementKind as Movement};
-        let tax = [model::Allocation {
-            category: api::TaxCategory::OtherDeductibleExpense,
-            amount: dec!(1200),
-        }];
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), &tax).is_ok());
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), &[]).is_ok());
-        assert!(validate_movement(Movement::Depreciation, Register::InventoryOther, Decimal::ZERO, dec!(-1000), &tax).is_err());
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, dec!(-1), dec!(-1000), &tax).is_err());
-        assert!(validate_movement(Movement::Depreciation, Register::ActiveValuationAdjustment, Decimal::ZERO, dec!(-1000), &tax).is_ok());
-        assert!(validate_movement(Movement::OpeningBalance, Register::TangibleAsset, dec!(1), dec!(1000), &tax).is_err());
-    }
-
-    #[test]
-    fn a_tax_only_correction_does_not_change_the_asset_book_value() {
-        use api::{RegisterKind as Register, RegisterMovementKind as Movement};
-        let tax = [model::Allocation {
-            category: api::TaxCategory::OtherDeductibleExpense,
-            amount: dec!(-200),
-        }];
-        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, &tax).is_ok());
-        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, &[]).is_err());
     }
 }
