@@ -67,6 +67,87 @@ CREATE TABLE single_entry_category_history (
     FOREIGN KEY (schema_id, category_id) REFERENCES single_entry_categories(schema_id, id)
 );
 
+-- The profile's classes of register items, receivables and payables, the
+-- balance-side counterpart of the double-entry account catalogue. `book` is
+-- the book whose items a class groups; `statement_item` is the statement line
+-- they feed unless an obligation names its own.
+CREATE TABLE single_entry_book_classes (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    name TEXT NOT NULL,
+    book TEXT NOT NULL,
+    statement_item INTEGER NOT NULL,
+    archived BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Names identify classes to people, also under concurrent writers.
+    UNIQUE (schema_id, name),
+    UNIQUE (schema_id, id)
+);
+
+CREATE TRIGGER single_entry_book_classes_bump_revision BEFORE UPDATE ON single_entry_book_classes
+FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
+
+CREATE TABLE single_entry_book_class_history (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    class_id BIGINT NOT NULL,
+    snapshot JSONB NOT NULL,
+    changed_by UUID NOT NULL REFERENCES users(id),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id)
+);
+
+ALTER TABLE single_entry_register_items
+    DROP COLUMN kind,
+    ADD COLUMN class_id BIGINT NOT NULL,
+    ADD FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id);
+
+ALTER TABLE single_entry_obligations
+    DROP COLUMN classification,
+    ADD COLUMN class_id BIGINT NOT NULL,
+    ADD FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id);
+
+-- How a foreign cash account or the obligations of a class are valued at the
+-- closing rate, the counterpart of double-entry currency revaluation rules.
+-- A rule names exactly one account or class; the mode, rate selection and
+-- exchange difference categories are checked in Rust.
+CREATE TABLE single_entry_revaluation_rules (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    cash_account_id BIGINT,
+    class_id BIGINT,
+    mode TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    rate_policy TEXT,
+    rate_source TEXT NOT NULL DEFAULT '',
+    gain_category_id BIGINT,
+    loss_category_id BIGINT,
+    row_revision BIGINT NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- One rule per account or class, also under concurrent writers.
+    UNIQUE (schema_id, cash_account_id),
+    UNIQUE (schema_id, class_id),
+    UNIQUE (schema_id, id),
+    FOREIGN KEY (schema_id, cash_account_id) REFERENCES single_entry_cash_accounts(schema_id, id),
+    FOREIGN KEY (schema_id, class_id) REFERENCES single_entry_book_classes(schema_id, id),
+    FOREIGN KEY (schema_id, gain_category_id) REFERENCES single_entry_categories(schema_id, id),
+    FOREIGN KEY (schema_id, loss_category_id) REFERENCES single_entry_categories(schema_id, id)
+);
+
+CREATE TRIGGER single_entry_revaluation_rules_bump_revision BEFORE UPDATE ON single_entry_revaluation_rules
+FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision();
+
+CREATE TABLE single_entry_revaluation_rule_history (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    rule_id BIGINT NOT NULL,
+    snapshot JSONB NOT NULL,
+    changed_by UUID NOT NULL REFERENCES users(id),
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (schema_id, rule_id) REFERENCES single_entry_revaluation_rules(schema_id, id)
+);
+
 CREATE TABLE single_entry_postings (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),

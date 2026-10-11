@@ -20,7 +20,7 @@ pub(super) async fn authorize(connection: &mut PgConnection, schema: i64, role: 
 
 pub(super) async fn execute(connection: &mut PgConnection, schema: i64, role: &str, actor: Uuid, profile: &str, command: api::AccountingCommand) -> Result<api::AccountingResult, Status> {
     let operation = command.operation.ok_or_else(|| Status::invalid_argument("Select an accounting operation"))?;
-    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_categories", "single_entry_obligations", "single_entry_postings", "single_entry_register_items"] {
+    for table in ["single_entry_periods", "single_entry_cash_accounts", "single_entry_categories", "single_entry_book_classes", "single_entry_obligations", "single_entry_postings", "single_entry_register_items"] {
         authorize(connection, schema, role, table, action::READ).await?;
     }
     let output = match operation {
@@ -225,7 +225,7 @@ fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, line
             obligation: Some(api::Obligation {
                 kind: number(Field::ObligationKind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty),
                 issued_on: Some(text(Field::IssueDate)).filter(|value| !value.is_empty()).unwrap_or_else(|| text(Field::Date)), due_on: text(Field::DueDate),
-                description: text(Field::Description), currency: text(Field::Currency), classification: number(Field::Classification)?,
+                description: text(Field::Description), currency: text(Field::Currency), class_id: text(Field::Classification),
                 statement_item: if text(Field::StatementItem).is_empty() { 0 } else { number(Field::StatementItem)? }, source: source.clone(), ..Default::default()
             }),
             posting: if lines.is_empty() { None } else { Some(posting()?) },

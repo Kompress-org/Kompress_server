@@ -14,6 +14,8 @@ pub(super) const BOOKS: &[&str] = &[
     "single_entry_periods",
     "single_entry_cash_accounts",
     "single_entry_categories",
+    "single_entry_book_classes",
+    "single_entry_revaluation_rules",
     "single_entry_postings",
     "single_entry_posting_lines",
     "single_entry_obligations",
@@ -36,6 +38,10 @@ const POLICIES: &[SystemTablePolicy] = &[
     policy("single_entry_cash_accounts"),
     policy("single_entry_categories"),
     policy("single_entry_category_history"),
+    policy("single_entry_book_classes"),
+    policy("single_entry_book_class_history"),
+    policy("single_entry_revaluation_rules"),
+    policy("single_entry_revaluation_rule_history"),
     policy("single_entry_postings"),
     policy("single_entry_posting_lines"),
     policy("single_entry_obligations"),
@@ -145,10 +151,22 @@ impl Capability for SingleEntryAccountingCapability {
             ExposedTable::shared("single_entry_category_history")
                 .columns(["category_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("category_id"),
+            ExposedTable::shared("single_entry_book_classes")
+                .columns(["name", "book", "statement_item", "archived"])
+                .display_by("name"),
+            ExposedTable::shared("single_entry_book_class_history")
+                .columns(["class_id", "snapshot", "changed_by", "changed_at"])
+                .display_by("class_id"),
+            ExposedTable::shared("single_entry_revaluation_rules")
+                .columns(["cash_account_id", "class_id", "mode", "reason", "rate_policy", "rate_source", "gain_category_id", "loss_category_id"])
+                .display_by("mode"),
+            ExposedTable::shared("single_entry_revaluation_rule_history")
+                .columns(["rule_id", "snapshot", "changed_by", "changed_at"])
+                .display_by("rule_id"),
             ExposedTable::shared("single_entry_obligations")
                 .columns([
                     "kind",
-                    "classification",
+                    "class_id",
                     "document_number",
                     "counterparty",
                     "issued_on",
@@ -160,7 +178,7 @@ impl Capability for SingleEntryAccountingCapability {
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_register_items")
-                .columns(["kind", "name", "reference", "description", "quantity_unit"])
+                .columns(["class_id", "name", "reference", "description", "quantity_unit"])
                 .display_by("name"),
             ExposedTable::shared("single_entry_inventory_counts")
                 .columns(["period_id", "counted_on", "document_number", "responsible", "note", "created_by", "created_at"])
@@ -217,11 +235,15 @@ impl Capability for SingleEntryAccountingCapability {
         guard_history(tx, schema).await?;
         for query in [
             "DELETE FROM single_entry_settings_history WHERE schema_id = $1",
+            "DELETE FROM single_entry_revaluation_rule_history WHERE schema_id = $1",
+            "DELETE FROM single_entry_revaluation_rules WHERE schema_id = $1",
             "DELETE FROM single_entry_cash_account_history WHERE schema_id = $1",
             "DELETE FROM single_entry_cash_accounts WHERE schema_id = $1",
             "DELETE FROM single_entry_category_history WHERE schema_id = $1",
             "DELETE FROM single_entry_categories WHERE schema_id = $1",
             "DELETE FROM single_entry_register_items WHERE schema_id = $1",
+            "DELETE FROM single_entry_book_class_history WHERE schema_id = $1",
+            "DELETE FROM single_entry_book_classes WHERE schema_id = $1",
             "DELETE FROM single_entry_periods WHERE schema_id = $1",
         ] {
             sqlx::query(query)

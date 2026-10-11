@@ -222,6 +222,65 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
+    async fn save_book_class(
+        &self,
+        request: Request<api::SaveBookClassRequest>,
+    ) -> Result<Response<api::BookClass>, Status> {
+        let operation = save_action(
+            request
+                .get_ref()
+                .book_class
+                .as_ref()
+                .map(|value| value.id.as_str()),
+        );
+        let (_, actor) = self.authorize(
+            &request,
+            &request.get_ref().profile_name,
+            &[
+                ("single_entry_book_classes", action::READ),
+                ("single_entry_book_classes", operation),
+            ],
+        )
+        .await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = books::save_book_class(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_book_classes", &result.id)]).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_revaluation_rule(
+        &self,
+        request: Request<api::SaveRevaluationRuleRequest>,
+    ) -> Result<Response<api::RevaluationRule>, Status> {
+        let operation = save_action(
+            request
+                .get_ref()
+                .rule
+                .as_ref()
+                .map(|value| value.id.as_str()),
+        );
+        let (_, actor) = self.authorize(
+            &request,
+            &request.get_ref().profile_name,
+            &[
+                ("single_entry_revaluation_rules", action::READ),
+                ("single_entry_revaluation_rules", operation),
+                ("single_entry_cash_accounts", action::READ),
+                ("single_entry_book_classes", action::READ),
+                ("single_entry_categories", action::READ),
+            ],
+        )
+        .await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = books::save_revaluation_rule(&mut tx, schema, &profile, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_revaluation_rules", &result.id)]).await?;
+        Ok(Response::new(result))
+    }
+
     async fn post(
         &self,
         request: Request<api::PostRequest>,
@@ -315,6 +374,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                     ("single_entry_obligations", action::READ),
                     ("single_entry_obligations", operation),
                     ("single_entry_periods", action::READ),
+                    ("single_entry_book_classes", action::READ),
                 ],
             )
             .await?;
@@ -361,6 +421,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             &[
                 ("single_entry_register_items", action::READ),
                 ("single_entry_register_items", operation),
+                ("single_entry_book_classes", action::READ),
             ],
         )
         .await?;

@@ -135,26 +135,9 @@ fn income(
     ))
 }
 
-pub(super) fn register_statement_item(kind: api::RegisterKind) -> Result<api::StatementItem, Status> {
-    use api::StatementItem as Item;
-    Ok(match kind {
-        api::RegisterKind::TangibleAsset => Item::TangibleAssets,
-        api::RegisterKind::IntangibleAsset => Item::IntangibleAssets,
-        api::RegisterKind::FinancialAsset => Item::FinancialAssets,
-        api::RegisterKind::InventoryMaterials => Item::InventoryMaterials,
-        api::RegisterKind::InventoryGoods => Item::InventoryGoods,
-        api::RegisterKind::InventoryOther => Item::InventoryOther,
-        api::RegisterKind::CashEquivalent => Item::Cash,
-        api::RegisterKind::ShortTermFinancialAsset => Item::OtherShortTermFinancialAssets,
-        api::RegisterKind::SocialFund | api::RegisterKind::VatPayable => Item::Payables,
-        api::RegisterKind::VatReceivable => Item::Receivables,
-        api::RegisterKind::ActiveValuationAdjustment => Item::ActiveValuationAdjustment,
-        api::RegisterKind::PassiveValuationAdjustment => Item::PassiveValuationAdjustment,
-        api::RegisterKind::Provision => Item::Provisions,
-        api::RegisterKind::Unspecified => {
-            return Err(Status::data_loss("A register has an unspecified kind"));
-        }
-    })
+/// The profile class an item names.
+pub(super) fn item_class<'a>(classes: &'a [api::BookClass], id: &str) -> Result<&'a api::BookClass, Status> {
+    classes.iter().find(|class| class.id == id).ok_or_else(|| Status::data_loss("A book item names a missing class"))
 }
 
 fn assets(
@@ -179,13 +162,13 @@ fn assets(
     }
     for obligation in &workspace.obligations {
         let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
-        let classification: api::ObligationClass =
-            model::choice(obligation.classification, "obligation classification")?;
-        let item = super::obligations::statement_item(kind, classification, obligation.statement_item)?;
+        let class = item_class(&workspace.classes, &obligation.class_id)?;
+        let item = super::obligations::statement_item(kind, class, obligation.statement_item)?;
         add(&mut totals, item, model::eur(&obligation.outstanding_eur)?)?;
     }
     for register in &workspace.register_items {
-        let item = register_statement_item(model::choice(register.kind, "register kind")?)?;
+        let class = item_class(&workspace.classes, &register.class_id)?;
+        let item = model::class_statement_item(api::ClassBook::Register, class.statement_item)?;
         add(&mut totals, item, model::eur(&register.value_eur)?)?;
     }
     totals.insert(Item::TransfersInTransit, transit);
@@ -548,21 +531,28 @@ mod tests {
             }],
             register_items: vec![
                 api::RegisterItem {
-                    kind: api::RegisterKind::InventoryGoods as i32,
+                    class_id: "1".into(),
                     value_eur: "100".into(),
                     ..Default::default()
                 },
                 api::RegisterItem {
-                    kind: api::RegisterKind::InventoryMaterials as i32,
+                    class_id: "2".into(),
                     value_eur: "20".into(),
                     ..Default::default()
                 },
                 api::RegisterItem {
-                    kind: api::RegisterKind::SocialFund as i32,
+                    class_id: "3".into(),
                     value_eur: "5".into(),
                     ..Default::default()
                 },
             ],
+            classes: [api::StatementItem::InventoryGoods, api::StatementItem::InventoryMaterials, api::StatementItem::Payables]
+                .into_iter().enumerate().map(|(index, item)| api::BookClass {
+                    id: (index + 1).to_string(),
+                    book: api::ClassBook::Register as i32,
+                    statement_item: item as i32,
+                    ..Default::default()
+                }).collect(),
             ..Default::default()
         };
         let lines = assets(&workspace, dec!(7), None).unwrap();

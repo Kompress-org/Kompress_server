@@ -155,6 +155,7 @@ pub(super) async fn summary(
     }
 
     // Items settled before the period carry nothing into it.
+    let classes = storage::book_classes(connection, schema).await?;
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_obligations WHERE schema_id = $1 ORDER BY issued_on, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
@@ -163,7 +164,7 @@ pub(super) async fn summary(
         };
         let obligation = storage::obligation(connection, schema, id, Some(period.ends_on)).await?;
         let kind: api::ObligationKind = model::choice(obligation.kind, "obligation kind")?;
-        let class: api::ObligationClass = model::choice(obligation.classification, "obligation classification")?;
+        let class = statements::item_class(&classes, &obligation.class_id)?;
         let base = api::BookLine {
             book: if kind == api::ObligationKind::Receivable {
                 api::BookKind::Receivable as i32
@@ -173,30 +174,30 @@ pub(super) async fn summary(
             item_id: obligation.id,
             label: obligation.document_number,
             currency: obligation.currency,
-            obligation_class: class as i32,
             counterparty: obligation.counterparty,
             statement_item: super::obligations::statement_item(kind, class, obligation.statement_item)? as i32,
+            class_id: obligation.class_id,
             ..Default::default()
         };
         lines.push(line(base, item, false)?);
     }
 
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY kind, reference, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY class_id, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         let Some(item) = registers.get(&id).filter(|item| !item.eur.is_empty() || !item.quantity.is_empty()) else {
             continue;
         };
         let register = storage::register_item(connection, schema, id, Some(period.ends_on)).await?;
-        let kind: api::RegisterKind = model::choice(register.kind, "register kind")?;
+        let class = statements::item_class(&classes, &register.class_id)?;
         let base = api::BookLine {
             book: api::BookKind::Register as i32,
             item_id: register.id,
             label: format!("{} {}", register.reference, register.name).trim().to_string(),
             currency: "EUR".into(),
             quantity_unit: register.quantity_unit,
-            register_kind: kind as i32,
-            statement_item: statements::register_statement_item(kind)? as i32,
+            statement_item: model::class_statement_item(api::ClassBook::Register, class.statement_item)? as i32,
+            class_id: register.class_id,
             ..Default::default()
         };
         lines.push(line(base, item, true)?);

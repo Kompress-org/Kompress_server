@@ -32,16 +32,9 @@ stored_choice!(PeriodState { Open => "open", Closed => "closed" });
 stored_choice!(CashAccountKind { Cash => "cash", Bank => "bank" });
 stored_choice!(CategoryKind { Income => "income", Expense => "expense" });
 stored_choice!(ObligationKind { Receivable => "receivable", Payable => "payable" });
-stored_choice!(ObligationClass {
-    Trade => "trade", Loan => "loan", Advance => "advance", Employment => "employment", Tax => "tax", Other => "other",
-});
-stored_choice!(RegisterKind {
-    TangibleAsset => "tangible_asset", IntangibleAsset => "intangible_asset", FinancialAsset => "financial_asset",
-    InventoryOther => "inventory_other", CashEquivalent => "cash_equivalent", SocialFund => "social_fund",
-    VatReceivable => "vat_receivable", VatPayable => "vat_payable",
-    InventoryMaterials => "inventory_materials", InventoryGoods => "inventory_goods", ShortTermFinancialAsset => "short_term_financial_asset",
-    ActiveValuationAdjustment => "active_valuation_adjustment", PassiveValuationAdjustment => "passive_valuation_adjustment", Provision => "provision",
-});
+stored_choice!(ClassBook { Register => "register", Receivable => "receivable", Payable => "payable" });
+stored_choice!(RevaluationMode { Manual => "manual", Automatic => "automatic", NotApplicable => "not_applicable" });
+stored_choice!(RatePolicy { Published => "published", Saved => "saved" });
 
 pub(super) fn choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<T, Status> {
     if value == 0 {
@@ -167,6 +160,31 @@ pub(super) fn category_statement_item(kind: api::CategoryKind, value: i32) -> Re
     Ok(Some(item))
 }
 
+/// The statement line the items of a class feed. Register items may be
+/// assets or liabilities; receivables and payables stay on their own side.
+pub(super) fn class_statement_item(book: api::ClassBook, value: i32) -> Result<api::StatementItem, Status> {
+    use api::StatementItem as Item;
+    let item: Item = choice(value, "statement item")?;
+    let valid = match book {
+        api::ClassBook::Register => matches!(
+            item,
+            Item::TangibleAssets | Item::IntangibleAssets | Item::FinancialAssets | Item::InventoryMaterials
+                | Item::InventoryGoods | Item::InventoryOther | Item::Cash | Item::OtherShortTermFinancialAssets
+                | Item::Receivables | Item::Payables | Item::ActiveValuationAdjustment
+                | Item::PassiveValuationAdjustment | Item::Provisions
+        ),
+        api::ClassBook::Receivable => matches!(item, Item::Receivables | Item::FinancialAssets | Item::OtherShortTermFinancialAssets),
+        api::ClassBook::Payable => matches!(item, Item::Payables | Item::Loans),
+        api::ClassBook::Unspecified => false,
+    };
+    if !valid {
+        return Err(Status::invalid_argument(
+            "The statement line must suit the class's register, receivables or payables",
+        ));
+    }
+    Ok(item)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +223,17 @@ mod tests {
         assert!(category_statement_item(Kind::Expense, Item::TotalExpense as i32).is_err());
         assert!(category_statement_item(Kind::Expense, Item::Cash as i32).is_err());
         assert!(category_statement_item(Kind::Income, 999).is_err());
+    }
+
+    #[test]
+    fn classes_feed_only_statement_lines_of_their_book() {
+        use api::{ClassBook as Book, StatementItem as Item};
+        assert_eq!(class_statement_item(Book::Register, Item::Provisions as i32).unwrap(), Item::Provisions);
+        assert_eq!(class_statement_item(Book::Register, Item::Payables as i32).unwrap(), Item::Payables);
+        assert_eq!(class_statement_item(Book::Payable, Item::Loans as i32).unwrap(), Item::Loans);
+        assert!(class_statement_item(Book::Receivable, Item::Loans as i32).is_err());
+        assert!(class_statement_item(Book::Payable, Item::Receivables as i32).is_err());
+        assert!(class_statement_item(Book::Register, Item::Services as i32).is_err());
+        assert!(class_statement_item(Book::Register, 0).is_err(), "a class always names its statement line");
     }
 }

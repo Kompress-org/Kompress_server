@@ -1,7 +1,7 @@
 use common::proto::komp_ac::single_entry_accounting as api;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -11,23 +11,92 @@ use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
 use crate::column_types::stored_decimal::StoredDecimal;
 
+/// The revaluation rule of a foreign cash account or of an obligation's class.
+fn rule_for<'a>(rules: &'a [api::RevaluationRule], target: &Target, class_id: &str) -> Option<&'a api::RevaluationRule> {
+    rules.iter().find(|rule| match target {
+        Target::Cash(id) => rule.cash_account_id == id.to_string(),
+        _ => !class_id.is_empty() && rule.class_id == class_id,
+    })
+}
+
+/// Whether the rule leaves the item at its recorded valuation.
+fn not_revalued(rule: Option<&api::RevaluationRule>) -> bool {
+    rule.is_some_and(|rule| rule.mode == api::RevaluationMode::NotApplicable as i32)
+}
+
+/// The closing rate and its evidence. A manual rule, or none, takes the
+/// entered rate; an automatic rule asks the profile's exchange-rate provider.
+async fn closing_rate(
+    tx: &mut Transaction<'_, Postgres>,
+    profile: &str,
+    rule: Option<&api::RevaluationRule>,
+    request: &api::RevalueRequest,
+    currency: &str,
+    balance: Decimal,
+    ends_on: jiff::civil::Date,
+) -> Result<(Decimal, String), Status> {
+    let Some(rule) = rule.filter(|rule| rule.mode == api::RevaluationMode::Automatic as i32) else {
+        let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
+        let evidence = model::text(&request.exchange_rate_evidence, "closing-rate evidence", true, 4096)?;
+        return Ok((rate, evidence));
+    };
+    if !request.exchange_rate.is_empty() || !request.exchange_rate_evidence.is_empty() {
+        return Err(Status::invalid_argument("An automatically valued item takes its closing rate from the rate source"));
+    }
+    use crate::currency_conversion::{ClosingRatePolicy, ConversionPurpose, ConversionRequest};
+    let policy = match model::choice::<api::RatePolicy>(rule.rate_policy, "rate policy")? {
+        api::RatePolicy::Published => ClosingRatePolicy::Published,
+        api::RatePolicy::Saved => ClosingRatePolicy::Saved,
+        api::RatePolicy::Unspecified => return Err(Status::failed_precondition("The revaluation rule selects no rate policy")),
+    };
+    // Any nonzero amount yields the provider's rate; the engine values the
+    // balance with it as it values an entered rate.
+    let original = model::money(if balance.is_zero() { Decimal::ONE } else { balance.abs() }, currency)?;
+    let conversion = crate::currency_conversion::preview(tx, &ConversionRequest {
+        profile_name: profile.to_string(),
+        original,
+        target_currency: rusty_money::iso::EUR,
+        basis_date: ends_on,
+        rounding: common::proto::komp_ac::table_definition::MoneyRounding::HalfUp,
+        purpose: ConversionPurpose::ClosingValuation {
+            policy,
+            source_id: (!rule.rate_source.is_empty()).then(|| rule.rate_source.clone()),
+            reason: format!("Single-entry closing valuation of {currency}"),
+        },
+        options: None,
+    }).await?;
+    let (Some(eur), Some(units)) = (conversion.details.target_units, conversion.details.source_units) else {
+        return Err(Status::failed_precondition("The rate source did not state the closing rate"));
+    };
+    let rate = eur.checked_div(units).ok_or_else(|| Status::out_of_range("The closing rate is outside the supported range"))?;
+    let evidence = serde_json::json!({
+        "module_id": conversion.module_id,
+        "source_id": conversion.details.source_id,
+        "rate_date": conversion.details.rate_date.map(|date| date.to_string()),
+        "eur_units": eur.to_string(),
+        "currency_units": units.to_string(),
+        "evidence": conversion.details.evidence,
+    }).to_string();
+    Ok((rate, evidence))
+}
+
 /// Values a foreign cash account or obligation at the closing rate on the
-/// period's closing date (§ 8(4) of the decree). An exchange difference on
-/// cash goes to the requested income category for a gain or expense category
-/// for a loss; a receivable or payable changes its EUR value only. A zero
-/// difference is recorded too.
+/// period's closing date (§ 8(4) of the decree) under its revaluation rule.
+/// An exchange difference on cash goes to the rule's income category for a
+/// gain or expense category for a loss; a receivable or payable changes its
+/// EUR value only. A zero difference is recorded too.
 pub(super) async fn revalue(
-    connection: &mut PgConnection,
+    tx: &mut Transaction<'_, Postgres>,
     schema: i64,
     actor: Uuid,
     request: api::RevalueRequest,
 ) -> Result<api::Posting, Status> {
     let key = RequestKey::new(&request.request_key, Operation::Revalue, &request, actor)?;
-    if let Some(id) = key.existing(connection, schema).await? {
-        return storage::posting(connection, schema, id).await;
+    if let Some(id) = key.existing(&mut **tx, schema).await? {
+        return storage::posting(&mut **tx, schema, id).await;
     }
     let period =
-        storage::open_period(connection, schema, model::id(&request.period_id, "period")?).await?;
+        storage::open_period(&mut **tx, schema, model::id(&request.period_id, "period")?).await?;
     let id = match model::choice(request.target, "valued item")? {
         api::LineTarget::CashAccount => model::id(&request.item_id, "cash account")?,
         api::LineTarget::Obligation => model::id(&request.item_id, "obligation")?,
@@ -37,19 +106,12 @@ pub(super) async fn revalue(
             ));
         }
     };
-    let (target, currency, balance, balance_eur) = if request.target == api::LineTarget::CashAccount as i32 {
-        let account = storage::cash_account(connection, schema, id, Some(period.ends_on)).await?;
+    let (target, currency, balance, balance_eur, class_id) = if request.target == api::LineTarget::CashAccount as i32 {
+        let account = storage::cash_account(&mut **tx, schema, id, Some(period.ends_on)).await?;
         let balance = model::decimal(&account.balance, "account balance")?;
-        (Target::Cash(id), account.currency, balance, model::eur(&account.balance_eur)?)
+        (Target::Cash(id), account.currency, balance, model::eur(&account.balance_eur)?, String::new())
     } else {
-        let obligation = storage::obligation(connection, schema, id, Some(period.ends_on)).await?;
-        if model::choice::<api::ObligationClass>(obligation.classification, "obligation classification")?
-            == api::ObligationClass::Advance
-        {
-            return Err(Status::invalid_argument(
-                "Foreign-currency advances retain their recorded valuation",
-            ));
-        }
+        let obligation = storage::obligation(&mut **tx, schema, id, Some(period.ends_on)).await?;
         let balance = model::decimal(&obligation.outstanding, "outstanding amount")?;
         let balance_eur = model::eur(&obligation.outstanding_eur)?;
         if balance.is_zero() && balance_eur.is_zero() {
@@ -57,36 +119,44 @@ pub(super) async fn revalue(
                 "A fully settled obligation does not need revaluation",
             ));
         }
-        (Target::Obligation(id), obligation.currency, balance, balance_eur)
+        (Target::Obligation(id), obligation.currency, balance, balance_eur, obligation.class_id)
     };
     if currency == "EUR" {
         return Err(Status::invalid_argument(
             "EUR items retain their recorded value",
         ));
     }
-    let rate = model::decimal(&request.exchange_rate, "closing exchange rate")?;
-    let evidence = model::text(&request.exchange_rate_evidence, "closing-rate evidence", true, 4096)?;
+    let rules = storage::revaluation_rules(&mut **tx, schema).await?;
+    let rule = rule_for(&rules, &target, &class_id);
+    if not_revalued(rule) {
+        return Err(Status::failed_precondition(format!(
+            "This item retains its recorded valuation: {}",
+            rule.map(|rule| rule.reason.as_str()).unwrap_or_default(),
+        )));
+    }
+    let profile: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
+        .bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+    let (rate, evidence) = closing_rate(tx, &profile, rule, &request, &currency, balance, period.ends_on).await?;
     let document = model::text(&request.document_number, "valuation document", true, 256)?;
     let description = model::text(&request.description, "description", true, 4096)?;
     let difference = model::money(model::subtract(model::converted(balance, &currency, rate)?, balance_eur)?, "EUR")?;
     let mut lines = vec![Line::new(target.clone(), *difference.amount())?.with_foreign(&currency, Decimal::ZERO)?];
     if matches!(target, Target::Cash(_)) && !difference.is_zero() {
-        let (value, flow) = if difference.is_positive() {
-            (&request.gain_category_id, Flow::Income)
-        } else {
-            (&request.loss_category_id, Flow::Expense)
+        let (value, flow) = match rule {
+            Some(rule) if difference.is_positive() => (&rule.gain_category_id, Flow::Income),
+            Some(rule) => (&rule.loss_category_id, Flow::Expense),
+            None => return Err(Status::failed_precondition(
+                "Set the exchange gain and loss categories in this account's revaluation rule",
+            )),
         };
         let id = model::id(value, "exchange difference category")?;
-        let category = storage::category(connection, schema, id).await?;
+        let category = storage::category(&mut **tx, schema, id).await?;
         if category.archived || Flow::from_api(model::choice(category.kind, "category kind")?)? != flow {
-            return Err(Status::invalid_argument(
-                "Select a current income category for an exchange gain and an expense category for a loss",
+            return Err(Status::failed_precondition(
+                "The revaluation rule needs a current income category for an exchange gain and an expense category for a loss",
             ));
         }
         lines.push(Line::new(Target::Category(id, flow), *difference.abs().amount())?);
-    } else if !request.gain_category_id.is_empty() || !request.loss_category_id.is_empty() {
-        model::optional_id(&request.gain_category_id, "exchange gain category")?;
-        model::optional_id(&request.loss_category_id, "exchange loss category")?;
     }
     let posting = Plan::new(lines).validate(Kind::Revaluation)?;
     let header = Header {
@@ -100,9 +170,9 @@ pub(super) async fn revalue(
         reverses: None,
         closes: None,
     };
-    let id = journal::insert(connection, schema, actor, &header, &posting, None).await?;
-    key.complete(connection, schema, id).await?;
-    storage::posting(connection, schema, id).await
+    let id = journal::insert(&mut **tx, schema, actor, &header, &posting, None).await?;
+    key.complete(&mut **tx, schema, id).await?;
+    storage::posting(&mut **tx, schema, id).await
 }
 
 fn preview_matches(expected: &str, current: &str) -> Result<(), Status> {
@@ -166,22 +236,22 @@ pub(super) async fn checklist(
     // A foreign item is valued when its EUR value on the closing date is its
     // currency balance at the rate of the period's latest unreversed
     // valuation, so a movement recorded after the valuation makes it stale.
+    // Items whose rule keeps their recorded valuation are not checked.
+    let rules = &workspace.revaluation_rules;
     let mut stale_cash = Vec::new();
     for account in &workspace.cash_accounts {
-        if account.currency == "EUR" { continue; }
         let id = model::id(&account.id, "cash account")?;
+        if account.currency == "EUR" || not_revalued(rule_for(rules, &Target::Cash(id), "")) { continue; }
         if !valued(connection, schema, period.id, period.ends_on, "cash_account_id", id, &account.balance, &account.balance_eur, &account.currency).await? {
             stale_cash.push(account.name.clone());
         }
     }
     let mut stale_debt = Vec::new();
     for obligation in &workspace.obligations {
-        if obligation.currency == "EUR"
-            || model::choice::<api::ObligationClass>(obligation.classification, "obligation classification")? == api::ObligationClass::Advance
-        {
+        let id = model::id(&obligation.id, "obligation")?;
+        if obligation.currency == "EUR" || not_revalued(rule_for(rules, &Target::Obligation(id), &obligation.class_id)) {
             continue;
         }
-        let id = model::id(&obligation.id, "obligation")?;
         if !valued(connection, schema, period.id, period.ends_on, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_eur, &obligation.currency).await? {
             stale_debt.push(obligation.document_number.clone());
         }

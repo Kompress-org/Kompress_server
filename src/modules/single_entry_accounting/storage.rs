@@ -240,6 +240,65 @@ pub(super) async fn categories(connection: &mut PgConnection, schema: i64) -> Re
         .iter().map(category_from_row).collect()
 }
 
+pub(super) fn book_class_from_row(row: &PgRow) -> Result<api::BookClass, Status> {
+    Ok(api::BookClass {
+        id: id_text(row, "id")?,
+        name: field(row, "name")?,
+        book: api::ClassBook::from_storage(&field::<String>(row, "book")?)? as i32,
+        statement_item: field(row, "statement_item")?,
+        archived: field(row, "archived")?,
+        revision: id_text(row, "row_revision")?,
+    })
+}
+
+pub(super) async fn book_class(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::BookClass, Status> {
+    let row = sqlx::query("SELECT id, name, book, statement_item, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 AND id = $2")
+        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::not_found("Register, receivable or payable class not found"))?;
+    book_class_from_row(&row)
+}
+
+pub(super) async fn book_classes(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::BookClass>, Status> {
+    sqlx::query("SELECT id, name, book, statement_item, archived, row_revision FROM single_entry_book_classes WHERE schema_id = $1 ORDER BY book, name, id")
+        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
+        .iter().map(book_class_from_row).collect()
+}
+
+fn optional_id_text(row: &PgRow, name: &str) -> Result<String, Status> {
+    Ok(field::<Option<i64>>(row, name)?.map(|id| id.to_string()).unwrap_or_default())
+}
+
+fn revaluation_rule_from_row(row: &PgRow) -> Result<api::RevaluationRule, Status> {
+    Ok(api::RevaluationRule {
+        id: id_text(row, "id")?,
+        revision: id_text(row, "row_revision")?,
+        cash_account_id: optional_id_text(row, "cash_account_id")?,
+        class_id: optional_id_text(row, "class_id")?,
+        mode: api::RevaluationMode::from_storage(&field::<String>(row, "mode")?)? as i32,
+        reason: field(row, "reason")?,
+        rate_policy: field::<Option<String>>(row, "rate_policy")?
+            .map(|value| api::RatePolicy::from_storage(&value)).transpose()?.map_or(0, |value| value as i32),
+        rate_source: field(row, "rate_source")?,
+        gain_category_id: optional_id_text(row, "gain_category_id")?,
+        loss_category_id: optional_id_text(row, "loss_category_id")?,
+    })
+}
+
+const RULE_COLUMNS: &str = "id, row_revision, cash_account_id, class_id, mode, reason, rate_policy, rate_source, gain_category_id, loss_category_id";
+
+pub(super) async fn revaluation_rule(connection: &mut PgConnection, schema: i64, id: i64) -> Result<api::RevaluationRule, Status> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 AND id = $2")))
+        .bind(schema).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?
+        .ok_or_else(|| Status::not_found("Revaluation rule not found"))?;
+    revaluation_rule_from_row(&row)
+}
+
+pub(super) async fn revaluation_rules(connection: &mut PgConnection, schema: i64) -> Result<Vec<api::RevaluationRule>, Status> {
+    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {RULE_COLUMNS} FROM single_entry_revaluation_rules WHERE schema_id = $1 ORDER BY id")))
+        .bind(schema).fetch_all(connection).await.map_err(crate::error::internal)?
+        .iter().map(revaluation_rule_from_row).collect()
+}
+
 /// The lines of a posting as the engine reads them.
 pub(super) async fn lines(
     connection: &mut PgConnection,
@@ -373,7 +432,7 @@ pub(super) async fn obligation(
         outstanding: amount_text(&row, "outstanding")?,
         outstanding_eur: amount_text(&row, "outstanding_eur")?,
         statement_item: field(&row, "statement_item")?,
-        classification: api::ObligationClass::from_storage(&field::<String>(&row, "classification")?)? as i32,
+        class_id: id_text(&row, "class_id")?,
         source: source(&row)?,
     })
 }
@@ -385,7 +444,7 @@ pub(super) async fn register_item(
     as_of: Option<Date>,
 ) -> Result<api::RegisterItem, Status> {
     let row = sqlx::query(
-        "SELECT item.id, item.kind, item.name, item.reference, item.description, item.quantity_unit,
+        "SELECT item.id, item.class_id, item.name, item.reference, item.description, item.quantity_unit,
                 COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_eur), 0) AS value_eur
          FROM single_entry_register_items item
          LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
@@ -395,7 +454,7 @@ pub(super) async fn register_item(
         .ok_or_else(|| Status::not_found("Auxiliary register item not found"))?;
     Ok(api::RegisterItem {
         id: id.to_string(),
-        kind: api::RegisterKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
+        class_id: id_text(&row, "class_id")?,
         name: field(&row, "name")?,
         reference: field(&row, "reference")?,
         description: field(&row, "description")?,

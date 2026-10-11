@@ -105,6 +105,14 @@ mod single_entry_scenarios {
             })).await.unwrap().into_inner().id
         }
 
+        async fn book_class(&self, name: &str, book: book::ClassBook, item: book::StatementItem) -> String {
+            self.service.save_book_class(self.request(book::SaveBookClassRequest {
+                profile_name: self.profile.clone(), book_class: Some(book::BookClass {
+                    name: name.into(), book: book as i32, statement_item: item as i32, ..Default::default()
+                }),
+            })).await.unwrap().into_inner().id
+        }
+
         /// The categories of the scenarios, created as the client's standard set would be.
         async fn categories(&self) -> Categories {
             use book::{CategoryKind as C, StatementItem as S};
@@ -191,7 +199,7 @@ mod single_entry_scenarios {
         let expense = fixture.category("Closing expense", C::Expense, S::OtherExpense).await;
         let item = fixture.service.save_register_item(fixture.request(book::SaveRegisterItemRequest {
             profile_name: fixture.profile.clone(), item: Some(book::RegisterItem {
-                kind: book::RegisterKind::InventoryGoods as i32, name: "Goods".into(),
+                class_id: fixture.book_class("Goods", book::ClassBook::Register, S::InventoryGoods).await, name: "Goods".into(),
                 reference: "GOODS".into(), quantity_unit: "pcs".into(), ..Default::default()
             }),
         })).await.unwrap().into_inner();
@@ -413,11 +421,17 @@ mod single_entry_scenarios {
         fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "25"), transit("PRIOR-TRANSFER", "-25")])).await;
         fixture.post(posting(&period, "2026-12-31", K::Ordinary, vec![cash(&bank.id, "-100"), transit("YEAR-END", "100")])).await;
         assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
+        let rule = book::RevaluationRule {
+            cash_account_id: usd.id.clone(), mode: book::RevaluationMode::Manual as i32,
+            gain_category_id: t.other_income.clone(), loss_category_id: t.other_expense.clone(), ..Default::default()
+        };
+        fixture.service.save_revaluation_rule(fixture.request(book::SaveRevaluationRuleRequest {
+            profile_name: fixture.profile.clone(), rule: Some(rule),
+        })).await.unwrap();
         let valuation = fixture.service.revalue(fixture.request(book::RevalueRequest {
             profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), period_id: period.id.clone(),
             target: book::LineTarget::CashAccount as i32, item_id: usd.id.clone(), exchange_rate: "1".into(),
             exchange_rate_evidence: "Closing rate evidence".into(), document_number: "FX-2026".into(), description: "Closing-rate valuation".into(),
-            gain_category_id: t.other_income.clone(), loss_category_id: t.other_expense.clone(),
         })).await.unwrap().into_inner();
         assert_eq!(valuation.lines.len(), 2);
         let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
@@ -520,7 +534,8 @@ mod single_entry_scenarios {
 
             let stock = fixture.service.save_register_item(fixture.request(book::SaveRegisterItemRequest {
                 profile_name: fixture.profile.clone(), item: Some(book::RegisterItem {
-                    kind: book::RegisterKind::InventoryGoods as i32, name: "Stock counted by accountant".into(),
+                    class_id: fixture.book_class("Goods", book::ClassBook::Register, book::StatementItem::InventoryGoods).await,
+                    name: "Stock counted by accountant".into(),
                     reference: "STOCK-001".into(), quantity_unit: "pieces".into(), ..Default::default()
                 }),
             })).await.unwrap().into_inner();

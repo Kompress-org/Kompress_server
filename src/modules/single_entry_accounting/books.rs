@@ -202,6 +202,182 @@ pub(super) async fn save_category(
     Ok(category)
 }
 
+/// Saves a class of register items, receivables or payables. A class keeps
+/// its book once items use it; its name and statement line may change, and
+/// closed periods keep the figures they were closed with.
+pub(super) async fn save_book_class(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    request: api::SaveBookClassRequest,
+) -> Result<api::BookClass, Status> {
+    let input = request
+        .book_class
+        .ok_or_else(|| Status::invalid_argument("A register, receivable or payable class is required"))?;
+    let id = model::optional_id(&input.id, "class")?;
+    let book: api::ClassBook = model::choice(input.book, "class book")?;
+    model::class_statement_item(book, input.statement_item)?;
+    let name = model::text(&input.name, "class name", true, 256)?;
+    if let Some(id) = id {
+        let previous = storage::book_class(connection, schema, id).await?;
+        if previous.book != input.book {
+            let used: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM single_entry_register_items WHERE schema_id = $1 AND class_id = $2)
+                     OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE schema_id = $1 AND class_id = $2)
+                     OR EXISTS (SELECT 1 FROM single_entry_revaluation_rules WHERE schema_id = $1 AND class_id = $2)",
+            ).bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+            if used {
+                return Err(Status::failed_precondition(
+                    "A class in use must keep its register, receivables or payables; create another class",
+                ));
+            }
+        }
+    }
+    let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_book_classes WHERE schema_id = $1 AND name = $2 AND id IS DISTINCT FROM $3)")
+        .bind(schema).bind(&name).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if taken {
+        return Err(Status::already_exists("Another class already has this name"));
+    }
+    let id = if let Some(id) = id {
+        // The revision is compared in the update itself so concurrent saves cannot both pass.
+        let updated = sqlx::query("UPDATE single_entry_book_classes SET name = $3, book = $4, statement_item = $5, archived = $6 WHERE schema_id = $1 AND id = $2 AND row_revision = $7")
+            .bind(schema).bind(id).bind(name).bind(book.storage()).bind(input.statement_item).bind(input.archived)
+            .bind(model::id(&input.revision, "revision")?)
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
+        if updated.rows_affected() == 0 {
+            return Err(crate::tables_data::status::row_stale("This class has changed; reload it before saving".into()));
+        }
+        id
+    } else {
+        sqlx::query_scalar("INSERT INTO single_entry_book_classes (schema_id, name, book, statement_item, archived) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+            .bind(schema).bind(name).bind(book.storage()).bind(input.statement_item).bind(input.archived)
+            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
+    };
+    let class = storage::book_class(connection, schema, id).await?;
+    sqlx::query("INSERT INTO single_entry_book_class_history (schema_id, class_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(id).bind(serde_json::to_value(&class).map_err(crate::error::internal)?).bind(actor)
+        .execute(connection).await.map_err(crate::error::internal)?;
+    Ok(class)
+}
+
+/// The class an item is assigned. An archived class stays on the items that
+/// already have it and is not offered for others.
+pub(super) async fn assigned_class(
+    connection: &mut PgConnection,
+    schema: i64,
+    value: &str,
+    book: api::ClassBook,
+    previous: Option<&str>,
+) -> Result<i64, Status> {
+    let id = model::id(value, "class")?;
+    let class = storage::book_class(connection, schema, id).await?;
+    if class.book != book as i32 {
+        return Err(Status::invalid_argument("Select a class of the item's register, receivables or payables"));
+    }
+    if class.archived && previous != Some(value) {
+        return Err(Status::invalid_argument("An archived class is not assigned to further items"));
+    }
+    Ok(id)
+}
+
+/// Saves how a foreign cash account or the obligations of a class are
+/// valued at the closing rate.
+pub(super) async fn save_revaluation_rule(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema: i64,
+    profile: &str,
+    actor: Uuid,
+    request: api::SaveRevaluationRuleRequest,
+) -> Result<api::RevaluationRule, Status> {
+    let input = request
+        .rule
+        .ok_or_else(|| Status::invalid_argument("A revaluation rule is required"))?;
+    let id = model::optional_id(&input.id, "revaluation rule")?;
+    let account = model::optional_id(&input.cash_account_id, "cash account")?;
+    let class = model::optional_id(&input.class_id, "class")?;
+    match (account, class) {
+        (Some(account), None) => {
+            if storage::cash_account(&mut **tx, schema, account, None).await?.currency == "EUR" {
+                return Err(Status::invalid_argument("EUR accounts retain their recorded value"));
+            }
+        }
+        (None, Some(class)) => {
+            let book = model::choice::<api::ClassBook>(storage::book_class(&mut **tx, schema, class).await?.book, "class book")?;
+            if book == api::ClassBook::Register {
+                return Err(Status::invalid_argument("Only receivables and payables are valued at the closing rate"));
+            }
+        }
+        _ => return Err(Status::invalid_argument("A revaluation rule applies to one foreign cash account or one receivable or payable class")),
+    }
+    let mode: api::RevaluationMode = model::choice(input.mode, "revaluation mode")?;
+    let reason = model::text(&input.reason, "reason", mode == api::RevaluationMode::NotApplicable, 4096)?;
+    let rate_source = model::text(&input.rate_source, "rate source", false, 256)?;
+    let automatic = mode == api::RevaluationMode::Automatic;
+    if mode != api::RevaluationMode::NotApplicable && !reason.is_empty() {
+        return Err(Status::invalid_argument("Only items that keep their recorded valuation state a reason"));
+    }
+    let rate_policy = if automatic {
+        Some(model::choice::<api::RatePolicy>(input.rate_policy, "rate policy")?)
+    } else if input.rate_policy != 0 || !rate_source.is_empty() {
+        return Err(Status::invalid_argument("Only automatic valuation selects a rate policy and source"));
+    } else {
+        None
+    };
+    if !rate_source.is_empty() {
+        crate::currency_conversion::validate_source(tx, profile, &rate_source).await?;
+    }
+    let gain = model::optional_id(&input.gain_category_id, "exchange gain category")?;
+    let loss = model::optional_id(&input.loss_category_id, "exchange loss category")?;
+    if account.is_none() || mode == api::RevaluationMode::NotApplicable {
+        if gain.is_some() || loss.is_some() {
+            return Err(Status::invalid_argument("Only a revalued cash account names exchange difference categories"));
+        }
+    } else {
+        for (id, kind) in [(gain, api::CategoryKind::Income), (loss, api::CategoryKind::Expense)] {
+            let id = id.ok_or_else(|| Status::invalid_argument("Select the income category for exchange gains and the expense category for losses"))?;
+            let category = storage::category(&mut **tx, schema, id).await?;
+            if category.archived || category.kind != kind as i32 {
+                return Err(Status::invalid_argument("Select a current income category for exchange gains and an expense category for losses"));
+            }
+        }
+    }
+    let id = if let Some(id) = id {
+        let previous = storage::revaluation_rule(&mut **tx, schema, id).await?;
+        if previous.cash_account_id != input.cash_account_id || previous.class_id != input.class_id {
+            return Err(Status::invalid_argument("A revaluation rule keeps its account or class"));
+        }
+        // The revision is compared in the update itself so concurrent saves cannot both pass.
+        let updated = sqlx::query(
+            "UPDATE single_entry_revaluation_rules SET mode = $3, reason = $4, rate_policy = $5, rate_source = $6, gain_category_id = $7, loss_category_id = $8
+             WHERE schema_id = $1 AND id = $2 AND row_revision = $9",
+        ).bind(schema).bind(id).bind(mode.storage()).bind(&reason).bind(rate_policy.map(|value| value.storage())).bind(&rate_source)
+            .bind(gain).bind(loss).bind(model::id(&input.revision, "revision")?)
+            .execute(&mut **tx).await.map_err(crate::error::internal)?;
+        if updated.rows_affected() == 0 {
+            return Err(crate::tables_data::status::row_stale("This revaluation rule has changed; reload it before saving".into()));
+        }
+        id
+    } else {
+        let taken: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM single_entry_revaluation_rules WHERE schema_id = $1 AND (cash_account_id = $2 OR class_id = $3))",
+        ).bind(schema).bind(account).bind(class).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
+        if taken {
+            return Err(Status::already_exists("This account or class already has a revaluation rule"));
+        }
+        sqlx::query_scalar(
+            "INSERT INTO single_entry_revaluation_rules (schema_id, cash_account_id, class_id, mode, reason, rate_policy, rate_source, gain_category_id, loss_category_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
+        ).bind(schema).bind(account).bind(class).bind(mode.storage()).bind(&reason).bind(rate_policy.map(|value| value.storage())).bind(&rate_source)
+            .bind(gain).bind(loss)
+            .fetch_one(&mut **tx).await.map_err(crate::error::internal)?
+    };
+    let rule = storage::revaluation_rule(&mut **tx, schema, id).await?;
+    sqlx::query("INSERT INTO single_entry_revaluation_rule_history (schema_id, rule_id, snapshot, changed_by) VALUES ($1, $2, $3, $4)")
+        .bind(schema).bind(id).bind(serde_json::to_value(&rule).map_err(crate::error::internal)?).bind(actor)
+        .execute(&mut **tx).await.map_err(crate::error::internal)?;
+    Ok(rule)
+}
+
 pub(super) async fn save_register_item(
     connection: &mut PgConnection,
     schema: i64,
@@ -211,31 +387,34 @@ pub(super) async fn save_register_item(
         .item
         .ok_or_else(|| Status::invalid_argument("An auxiliary register item is required"))?;
     let id = model::optional_id(&input.id, "register item")?;
-    let kind: api::RegisterKind = model::choice(input.kind, "register kind")?;
+    let previous = match id {
+        Some(id) => Some(storage::register_item(connection, schema, id, None).await?),
+        None => None,
+    };
+    let class = assigned_class(connection, schema, &input.class_id, api::ClassBook::Register, previous.as_ref().map(|item| item.class_id.as_str())).await?;
     let name = model::text(&input.name, "item name", true, 512)?;
     let reference = model::text(&input.reference, "item reference", true, 256)?;
     let description = model::text(&input.description, "description", false, 4096)?;
     let unit = model::text(&input.quantity_unit, "quantity unit", false, 64)?;
-    let id = if let Some(id) = id {
-        let previous = storage::register_item(connection, schema, id, None).await?;
+    let id = if let (Some(id), Some(previous)) = (id, previous) {
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND register_item_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
         if used
-            && (previous.kind != input.kind
+            && (previous.class_id != input.class_id
                 || previous.quantity_unit != unit
                 || previous.reference != reference)
         {
             return Err(Status::failed_precondition(
-                "An item with postings must retain its register kind, reference and quantity unit",
+                "An item with postings must retain its class, reference and quantity unit",
             ));
         }
-        sqlx::query("UPDATE single_entry_register_items SET kind = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(id).bind(kind.storage()).bind(name).bind(reference).bind(description).bind(unit)
+        sqlx::query("UPDATE single_entry_register_items SET class_id = $3, name = $4, reference = $5, description = $6, quantity_unit = $7 WHERE schema_id = $1 AND id = $2")
+            .bind(schema).bind(id).bind(class).bind(name).bind(reference).bind(description).bind(unit)
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
         id
     } else {
-        sqlx::query_scalar("INSERT INTO single_entry_register_items (schema_id, kind, name, reference, description, quantity_unit) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
-            .bind(schema).bind(kind.storage()).bind(name).bind(reference).bind(description).bind(unit)
+        sqlx::query_scalar("INSERT INTO single_entry_register_items (schema_id, class_id, name, reference, description, quantity_unit) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id")
+            .bind(schema).bind(class).bind(name).bind(reference).bind(description).bind(unit)
             .fetch_one(&mut *connection).await.map_err(crate::error::internal)?
     };
     storage::register_item(connection, schema, id, None).await
@@ -262,6 +441,8 @@ pub(super) async fn workspace(
         settings: Some(settings(connection, schema).await?),
         comparatives: match selected { Some(period) => super::statements::comparatives(connection, schema, period.id).await?, None => None },
         categories: storage::categories(connection, schema).await?,
+        classes: storage::book_classes(connection, schema).await?,
+        revaluation_rules: storage::revaluation_rules(connection, schema).await?,
         ..Default::default()
     };
     let ids: Vec<i64> = sqlx::query_scalar(
@@ -290,7 +471,7 @@ pub(super) async fn workspace(
             .obligations
             .push(storage::obligation(connection, schema, id, as_of).await?);
     }
-    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY kind, reference, id")
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM single_entry_register_items WHERE schema_id = $1 ORDER BY class_id, reference, id")
         .bind(schema).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     for id in ids {
         result
