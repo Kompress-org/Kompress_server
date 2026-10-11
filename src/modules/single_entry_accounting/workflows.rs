@@ -46,7 +46,7 @@ pub(super) async fn execute(connection: &mut PgConnection, schema: i64, role: &s
             input.profile_name = profile.into();
             input.request_key = Uuid::new_v4().to_string();
             authorize(connection, schema, role, "single_entry_register_movements", action::INSERT).await?;
-            if input.tax_adjustment.is_some() { authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?; }
+            if !input.closing_allocations.is_empty() { authorize(connection, schema, role, "single_entry_journal", action::INSERT).await?; }
             Output::RegisterMovement(books::post_register_movement(connection, schema, role, actor, input).await?)
         }
         Operation::ReverseEntry(mut input) => {
@@ -96,10 +96,10 @@ pub(super) async fn get(connection: &mut PgConnection, schema: i64, table: i64) 
 fn allowed(operation: api::WorkflowOperation, field: Field) -> bool {
     use api::WorkflowOperation as Op;
     match operation {
-        Op::PostEntry => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::CashAccount | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::TransferReference),
+        Op::PostEntry => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::CashAccount | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::TransferReference | Field::ClosingCase),
         Op::SettleObligation => allowed(Op::PostEntry, field) || matches!(field, Field::Obligation | Field::Revision | Field::SettledAmount),
         Op::SaveObligation => matches!(field, Field::Date | Field::Document | Field::Description | Field::Kind | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::OpeningPeriod),
-        Op::PostRegisterMovement => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::AmountEur | Field::RegisterItem | Field::Quantity),
+        Op::PostRegisterMovement => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::AmountEur | Field::RegisterItem | Field::Quantity | Field::ClosingCase),
         Op::ReverseEntry => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalEntry),
         Op::Unspecified => false,
     }
@@ -133,9 +133,6 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
     }
     if operation == api::WorkflowOperation::ReverseEntry && !categories.is_empty() {
         return Err(Status::invalid_argument("A reversal inherits the original classifications"));
-    }
-    if operation == api::WorkflowOperation::PostRegisterMovement && categories.len() > 1 {
-        return Err(Status::invalid_argument("A register movement supports one explicit tax adjustment"));
     }
     Ok(())
 }
@@ -182,12 +179,13 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
 fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, allocations: Vec<api::Allocation>, source: Option<api::SourceRecord>) -> Result<api::AccountingCommand, Status> {
     let text = |field| values.get(&field).cloned().unwrap_or_default();
     let number = |field| text(field).parse::<i32>().map_err(|_| Status::invalid_argument(format!("{field:?} must contain a numeric enum value")));
+    let optional_number = |field| if text(field).is_empty() { Ok(0) } else { number(field) };
     let operation = model::choice::<api::WorkflowOperation>(workflow.operation, "table operation")?;
     let entry = || -> Result<api::JournalEntry, Status> { Ok(api::JournalEntry {
         period_id: text(Field::Period), booked_on: text(Field::Date), document_number: text(Field::Document), description: text(Field::Description),
         kind: number(Field::Kind)?, cash_account_id: text(Field::CashAccount), amount: text(Field::Amount), amount_eur: text(Field::AmountEur),
         exchange_rate: text(Field::ExchangeRate), exchange_rate_evidence: text(Field::RateEvidence), allocations: allocations.clone(), transfer_reference: text(Field::TransferReference),
-        source: source.clone(), ..Default::default()
+        closing_case: optional_number(Field::ClosingCase)?, source: source.clone(), ..Default::default()
     }) };
     let operation = match operation {
         api::WorkflowOperation::PostEntry => Operation::PostEntry(api::PostEntryRequest { entry: Some(entry()?), ..Default::default() }),
@@ -202,8 +200,8 @@ fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, allo
         }), ..Default::default() }),
         api::WorkflowOperation::PostRegisterMovement => Operation::PostRegisterMovement(api::PostRegisterMovementRequest {
             movement: Some(api::RegisterMovement { item_id: text(Field::RegisterItem), period_id: text(Field::Period), effective_on: text(Field::Date), kind: number(Field::Kind)?,
-                quantity_change: text(Field::Quantity), value_change_eur: text(Field::AmountEur), document_number: text(Field::Document), reason: text(Field::Description), source, ..Default::default() }),
-            tax_adjustment: allocations.into_iter().next(), ..Default::default()
+                quantity_change: text(Field::Quantity), value_change_eur: text(Field::AmountEur), document_number: text(Field::Document), reason: text(Field::Description), closing_case: optional_number(Field::ClosingCase)?, source, ..Default::default() }),
+            closing_allocations: allocations, ..Default::default()
         }),
         api::WorkflowOperation::ReverseEntry => Operation::ReverseEntry(api::ReverseEntryRequest {
             entry_id: text(Field::OriginalEntry), booked_on: text(Field::Date), document_number: text(Field::Document), reason: text(Field::Description), ..Default::default()

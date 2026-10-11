@@ -60,12 +60,25 @@ stored_choice!(RegisterMovementKind {
     Acquisition => "acquisition", Disposal => "disposal", Depreciation => "depreciation",
     Adjustment => "adjustment", OpeningBalance => "opening_balance",
 });
+stored_choice!(ClosingCase {
+    Depreciation => "depreciation", FoundAssetDepreciation => "found_asset_depreciation",
+    FundedAssetDepreciation => "funded_asset_depreciation", AdjustmentWriteOff => "adjustment_write_off",
+    ProvisionCreation => "provision_creation", ProvisionUse => "provision_use",
+    SocialFundCreation => "social_fund_creation", SocialFundRelease => "social_fund_release",
+    InventoryShortage => "inventory_shortage", ReceivableWriteOff => "receivable_write_off",
+    TaxWriteOff => "tax_write_off", Offset => "offset", SubsidyUsed => "subsidy_used",
+    ErrorCorrection => "error_correction", Other => "other",
+});
 
 pub(super) fn choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<T, Status> {
     if value == 0 {
         return Err(Status::invalid_argument(format!("Select {label}")));
     }
     T::try_from(value).map_err(|_| Status::invalid_argument(format!("Invalid {label}")))
+}
+
+pub(super) fn optional_choice<T: TryFrom<i32>>(value: i32, label: &str) -> Result<Option<T>, Status> {
+    if value == 0 { Ok(None) } else { choice(value, label).map(Some) }
 }
 
 pub(super) fn id(value: &str, label: &str) -> Result<i64, Status> {
@@ -231,6 +244,9 @@ pub(super) struct Entry {
     pub exchange_rate_evidence: String,
     pub allocations: Vec<Allocation>,
     pub transfer_reference: String,
+    pub closing_case: Option<api::ClosingCase>,
+    /// Set by the server when a closing adjustment belongs to a settlement.
+    pub closes_entry_id: Option<i64>,
 }
 
 impl Entry {
@@ -246,6 +262,7 @@ impl Entry {
             || !input.reverses_entry_id.is_empty()
             || !input.id.is_empty()
             || !input.created_at.is_empty()
+            || !input.closes_entry_id.is_empty()
         {
             return Err(Status::invalid_argument(
                 "Use the correction operation to reverse a recorded entry",
@@ -275,6 +292,8 @@ impl Entry {
             )?,
             allocations: allocations(&input.allocations)?,
             transfer_reference: text(&input.transfer_reference, "transfer reference", false, 256)?,
+            closing_case: optional_choice(input.closing_case, "closing case")?,
+            closes_entry_id: None,
         };
         if currency == "EUR" && entry.exchange_rate != Decimal::ONE {
             return Err(Status::invalid_argument(
@@ -326,9 +345,10 @@ impl Entry {
                     || !entry.amount_eur.is_zero()
                     || entry.allocations.is_empty()
                     || booked_on != ends_on
+                    || entry.closing_case.is_none()
                 {
                     return Err(Status::invalid_argument(
-                        "Closing adjustments need tax allocations, the closing date, and no cash movement",
+                        "Closing adjustments need a closing case, tax allocations, the closing date, and no cash movement",
                     ));
                 }
             }
@@ -379,6 +399,11 @@ impl Entry {
             EntryKind::Unspecified | EntryKind::Reversal => {
                 return Err(Status::invalid_argument("Invalid entry kind"));
             }
+        }
+        if !matches!(kind, EntryKind::ClosingAdjustment | EntryKind::NoncashSettlement) && entry.closing_case.is_some() {
+            return Err(Status::invalid_argument(
+                "Only closing adjustments and noncash settlements have a closing case",
+            ));
         }
         if !matches!(kind, EntryKind::TransferOut | EntryKind::TransferIn | EntryKind::OpeningTransfer | EntryKind::TransferAdjustment)
             && !entry.transfer_reference.is_empty()
@@ -511,9 +536,14 @@ mod tests {
             category: api::TaxCategory::OtherDeductibleExpense as i32,
             amount_eur: "500".into(),
         }];
+        assert!(parse(&input).is_err());
+        input.closing_case = api::ClosingCase::Other as i32;
         assert!(parse(&input).is_ok());
         input.booked_on = "2026-06-30".into();
         assert!(parse(&input).is_err());
+        let mut receipt = receipt();
+        receipt.closing_case = api::ClosingCase::Other as i32;
+        assert!(parse(&receipt).is_err());
     }
 
     #[test]

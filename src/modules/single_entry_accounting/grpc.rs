@@ -5,7 +5,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 
-use super::{books, closing, journal, model, obligations, statements, storage};
+use super::{books, closing, inventory, journal, model, obligations, statements, storage, summary};
 use crate::auth::rbac::{self, action};
 
 #[derive(Clone)]
@@ -252,9 +252,13 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
             }
         }
         let result = journal::reverse(&mut tx, schema, actor, input).await?;
+        let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
         let mut changes = vec![("single_entry_journal", result.id.as_str())];
         if !result.obligation_id.is_empty() {
             changes.push(("single_entry_obligations", &result.obligation_id));
+        }
+        if let Some(linked) = &linked {
+            changes.push(("single_entry_journal", linked));
         }
         finish(tx, &profile, &changes).await?;
         Ok(Response::new(result))
@@ -312,15 +316,15 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = obligations::settle(&mut tx, schema, &role, actor, input).await?;
-        finish(
-            tx,
-            &profile,
-            &[
-                ("single_entry_obligations", &result.obligation_id),
-                ("single_entry_journal", &result.id),
-            ],
-        )
-        .await?;
+        let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
+        let mut changes = vec![
+            ("single_entry_obligations", result.obligation_id.as_str()),
+            ("single_entry_journal", &result.id),
+        ];
+        if let Some(linked) = &linked {
+            changes.push(("single_entry_journal", linked));
+        }
+        finish(tx, &profile, &changes).await?;
         Ok(Response::new(result))
     }
 
@@ -399,7 +403,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 ],
             )
             .await?;
-        if request.get_ref().tax_adjustment.is_some() {
+        if !request.get_ref().closing_allocations.is_empty() {
             for operation in [action::READ, action::INSERT] {
                 rbac::authorize_table_for_role(
                     &self.db_pool,
@@ -456,6 +460,57 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = closing::close(&mut tx, schema, actor, input).await?;
         finish(tx, &profile, &[("single_entry_periods", &period_id)]).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn get_book_summary(
+        &self,
+        request: Request<api::StatementsRequest>,
+    ) -> Result<Response<api::BookSummary>, Status> {
+        let input = request.get_ref();
+        let (role, _) = self.authorize(&request, &input.profile_name, &[]).await?;
+        self.read_books(&role, &input.profile_name).await?;
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = summary::summary(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn get_closing_checklist(
+        &self,
+        request: Request<api::StatementsRequest>,
+    ) -> Result<Response<api::ClosingChecklist>, Status> {
+        let input = request.get_ref();
+        let (role, _) = self.authorize(&request, &input.profile_name, &[]).await?;
+        self.read_books(&role, &input.profile_name).await?;
+        let (mut tx, schema) = self.begin(&input.profile_name).await?;
+        let result = closing::checklist(&mut tx, schema, model::id(&input.period_id, "period")?).await?;
+        tx.commit().await.map_err(crate::error::internal)?;
+        Ok(Response::new(result))
+    }
+
+    async fn save_inventory_count(
+        &self,
+        request: Request<api::SaveInventoryCountRequest>,
+    ) -> Result<Response<api::InventoryCount>, Status> {
+        let (_, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_inventory_counts", action::READ),
+                    ("single_entry_inventory_counts", action::INSERT),
+                    ("single_entry_register_items", action::READ),
+                    ("single_entry_register_movements", action::READ),
+                    ("single_entry_periods", action::READ),
+                ],
+            )
+            .await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = inventory::save(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_inventory_counts", &result.id)]).await?;
         Ok(Response::new(result))
     }
 }

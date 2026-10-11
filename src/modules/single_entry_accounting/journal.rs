@@ -5,6 +5,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::closing_cases::{self, Book};
 use super::model::{self, Entry, StoredChoice};
 use super::storage::{self, Operation, RequestKey, Source};
 
@@ -36,6 +37,9 @@ pub(super) async fn post(
         ));
     }
     let entry = prepare(connection, schema, &input).await?;
+    if entry.kind == api::EntryKind::ClosingAdjustment {
+        closing_cases::validate(entry.closing_case, Book::Journal, &entry.allocations)?;
+    }
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
     let id = insert(
         connection,
@@ -159,13 +163,15 @@ pub(super) async fn insert(
         "INSERT INTO single_entry_journal
            (schema_id, period_id, booked_on, document_number, description, kind, cash_account_id, amount, amount_eur,
             exchange_rate, exchange_rate_evidence, transfer_reference, reverses_entry_id, obligation_id,
-            obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) RETURNING id",
+            obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision, created_by,
+            closing_case, closes_entry_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id",
     ).bind(schema).bind(entry.period_id).bind(entry.booked_on.to_sqlx()).bind(&entry.document_number).bind(&entry.description)
         .bind(entry.kind.storage()).bind(entry.cash_account_id).bind(entry.amount).bind(entry.amount_eur).bind(entry.exchange_rate)
         .bind(&entry.exchange_rate_evidence).bind(&entry.transfer_reference).bind(reverses).bind(settlement.obligation_id)
         .bind(settlement.amount).bind(settlement.amount_eur).bind(serde_json::to_value(&settlement.allocations).map_err(crate::error::internal)?)
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
+        .bind(entry.closing_case.map(StoredChoice::storage)).bind(entry.closes_entry_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for allocation in &entry.allocations {
         sqlx::query("INSERT INTO single_entry_allocations (schema_id, entry_id, category, amount_eur) VALUES ($1, $2, $3, $4)")
@@ -225,6 +231,38 @@ pub(super) async fn reverse(
     }
     let original_id = model::id(&request.entry_id, "entry")?;
     let original = storage::entry(connection, schema, original_id).await?;
+    if !original.closes_entry_id.is_empty() {
+        return Err(Status::failed_precondition(
+            "Reverse the settlement this closing operation belongs to",
+        ));
+    }
+    let booked_on = model::date(&request.booked_on, "correction date")?;
+    let document = model::text(&request.document_number, "correction document number", true, 256)?;
+    let reason = model::text(&request.reason, "correction reason", true, 4096)?;
+    let id = reverse_one(connection, schema, actor, original, booked_on, &document, &reason).await?;
+    let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_journal WHERE schema_id = $1 AND closes_entry_id = $2")
+        .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    if let Some(closing) = closing {
+        // The closing operation of a reversed settlement is corrected on the
+        // closing date of the period that contains the correction.
+        let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
+        let closing = storage::entry(connection, schema, closing).await?;
+        reverse_one(connection, schema, actor, closing, ends_on, &document, &reason).await?;
+    }
+    key.complete(connection, schema, id).await?;
+    storage::entry(connection, schema, id).await
+}
+
+async fn reverse_one(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    original: api::JournalEntry,
+    booked_on: jiff::civil::Date,
+    document: &str,
+    reason: &str,
+) -> Result<i64, Status> {
+    let original_id = model::id(&original.id, "entry")?;
     let kind: api::EntryKind = model::choice(original.kind, "entry kind")?;
     if kind == api::EntryKind::Reversal {
         return Err(Status::invalid_argument(
@@ -245,7 +283,6 @@ pub(super) async fn reverse(
             "Correct this entry through its auxiliary register so the asset value and tax adjustment stay together",
         ));
     }
-    let booked_on = model::date(&request.booked_on, "correction date")?;
     if booked_on < model::date(&original.booked_on, "original booking date")? {
         return Err(Status::invalid_argument(
             "A correction cannot precede the original transaction",
@@ -295,13 +332,8 @@ pub(super) async fn reverse(
     let entry = Entry {
         period_id: period.id,
         booked_on,
-        document_number: model::text(
-            &request.document_number,
-            "correction document number",
-            true,
-            256,
-        )?,
-        description: model::text(&request.reason, "correction reason", true, 4096)?,
+        document_number: document.into(),
+        description: reason.into(),
         kind: api::EntryKind::Reversal,
         cash_account_id: model::optional_id(&original.cash_account_id, "cash account")?,
         amount: -model::decimal(&original.amount, "original amount")?,
@@ -316,6 +348,8 @@ pub(super) async fn reverse(
             })
             .collect(),
         transfer_reference: original.transfer_reference,
+        closing_case: model::optional_choice(original.closing_case, "closing case")?,
+        closes_entry_id: None,
     };
     let id = insert(
         connection,
@@ -327,6 +361,5 @@ pub(super) async fn reverse(
         &settlement,
     )
     .await?;
-    key.complete(connection, schema, id).await?;
-    storage::entry(connection, schema, id).await
+    Ok(id)
 }

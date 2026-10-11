@@ -6,6 +6,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::closing_cases::{self, Book};
 use super::journal::{self, Settlement};
 use super::model::{self, StoredChoice};
 use super::storage::{self, Operation, RequestKey};
@@ -193,12 +194,17 @@ fn validate_movement(
     register: api::RegisterKind,
     quantity: Decimal,
     value: Decimal,
-    tax: Option<&model::Allocation>,
+    case: Option<api::ClosingCase>,
+    tax: &[model::Allocation],
 ) -> Result<(), Status> {
     use api::RegisterMovementKind::*;
-    let asset = matches!(
+    // Valuation adjustments are written off like depreciation (§ 16(3), § 16a(3)).
+    let depreciable = matches!(
         register,
-        api::RegisterKind::TangibleAsset | api::RegisterKind::IntangibleAsset
+        api::RegisterKind::TangibleAsset
+            | api::RegisterKind::IntangibleAsset
+            | api::RegisterKind::ActiveValuationAdjustment
+            | api::RegisterKind::PassiveValuationAdjustment
     );
     let valid = match kind {
         Acquisition | OpeningBalance => {
@@ -211,8 +217,8 @@ fn validate_movement(
                 && value <= Decimal::ZERO
                 && (!quantity.is_zero() || !value.is_zero())
         }
-        Depreciation => asset && quantity.is_zero() && value < Decimal::ZERO,
-        Adjustment => !quantity.is_zero() || !value.is_zero() || tax.is_some(),
+        Depreciation => depreciable && quantity.is_zero() && value < Decimal::ZERO,
+        Adjustment => !quantity.is_zero() || !value.is_zero() || !tax.is_empty(),
         Unspecified => false,
     };
     if !valid {
@@ -220,18 +226,7 @@ fn validate_movement(
             "The quantity and value changes do not match this register operation",
         ));
     }
-    if let Some(tax) = tax {
-        if !asset
-            || !matches!(kind, Depreciation | Adjustment)
-            || tax.category != api::TaxCategory::OtherDeductibleExpense
-            || (kind == Depreciation && tax.amount <= Decimal::ZERO)
-        {
-            return Err(Status::invalid_argument(
-                "A linked tax depreciation adjustment belongs to a tangible or intangible asset and the other-expenses category",
-            ));
-        }
-    }
-    Ok(())
+    closing_cases::validate(case, Book::Register(register, kind), tax)
 }
 
 pub(super) async fn post_register_movement(
@@ -277,12 +272,9 @@ pub(super) async fn post_register_movement(
             "Specify a quantity unit before recording quantity movements",
         ));
     }
-    let tax = request
-        .tax_adjustment
-        .map(|value| model::allocations(&[value]))
-        .transpose()?
-        .and_then(|mut values| values.pop());
-    validate_movement(kind, register, quantity, value, tax.as_ref())?;
+    let case: Option<api::ClosingCase> = model::optional_choice(input.closing_case, "closing case")?;
+    let tax = model::allocations(&request.closing_allocations)?;
+    validate_movement(kind, register, quantity, value, case, &tax)?;
     let document = model::text(&input.document_number, "document number", true, 256)?;
     let reason = model::text(&input.reason, "movement reason", true, 4096)?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
@@ -297,17 +289,19 @@ pub(super) async fn post_register_movement(
             ));
         }
     }
-    let journal_id = if let Some(tax) = tax {
+    let journal_id = if !tax.is_empty() {
+        // A closing operation belongs to the closing date (§ 8(4) of the decree).
         let entry = api::JournalEntry {
             period_id: period.id.to_string(),
-            booked_on: date.to_string(),
+            booked_on: period.ends_on.to_string(),
             document_number: document.clone(),
             description: reason.clone(),
             kind: api::EntryKind::ClosingAdjustment as i32,
             amount: "0".into(),
             amount_eur: "0".into(),
             exchange_rate: "1".into(),
-            allocations: vec![tax.to_proto()],
+            allocations: tax.iter().map(model::Allocation::to_proto).collect(),
+            closing_case: input.closing_case,
             ..Default::default()
         };
         let entry = journal::prepare(connection, schema, &entry).await?;
@@ -329,10 +323,11 @@ pub(super) async fn post_register_movement(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO single_entry_register_movements
              (schema_id, period_id, item_id, effective_on, kind, quantity_change, value_change_eur, document_number, reason,
-              journal_entry_id, source_table_id, source_record_id, source_revision, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+              journal_entry_id, source_table_id, source_record_id, source_revision, created_by, closing_case)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
     ).bind(schema).bind(period.id).bind(item_id).bind(date.to_sqlx()).bind(kind.storage()).bind(quantity).bind(value).bind(document).bind(reason)
         .bind(journal_id).bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
+        .bind(case.map(StoredChoice::storage))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let negative: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM (
@@ -412,6 +407,9 @@ pub(super) async fn workspace(
             .register_movements
             .push(storage::register_movement(connection, schema, id).await?);
     }
+    if let Some(period) = selected {
+        result.inventory_counts = super::inventory::counts(connection, schema, period.id).await?;
+    }
     Ok(result)
 }
 
@@ -451,77 +449,31 @@ mod tests {
 
     #[test]
     fn book_depreciation_and_tax_depreciation_can_have_different_amounts() {
-        let tax = model::Allocation {
+        use api::{RegisterKind as Register, RegisterMovementKind as Movement};
+        let tax = [model::Allocation {
             category: api::TaxCategory::OtherDeductibleExpense,
             amount: dec!(1200),
-        };
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Depreciation,
-                api::RegisterKind::TangibleAsset,
-                Decimal::ZERO,
-                dec!(-1000),
-                Some(&tax)
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Depreciation,
-                api::RegisterKind::InventoryOther,
-                Decimal::ZERO,
-                dec!(-1000),
-                Some(&tax)
-            )
-            .is_err()
-        );
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Depreciation,
-                api::RegisterKind::TangibleAsset,
-                dec!(-1),
-                dec!(-1000),
-                Some(&tax)
-            )
-            .is_err()
-        );
+        }];
+        let case = Some(api::ClosingCase::Depreciation);
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), case, &tax).is_ok());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), None, &[]).is_ok());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), None, &tax).is_err());
+        assert!(validate_movement(Movement::Depreciation, Register::InventoryOther, Decimal::ZERO, dec!(-1000), case, &tax).is_err());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, dec!(-1), dec!(-1000), case, &tax).is_err());
+        let write_off = Some(api::ClosingCase::AdjustmentWriteOff);
+        assert!(validate_movement(Movement::Depreciation, Register::ActiveValuationAdjustment, Decimal::ZERO, dec!(-1000), write_off, &tax).is_ok());
     }
 
     #[test]
     fn a_tax_only_correction_does_not_change_the_asset_book_value() {
-        let tax = model::Allocation {
+        use api::{RegisterKind as Register, RegisterMovementKind as Movement};
+        let tax = [model::Allocation {
             category: api::TaxCategory::OtherDeductibleExpense,
             amount: dec!(-200),
-        };
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Adjustment,
-                api::RegisterKind::TangibleAsset,
-                Decimal::ZERO,
-                Decimal::ZERO,
-                Some(&tax)
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Adjustment,
-                api::RegisterKind::TangibleAsset,
-                Decimal::ZERO,
-                Decimal::ZERO,
-                None
-            )
-            .is_err()
-        );
-        assert!(
-            validate_movement(
-                api::RegisterMovementKind::Acquisition,
-                api::RegisterKind::TangibleAsset,
-                dec!(1),
-                dec!(1000),
-                Some(&tax)
-            )
-            .is_err()
-        );
+        }];
+        let case = Some(api::ClosingCase::Depreciation);
+        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, case, &tax).is_ok());
+        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, None, &[]).is_err());
+        assert!(validate_movement(Movement::Acquisition, Register::TangibleAsset, dec!(1), dec!(1000), case, &tax).is_err());
     }
 }

@@ -248,7 +248,26 @@ pub(super) async fn entry(
         obligation_id: optional_id_text(&row, "obligation_id")?,
         source: source(&row)?,
         created_at: timestamp_text(&row, "created_at")?,
+        closing_case: closing_case(&row)?,
+        closes_entry_id: optional_id_text(&row, "closes_entry_id")?,
     })
+}
+
+/// The closing operation booked for a settlement, or the reversal of that
+/// closing operation when `id` reverses the settlement.
+pub(super) async fn linked_closing(connection: &mut PgConnection, schema: i64, id: &str) -> Result<Option<String>, Status> {
+    let linked: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM single_entry_journal WHERE schema_id = $1 AND (closes_entry_id = $2
+             OR reverses_entry_id IN (SELECT closing.id FROM single_entry_journal closing JOIN single_entry_journal reversal
+                 ON reversal.schema_id = closing.schema_id AND reversal.reverses_entry_id = closing.closes_entry_id
+                 WHERE closing.schema_id = $1 AND reversal.id = $2))",
+    ).bind(schema).bind(model::id(id, "entry")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    Ok(linked.map(|id| id.to_string()))
+}
+
+fn closing_case(row: &PgRow) -> Result<i32, Status> {
+    field::<Option<String>>(row, "closing_case")?
+        .map_or(Ok(0), |value| Ok(api::ClosingCase::from_storage(&value)? as i32))
 }
 
 pub(super) async fn obligation(
@@ -348,6 +367,7 @@ pub(super) async fn register_movement(
         reason: field(&row, "reason")?,
         journal_entry_id: optional_id_text(&row, "journal_entry_id")?,
         source: source(&row)?,
+        closing_case: closing_case(&row)?,
     })
 }
 
@@ -365,6 +385,7 @@ pub(super) enum Operation {
     SettleObligation,
     RevalueObligation,
     PostRegisterMovement,
+    SaveInventoryCount,
 }
 
 impl Operation {
@@ -375,6 +396,7 @@ impl Operation {
             Self::SettleObligation => "settle_obligation",
             Self::RevalueObligation => "revalue_obligation",
             Self::PostRegisterMovement => "post_register_movement",
+            Self::SaveInventoryCount => "save_inventory_count",
         }
     }
 }

@@ -140,6 +140,28 @@ fn income(
     ))
 }
 
+pub(super) fn register_statement_item(kind: api::RegisterKind) -> Result<api::StatementItem, Status> {
+    use api::StatementItem as Item;
+    Ok(match kind {
+        api::RegisterKind::TangibleAsset => Item::TangibleAssets,
+        api::RegisterKind::IntangibleAsset => Item::IntangibleAssets,
+        api::RegisterKind::FinancialAsset => Item::FinancialAssets,
+        api::RegisterKind::InventoryMaterials => Item::InventoryMaterials,
+        api::RegisterKind::InventoryGoods => Item::InventoryGoods,
+        api::RegisterKind::InventoryOther => Item::InventoryOther,
+        api::RegisterKind::CashEquivalent => Item::Cash,
+        api::RegisterKind::ShortTermFinancialAsset => Item::OtherShortTermFinancialAssets,
+        api::RegisterKind::SocialFund | api::RegisterKind::VatPayable => Item::Payables,
+        api::RegisterKind::VatReceivable => Item::Receivables,
+        api::RegisterKind::ActiveValuationAdjustment => Item::ActiveValuationAdjustment,
+        api::RegisterKind::PassiveValuationAdjustment => Item::PassiveValuationAdjustment,
+        api::RegisterKind::Provision => Item::Provisions,
+        api::RegisterKind::Unspecified => {
+            return Err(Status::data_loss("A register has an unspecified kind"));
+        }
+    })
+}
+
 fn assets(
     workspace: &api::Workspace,
     transit: Decimal,
@@ -168,24 +190,7 @@ fn assets(
         add(&mut totals, item, model::eur(&obligation.outstanding_eur)?)?;
     }
     for register in &workspace.register_items {
-        let item = match model::choice::<api::RegisterKind>(register.kind, "register kind")? {
-            api::RegisterKind::TangibleAsset => Item::TangibleAssets,
-            api::RegisterKind::IntangibleAsset => Item::IntangibleAssets,
-            api::RegisterKind::FinancialAsset => Item::FinancialAssets,
-            api::RegisterKind::InventoryMaterials => Item::InventoryMaterials,
-            api::RegisterKind::InventoryGoods => Item::InventoryGoods,
-            api::RegisterKind::InventoryOther => Item::InventoryOther,
-            api::RegisterKind::CashEquivalent => Item::Cash,
-            api::RegisterKind::ShortTermFinancialAsset => Item::OtherShortTermFinancialAssets,
-            api::RegisterKind::SocialFund | api::RegisterKind::VatPayable => Item::Payables,
-            api::RegisterKind::VatReceivable => Item::Receivables,
-            api::RegisterKind::ActiveValuationAdjustment => Item::ActiveValuationAdjustment,
-            api::RegisterKind::PassiveValuationAdjustment => Item::PassiveValuationAdjustment,
-            api::RegisterKind::Provision => Item::Provisions,
-            api::RegisterKind::Unspecified => {
-                return Err(Status::data_loss("A register has an unspecified kind"));
-            }
-        };
+        let item = register_statement_item(model::choice(register.kind, "register kind")?)?;
         add(&mut totals, item, model::eur(&register.value_eur)?)?;
     }
     totals.insert(Item::TransfersInTransit, transit);

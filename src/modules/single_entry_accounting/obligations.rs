@@ -7,6 +7,7 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
+use super::closing_cases::{self, Book};
 use super::journal::{self, Settlement};
 use super::model::{self, Allocation, Flow, StoredChoice};
 use super::storage::{self, Operation, RequestKey};
@@ -341,8 +342,16 @@ pub(super) async fn settle(
     }
     let principal_eur = if paid == due_at_payment { model::eur(&at_payment.outstanding_eur)? }
         else { model::prorate(model::eur(&at_payment.outstanding_eur)?, paid, due_at_payment)? };
-    let entry = journal::prepare(connection, schema, &input).await?;
+    let mut entry = journal::prepare(connection, schema, &input).await?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
+    // The tax effect of a noncash settlement is a closing operation on the
+    // closing date (§ 8(4), § 14 of the decree), linked to the settlement.
+    let closing = if noncash {
+        closing_cases::validate(entry.closing_case, Book::Obligation(kind), &entry.allocations)?;
+        std::mem::take(&mut entry.allocations)
+    } else {
+        Vec::new()
+    };
     let settlement = Settlement {
         obligation_id: Some(obligation_id),
         amount: paid,
@@ -350,6 +359,17 @@ pub(super) async fn settle(
         allocations: principal.iter().map(Allocation::to_proto).collect(),
     };
     let id = journal::insert(connection, schema, actor, &entry, source, None, &settlement).await?;
+    if !closing.is_empty() {
+        let period = storage::open_period(connection, schema, entry.period_id).await?;
+        let adjustment = model::Entry {
+            booked_on: period.ends_on,
+            kind: api::EntryKind::ClosingAdjustment,
+            allocations: closing,
+            closes_entry_id: Some(id),
+            ..entry
+        };
+        journal::insert(connection, schema, actor, &adjustment, source, None, &Settlement::default()).await?;
+    }
     key.complete(connection, schema, id).await?;
     storage::entry(connection, schema, id).await
 }

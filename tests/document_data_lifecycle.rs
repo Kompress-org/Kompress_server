@@ -173,10 +173,10 @@ mod single_entry_scenarios {
         assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
         assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
         // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
-        fixture.post(entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
+        fixture.post(book::JournalEntry { closing_case: book::ClosingCase::Other as i32, ..entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
             allocation(T::GoodsSales, "40"), allocation(T::OtherDeductibleExpense, "40"),
             allocation(T::Services, "20"), allocation(T::OtherTaxableIncome, "20"),
-        ])).await;
+        ]) }).await;
         assert_eq!(fixture.close(&before).await.unwrap_err().code(), Code::Aborted);
         let closed = fixture.close(&fixture.preview(&current).await).await.unwrap();
         assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "20");
@@ -373,7 +373,7 @@ mod single_entry_scenarios {
                 ("2026-12-31", book::RegisterMovementKind::Adjustment, "1", "5", "COUNT-002", "Correction of COUNT-001: one additional piece found"),
             ] {
                 fixture.service.post_register_movement(fixture.request(book::PostRegisterMovementRequest {
-                    profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), tax_adjustment: None,
+                    profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), closing_allocations: Vec::new(),
                     movement: Some(book::RegisterMovement { item_id: stock.id.clone(), period_id: period.id.clone(), effective_on: date.into(),
                         kind: kind as i32, quantity_change: quantity.into(), value_change_eur: value.into(), document_number: document.into(),
                         reason: reason.into(), ..Default::default() }),
@@ -384,6 +384,30 @@ mod single_entry_scenarios {
             assert_eq!(inventory.register_items[0].value_eur, "45");
             assert_eq!(inventory.register_movements.len(), 3);
             assert!(inventory.register_movements.iter().any(|movement| movement.document_number == "COUNT-001" && movement.quantity_change == "-2"));
+            assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
+            let count = |counted_quantity: &str, counted_value_eur: &str| book::SaveInventoryCountRequest {
+                profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), count: Some(book::InventoryCount {
+                    period_id: period.id.clone(), counted_on: "2026-12-31".into(), document_number: "INV-2026".into(), responsible: "Store keeper".into(),
+                    lines: vec![book::InventoryCountLine { item_id: stock.id.clone(), counted_quantity: counted_quantity.into(),
+                        counted_value_eur: counted_value_eur.into(), ..Default::default() }],
+                    ..Default::default()
+                }),
+            };
+            let recorded = fixture.service.save_inventory_count(fixture.request(count("8", "40"))).await.unwrap().into_inner();
+            assert_eq!((recorded.lines[0].book_quantity.as_str(), recorded.lines[0].book_value_eur.as_str()), ("9", "45"));
+            let checklist = fixture.service.get_closing_checklist(fixture.request(book::StatementsRequest {
+                profile_name: fixture.profile.clone(), period_id: period.id.clone(),
+            })).await.unwrap().into_inner();
+            let agrees = checklist.checks.iter().find(|check| check.kind == book::ClosingCheckKind::InventoryAgrees as i32).unwrap();
+            assert!(!agrees.passed && agrees.blocking);
+            assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
+            fixture.service.save_inventory_count(fixture.request(count("9", "45"))).await.unwrap();
+            let summary = fixture.service.get_book_summary(fixture.request(book::StatementsRequest {
+                profile_name: fixture.profile.clone(), period_id: period.id.clone(),
+            })).await.unwrap().into_inner();
+            let stock_line = summary.lines.iter().find(|line| line.item_id == stock.id).unwrap();
+            assert_eq!((stock_line.opening_eur.as_str(), stock_line.increases_eur.as_str(), stock_line.decreases_eur.as_str(), stock_line.closing_eur.as_str()), ("50", "5", "10", "45"));
+            assert_eq!((stock_line.opening_quantity.as_str(), stock_line.closing_quantity.as_str()), ("10", "9"));
             let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
             assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "123");
             assert_eq!(amount(&closed.assets_and_liabilities, S::InventoryGoods), "45");

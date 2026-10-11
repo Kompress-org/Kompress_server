@@ -18,6 +18,7 @@ pub(super) const BOOKS: &[&str] = &[
     "single_entry_register_items",
     "single_entry_register_movements",
     "single_entry_obligation_valuations",
+    "single_entry_inventory_counts",
 ];
 
 const fn policy(name: &'static str) -> SystemTablePolicy {
@@ -40,6 +41,8 @@ const POLICIES: &[SystemTablePolicy] = &[
     policy("single_entry_obligation_valuations"),
     policy("single_entry_allocations"),
     policy("single_entry_cash_account_history"),
+    policy("single_entry_inventory_counts"),
+    policy("single_entry_inventory_count_lines"),
 ];
 
 async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
@@ -49,6 +52,7 @@ async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Resul
              OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_comparatives_history WHERE schema_id = $1)
+             OR EXISTS (SELECT 1 FROM single_entry_inventory_counts WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND state = 'closed')",
     ).bind(schema).fetch_one(&mut **tx).await.map_err(crate::error::internal)?;
     if exists {
@@ -125,6 +129,8 @@ impl Capability for SingleEntryAccountingCapability {
                     "source_table_id",
                     "source_record_id",
                     "source_revision",
+                    "closing_case",
+                    "closes_entry_id",
                     "created_by",
                 ])
                 .display_by("document_number"),
@@ -166,6 +172,7 @@ impl Capability for SingleEntryAccountingCapability {
                     "document_number",
                     "reason",
                     "journal_entry_id",
+                    "closing_case",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_obligation_valuations")
@@ -181,6 +188,12 @@ impl Capability for SingleEntryAccountingCapability {
                     "document_number",
                 ])
                 .display_by("document_number"),
+            ExposedTable::shared("single_entry_inventory_counts")
+                .columns(["period_id", "counted_on", "document_number", "responsible", "note", "created_by", "created_at"])
+                .display_by("document_number"),
+            ExposedTable::shared("single_entry_inventory_count_lines")
+                .columns(["count_id", "item_id", "book_quantity", "book_value_eur", "counted_quantity", "counted_value_eur"])
+                .display_by("item_id"),
         ]
     }
 

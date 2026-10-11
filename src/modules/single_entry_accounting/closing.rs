@@ -99,46 +99,117 @@ fn preview_matches(expected: &str, current: &str) -> Result<(), Status> {
     Ok(())
 }
 
-async fn require_closing_valuations(
+fn check(kind: api::ClosingCheckKind, blocking: bool, items: Vec<String>) -> api::ClosingCheck {
+    api::ClosingCheck { kind: kind as i32, blocking, passed: items.is_empty(), items }
+}
+
+/// The closing work of a period (§ 8(4) of the decree and the inventory count).
+/// Blocking checks prevent closing; the others point at items to review.
+pub(super) async fn checklist(
     connection: &mut PgConnection,
     schema: i64,
-    period: storage::Period,
-) -> Result<(), Status> {
-    let stale_cash: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM single_entry_cash_accounts account
-             LEFT JOIN LATERAL (SELECT entry.kind, entry.period_id FROM single_entry_journal entry
-                 WHERE entry.schema_id = account.schema_id AND entry.cash_account_id = account.id ORDER BY entry.id DESC LIMIT 1) latest ON TRUE
-             WHERE account.schema_id = $1 AND account.currency <> 'EUR' AND latest.kind IS NOT NULL
-               AND (latest.kind <> 'currency_revaluation' OR latest.period_id <> $2)
-         )",
-    ).bind(schema).bind(period.id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if stale_cash {
-        return Err(Status::failed_precondition(
-            "Record the closing-rate valuation of every foreign cash and bank account after its last movement, including a zero-difference valuation",
-        ));
+    period_id: i64,
+) -> Result<api::ClosingChecklist, Status> {
+    use api::ClosingCheckKind as Kind;
+    let period = storage::period(connection, schema, period_id).await?;
+    let stale_cash: Vec<String> = sqlx::query_scalar(
+        "SELECT account.name FROM single_entry_cash_accounts account
+         LEFT JOIN LATERAL (SELECT entry.kind, entry.period_id FROM single_entry_journal entry
+             WHERE entry.schema_id = account.schema_id AND entry.cash_account_id = account.id ORDER BY entry.id DESC LIMIT 1) latest ON TRUE
+         WHERE account.schema_id = $1 AND account.currency <> 'EUR' AND latest.kind IS NOT NULL
+           AND (latest.kind <> 'currency_revaluation' OR latest.period_id <> $2)
+         ORDER BY account.name",
+    ).bind(schema).bind(period.id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let stale_debt: Vec<String> = sqlx::query_scalar(
+        "SELECT obligation.document_number FROM single_entry_obligations obligation
+         LEFT JOIN LATERAL (SELECT SUM(entry.obligation_amount) AS paid, SUM(entry.obligation_amount_eur) AS paid_eur FROM single_entry_journal entry
+             WHERE entry.schema_id = obligation.schema_id AND entry.obligation_id = obligation.id) payments ON TRUE
+         LEFT JOIN LATERAL (SELECT valuation.period_id, valuation.obligation_revision FROM single_entry_obligation_valuations valuation
+             WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id ORDER BY valuation.id DESC LIMIT 1) latest ON TRUE
+         LEFT JOIN LATERAL (SELECT SUM(valuation.value_change_eur) AS change_eur FROM single_entry_obligation_valuations valuation
+             WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id) valuations ON TRUE
+         WHERE obligation.schema_id = $1 AND obligation.currency <> 'EUR' AND obligation.classification <> 'advance'
+           AND (obligation.amount <> COALESCE(payments.paid, 0)
+                OR obligation.amount_eur + COALESCE(valuations.change_eur, 0) <> COALESCE(payments.paid_eur, 0))
+           AND (latest.period_id IS DISTINCT FROM $2 OR latest.obligation_revision IS DISTINCT FROM obligation.revision)
+         ORDER BY obligation.document_number",
+    ).bind(schema).bind(period.id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let workspace = super::books::workspace(connection, schema, &period.id.to_string()).await?;
+    let latest = workspace.inventory_counts.last();
+    let mut uncounted = Vec::new();
+    let mut disagreeing = Vec::new();
+    for item in &workspace.register_items {
+        let quantity = model::decimal(&item.quantity, "register quantity")?;
+        let value = model::eur(&item.value_eur)?;
+        let line = latest.and_then(|count| count.lines.iter().find(|line| line.item_id == item.id));
+        let label = format!("{} {}", item.reference, item.name).trim().to_string();
+        match line {
+            None if !quantity.is_zero() || !value.is_zero() => uncounted.push(label),
+            None => {}
+            Some(line) => {
+                if model::decimal(&line.counted_quantity, "counted quantity")? != quantity
+                    || model::eur(&line.counted_value_eur)? != value
+                {
+                    disagreeing.push(label);
+                }
+            }
+        }
     }
-    let stale_debt: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-             SELECT 1 FROM single_entry_obligations obligation
-             LEFT JOIN LATERAL (SELECT SUM(entry.obligation_amount) AS paid, SUM(entry.obligation_amount_eur) AS paid_eur FROM single_entry_journal entry
-                 WHERE entry.schema_id = obligation.schema_id AND entry.obligation_id = obligation.id) payments ON TRUE
-             LEFT JOIN LATERAL (SELECT valuation.period_id, valuation.obligation_revision FROM single_entry_obligation_valuations valuation
-                 WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id ORDER BY valuation.id DESC LIMIT 1) latest ON TRUE
-             LEFT JOIN LATERAL (SELECT SUM(valuation.value_change_eur) AS change_eur FROM single_entry_obligation_valuations valuation
-                 WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id) valuations ON TRUE
-             WHERE obligation.schema_id = $1 AND obligation.currency <> 'EUR' AND obligation.classification <> 'advance'
-               AND (obligation.amount <> COALESCE(payments.paid, 0)
-                    OR obligation.amount_eur + COALESCE(valuations.change_eur, 0) <> COALESCE(payments.paid_eur, 0))
-               AND (latest.period_id IS DISTINCT FROM $2 OR latest.obligation_revision IS DISTINCT FROM obligation.revision)
-         )",
-    ).bind(schema).bind(period.id).fetch_one(connection).await.map_err(crate::error::internal)?;
-    if stale_debt {
-        return Err(Status::failed_precondition(
-            "Revalue outstanding foreign receivables and payables at the closing rate after their latest change",
-        ));
+    let transit: Vec<String> = sqlx::query_scalar(
+        "SELECT entry.transfer_reference FROM single_entry_journal entry
+         LEFT JOIN single_entry_journal original ON original.schema_id = entry.schema_id AND original.id = entry.reverses_entry_id
+         WHERE entry.schema_id = $1 AND entry.booked_on <= $2
+           AND (entry.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment') OR original.kind IN ('transfer_out', 'transfer_in', 'opening_transfer', 'transfer_adjustment'))
+         GROUP BY entry.transfer_reference
+         HAVING SUM(CASE WHEN entry.kind IN ('opening_transfer', 'transfer_adjustment') OR original.kind IN ('opening_transfer', 'transfer_adjustment') THEN entry.amount_eur ELSE -entry.amount_eur END) <> 0
+         ORDER BY entry.transfer_reference",
+    ).bind(schema).bind(period.ends_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    let mut overdue = Vec::new();
+    for obligation in &workspace.obligations {
+        if model::choice::<api::ObligationKind>(obligation.kind, "obligation kind")? == api::ObligationKind::Receivable
+            && !obligation.due_on.is_empty()
+            && model::date(&obligation.due_on, "due date")? < period.ends_on
+            && !model::decimal(&obligation.outstanding, "outstanding amount")?.is_zero()
+        {
+            overdue.push(format!("{} {}", obligation.document_number, obligation.counterparty));
+        }
     }
-    Ok(())
+    // § 6(4), § 18(3): income from a found or funded asset accompanies its
+    // depreciation for the whole depreciation period.
+    let discontinued: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT item.name FROM single_entry_register_movements movement
+         JOIN single_entry_register_items item ON item.schema_id = movement.schema_id AND item.id = movement.item_id
+         WHERE movement.schema_id = $1 AND movement.period_id = $2 AND movement.kind = 'depreciation'
+           AND movement.closing_case IS DISTINCT FROM 'found_asset_depreciation' AND movement.closing_case IS DISTINCT FROM 'funded_asset_depreciation'
+           AND EXISTS (SELECT 1 FROM single_entry_register_movements earlier WHERE earlier.schema_id = movement.schema_id AND earlier.item_id = movement.item_id
+               AND earlier.effective_on < $3 AND earlier.closing_case IN ('found_asset_depreciation', 'funded_asset_depreciation'))
+         ORDER BY item.name",
+    ).bind(schema).bind(period.id).bind(period.starts_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
+    Ok(api::ClosingChecklist {
+        checks: vec![
+            check(Kind::ForeignCashRevalued, true, stale_cash),
+            check(Kind::ForeignObligationsRevalued, true, stale_debt),
+            check(Kind::InventoryCounted, true, uncounted),
+            check(Kind::InventoryAgrees, true, disagreeing),
+            check(Kind::TransitCleared, false, transit),
+            check(Kind::OverdueReceivables, false, overdue),
+            check(Kind::FundedDepreciationContinues, false, discontinued),
+        ],
+    })
+}
+
+fn require_checklist(checklist: &api::ClosingChecklist) -> Result<(), Status> {
+    use api::ClosingCheckKind as Kind;
+    let Some(failed) = checklist.checks.iter().find(|check| check.blocking && !check.passed) else {
+        return Ok(());
+    };
+    Err(Status::failed_precondition(match Kind::try_from(failed.kind).unwrap_or(Kind::Unspecified) {
+        Kind::ForeignCashRevalued => "Record the closing-rate valuation of every foreign cash and bank account after its last movement, including a zero-difference valuation",
+        Kind::ForeignObligationsRevalued => "Revalue outstanding foreign receivables and payables at the closing rate after their latest change",
+        Kind::InventoryCounted => "Record an inventory count that covers every register item with a balance",
+        Kind::InventoryAgrees => "Settle the inventory differences with register movements so the books agree with the count",
+        _ => "Complete the closing checklist",
+    }))
 }
 
 pub(super) async fn close(
@@ -158,7 +229,7 @@ pub(super) async fn close(
         )?;
         return statements::preview(connection, schema, period.id).await;
     }
-    require_closing_valuations(connection, schema, period).await?;
+    require_checklist(&checklist(connection, schema, period.id).await?)?;
     let mut result = statements::preview(connection, schema, period.id).await?;
     preview_matches(&request.expected_fingerprint, &result.fingerprint)?;
     let closed_at: jiff_sqlx::Timestamp = sqlx::query_scalar("SELECT CURRENT_TIMESTAMP")
@@ -225,6 +296,16 @@ mod tests {
     fn reopening_requires_the_configured_permission() {
         assert_eq!(require_reopening(false).unwrap_err().code(), tonic::Code::FailedPrecondition);
         assert!(require_reopening(true).is_ok());
+    }
+
+    #[test]
+    fn only_blocking_checks_prevent_closing() {
+        use api::ClosingCheckKind as Kind;
+        let warning = check(Kind::OverdueReceivables, false, vec!["F-1".into()]);
+        assert!(require_checklist(&api::ClosingChecklist { checks: vec![warning.clone()] }).is_ok());
+        let missing = check(Kind::InventoryCounted, true, vec!["Goods".into()]);
+        assert!(require_checklist(&api::ClosingChecklist { checks: vec![warning, missing] }).is_err());
+        assert!(check(Kind::InventoryAgrees, true, Vec::new()).passed);
     }
 
     #[test]
