@@ -9,6 +9,7 @@ use super::journal::{self, Header};
 use super::posting::{Flow, Kind, Line, Plan, Target};
 use super::storage::{Operation, RequestKey};
 use super::{model, statements, storage};
+use crate::column_types::stored_decimal::StoredDecimal;
 
 /// Values a foreign cash account or obligation at the closing rate on the
 /// period's closing date (§ 8(4) of the decree). An exchange difference on
@@ -117,6 +118,37 @@ fn check(kind: api::ClosingCheckKind, blocking: bool, items: Vec<String>) -> api
     api::ClosingCheck { kind: kind as i32, blocking, passed: items.is_empty(), items }
 }
 
+/// Whether a foreign item's closing balance carries the EUR value of its
+/// latest unreversed valuation in the period. An item with nothing left in
+/// either currency needs no valuation.
+async fn valued(
+    connection: &mut PgConnection,
+    schema: i64,
+    period: i64,
+    column: &'static str,
+    id: i64,
+    balance: &str,
+    balance_eur: &str,
+) -> Result<bool, Status> {
+    let balance = model::decimal(balance, "closing balance")?;
+    let balance_eur = model::eur(balance_eur)?;
+    if balance.is_zero() && balance_eur.is_zero() {
+        return Ok(true);
+    }
+    let rate: Option<StoredDecimal> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT posting.exchange_rate FROM single_entry_postings posting
+         WHERE posting.schema_id = $1 AND posting.period_id = $2 AND posting.kind = 'revaluation'
+           AND EXISTS (SELECT 1 FROM single_entry_posting_lines line WHERE line.schema_id = posting.schema_id AND line.posting_id = posting.id AND line.{column} = $3)
+           AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)
+         ORDER BY posting.id DESC LIMIT 1",
+    )))
+    .bind(schema).bind(period).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    match rate {
+        Some(rate) => Ok(model::converted(balance, rate.0)? == balance_eur),
+        None => Ok(false),
+    }
+}
+
 /// The closing work of a period (§ 8(4) of the decree and the inventory count).
 /// Blocking checks prevent closing; the others point at items to review.
 pub(super) async fn checklist(
@@ -126,31 +158,30 @@ pub(super) async fn checklist(
 ) -> Result<api::ClosingChecklist, Status> {
     use api::ClosingCheckKind as Check;
     let period = storage::period(connection, schema, period_id).await?;
-    // An item is valued when its latest posting is a closing-rate valuation of this period.
-    let stale_cash: Vec<String> = sqlx::query_scalar(
-        "SELECT account.name FROM single_entry_cash_accounts account
-         JOIN LATERAL (SELECT posting.kind, posting.period_id FROM single_entry_posting_lines line
-             JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
-             WHERE line.schema_id = account.schema_id AND line.cash_account_id = account.id
-             ORDER BY posting.booked_on DESC, posting.id DESC LIMIT 1) latest ON TRUE
-         WHERE account.schema_id = $1 AND account.currency <> 'EUR'
-           AND (latest.kind <> 'revaluation' OR latest.period_id <> $2)
-         ORDER BY account.name",
-    ).bind(schema).bind(period.id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-    let stale_debt: Vec<String> = sqlx::query_scalar(
-        "SELECT obligation.document_number FROM single_entry_obligations obligation
-         JOIN LATERAL (SELECT SUM(line.amount) AS amount, SUM(line.amount_eur) AS amount_eur FROM single_entry_posting_lines line
-             WHERE line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id) balance ON TRUE
-         JOIN LATERAL (SELECT posting.kind, posting.period_id FROM single_entry_posting_lines line
-             JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
-             WHERE line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id
-             ORDER BY posting.booked_on DESC, posting.id DESC LIMIT 1) latest ON TRUE
-         WHERE obligation.schema_id = $1 AND obligation.currency <> 'EUR' AND obligation.classification <> 'advance'
-           AND (balance.amount <> 0 OR balance.amount_eur <> 0)
-           AND (latest.kind <> 'revaluation' OR latest.period_id <> $2)
-         ORDER BY obligation.document_number",
-    ).bind(schema).bind(period.id).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     let workspace = super::books::workspace(connection, schema, &period.id.to_string()).await?;
+    // A foreign item is valued when its EUR value on the closing date is its
+    // currency balance at the rate of the period's latest unreversed
+    // valuation, so a movement recorded after the valuation makes it stale.
+    let mut stale_cash = Vec::new();
+    for account in &workspace.cash_accounts {
+        if account.currency == "EUR" { continue; }
+        let id = model::id(&account.id, "cash account")?;
+        if !valued(connection, schema, period.id, "cash_account_id", id, &account.balance, &account.balance_eur).await? {
+            stale_cash.push(account.name.clone());
+        }
+    }
+    let mut stale_debt = Vec::new();
+    for obligation in &workspace.obligations {
+        if obligation.currency == "EUR"
+            || model::choice::<api::ObligationClass>(obligation.classification, "obligation classification")? == api::ObligationClass::Advance
+        {
+            continue;
+        }
+        let id = model::id(&obligation.id, "obligation")?;
+        if !valued(connection, schema, period.id, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_eur).await? {
+            stale_debt.push(obligation.document_number.clone());
+        }
+    }
     let latest = workspace.inventory_counts.last();
     let mut uncounted = Vec::new();
     let mut disagreeing = Vec::new();

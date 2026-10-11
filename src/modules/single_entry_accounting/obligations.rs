@@ -72,9 +72,16 @@ pub(super) async fn save(
         }
         let used: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines WHERE schema_id = $1 AND obligation_id = $2)")
             .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        if used && (previous.kind != input.kind || previous.currency != input.currency) {
+        // The issue date places the obligation in the books of each period,
+        // and its classification decides its valuation and statement side.
+        if used
+            && (previous.kind != input.kind
+                || previous.currency != input.currency
+                || model::date(&previous.issued_on, "stored issue date")? != issued
+                || previous.classification != input.classification)
+        {
             return Err(Status::failed_precondition(
-                "A receivable or payable with postings must retain its kind and currency; record a separate document",
+                "A receivable or payable with postings must retain its kind, currency, issue date and classification; record a separate document",
             ));
         }
         sqlx::query(

@@ -95,7 +95,7 @@ pub(super) async fn record(
         closes: model::optional_id(&input.closes_posting_id, "completed posting")?,
     };
     match kind {
-        Kind::Opening => opening(connection, schema, &period, &posting).await?,
+        Kind::Opening => opening(connection, schema, &period, booked_on, &posting).await?,
         Kind::Closing => {
             // A closing operation belongs to the closing date (§ 8(4) of the decree).
             if booked_on != period.ends_on {
@@ -297,6 +297,7 @@ async fn opening(
     connection: &mut PgConnection,
     schema: i64,
     period: &Period,
+    booked_on: Date,
     posting: &Posting,
 ) -> Result<(), Status> {
     let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
@@ -304,6 +305,11 @@ async fn opening(
     if earlier {
         return Err(Status::failed_precondition(
             "Opening balances are entered in the initial period; later periods carry existing balances forward",
+        ));
+    }
+    if booked_on != period.starts_on {
+        return Err(Status::invalid_argument(
+            "Opening balances are dated on the first day of the initial period",
         ));
     }
     for line in posting.lines() {
@@ -350,6 +356,21 @@ pub(super) async fn insert(
     posting: &Posting,
     source: Option<Source>,
 ) -> Result<i64, Status> {
+    let id = record(connection, schema, actor, header, posting, source).await?;
+    guard_posting(connection, schema, posting).await?;
+    Ok(id)
+}
+
+/// Stores a posting without checking balances; the caller guards it once
+/// every posting of the operation is recorded.
+async fn record(
+    connection: &mut PgConnection,
+    schema: i64,
+    actor: Uuid,
+    header: &Header,
+    posting: &Posting,
+    source: Option<Source>,
+) -> Result<i64, Status> {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO single_entry_postings
            (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
@@ -377,6 +398,10 @@ pub(super) async fn insert(
             .bind(amount).bind(line.amount_eur()).bind(line.quantity())
             .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
+    Ok(id)
+}
+
+async fn guard_posting(connection: &mut PgConnection, schema: i64, posting: &Posting) -> Result<(), Status> {
     let mut guarded: Vec<&Target> = Vec::new();
     for line in posting.lines() {
         if !guarded.contains(&line.target()) {
@@ -384,7 +409,7 @@ pub(super) async fn insert(
             guard(connection, schema, line.target()).await?;
         }
     }
-    Ok(id)
+    Ok(())
 }
 
 /// Book items that cannot fall below zero at any booking date: a cash desk,
@@ -438,15 +463,27 @@ pub(super) async fn reverse(
     let booked_on = model::date(&request.booked_on, "correction date")?;
     let document = model::text(&request.document_number, "correction document number", true, 256)?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
-    let id = reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?;
     let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2")
         .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
+    let mut reversals = Vec::new();
     if let Some(closing) = closing {
         // The closing operation of a reversed posting is corrected on the
-        // closing date of the period that contains the correction.
-        let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
+        // closing date of the period that contains the correction, and so is
+        // the posting itself: reversing the closing operation first means no
+        // booking date shows the closing operation without its posting.
+        if booked_on != storage::require_open_date(connection, schema, booked_on).await?.ends_on {
+            return Err(Status::invalid_argument(
+                "A posting completed at closing is corrected on the closing date of an open period",
+            ));
+        }
         let closing = storage::posting(connection, schema, closing).await?;
-        reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?;
+        reversals.push(reverse_one(connection, schema, actor, &closing, booked_on, &document, &reason).await?.1);
+    }
+    let (id, reversal) = reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?;
+    reversals.push(reversal);
+    // Balances are checked once both reversals are recorded.
+    for reversal in &reversals {
+        guard_posting(connection, schema, reversal).await?;
     }
     key.complete(connection, schema, id).await?;
     storage::posting(connection, schema, id).await
@@ -460,7 +497,7 @@ async fn reverse_one(
     booked_on: Date,
     document: &str,
     reason: &str,
-) -> Result<i64, Status> {
+) -> Result<(i64, Posting), Status> {
     let original_id = model::id(&original.id, "posting")?;
     let kind = Kind::from_api(model::choice(original.kind, "posting kind")?)?;
     if kind == Kind::Reversal {
@@ -514,5 +551,6 @@ async fn reverse_one(
         reverses: Some(original_id),
         closes: None,
     };
-    insert(connection, schema, actor, &header, &posting, source).await
+    let id = record(connection, schema, actor, &header, &posting, source).await?;
+    Ok((id, posting))
 }

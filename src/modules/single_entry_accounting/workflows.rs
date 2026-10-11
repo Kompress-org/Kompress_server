@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use common::proto::komp_ac::single_entry_accounting::{self as api, accounting_command::Operation, accounting_result::Result as Output, WorkflowField as Field};
+use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Row, Transaction, TypeInfo, ValueRef};
 use tonic::Status;
@@ -83,7 +84,7 @@ fn allowed(operation: api::WorkflowOperation, field: Field) -> bool {
     use api::WorkflowOperation as Op;
     match operation {
         Op::Post => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence),
-        Op::SaveObligation => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence | Field::ObligationKind | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem),
+        Op::SaveObligation => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::RateEvidence | Field::ObligationKind | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::IssueDate),
         Op::Reverse => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalPosting),
         Op::Unspecified => false,
     }
@@ -175,21 +176,25 @@ fn line_values(line: &api::WorkflowLine) -> impl Iterator<Item = &api::WorkflowV
     [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten()
 }
 
-/// Resolves the bound lines of a row; lines without an amount or quantity are left out.
+/// Resolves the bound lines of a row. A line whose values are all blank or
+/// zero is left out; otherwise an explicit zero is kept, such as the foreign
+/// amount of a change in EUR value only.
 fn lines(workflow: &api::TableWorkflow, resolve: impl Fn(&api::WorkflowValue) -> Result<String, Status>) -> Result<Vec<api::PostingLine>, Status> {
-    let value = |mapping: &Option<api::WorkflowValue>, negate: bool| -> Result<String, Status> {
-        let Some(mapping) = mapping else { return Ok(String::new()) };
+    let value = |mapping: &Option<api::WorkflowValue>, negate: bool| -> Result<Option<Decimal>, Status> {
+        let Some(mapping) = mapping else { return Ok(None) };
         let value = resolve(mapping)?;
-        if value.is_empty() { return Ok(value); }
+        if value.is_empty() { return Ok(None); }
         let number = model::decimal(&value, "posting line value")?;
-        Ok(if number.is_zero() { String::new() } else if negate { (-number).normalize().to_string() } else { number.normalize().to_string() })
+        Ok(Some(if negate { -number } else { number }))
     };
+    let text = |value: Option<Decimal>| value.map(|number| number.normalize().to_string()).unwrap_or_default();
     let mut result = Vec::new();
     for line in &workflow.lines {
         let amount_eur = value(&line.amount_eur, line.negate)?;
         let amount = value(&line.amount, line.negate)?;
         let quantity = value(&line.quantity, line.negate)?;
-        if amount_eur.is_empty() && amount.is_empty() && quantity.is_empty() { continue; }
+        if [amount_eur, amount, quantity].iter().all(|value| value.is_none_or(|number| number.is_zero())) { continue; }
+        let (amount_eur, amount, quantity) = (text(amount_eur), text(amount), text(quantity));
         let item = line.item.as_ref().map(&resolve).transpose()?.unwrap_or_default();
         let transit = line.target == api::LineTarget::Transit as i32;
         result.push(api::PostingLine {
@@ -217,7 +222,8 @@ fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, line
         api::WorkflowOperation::Post => Operation::Post(api::PostRequest { posting: Some(posting()?), ..Default::default() }),
         api::WorkflowOperation::SaveObligation => Operation::SaveObligation(api::SaveObligationRequest {
             obligation: Some(api::Obligation {
-                kind: number(Field::ObligationKind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty), issued_on: text(Field::Date), due_on: text(Field::DueDate),
+                kind: number(Field::ObligationKind)?, document_number: text(Field::Document), counterparty: text(Field::Counterparty),
+                issued_on: Some(text(Field::IssueDate)).filter(|value| !value.is_empty()).unwrap_or_else(|| text(Field::Date)), due_on: text(Field::DueDate),
                 description: text(Field::Description), currency: text(Field::Currency), classification: number(Field::Classification)?,
                 statement_item: if text(Field::StatementItem).is_empty() { 0 } else { number(Field::StatementItem)? }, source: source.clone(), ..Default::default()
             }),
@@ -304,4 +310,48 @@ pub(super) async fn enqueue(tx: &mut Transaction<'_, Postgres>, profile: &str, r
         Output::Obligation(value) => ("single_entry_obligations", &value.id),
     };
     crate::search::enqueue_search_index_job(tx, profile, table, model::id(id, "posted record")?, crate::search::SearchIndexOperation::Upsert).await.map_err(crate::error::internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn constant(value: &str) -> Option<api::WorkflowValue> {
+        Some(api::WorkflowValue { constant: value.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn explicit_zero_amounts_are_kept_and_empty_lines_are_left_out() {
+        let line = |amount_eur: &str, amount: &str| api::WorkflowLine {
+            target: api::LineTarget::Obligation as i32,
+            item: constant("1"),
+            amount_eur: constant(amount_eur),
+            amount: constant(amount),
+            negate: true,
+            ..Default::default()
+        };
+        let workflow = api::TableWorkflow { lines: vec![line("12.50", "0"), line("0", ""), line("", "")], ..Default::default() };
+        let result = lines(&workflow, |value| Ok(value.constant.clone())).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].amount_eur, "-12.5");
+        assert_eq!(result[0].amount, "0", "a change in EUR value only keeps its zero foreign amount");
+    }
+
+    #[test]
+    fn an_obligation_may_be_issued_before_its_opening_posting() {
+        let mut values = BTreeMap::from([
+            (Field::Date, "2026-01-01".to_string()),
+            (Field::ObligationKind, "1".to_string()),
+            (Field::Classification, "1".to_string()),
+            (Field::Kind, "2".to_string()),
+        ]);
+        let workflow = api::TableWorkflow { operation: api::WorkflowOperation::SaveObligation as i32, ..Default::default() };
+        let issued = |values: &BTreeMap<Field, String>| match command(&workflow, values, vec![api::PostingLine::default()], None).unwrap().operation {
+            Some(Operation::SaveObligation(request)) => (request.obligation.unwrap().issued_on, request.posting.unwrap().booked_on),
+            _ => unreachable!(),
+        };
+        assert_eq!(issued(&values), ("2026-01-01".into(), "2026-01-01".into()));
+        values.insert(Field::IssueDate, "2025-11-15".into());
+        assert_eq!(issued(&values), ("2025-11-15".into(), "2026-01-01".into()));
+    }
 }

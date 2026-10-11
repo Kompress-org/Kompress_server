@@ -78,11 +78,13 @@ pub(super) async fn summary(
     let period = storage::period(connection, schema, period_id).await?;
     let mut lines = Vec::new();
 
-    // Opening balances and their reversals belong to the opening state.
+    // Opening balances, and reversals of them in the same period, belong to
+    // the opening state; a later period's reversal is a movement of that period.
     let rows: Vec<(Option<i64>, Option<String>, Option<i64>, Option<i64>, StoredDecimal, StoredDecimal, StoredDecimal, bool)> = sqlx::query_as(
         "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id,
                 line.amount, line.amount_eur, COALESCE(line.quantity, 0),
-                posting.booked_on < $2 OR posting.kind = 'opening' OR original.kind IS NOT DISTINCT FROM 'opening'
+                posting.booked_on < $2 OR posting.kind = 'opening'
+                    OR (original.kind IS NOT DISTINCT FROM 'opening' AND original.period_id = posting.period_id)
          FROM single_entry_posting_lines line
          JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
          LEFT JOIN single_entry_postings original ON original.schema_id = posting.schema_id AND original.id = posting.reverses_posting_id
