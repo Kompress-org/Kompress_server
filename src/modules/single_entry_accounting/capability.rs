@@ -129,7 +129,6 @@ impl Capability for SingleEntryAccountingCapability {
                     "source_table_id",
                     "source_record_id",
                     "source_revision",
-                    "closing_case",
                     "closes_entry_id",
                     "created_by",
                 ])
@@ -172,7 +171,6 @@ impl Capability for SingleEntryAccountingCapability {
                     "document_number",
                     "reason",
                     "journal_entry_id",
-                    "closing_case",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_obligation_valuations")

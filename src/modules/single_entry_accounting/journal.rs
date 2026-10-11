@@ -5,7 +5,6 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::closing_cases::{self, Book};
 use super::model::{self, Entry, StoredChoice};
 use super::storage::{self, Operation, RequestKey, Source};
 
@@ -37,9 +36,6 @@ pub(super) async fn post(
         ));
     }
     let entry = prepare(connection, schema, &input).await?;
-    if entry.kind == api::EntryKind::ClosingAdjustment {
-        closing_cases::validate(entry.closing_case, Book::Journal, &entry.allocations)?;
-    }
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
     let id = insert(
         connection,
@@ -164,14 +160,14 @@ pub(super) async fn insert(
            (schema_id, period_id, booked_on, document_number, description, kind, cash_account_id, amount, amount_eur,
             exchange_rate, exchange_rate_evidence, transfer_reference, reverses_entry_id, obligation_id,
             obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision, created_by,
-            closing_case, closes_entry_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23) RETURNING id",
+            closes_entry_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id",
     ).bind(schema).bind(entry.period_id).bind(entry.booked_on.to_sqlx()).bind(&entry.document_number).bind(&entry.description)
         .bind(entry.kind.storage()).bind(entry.cash_account_id).bind(entry.amount).bind(entry.amount_eur).bind(entry.exchange_rate)
         .bind(&entry.exchange_rate_evidence).bind(&entry.transfer_reference).bind(reverses).bind(settlement.obligation_id)
         .bind(settlement.amount).bind(settlement.amount_eur).bind(serde_json::to_value(&settlement.allocations).map_err(crate::error::internal)?)
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .bind(entry.closing_case.map(StoredChoice::storage)).bind(entry.closes_entry_id)
+        .bind(entry.closes_entry_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     for allocation in &entry.allocations {
         sqlx::query("INSERT INTO single_entry_allocations (schema_id, entry_id, category, amount_eur) VALUES ($1, $2, $3, $4)")
@@ -348,7 +344,6 @@ async fn reverse_one(
             })
             .collect(),
         transfer_reference: original.transfer_reference,
-        closing_case: model::optional_choice(original.closing_case, "closing case")?,
         closes_entry_id: None,
     };
     let id = insert(

@@ -173,10 +173,10 @@ mod single_entry_scenarios {
         assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
         assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
         // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
-        fixture.post(book::JournalEntry { closing_case: book::ClosingCase::Other as i32, ..entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
+        fixture.post(entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
             allocation(T::GoodsSales, "40"), allocation(T::OtherDeductibleExpense, "40"),
             allocation(T::Services, "20"), allocation(T::OtherTaxableIncome, "20"),
-        ]) }).await;
+        ])).await;
         assert_eq!(fixture.close(&before).await.unwrap_err().code(), Code::Aborted);
         let closed = fixture.close(&fixture.preview(&current).await).await.unwrap();
         assert_eq!(amount(&closed.income_and_expenses, S::TotalIncome), "20");

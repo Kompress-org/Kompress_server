@@ -174,17 +174,6 @@ pub(super) async fn checklist(
             overdue.push(format!("{} {}", obligation.document_number, obligation.counterparty));
         }
     }
-    // § 6(4), § 18(3): income from a found or funded asset accompanies its
-    // depreciation for the whole depreciation period.
-    let discontinued: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT item.name FROM single_entry_register_movements movement
-         JOIN single_entry_register_items item ON item.schema_id = movement.schema_id AND item.id = movement.item_id
-         WHERE movement.schema_id = $1 AND movement.period_id = $2 AND movement.kind = 'depreciation'
-           AND movement.closing_case IS DISTINCT FROM 'found_asset_depreciation' AND movement.closing_case IS DISTINCT FROM 'funded_asset_depreciation'
-           AND EXISTS (SELECT 1 FROM single_entry_register_movements earlier WHERE earlier.schema_id = movement.schema_id AND earlier.item_id = movement.item_id
-               AND earlier.effective_on < $3 AND earlier.closing_case IN ('found_asset_depreciation', 'funded_asset_depreciation'))
-         ORDER BY item.name",
-    ).bind(schema).bind(period.id).bind(period.starts_on.to_sqlx()).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
     Ok(api::ClosingChecklist {
         checks: vec![
             check(Kind::ForeignCashRevalued, true, stale_cash),
@@ -193,7 +182,6 @@ pub(super) async fn checklist(
             check(Kind::InventoryAgrees, true, disagreeing),
             check(Kind::TransitCleared, false, transit),
             check(Kind::OverdueReceivables, false, overdue),
-            check(Kind::FundedDepreciationContinues, false, discontinued),
         ],
     })
 }

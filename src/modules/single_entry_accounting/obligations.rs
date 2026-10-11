@@ -7,7 +7,6 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::closing_cases::{self, Book};
 use super::journal::{self, Settlement};
 use super::model::{self, Allocation, Flow, StoredChoice};
 use super::storage::{self, Operation, RequestKey};
@@ -344,10 +343,9 @@ pub(super) async fn settle(
         else { model::prorate(model::eur(&at_payment.outstanding_eur)?, paid, due_at_payment)? };
     let mut entry = journal::prepare(connection, schema, &input).await?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
-    // The tax effect of a noncash settlement is a closing operation on the
-    // closing date (§ 8(4), § 14 of the decree), linked to the settlement.
+    // A tax effect without a cash movement is a closing operation on the
+    // closing date (§ 8(4) of the decree), linked to the settlement.
     let closing = if noncash {
-        closing_cases::validate(entry.closing_case, Book::Obligation(kind), &entry.allocations)?;
         std::mem::take(&mut entry.allocations)
     } else {
         Vec::new()

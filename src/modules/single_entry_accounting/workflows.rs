@@ -96,10 +96,10 @@ pub(super) async fn get(connection: &mut PgConnection, schema: i64, table: i64) 
 fn allowed(operation: api::WorkflowOperation, field: Field) -> bool {
     use api::WorkflowOperation as Op;
     match operation {
-        Op::PostEntry => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::CashAccount | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::TransferReference | Field::ClosingCase),
+        Op::PostEntry => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::CashAccount | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::TransferReference),
         Op::SettleObligation => allowed(Op::PostEntry, field) || matches!(field, Field::Obligation | Field::Revision | Field::SettledAmount),
         Op::SaveObligation => matches!(field, Field::Date | Field::Document | Field::Description | Field::Kind | Field::Amount | Field::AmountEur | Field::ExchangeRate | Field::RateEvidence | Field::Counterparty | Field::DueDate | Field::Currency | Field::Classification | Field::StatementItem | Field::OpeningPeriod),
-        Op::PostRegisterMovement => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::AmountEur | Field::RegisterItem | Field::Quantity | Field::ClosingCase),
+        Op::PostRegisterMovement => matches!(field, Field::Period | Field::Date | Field::Document | Field::Description | Field::Kind | Field::AmountEur | Field::RegisterItem | Field::Quantity),
         Op::ReverseEntry => matches!(field, Field::Date | Field::Document | Field::Description | Field::OriginalEntry),
         Op::Unspecified => false,
     }
@@ -179,13 +179,12 @@ pub(super) async fn save(connection: &mut PgConnection, schema: i64, actor: Uuid
 fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, allocations: Vec<api::Allocation>, source: Option<api::SourceRecord>) -> Result<api::AccountingCommand, Status> {
     let text = |field| values.get(&field).cloned().unwrap_or_default();
     let number = |field| text(field).parse::<i32>().map_err(|_| Status::invalid_argument(format!("{field:?} must contain a numeric enum value")));
-    let optional_number = |field| if text(field).is_empty() { Ok(0) } else { number(field) };
     let operation = model::choice::<api::WorkflowOperation>(workflow.operation, "table operation")?;
     let entry = || -> Result<api::JournalEntry, Status> { Ok(api::JournalEntry {
         period_id: text(Field::Period), booked_on: text(Field::Date), document_number: text(Field::Document), description: text(Field::Description),
         kind: number(Field::Kind)?, cash_account_id: text(Field::CashAccount), amount: text(Field::Amount), amount_eur: text(Field::AmountEur),
         exchange_rate: text(Field::ExchangeRate), exchange_rate_evidence: text(Field::RateEvidence), allocations: allocations.clone(), transfer_reference: text(Field::TransferReference),
-        closing_case: optional_number(Field::ClosingCase)?, source: source.clone(), ..Default::default()
+        source: source.clone(), ..Default::default()
     }) };
     let operation = match operation {
         api::WorkflowOperation::PostEntry => Operation::PostEntry(api::PostEntryRequest { entry: Some(entry()?), ..Default::default() }),
@@ -200,7 +199,7 @@ fn command(workflow: &api::TableWorkflow, values: &BTreeMap<Field, String>, allo
         }), ..Default::default() }),
         api::WorkflowOperation::PostRegisterMovement => Operation::PostRegisterMovement(api::PostRegisterMovementRequest {
             movement: Some(api::RegisterMovement { item_id: text(Field::RegisterItem), period_id: text(Field::Period), effective_on: text(Field::Date), kind: number(Field::Kind)?,
-                quantity_change: text(Field::Quantity), value_change_eur: text(Field::AmountEur), document_number: text(Field::Document), reason: text(Field::Description), closing_case: optional_number(Field::ClosingCase)?, source, ..Default::default() }),
+                quantity_change: text(Field::Quantity), value_change_eur: text(Field::AmountEur), document_number: text(Field::Document), reason: text(Field::Description), source, ..Default::default() }),
             closing_allocations: allocations, ..Default::default()
         }),
         api::WorkflowOperation::ReverseEntry => Operation::ReverseEntry(api::ReverseEntryRequest {

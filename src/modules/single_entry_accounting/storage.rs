@@ -248,7 +248,6 @@ pub(super) async fn entry(
         obligation_id: optional_id_text(&row, "obligation_id")?,
         source: source(&row)?,
         created_at: timestamp_text(&row, "created_at")?,
-        closing_case: closing_case(&row)?,
         closes_entry_id: optional_id_text(&row, "closes_entry_id")?,
     })
 }
@@ -263,11 +262,6 @@ pub(super) async fn linked_closing(connection: &mut PgConnection, schema: i64, i
                  WHERE closing.schema_id = $1 AND reversal.id = $2))",
     ).bind(schema).bind(model::id(id, "entry")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
     Ok(linked.map(|id| id.to_string()))
-}
-
-fn closing_case(row: &PgRow) -> Result<i32, Status> {
-    field::<Option<String>>(row, "closing_case")?
-        .map_or(Ok(0), |value| Ok(api::ClosingCase::from_storage(&value)? as i32))
 }
 
 pub(super) async fn obligation(
@@ -367,7 +361,6 @@ pub(super) async fn register_movement(
         reason: field(&row, "reason")?,
         journal_entry_id: optional_id_text(&row, "journal_entry_id")?,
         source: source(&row)?,
-        closing_case: closing_case(&row)?,
     })
 }
 

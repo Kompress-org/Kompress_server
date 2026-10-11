@@ -1,7 +1,6 @@
 mod books;
 pub(crate) mod capability;
 mod closing;
-mod closing_cases;
 pub mod grpc;
 mod inventory;
 mod journal;

@@ -6,7 +6,6 @@ use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::closing_cases::{self, Book};
 use super::journal::{self, Settlement};
 use super::model::{self, StoredChoice};
 use super::storage::{self, Operation, RequestKey};
@@ -194,7 +193,6 @@ fn validate_movement(
     register: api::RegisterKind,
     quantity: Decimal,
     value: Decimal,
-    case: Option<api::ClosingCase>,
     tax: &[model::Allocation],
 ) -> Result<(), Status> {
     use api::RegisterMovementKind::*;
@@ -226,7 +224,12 @@ fn validate_movement(
             "The quantity and value changes do not match this register operation",
         ));
     }
-    closing_cases::validate(case, Book::Register(register, kind), tax)
+    if kind == OpeningBalance && !tax.is_empty() {
+        return Err(Status::invalid_argument(
+            "An opening value carries no tax effect",
+        ));
+    }
+    Ok(())
 }
 
 pub(super) async fn post_register_movement(
@@ -272,9 +275,8 @@ pub(super) async fn post_register_movement(
             "Specify a quantity unit before recording quantity movements",
         ));
     }
-    let case: Option<api::ClosingCase> = model::optional_choice(input.closing_case, "closing case")?;
     let tax = model::allocations(&request.closing_allocations)?;
-    validate_movement(kind, register, quantity, value, case, &tax)?;
+    validate_movement(kind, register, quantity, value, &tax)?;
     let document = model::text(&input.document_number, "document number", true, 256)?;
     let reason = model::text(&input.reason, "movement reason", true, 4096)?;
     let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
@@ -301,7 +303,6 @@ pub(super) async fn post_register_movement(
             amount_eur: "0".into(),
             exchange_rate: "1".into(),
             allocations: tax.iter().map(model::Allocation::to_proto).collect(),
-            closing_case: input.closing_case,
             ..Default::default()
         };
         let entry = journal::prepare(connection, schema, &entry).await?;
@@ -323,11 +324,10 @@ pub(super) async fn post_register_movement(
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO single_entry_register_movements
              (schema_id, period_id, item_id, effective_on, kind, quantity_change, value_change_eur, document_number, reason,
-              journal_entry_id, source_table_id, source_record_id, source_revision, created_by, closing_case)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
+              journal_entry_id, source_table_id, source_record_id, source_revision, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
     ).bind(schema).bind(period.id).bind(item_id).bind(date.to_sqlx()).bind(kind.storage()).bind(quantity).bind(value).bind(document).bind(reason)
         .bind(journal_id).bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .bind(case.map(StoredChoice::storage))
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     let negative: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM (
@@ -454,14 +454,12 @@ mod tests {
             category: api::TaxCategory::OtherDeductibleExpense,
             amount: dec!(1200),
         }];
-        let case = Some(api::ClosingCase::Depreciation);
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), case, &tax).is_ok());
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), None, &[]).is_ok());
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), None, &tax).is_err());
-        assert!(validate_movement(Movement::Depreciation, Register::InventoryOther, Decimal::ZERO, dec!(-1000), case, &tax).is_err());
-        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, dec!(-1), dec!(-1000), case, &tax).is_err());
-        let write_off = Some(api::ClosingCase::AdjustmentWriteOff);
-        assert!(validate_movement(Movement::Depreciation, Register::ActiveValuationAdjustment, Decimal::ZERO, dec!(-1000), write_off, &tax).is_ok());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), &tax).is_ok());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, Decimal::ZERO, dec!(-1000), &[]).is_ok());
+        assert!(validate_movement(Movement::Depreciation, Register::InventoryOther, Decimal::ZERO, dec!(-1000), &tax).is_err());
+        assert!(validate_movement(Movement::Depreciation, Register::TangibleAsset, dec!(-1), dec!(-1000), &tax).is_err());
+        assert!(validate_movement(Movement::Depreciation, Register::ActiveValuationAdjustment, Decimal::ZERO, dec!(-1000), &tax).is_ok());
+        assert!(validate_movement(Movement::OpeningBalance, Register::TangibleAsset, dec!(1), dec!(1000), &tax).is_err());
     }
 
     #[test]
@@ -471,9 +469,7 @@ mod tests {
             category: api::TaxCategory::OtherDeductibleExpense,
             amount: dec!(-200),
         }];
-        let case = Some(api::ClosingCase::Depreciation);
-        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, case, &tax).is_ok());
-        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, None, &[]).is_err());
-        assert!(validate_movement(Movement::Acquisition, Register::TangibleAsset, dec!(1), dec!(1000), case, &tax).is_err());
+        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, &tax).is_ok());
+        assert!(validate_movement(Movement::Adjustment, Register::TangibleAsset, Decimal::ZERO, Decimal::ZERO, &[]).is_err());
     }
 }
