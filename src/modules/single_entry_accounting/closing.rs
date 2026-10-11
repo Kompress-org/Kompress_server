@@ -119,12 +119,14 @@ fn check(kind: api::ClosingCheckKind, blocking: bool, items: Vec<String>) -> api
 }
 
 /// Whether a foreign item's closing balance carries the EUR value of its
-/// latest unreversed valuation in the period. An item with nothing left in
+/// latest valuation in the period that is unreversed on the closing date, so
+/// a later period's correction leaves the reviewed period's result unchanged. An item with nothing left in
 /// either currency needs no valuation.
 async fn valued(
     connection: &mut PgConnection,
     schema: i64,
     period: i64,
+    ends_on: jiff::civil::Date,
     column: &'static str,
     id: i64,
     balance: &str,
@@ -139,10 +141,10 @@ async fn valued(
         "SELECT posting.exchange_rate FROM single_entry_postings posting
          WHERE posting.schema_id = $1 AND posting.period_id = $2 AND posting.kind = 'revaluation'
            AND EXISTS (SELECT 1 FROM single_entry_posting_lines line WHERE line.schema_id = posting.schema_id AND line.posting_id = posting.id AND line.{column} = $3)
-           AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)
+           AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id AND reversal.booked_on <= $4)
          ORDER BY posting.id DESC LIMIT 1",
     )))
-    .bind(schema).bind(period).bind(id).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    .bind(schema).bind(period).bind(id).bind(ends_on.to_sqlx()).fetch_optional(connection).await.map_err(crate::error::internal)?;
     match rate {
         Some(rate) => Ok(model::converted(balance, rate.0)? == balance_eur),
         None => Ok(false),
@@ -166,7 +168,7 @@ pub(super) async fn checklist(
     for account in &workspace.cash_accounts {
         if account.currency == "EUR" { continue; }
         let id = model::id(&account.id, "cash account")?;
-        if !valued(connection, schema, period.id, "cash_account_id", id, &account.balance, &account.balance_eur).await? {
+        if !valued(connection, schema, period.id, period.ends_on, "cash_account_id", id, &account.balance, &account.balance_eur).await? {
             stale_cash.push(account.name.clone());
         }
     }
@@ -178,7 +180,7 @@ pub(super) async fn checklist(
             continue;
         }
         let id = model::id(&obligation.id, "obligation")?;
-        if !valued(connection, schema, period.id, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_eur).await? {
+        if !valued(connection, schema, period.id, period.ends_on, "obligation_id", id, &obligation.outstanding, &obligation.outstanding_eur).await? {
             stale_debt.push(obligation.document_number.clone());
         }
     }

@@ -99,7 +99,8 @@ pub(super) fn validate(workflow: &api::TableWorkflow) -> Result<(), Status> {
         if !allowed(operation, field) || !fields.insert(field) { return Err(Status::invalid_argument("An accounting field is duplicated or does not belong to this operation")); }
         validate_value(mapping.value.as_ref())?;
     }
-    let posting: &[Field] = &[Field::Period, Field::Date, Field::Document, Field::Kind];
+    // Every posting needs a description, so a workflow that posts binds one.
+    let posting: &[Field] = &[Field::Period, Field::Date, Field::Document, Field::Description, Field::Kind];
     let required: &[Field] = match operation {
         api::WorkflowOperation::Post => posting,
         api::WorkflowOperation::SaveObligation => &[Field::Date, Field::DueDate, Field::Document, Field::ObligationKind, Field::Counterparty, Field::Currency, Field::Classification],

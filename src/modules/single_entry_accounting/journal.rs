@@ -356,14 +356,14 @@ pub(super) async fn insert(
     posting: &Posting,
     source: Option<Source>,
 ) -> Result<i64, Status> {
-    let id = record(connection, schema, actor, header, posting, source).await?;
+    let id = store(connection, schema, actor, header, posting, source).await?;
     guard_posting(connection, schema, posting).await?;
     Ok(id)
 }
 
 /// Stores a posting without checking balances; the caller guards it once
 /// every posting of the operation is recorded.
-async fn record(
+async fn store(
     connection: &mut PgConnection,
     schema: i64,
     actor: Uuid,
@@ -551,6 +551,6 @@ async fn reverse_one(
         reverses: Some(original_id),
         closes: None,
     };
-    let id = record(connection, schema, actor, &header, &posting, source).await?;
+    let id = store(connection, schema, actor, &header, &posting, source).await?;
     Ok((id, posting))
 }
