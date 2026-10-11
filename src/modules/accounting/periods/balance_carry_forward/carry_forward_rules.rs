@@ -1,19 +1,21 @@
-//! Opens a new financial year from the carry-forward tables.
+//! Opens a new financial year from carry-forward lines.
 //!
 //! A transfer reads one predecessor year (none for a first year). Each of its
-//! values says what is taken from that year, and each value's destinations say
-//! which account of the new year receives it and how much of it. The tables are
-//! edited as ordinary records: every write is validated here, what each
-//! destination carries is stored when the predecessor year closes, and the new
-//! year opens from those stored values. An account without a destination opens
-//! at zero. Checks never stop a year from opening; they are reported.
+//! lines is a small query over that year's account balances: conditions pick
+//! the accounts, the line takes all, a percent, a fixed amount or the rest of
+//! them, and says which account of the new year receives it. A line without
+//! conditions carries a typed amount. Every line produces allocations, which
+//! part of which predecessor account went to which account, and every check
+//! reads those allocations. They are stored when the predecessor year closes
+//! and the new year opens from them. Checks never stop a year from opening;
+//! they are reported.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use common::proto::komp_ac::accounting::{
-    CarryForwardInput, CarryForwardLine, CarryForwardShare, CarryForwardSource,
-    CarryForwardSplitIssue, CarryForwardValueKind, LeftBehindBalance, LeftBehindQuantity,
-    ListCarryForwardRequest, ListCarryForwardResponse, OpeningBalanceStatus, ReportStatementClass,
+    CarryForwardAllocation, CarryForwardIssue, CarryForwardIssueKind, CarryForwardSource,
+    CarryForwardSourceAccount, ListCarryForwardRequest, ListCarryForwardResponse,
+    OpeningBalanceStatus,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -21,10 +23,10 @@ use tonic::Status;
 
 use super::{
     DenominationBalanceKey, PeriodContext, PeriodStatus, account_aggregate_balances,
-    account_denomination_balances, account_denomination_currency, direct_account_balances,
-    ensure_target_is_mutable, external_account, internal_commit, internal_start,
-    load_account_denomination_currencies, load_period_context, lock_carry_forward_rules,
-    money_text, parsed_segments, row_error, validate_period_id, zero_money,
+    account_denomination_balances, direct_account_balances, ensure_target_is_mutable,
+    external_account, internal_commit, internal_start, load_account_denomination_currencies,
+    load_period_context, lock_carry_forward_rules, money_text, parsed_segments, row_error,
+    validate_period_id, zero_money,
 };
 use crate::capabilities::contracts::{RowContext, RowMutation, RowPhase};
 use crate::catalog::shared::row_data::PhysicalRow;
@@ -33,60 +35,290 @@ use crate::modules::accounting::account_values::StatementClass;
 use crate::modules::accounting::relations::resolve_accounting_relations_for_schema_id;
 
 pub(crate) const TRANSFERS: &str = "accounting_carry_forward_transfers";
-pub(crate) const VALUES: &str = "accounting_carry_forward_values";
-pub(crate) const DESTINATIONS: &str = "accounting_carry_forward_destinations";
-pub(crate) const TABLES: [&str; 3] = [TRANSFERS, VALUES, DESTINATIONS];
-pub(crate) const VALUE_KIND_TYPE: &str = "carry_forward_value_kind";
-pub(crate) const SHARE_TYPE: &str = "carry_forward_share";
-pub(crate) const VALUE_KINDS: [&str; 3] = ["balance", "result", "manual"];
-pub(crate) const SHARES: [&str; 4] = ["whole", "fixed", "percent", "rest"];
-/// Destination columns only the server writes.
-pub(crate) const STORED_COLUMNS: [&str; 4] =
-    ["stored_amount", "stored_quantity", "stored_from", "stored_at"];
+pub(crate) const LINES: &str = "accounting_carry_forward_lines";
+pub(crate) const CONDITIONS: &str = "accounting_carry_forward_conditions";
+/// Written by the server only.
+pub(crate) const ALLOCATIONS: &str = "accounting_carry_forward_allocations";
+/// Tables the accountant edits.
+pub(crate) const TABLES: [&str; 3] = [TRANSFERS, LINES, CONDITIONS];
 
-/// What a value takes from the predecessor year.
-#[derive(Clone, Debug, PartialEq)]
-enum Value {
-    /// Closing balance of a predecessor account, including its subaccounts.
-    Balance { source: Vec<String> },
-    /// Sum of the predecessor accounts in the chosen statement classes.
-    Result { classes: Vec<StatementClass> },
-    /// Amount entered by the user, already in this profile's currency. The
-    /// quantity belongs to a target account kept in a foreign currency.
-    Manual { amount: Decimal, quantity: Option<Decimal> },
+pub(crate) const LINE_KIND_TYPE: &str = "carry_forward_line_kind";
+pub(crate) const GROUP_BY_TYPE: &str = "carry_forward_group_by";
+pub(crate) const TAKE_TYPE: &str = "carry_forward_take";
+pub(crate) const WHEN_TYPE: &str = "carry_forward_when";
+pub(crate) const TARGET_MODE_TYPE: &str = "carry_forward_target_mode";
+pub(crate) const ATTRIBUTE_TYPE: &str = "carry_forward_attribute";
+pub(crate) const OPERATOR_TYPE: &str = "carry_forward_operator";
+
+const LINE_KINDS: [&str; 1] = ["query"];
+const GROUP_BYS: [&str; 2] = ["total", "account"];
+const TAKES: [&str; 4] = ["all", "percent", "fixed", "rest"];
+const WHENS: [&str; 3] = ["any", "positive", "negative"];
+const TARGET_MODES: [&str; 3] = ["fixed", "same", "rewrite"];
+const ATTRIBUTES: [&str; 4] = ["account", "class", "side", "currency"];
+const OPERATORS: [&str; 3] = ["is", "under", "not"];
+
+/// Values of the logical column types of the carry-forward tables.
+pub(crate) fn enum_values(field_type: &str) -> Option<&'static [&'static str]> {
+    match field_type {
+        LINE_KIND_TYPE => Some(&LINE_KINDS),
+        GROUP_BY_TYPE => Some(&GROUP_BYS),
+        TAKE_TYPE => Some(&TAKES),
+        WHEN_TYPE => Some(&WHENS),
+        TARGET_MODE_TYPE => Some(&TARGET_MODES),
+        ATTRIBUTE_TYPE => Some(&ATTRIBUTES),
+        OPERATOR_TYPE => Some(&OPERATORS),
+        _ => None,
+    }
 }
 
-/// How much of a value one destination takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Debit,
+    Credit,
+}
+
+/// One predecessor account and what is posted directly to it.
+#[derive(Clone, Debug, PartialEq)]
+struct Record {
+    account: Vec<String>,
+    /// In the predecessor's currency.
+    amount: Decimal,
+    /// The amount in this profile's currency.
+    converted: Decimal,
+    /// Currency the account is kept in.
+    denomination: String,
+    /// Foreign quantity; zero for an account kept in the predecessor's currency.
+    quantity: Decimal,
+    class: Option<StatementClass>,
+}
+
+impl Record {
+    fn side(&self) -> Option<Side> {
+        if self.amount > Decimal::ZERO {
+            Some(Side::Debit)
+        } else if self.amount < Decimal::ZERO {
+            Some(Side::Credit)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operator {
+    Is,
+    /// The account or any of its subaccounts.
+    Under,
+    /// Excludes; for an account, also its subaccounts.
+    Not,
+}
+
+/// What a condition compares; the variant is the attribute.
+#[derive(Clone, Debug, PartialEq)]
+enum Test {
+    Account(Vec<String>),
+    Class(StatementClass),
+    Side(Side),
+    Currency(String),
+}
+
+impl Test {
+    fn attribute(&self) -> usize {
+        match self {
+            Self::Account(_) => 0,
+            Self::Class(_) => 1,
+            Self::Side(_) => 2,
+            Self::Currency(_) => 3,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Condition {
+    operator: Operator,
+    test: Test,
+}
+
+impl Condition {
+    fn holds(&self, record: &Record) -> bool {
+        match &self.test {
+            Test::Account(path) if self.operator == Operator::Is => record.account == *path,
+            Test::Account(path) => record.account.starts_with(path),
+            Test::Class(class) => record.class == Some(*class),
+            Test::Side(side) => record.side() == Some(*side),
+            Test::Currency(currency) => record.denomination == *currency,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupBy {
+    /// One sum of every matched account.
+    Total,
+    /// Each matched account on its own.
+    Account,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Share {
-    Whole,
+enum Take {
+    All,
+    Percent(Decimal),
     /// A part in this profile's currency, taken with the value's sign.
     Fixed(Decimal),
-    Percent(Decimal),
-    /// What the value's other destinations leave, including rounding.
+    /// What the other lines leave of each account, including rounding.
     Rest,
 }
 
-#[derive(Clone, Debug)]
-struct Stored {
-    amount: Decimal,
-    quantity: Option<Decimal>,
-    at: jiff::Timestamp,
+/// Condition on the sign of what a group holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum When {
+    Any,
+    Positive,
+    Negative,
 }
 
-#[derive(Clone, Debug)]
-struct Destination {
-    id: i64,
+impl When {
+    fn accepts(self, total: Decimal) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Positive => total > Decimal::ZERO,
+            Self::Negative => total < Decimal::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Fixed(Vec<String>),
+    /// The account with the same path.
+    Same,
+    /// The path with its old prefix replaced; only accounts under it are read.
+    Rewrite { from: Vec<String>, to: Vec<String> },
+}
+
+/// Accounts a line reads and the account each lands on.
+#[derive(Clone, Debug, PartialEq)]
+struct Group {
+    records: Vec<usize>,
     target: Vec<String>,
-    share: Share,
-    stored: Option<Stored>,
 }
 
-#[derive(Clone, Debug)]
-struct ValueRule {
+/// What a line reads from the predecessor year. Each kind of line answers this
+/// its own way; shares, checks and storage are the same for every kind.
+trait Reader {
+    fn groups(&self, records: &[Record]) -> Vec<Group>;
+    /// How precisely the line names `record`; the most precise rest line takes it.
+    fn precision(&self, record: &Record) -> usize;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Query {
+    conditions: Vec<Condition>,
+    group_by: GroupBy,
+    target: Target,
+}
+
+impl Query {
+    /// Conditions on one attribute are alternatives, conditions on different
+    /// attributes all apply, and `not` excludes.
+    fn matches(&self, record: &Record) -> bool {
+        (0..4).all(|attribute| {
+            let on = |condition: &&Condition| condition.test.attribute() == attribute;
+            let mut wanted = self.conditions.iter().filter(on).filter(|condition| condition.operator != Operator::Not).peekable();
+            let wanted = wanted.peek().is_none() || wanted.any(|condition| condition.holds(record));
+            wanted
+                && !self
+                    .conditions
+                    .iter()
+                    .filter(on)
+                    .any(|condition| condition.operator == Operator::Not && condition.holds(record))
+        })
+    }
+
+    fn target_of(&self, record: &Record) -> Option<Vec<String>> {
+        match &self.target {
+            Target::Fixed(path) => Some(path.clone()),
+            Target::Same => Some(record.account.clone()),
+            Target::Rewrite { from, to } => record
+                .account
+                .strip_prefix(from.as_slice())
+                .map(|rest| to.iter().chain(rest).cloned().collect()),
+        }
+    }
+}
+
+impl Reader for Query {
+    fn groups(&self, records: &[Record]) -> Vec<Group> {
+        let matched = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| self.matches(record))
+            .filter_map(|(index, record)| self.target_of(record).map(|target| (index, target)));
+        match self.group_by {
+            GroupBy::Account => matched.map(|(index, target)| Group { records: vec![index], target }).collect(),
+            GroupBy::Total => {
+                let mut group: Option<Group> = None;
+                for (index, target) in matched {
+                    group.get_or_insert_with(|| Group { records: Vec::new(), target }).records.push(index);
+                }
+                group.into_iter().collect()
+            }
+        }
+    }
+
+    fn precision(&self, record: &Record) -> usize {
+        let named = self
+            .conditions
+            .iter()
+            .filter(|condition| condition.operator != Operator::Not && condition.holds(record))
+            .filter_map(|condition| match &condition.test {
+                Test::Account(path) => Some(path.len()),
+                _ => None,
+            });
+        let rewritten = match &self.target {
+            Target::Rewrite { from, .. } => Some(from.len()),
+            _ => None,
+        };
+        named.chain(rewritten).max().unwrap_or(0)
+    }
+}
+
+/// Every kind of line that reads the predecessor year.
+#[derive(Clone, Debug, PartialEq)]
+enum LineReader {
+    Query(Query),
+}
+
+impl Reader for LineReader {
+    fn groups(&self, records: &[Record]) -> Vec<Group> {
+        match self {
+            Self::Query(query) => query.groups(records),
+        }
+    }
+
+    fn precision(&self, record: &Record) -> usize {
+        match self {
+            Self::Query(query) => query.precision(record),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Body {
+    /// Amount entered by the user, already in this profile's currency. The
+    /// quantity belongs to a target kept in a foreign currency.
+    Typed { amount: Decimal, quantity: Option<Decimal>, target: Vec<String> },
+    Read { reader: LineReader, take: Take, when: When },
+    /// Saved before its conditions; it reads nothing until they are added.
+    Incomplete,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Line {
     id: i64,
-    value: Value,
-    destinations: Vec<Destination>,
+    label: Option<String>,
+    body: Body,
 }
 
 #[derive(Clone, Debug)]
@@ -95,20 +327,47 @@ struct Transfer {
     source_period_id: Option<i64>,
     rate: Option<Decimal>,
     rate_reason: Option<String>,
-    values: Vec<ValueRule>,
+    lines: Vec<Line>,
 }
 
-impl Transfer {
-    /// Whether every destination carries a value stored at the predecessor's close.
-    fn stored(&self) -> bool {
-        self.source_period_id.is_some()
-            && self.values.iter().any(|value| !value.destinations.is_empty())
-            && self
-                .values
-                .iter()
-                .flat_map(|value| &value.destinations)
-                .all(|destination| destination.stored.is_some())
-    }
+/// Which part of which predecessor account one line carries to one account.
+#[derive(Clone, Debug, PartialEq)]
+struct Allocation {
+    line_id: i64,
+    source: Option<Vec<String>>,
+    source_amount: Option<Decimal>,
+    share: Option<Decimal>,
+    target: Vec<String>,
+    amount: Decimal,
+    quantity: Option<(String, Decimal)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Issue {
+    /// Part of an account no line takes, in this profile's currency.
+    LeftBehind { account: Vec<String>, amount: Decimal, quantity: Option<(String, Decimal)> },
+    /// Lines take more of an account than it holds; `amount` is the excess.
+    UsedTwice { account: Vec<String>, amount: Decimal, line_ids: Vec<i64> },
+    /// Rest lines that name an account equally precisely; none takes it.
+    RestConflict { account: Vec<String>, line_ids: Vec<i64> },
+    MissingTarget { line_id: i64, target: Vec<String> },
+    /// A foreign quantity that lands on an account kept in another currency.
+    QuantityNotCarried { line_id: i64, account: Vec<String>, currency: String, quantity: Decimal },
+    FixedFromZero { line_id: i64 },
+    MatchesNothing { line_id: i64 },
+}
+
+/// Accounts of the predecessor with what the lines took of them.
+#[derive(Clone, Debug, Default)]
+struct Evaluation {
+    records: Vec<Record>,
+    taken: Vec<Decimal>,
+    taken_quantity: Vec<Decimal>,
+    /// Fraction of each account the lines took; above one it is used twice.
+    taken_share: Vec<Decimal>,
+    takers: Vec<Vec<i64>>,
+    allocations: Vec<Allocation>,
+    issues: Vec<Issue>,
 }
 
 /// Statement class of each predecessor account. An account without its own
@@ -122,25 +381,12 @@ impl Classes {
     }
 }
 
-impl ValueRule {
-    /// Whether the value includes what is posted directly to predecessor `path`.
-    fn covers(&self, path: &[String], classes: &Classes) -> bool {
-        match &self.value {
-            Value::Balance { source } => path.starts_with(source),
-            Value::Result { classes: wanted } => {
-                classes.of(path).is_some_and(|class| wanted.contains(&class))
-            }
-            Value::Manual { .. } => false,
-        }
-    }
-}
-
-/// What the predecessor year holds, as the values read it.
+/// What the predecessor year holds.
 struct SourceData {
     currency: String,
-    aggregates: BTreeMap<Vec<String>, IsoMoney>,
     direct: BTreeMap<Vec<String>, IsoMoney>,
     quantities: BTreeMap<DenominationBalanceKey, IsoMoney>,
+    denominations: BTreeMap<Vec<String>, String>,
     classes: Classes,
 }
 
@@ -148,31 +394,12 @@ impl SourceData {
     fn empty(currency: &str) -> Self {
         Self {
             currency: currency.to_string(),
-            aggregates: BTreeMap::new(),
             direct: BTreeMap::new(),
             quantities: BTreeMap::new(),
+            denominations: BTreeMap::new(),
             classes: Classes::default(),
         }
     }
-}
-
-/// What one destination carries into the new year.
-#[derive(Clone, Debug)]
-struct Line {
-    destination_id: i64,
-    target: Vec<String>,
-    amount: IsoMoney,
-    quantity: Option<IsoMoney>,
-    inputs: Vec<CarryForwardInput>,
-}
-
-#[derive(Default)]
-struct Resolved {
-    lines: Vec<Line>,
-    left_behind: Vec<(Vec<String>, IsoMoney)>,
-    left_quantities: BTreeMap<DenominationBalanceKey, Decimal>,
-    used_twice: BTreeSet<Vec<String>>,
-    split_issues: Vec<(i64, IsoMoney, IsoMoney)>,
 }
 
 /// Openings a new year receives from all its transfers: book value posted
@@ -192,7 +419,7 @@ fn read_error(error: sqlx::Error) -> Status {
 }
 
 fn write_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Failed to store carry-forward values: {error}"))
+    crate::error::internal(format!("Failed to store carry-forward allocations: {error}"))
 }
 
 fn add(total: &mut IsoMoney, amount: IsoMoney) -> Result<(), Status> {
@@ -209,99 +436,119 @@ fn present(text: Option<String>) -> Option<String> {
     text.filter(|value| !value.trim().is_empty())
 }
 
-fn parse_value(
-    id: i64,
-    kind: &str,
-    source: Option<String>,
-    includes: [bool; 4],
-    amount: Option<Decimal>,
-    quantity: Option<Decimal>,
-) -> Result<Value, Status> {
-    let refuse = |what: &str| invalid(format!("Carry-forward value {id}: {what}"));
-    let any_class = includes.iter().any(|include| *include);
-    match kind {
-        "balance" => {
-            if any_class || amount.is_some() || quantity.is_some() {
-                return Err(refuse("a balance takes only a source account"));
-            }
-            let source = present(source).ok_or_else(|| refuse("a balance needs a source account"))?;
-            Ok(Value::Balance { source: parsed_segments(&source, "source account")? })
-        }
-        "result" => {
-            if present(source).is_some() || amount.is_some() || quantity.is_some() {
-                return Err(refuse("a result takes only statement classes"));
-            }
-            let classes = [
-                StatementClass::Assets,
-                StatementClass::EquityAndLiabilities,
-                StatementClass::Expenses,
-                StatementClass::Revenue,
-            ]
-            .into_iter()
-            .zip(includes)
-            .filter_map(|(class, include)| include.then_some(class))
-            .collect::<Vec<_>>();
-            if classes.is_empty() {
-                return Err(refuse("a result needs at least one statement class"));
-            }
-            Ok(Value::Result { classes })
-        }
-        "manual" => {
-            if present(source).is_some() || any_class {
-                return Err(refuse("a manual value takes only an amount and a quantity"));
-            }
-            let amount = amount.ok_or_else(|| refuse("a manual value needs an amount"))?;
-            Ok(Value::Manual { amount, quantity })
-        }
-        other => Err(refuse(&format!("unknown kind '{other}'; use balance, result or manual"))),
-    }
+fn parse_choice<T: Copy>(id: i64, column: &str, value: &str, choices: &[(&str, T)]) -> Result<T, Status> {
+    choices.iter().find(|(name, _)| *name == value).map(|(_, choice)| *choice).ok_or_else(|| {
+        let names = choices.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+        invalid(format!("Carry-forward line {id}: unknown {column} '{value}'; use {names}"))
+    })
 }
 
-fn parse_share(id: i64, share: &str, amount: Option<Decimal>) -> Result<Share, Status> {
-    let refuse = |what: &str| invalid(format!("Carry-forward destination {id}: {what}"));
-    match (share, amount) {
-        ("whole", None) => Ok(Share::Whole),
-        ("rest", None) => Ok(Share::Rest),
-        ("whole" | "rest", Some(_)) => Err(refuse("this share takes no amount")),
-        ("fixed", Some(amount)) if amount > Decimal::ZERO => Ok(Share::Fixed(amount)),
+fn parse_take(id: i64, take: &str, amount: Option<Decimal>) -> Result<Take, Status> {
+    let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
+    match (take, amount) {
+        ("all", None) => Ok(Take::All),
+        ("rest", None) => Ok(Take::Rest),
+        ("all" | "rest", Some(_)) => Err(refuse("this take has no amount")),
+        ("fixed", Some(amount)) if amount > Decimal::ZERO => Ok(Take::Fixed(amount)),
         ("percent", Some(percent)) if percent > Decimal::ZERO && percent <= Decimal::ONE_HUNDRED => {
-            Ok(Share::Percent(percent))
+            Ok(Take::Percent(percent))
         }
-        ("fixed", _) => Err(refuse("a fixed share needs a positive amount")),
-        ("percent", _) => Err(refuse("a percent share needs a value above 0 and at most 100")),
-        (other, _) => Err(refuse(&format!("unknown share '{other}'; use whole, fixed, percent or rest"))),
+        ("fixed", _) => Err(refuse("a fixed take needs a positive amount")),
+        ("percent", _) => Err(refuse("a percent take needs a value above 0 and at most 100")),
+        (other, _) => Err(refuse(&format!("unknown take '{other}'; use all, percent, fixed or rest"))),
     }
 }
 
-/// Checks the destinations of one value against each other.
-fn validate_destinations(value: &ValueRule) -> Result<(), Status> {
-    let count = |wanted: fn(&Share) -> bool| {
-        value.destinations.iter().filter(|destination| wanted(&destination.share)).count()
+fn parse_condition(id: i64, attribute: &str, operator: &str, value: &str) -> Result<Condition, Status> {
+    let refuse = |what: &str| invalid(format!("Carry-forward condition {id}: {what}"));
+    let operator = match operator {
+        "is" => Operator::Is,
+        "under" => Operator::Under,
+        "not" => Operator::Not,
+        other => return Err(refuse(&format!("unknown operator '{other}'; use is, under or not"))),
     };
-    let wholes = count(|share| matches!(share, Share::Whole));
-    let rests = count(|share| matches!(share, Share::Rest));
-    let percents = value
-        .destinations
-        .iter()
-        .filter_map(|destination| match destination.share {
-            Share::Percent(percent) => Some(percent),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let refuse = |what: &str| invalid(format!("Carry-forward value {}: {what}", value.id));
-    if wholes > 0 && value.destinations.len() > 1 {
-        return Err(refuse("a destination taking the whole value must be its only destination"));
+    let value = value.trim();
+    let test = match attribute {
+        "account" => Test::Account(parsed_segments(value, "value")?),
+        "class" => Test::Class(StatementClass::parse(value).ok_or_else(|| refuse("a class is A, P, N or V"))?),
+        "side" => Test::Side(match value {
+            "debit" => Side::Debit,
+            "credit" => Side::Credit,
+            _ => return Err(refuse("a side is debit or credit")),
+        }),
+        "currency" => {
+            let currency = value.to_ascii_uppercase();
+            crate::column_types::money::require_iso_currency_code(&currency).map_err(|error| refuse(&error))?;
+            Test::Currency(currency)
+        }
+        other => return Err(refuse(&format!("unknown attribute '{other}'; use account, class, side or currency"))),
+    };
+    if operator == Operator::Under && !matches!(test, Test::Account(_)) {
+        return Err(refuse("only an account is matched with under"));
     }
-    if rests > 1 {
-        return Err(refuse("only one destination may take the rest"));
+    Ok(Condition { operator, test })
+}
+
+/// One stored line row, with its target account resolved to a path.
+struct LineRow {
+    id: i64,
+    label: Option<String>,
+    kind: String,
+    group_by: String,
+    take: String,
+    take_amount: Option<Decimal>,
+    take_quantity: Option<Decimal>,
+    when: String,
+    target_mode: String,
+    target_account: Option<Vec<String>>,
+    rewrite_from: Option<String>,
+}
+
+fn parse_line(row: LineRow, conditions: Vec<Condition>) -> Result<Line, Status> {
+    let id = row.id;
+    let refuse = |what: &str| invalid(format!("Carry-forward line {id}: {what}"));
+    // Only queries exist yet; other kinds of line plug in as another `LineReader`.
+    parse_choice(id, "kind", row.kind.trim(), &[("query", ())])?;
+    let group_by = parse_choice(id, "group_by", row.group_by.trim(), &[("total", GroupBy::Total), ("account", GroupBy::Account)])?;
+    let when = parse_choice(id, "when_sign", row.when.trim(), &[("any", When::Any), ("positive", When::Positive), ("negative", When::Negative)])?;
+    let target = match (row.target_mode.trim(), row.target_account, present(row.rewrite_from)) {
+        ("fixed", Some(path), None) => Target::Fixed(path),
+        ("same", None, None) => Target::Same,
+        ("rewrite", Some(to), Some(from)) => Target::Rewrite { from: parsed_segments(&from, "rewrite_from")?, to },
+        ("fixed", None, _) => return Err(refuse("a fixed target needs a target account")),
+        ("fixed", Some(_), Some(_)) => return Err(refuse("only a rewrite takes rewrite_from")),
+        ("same", ..) => return Err(refuse("the same account takes no target account and no rewrite_from")),
+        ("rewrite", ..) => {
+            return Err(refuse("a rewrite needs the old prefix in rewrite_from and the new prefix as target account"));
+        }
+        (other, ..) => return Err(refuse(&format!("unknown target_mode '{other}'; use fixed, same or rewrite"))),
+    };
+    if conditions.is_empty() && row.take.trim() == "fixed" {
+        let Target::Fixed(target) = target else {
+            return Err(refuse("a line without conditions carries a typed amount to one fixed target account"));
+        };
+        if row.take.trim() != "fixed" || group_by != GroupBy::Total || when != When::Any {
+            return Err(refuse("a typed amount is grouped as total and taken for any sign"));
+        }
+        let amount = row
+            .take_amount
+            .filter(|amount| !amount.is_zero())
+            .ok_or_else(|| refuse("a typed amount must not be empty or zero"))?;
+        return Ok(Line { id, label: present(row.label), body: Body::Typed { amount, quantity: row.take_quantity, target } });
     }
-    if !percents.is_empty() && rests == 0 {
-        return Err(refuse("a split by percent needs one destination taking the rest"));
+    if row.take_quantity.is_some() {
+        return Err(refuse("only a typed amount takes a quantity"));
     }
-    if percents.iter().sum::<Decimal>() > Decimal::ONE_HUNDRED {
-        return Err(refuse("its percent shares add up to more than 100"));
+    if group_by == GroupBy::Total && !matches!(target, Target::Fixed(_)) {
+        return Err(refuse("the same account and a rewrite need group_by account"));
     }
-    Ok(())
+    let take = parse_take(id, row.take.trim(), row.take_amount)?;
+    let body = if conditions.is_empty() {
+        Body::Incomplete
+    } else {
+        Body::Read { reader: LineReader::Query(Query { conditions, group_by, target }), take, when }
+    };
+    Ok(Line { id, label: present(row.label), body })
 }
 
 /// Reads and shapes the carry-forward tables of one profile.
@@ -318,27 +565,38 @@ async fn load_transfers(
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
-    let value_rows = sqlx::query(
-        r#"SELECT id, transfer_id, kind, source_account,
-                  include_assets, include_liabilities, include_expenses, include_revenue,
-                  manual_amount, manual_quantity
-           FROM accounting_carry_forward_values WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
+    let line_rows = sqlx::query(
+        r#"SELECT id, transfer_id, label, kind, group_by, take, take_amount, take_quantity,
+                  when_sign, target_mode, target_account, rewrite_from
+           FROM accounting_carry_forward_lines WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
-    let destination_rows = sqlx::query(
-        r#"SELECT id, value_id, target_account, share, share_amount,
-                  stored_amount, stored_quantity, stored_at
-           FROM accounting_carry_forward_destinations WHERE schema_id = $1 AND deleted = FALSE ORDER BY id"#,
+    let condition_rows = sqlx::query(
+        "SELECT id, line_id, attribute, operator, value
+         FROM accounting_carry_forward_conditions WHERE schema_id = $1 AND deleted = FALSE ORDER BY id",
     )
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(read_error)?;
-    if transfer_rows.is_empty() && value_rows.is_empty() && destination_rows.is_empty() {
+    if transfer_rows.is_empty() && line_rows.is_empty() && condition_rows.is_empty() {
         return Ok(Vec::new());
+    }
+
+    let mut conditions = BTreeMap::<i64, Vec<Condition>>::new();
+    for row in &condition_rows {
+        let id: i64 = row.try_get("id").map_err(row_error)?;
+        let attribute: String = row.try_get("attribute").map_err(row_error)?;
+        let operator: String = row.try_get("operator").map_err(row_error)?;
+        let value: String = row.try_get("value").map_err(row_error)?;
+        let line_id: i64 = row.try_get("line_id").map_err(row_error)?;
+        conditions
+            .entry(line_id)
+            .or_default()
+            .push(parse_condition(id, attribute.trim(), operator.trim(), &value)?);
     }
 
     let tracking = crate::modules::accounting::accounts::tracking::resolve_account_tracking_relation(
@@ -347,67 +605,37 @@ async fn load_transfers(
     )
     .await?;
     let paths = crate::modules::accounting::accounts::tracking::load_account_paths(&mut **tx, &tracking).await?;
-    let mut destinations = BTreeMap::<i64, Vec<Destination>>::new();
-    for row in &destination_rows {
+    let mut lines = BTreeMap::<i64, Vec<Line>>::new();
+    for row in &line_rows {
         let id: i64 = row.try_get("id").map_err(row_error)?;
-        let target: Option<i64> = row.try_get("target_account").map_err(row_error)?;
-        let target = target.ok_or_else(|| invalid(format!("Carry-forward destination {id} needs a target account")))?;
-        let target = paths.get(&target).cloned().ok_or_else(|| {
-            invalid(format!("The target account of carry-forward destination {id} no longer exists"))
-        })?;
-        let share: String = row.try_get("share").map_err(row_error)?;
-        let stored_at: Option<jiff_sqlx::Timestamp> = row.try_get("stored_at").map_err(row_error)?;
-        let stored = match stored_at {
-            Some(at) => Some(Stored {
-                amount: row
-                    .try_get::<Option<Decimal>, _>("stored_amount")
-                    .map_err(row_error)?
-                    .ok_or_else(|| {
-                        crate::error::data_loss(format!("Carry-forward destination {id} has no stored amount"))
-                    })?,
-                quantity: row.try_get("stored_quantity").map_err(row_error)?,
-                at: at.to_jiff(),
-            }),
+        let target_account = match row.try_get::<Option<i64>, _>("target_account").map_err(row_error)? {
+            Some(account) => Some(paths.get(&account).cloned().ok_or_else(|| {
+                invalid(format!("The target account of carry-forward line {id} no longer exists"))
+            })?),
             None => None,
         };
-        let value_id: i64 = row.try_get("value_id").map_err(row_error)?;
-        destinations.entry(value_id).or_default().push(Destination {
-            id,
-            target,
-            share: parse_share(id, share.trim(), row.try_get("share_amount").map_err(row_error)?)?,
-            stored,
-        });
-    }
-
-    let mut values = BTreeMap::<i64, Vec<ValueRule>>::new();
-    for row in &value_rows {
-        let id: i64 = row.try_get("id").map_err(row_error)?;
-        let kind: String = row.try_get("kind").map_err(row_error)?;
-        let includes = [
-            row.try_get("include_assets").map_err(row_error)?,
-            row.try_get("include_liabilities").map_err(row_error)?,
-            row.try_get("include_expenses").map_err(row_error)?,
-            row.try_get("include_revenue").map_err(row_error)?,
-        ];
-        let value = parse_value(
-            id,
-            kind.trim(),
-            row.try_get("source_account").map_err(row_error)?,
-            includes,
-            row.try_get("manual_amount").map_err(row_error)?,
-            row.try_get("manual_quantity").map_err(row_error)?,
+        let line = parse_line(
+            LineRow {
+                id,
+                label: row.try_get("label").map_err(row_error)?,
+                kind: row.try_get("kind").map_err(row_error)?,
+                group_by: row.try_get("group_by").map_err(row_error)?,
+                take: row.try_get("take").map_err(row_error)?,
+                take_amount: row.try_get("take_amount").map_err(row_error)?,
+                take_quantity: row.try_get("take_quantity").map_err(row_error)?,
+                when: row.try_get("when_sign").map_err(row_error)?,
+                target_mode: row.try_get("target_mode").map_err(row_error)?,
+                target_account,
+                rewrite_from: row.try_get("rewrite_from").map_err(row_error)?,
+            },
+            conditions.remove(&id).unwrap_or_default(),
         )?;
         let transfer_id: i64 = row.try_get("transfer_id").map_err(row_error)?;
-        values.entry(transfer_id).or_default().push(ValueRule {
-            id,
-            value,
-            destinations: destinations.remove(&id).unwrap_or_default(),
-        });
+        lines.entry(transfer_id).or_default().push(line);
     }
-    if let Some(orphan) = destinations.values().flatten().next() {
+    if let Some(orphan) = conditions.keys().next() {
         return Err(invalid(format!(
-            "Carry-forward destination {} belongs to a deleted value; delete the destination too",
-            orphan.id
+            "Carry-forward line {orphan} is deleted but still has conditions; delete them too"
         )));
     }
 
@@ -419,12 +647,12 @@ async fn load_transfers(
             source_period_id: row.try_get("source_period_id").map_err(row_error)?,
             rate: row.try_get("conversion_rate").map_err(row_error)?,
             rate_reason: present(row.try_get("conversion_reason").map_err(row_error)?),
-            values: values.remove(&id).unwrap_or_default(),
+            lines: lines.remove(&id).unwrap_or_default(),
         });
     }
-    if let Some(orphan) = values.values().flatten().next() {
+    if let Some(orphan) = lines.values().flatten().next() {
         return Err(invalid(format!(
-            "Carry-forward value {} belongs to a deleted transfer; delete its values first",
+            "Carry-forward line {} belongs to a deleted transfer; delete its lines first",
             orphan.id
         )));
     }
@@ -450,8 +678,27 @@ async fn profile_year(
     }
 }
 
-/// Checks what only the database can tell: predecessor years, currencies,
-/// source accounts and the currencies target accounts are kept in.
+/// Foreign quantity a typed amount carries. A target kept in a foreign
+/// currency needs one; a target kept in this profile's currency takes none.
+fn typed_quantity(
+    line_id: i64,
+    quantity: Option<Decimal>,
+    target: &[String],
+    currency: &str,
+    denominations: &BTreeMap<Vec<String>, String>,
+) -> Result<Option<(String, Decimal)>, Status> {
+    let refuse = |what: String| invalid(format!("Carry-forward line {line_id}: {what}"));
+    let denomination = denominations.get(target).ok_or_else(|| missing_target(target))?;
+    match (quantity, denomination == currency) {
+        (None, true) => Ok(None),
+        (Some(quantity), false) => Ok(Some((denomination.clone(), quantity))),
+        (None, false) => Err(refuse(format!("its target is kept in {denomination}; enter the quantity"))),
+        (Some(_), true) => Err(refuse(format!("its target is kept in {currency}; a quantity does not apply"))),
+    }
+}
+
+/// Checks what only the database can tell: predecessor years, currencies and
+/// the currencies target accounts are kept in.
 async fn validate(
     tx: &mut Transaction<'_, Postgres>,
     year: &PeriodContext,
@@ -461,17 +708,14 @@ async fn validate(
     let mut sources = BTreeSet::new();
     for transfer in transfers {
         let refuse = |what: &str| invalid(format!("Carry-forward transfer {}: {what}", transfer.id));
-        for value in &transfer.values {
-            validate_destinations(value)?;
-            if let Value::Manual { quantity, .. } = &value.value
-                && !value.destinations.is_empty()
-            {
-                manual_quantity(value, *quantity, &year.currency, &denominations)?;
+        for line in &transfer.lines {
+            if let Body::Typed { quantity, target, .. } = &line.body {
+                typed_quantity(line.id, *quantity, target, &year.currency, &denominations)?;
             }
         }
         let Some(source_id) = transfer.source_period_id else {
-            if transfer.values.iter().any(|value| !matches!(value.value, Value::Manual { .. })) {
-                return Err(refuse("without a predecessor year it takes manual values only"));
+            if transfer.lines.iter().any(|line| matches!(line.body, Body::Read { .. })) {
+                return Err(refuse("without a predecessor year it carries typed amounts only"));
             }
             if transfer.rate.is_some() {
                 return Err(refuse("without a predecessor year it has nothing to convert"));
@@ -517,16 +761,11 @@ async fn validate(
             }
             _ => {}
         }
-        for value in &transfer.values {
-            if let Value::Balance { source: account } = &value.value {
-                account_denomination_currency(tx, &source, account).await?;
-            }
-        }
     }
     Ok(())
 }
 
-/// Classes of the predecessor's accounts, loaded only when a value reads them.
+/// Classes of the predecessor's accounts, loaded only when a line reads them.
 async fn load_classes(
     tx: &mut Transaction<'_, Postgres>,
     source: &PeriodContext,
@@ -552,6 +791,15 @@ async fn load_classes(
     Ok(Classes(classes))
 }
 
+fn reads_classes(transfer: &Transfer) -> bool {
+    transfer.lines.iter().any(|line| match &line.body {
+        Body::Read { reader: LineReader::Query(query), .. } => {
+            query.conditions.iter().any(|condition| matches!(condition.test, Test::Class(_)))
+        }
+        Body::Typed { .. } | Body::Incomplete => false,
+    })
+}
+
 /// Reads the predecessor year of a transfer, live or from its closed snapshot.
 async fn read_source(
     tx: &mut Transaction<'_, Postgres>,
@@ -565,23 +813,19 @@ async fn read_source(
     let mut aggregates = Box::pin(account_aggregate_balances(tx, source.clone())).await?;
     undo_income_transfer(tx, &source, &mut aggregates).await?;
     let quantities = Box::pin(account_denomination_balances(tx, source.clone())).await?;
-    let classes = if transfer.values.iter().any(|value| matches!(value.value, Value::Result { .. })) {
-        load_classes(tx, &source).await?
-    } else {
-        Classes::default()
-    };
+    let classes = if reads_classes(transfer) { load_classes(tx, &source).await? } else { Classes::default() };
     Ok(SourceData {
         currency: source.currency.clone(),
         direct: direct_account_balances(&aggregates)?,
-        aggregates,
         quantities,
+        denominations: load_account_denomination_currencies(tx, &source).await?,
         classes,
     })
 }
 
 /// Reads the predecessor as it stood before its closing moved expenses and
 /// revenue into the result account, the way its financial statements read it.
-/// Otherwise closing would empty those accounts and change every value that
+/// Otherwise closing would empty those accounts and change every line that
 /// reads them between the open and the closed year.
 async fn undo_income_transfer(
     tx: &mut Transaction<'_, Postgres>,
@@ -627,263 +871,314 @@ async fn undo_income_transfer(
     Ok(())
 }
 
-/// Predecessor accounts that make up a value, with what each holds.
-fn value_inputs(value: &ValueRule, source: &SourceData) -> Result<Vec<CarryForwardInput>, Status> {
-    let mut inputs = BTreeMap::<Vec<String>, CarryForwardInput>::new();
-    for (path, balance) in &source.direct {
-        if value.covers(path, &source.classes) && !balance.is_zero() {
-            inputs.insert(path.clone(), CarryForwardInput {
-                account: external_account(path.clone())?,
-                balance: money_text(*balance),
-                ..Default::default()
-            });
-        }
-    }
-    let Value::Balance { source: prefix } = &value.value else {
-        return Ok(inputs.into_values().collect());
-    };
-    for ((path, denomination), quantity) in &source.quantities {
-        if !path.starts_with(prefix) || quantity.is_zero() {
+/// The predecessor's accounts as records, converted into `currency`.
+fn records(source: &SourceData, rate: Option<Decimal>, currency: &str) -> Result<Vec<Record>, Status> {
+    let mut accounts = source.direct.keys().cloned().collect::<BTreeSet<_>>();
+    accounts.extend(source.quantities.keys().map(|(path, _)| path.clone()));
+    let mut records = Vec::new();
+    for account in accounts {
+        let amount = source.direct.get(&account).map(|balance| *balance.amount()).unwrap_or_default();
+        let denomination = source
+            .denominations
+            .get(&account)
+            .cloned()
+            .unwrap_or_else(|| source.currency.clone());
+        let quantity = if denomination == source.currency {
+            Decimal::ZERO
+        } else {
+            source
+                .quantities
+                .get(&(account.clone(), denomination.clone()))
+                .map(|quantity| *quantity.amount())
+                .unwrap_or_default()
+        };
+        if amount.is_zero() && quantity.is_zero() {
             continue;
         }
-        if !inputs.contains_key(path) {
-            inputs.insert(path.clone(), CarryForwardInput {
-                account: external_account(path.clone())?,
-                balance: money_text(zero_money(&source.currency)?),
-                ..Default::default()
-            });
-        }
-        if let Some(input) = inputs.get_mut(path) {
-            input.denomination_currency = denomination.clone();
-            input.quantity = money_text(*quantity);
-        }
-    }
-    Ok(inputs.into_values().collect())
-}
-
-/// Book value (in this profile's currency) and foreign quantities a value
-/// takes, before it is split.
-fn value_amounts(
-    value: &ValueRule,
-    source: &SourceData,
-    rate: Option<Decimal>,
-    currency: &str,
-) -> Result<(Decimal, BTreeMap<String, Decimal>), Status> {
-    let (book, converted) = match &value.value {
-        Value::Balance { source: account } => (
-            source.aggregates.get(account).map(|balance| *balance.amount()).unwrap_or_default(),
-            true,
-        ),
-        Value::Result { .. } => (
-            source
-                .direct
-                .iter()
-                .filter(|(path, _)| value.covers(path, &source.classes))
-                .map(|(_, balance)| *balance.amount())
-                .sum(),
-            true,
-        ),
-        Value::Manual { amount, .. } => (*amount, false),
-    };
-    let book = match (converted, rate) {
-        (true, Some(rate)) => book
-            .checked_div(rate)
-            .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-5aa1756abe7e"))?,
-        _ => book,
-    };
-    let mut quantities = BTreeMap::new();
-    if let Value::Balance { source: account } = &value.value {
-        for ((path, denomination), quantity) in &source.quantities {
-            if path.starts_with(account) {
-                *quantities.entry(denomination.clone()).or_insert(Decimal::ZERO) += *quantity.amount();
-            }
-        }
-    }
-    Ok((round(book, currency)?, quantities))
-}
-
-/// Splits `total` over the destinations' shares in proportion to how they
-/// split `value`; "whole" and "rest" take what the others leave.
-fn split(total: Decimal, value: Decimal, shares: &[Share], currency: &str) -> Result<Vec<Decimal>, Status> {
-    let sign = if value.is_sign_negative() { -Decimal::ONE } else { Decimal::ONE };
-    let mut parts = Vec::with_capacity(shares.len());
-    for share in shares {
-        let part = match share {
-            Share::Whole | Share::Rest => Decimal::ZERO,
-            Share::Fixed(_) if value.is_zero() => Decimal::ZERO,
-            Share::Fixed(amount) => total * (*amount * sign) / value,
-            Share::Percent(percent) => total * *percent / Decimal::ONE_HUNDRED,
+        let converted = match rate {
+            Some(rate) => amount
+                .checked_div(rate)
+                .ok_or_else(|| crate::i18n::status(tonic::Code::OutOfRange, "server-5aa1756abe7e"))?,
+            None => amount,
         };
-        parts.push(round(part, currency)?);
+        records.push(Record {
+            class: source.classes.of(&account),
+            account,
+            amount,
+            converted: round(converted, currency)?,
+            denomination,
+            quantity,
+        });
     }
-    let taken: Decimal = parts.iter().sum();
-    for (part, share) in parts.iter_mut().zip(shares) {
-        if matches!(share, Share::Whole | Share::Rest) {
-            *part = total - taken;
-        }
+    Ok(records)
+}
+
+/// Splits `wanted` over the records of a group in proportion to what each
+/// holds; the largest record takes the rounding.
+fn apportion(group: &[usize], records: &[Record], share: Decimal, wanted: Decimal, currency: &str) -> Result<Vec<Decimal>, Status> {
+    let mut parts = Vec::with_capacity(group.len());
+    for &index in group {
+        parts.push(round(records[index].converted * share, currency)?);
+    }
+    let difference = wanted - parts.iter().copied().sum::<Decimal>();
+    if !difference.is_zero()
+        && let Some(largest) = (0..group.len()).max_by_key(|&position| records[group[position]].converted.abs())
+    {
+        parts[largest] += difference;
     }
     Ok(parts)
 }
 
-/// Foreign quantity of a manual value with destinations. One quantity belongs
-/// to destinations kept in one foreign currency; destinations kept in this
-/// profile's currency take none.
-fn manual_quantity<'a>(
-    value: &ValueRule,
-    quantity: Option<Decimal>,
-    currency: &str,
-    denominations: &'a BTreeMap<Vec<String>, String>,
-) -> Result<Option<(&'a String, Decimal)>, Status> {
-    let refuse = |what: String| invalid(format!("Carry-forward value {}: {what}", value.id));
-    let mut kept = BTreeSet::new();
-    for destination in &value.destinations {
-        kept.insert(denominations.get(&destination.target).ok_or_else(|| missing_target(&destination.target))?);
-    }
-    let foreign = kept.iter().copied().filter(|denomination| *denomination != currency).collect::<Vec<_>>();
-    match (quantity, foreign.as_slice()) {
-        (None, []) => Ok(None),
-        (None, [denomination, ..]) => {
-            Err(refuse(format!("a destination is kept in {denomination}; enter the value's quantity")))
-        }
-        (Some(_), []) => Err(refuse(format!("its destinations are kept in {currency}; a quantity does not apply"))),
-        (Some(quantity), [denomination]) if kept.len() == 1 => Ok(Some((*denomination, quantity))),
-        (Some(_), _) => Err(refuse(format!(
-            "its destinations are kept in {}; one quantity needs destinations kept in one foreign currency",
-            kept.iter().map(|denomination| denomination.as_str()).collect::<Vec<_>>().join(", ")
-        ))),
-    }
-}
-
-/// What every destination of a transfer carries, with the checks of its year.
-fn resolve(
-    transfer: &Transfer,
-    source: &SourceData,
+/// Runs every line of a transfer over the predecessor's records: parts first,
+/// then the rest, then the checks.
+fn evaluate(
+    lines: &[Line],
+    records: Vec<Record>,
     currency: &str,
     denominations: &BTreeMap<Vec<String>, String>,
-) -> Result<Resolved, Status> {
-    let mut resolved = Resolved::default();
-    for value in &transfer.values {
-        if value.destinations.is_empty() {
+) -> Result<Evaluation, Status> {
+    let count = records.len();
+    let mut evaluation = Evaluation {
+        taken: vec![Decimal::ZERO; count],
+        taken_quantity: vec![Decimal::ZERO; count],
+        taken_share: vec![Decimal::ZERO; count],
+        takers: vec![Vec::new(); count],
+        ..Default::default()
+    };
+
+    for line in lines {
+        let Body::Typed { amount, quantity, target } = &line.body else {
+            continue;
+        };
+        if !denominations.contains_key(target) {
+            evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: target.clone() });
             continue;
         }
-        let (book, mut quantities) = value_amounts(value, source, transfer.rate, currency)?;
-        let shares = value.destinations.iter().map(|destination| destination.share).collect::<Vec<_>>();
-        let book_parts = split(book, book, &shares, currency)?;
-        let takes_rest = shares.iter().any(|share| matches!(share, Share::Whole | Share::Rest));
-        let assigned: Decimal = book_parts
-            .iter()
-            .zip(&shares)
-            .filter(|(_, share)| !matches!(share, Share::Whole | Share::Rest))
-            .map(|(part, _)| *part)
-            .sum();
-        let unassigned = book - assigned;
-        let overdrawn = !unassigned.is_zero()
-            && !book.is_zero()
-            && unassigned.is_sign_negative() != book.is_sign_negative();
-        if (!takes_rest && !unassigned.is_zero()) || (takes_rest && overdrawn) {
-            resolved.split_issues.push((
-                value.id,
-                money_from_decimal(book, currency).map_err(crate::error::internal)?,
-                money_from_decimal(unassigned, currency).map_err(crate::error::internal)?,
-            ));
+        evaluation.allocations.push(Allocation {
+            line_id: line.id,
+            source: None,
+            source_amount: None,
+            share: None,
+            target: target.clone(),
+            amount: *amount,
+            quantity: typed_quantity(line.id, *quantity, target, currency, denominations)?,
+        });
+    }
+
+    let take = |evaluation: &mut Evaluation, line_id: i64, index: usize, share: Decimal, amount: Decimal, quantity: Decimal, target: &[String]| {
+        let record = &records[index];
+        evaluation.taken[index] += amount;
+        evaluation.taken_quantity[index] += quantity;
+        evaluation.taken_share[index] += share;
+        evaluation.takers[index].push(line_id);
+        let target_denomination = &denominations[target];
+        let quantity = if record.denomination == *target_denomination && *target_denomination != currency {
+            Some((target_denomination.clone(), quantity))
+        } else {
+            if !quantity.is_zero() && record.denomination != currency {
+                evaluation.issues.push(Issue::QuantityNotCarried {
+                    line_id,
+                    account: target.to_vec(),
+                    currency: record.denomination.clone(),
+                    quantity,
+                });
+            }
+            None
+        };
+        evaluation.allocations.push(Allocation {
+            line_id,
+            source: Some(record.account.clone()),
+            source_amount: Some(record.amount),
+            share: Some(share),
+            target: target.to_vec(),
+            amount,
+            quantity,
+        });
+    };
+
+    let mut rest = Vec::new();
+    for line in lines {
+        let (reader, line_take, when) = match &line.body {
+            Body::Read { reader, take, when } => (reader, take, when),
+            Body::Incomplete => {
+                evaluation.issues.push(Issue::MatchesNothing { line_id: line.id });
+                continue;
+            }
+            Body::Typed { .. } => continue,
+        };
+        let groups = reader.groups(&records);
+        if groups.is_empty() {
+            evaluation.issues.push(Issue::MatchesNothing { line_id: line.id });
+            continue;
         }
-        if let Value::Manual { quantity, .. } = &value.value
-            && let Some((denomination, quantity)) = manual_quantity(value, *quantity, currency, denominations)?
-        {
-            quantities.insert(denomination.clone(), quantity);
+        if *line_take == Take::Rest {
+            rest.push((line, reader, *when, groups));
+            continue;
         }
-        let inputs = value_inputs(value, source)?;
-        let mut quantity_parts = BTreeMap::<String, Vec<Decimal>>::new();
-        for (denomination, total) in &quantities {
-            quantity_parts.insert(denomination.clone(), split(*total, book, &shares, denomination)?);
-        }
-        for (index, destination) in value.destinations.iter().enumerate() {
-            let target_denomination = denominations
-                .get(&destination.target)
-                .ok_or_else(|| missing_target(&destination.target))?;
-            let mut quantity = None;
-            for (denomination, parts) in &quantity_parts {
-                let part = parts[index];
-                if denomination == target_denomination && denomination != currency {
-                    quantity = Some(money_from_decimal(part, denomination).map_err(crate::error::internal)?);
-                } else if !part.is_zero() {
-                    let account = match &value.value {
-                        Value::Balance { source } => source.clone(),
-                        _ => destination.target.clone(),
-                    };
-                    *resolved.left_quantities.entry((account, denomination.clone())).or_default() += part;
+        for group in groups {
+            if !denominations.contains_key(&group.target) {
+                evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target });
+                continue;
+            }
+            let total: Decimal = group.records.iter().map(|&index| records[index].converted).sum();
+            if !when.accepts(total) {
+                continue;
+            }
+            let (share, wanted) = match *line_take {
+                Take::All => (Decimal::ONE, total),
+                Take::Percent(percent) => {
+                    let share = percent / Decimal::ONE_HUNDRED;
+                    (share, round(total * share, currency)?)
                 }
+                Take::Fixed(_) if total.is_zero() => {
+                    evaluation.issues.push(Issue::FixedFromZero { line_id: line.id });
+                    continue;
+                }
+                Take::Fixed(amount) => (amount / total.abs(), amount * total.signum()),
+                Take::Rest => unreachable!("rest lines are taken after every part"),
+            };
+            let parts = apportion(&group.records, &records, share, wanted, currency)?;
+            for (&index, amount) in group.records.iter().zip(parts) {
+                let quantity = round(records[index].quantity * share, &records[index].denomination)?;
+                take(&mut evaluation, line.id, index, share, amount, quantity, &group.target);
             }
-            if quantity.is_none() && target_denomination != currency {
-                quantity = Some(zero_money(target_denomination)?);
+        }
+    }
+
+    // Each account goes to the rest line that names it most precisely.
+    let mut winners = vec![None; count];
+    for (index, record) in records.iter().enumerate() {
+        let candidates = rest
+            .iter()
+            .enumerate()
+            .flat_map(|(position, (_, reader, _, groups))| {
+                groups
+                    .iter()
+                    .position(|group| group.records.contains(&index))
+                    .map(|group| (position, group, reader.precision(record)))
+            })
+            .collect::<Vec<_>>();
+        let Some(best) = candidates.iter().map(|(_, _, precision)| *precision).max() else {
+            continue;
+        };
+        let best = candidates.iter().filter(|(_, _, precision)| *precision == best).collect::<Vec<_>>();
+        match best.as_slice() {
+            [(position, group, _)] => winners[index] = Some((*position, *group)),
+            tied => evaluation.issues.push(Issue::RestConflict {
+                account: record.account.clone(),
+                line_ids: tied.iter().map(|(position, _, _)| rest[*position].0.id).collect(),
+            }),
+        }
+    }
+    for (position, (line, _, when, groups)) in rest.iter().enumerate() {
+        for (group_position, group) in groups.iter().enumerate() {
+            let won = group
+                .records
+                .iter()
+                .copied()
+                .filter(|&index| winners[index] == Some((position, group_position)))
+                .filter(|&index| evaluation.taken_share[index] < Decimal::ONE)
+                .collect::<Vec<_>>();
+            if won.is_empty() {
+                continue;
             }
-            resolved.lines.push(Line {
-                destination_id: destination.id,
-                target: destination.target.clone(),
-                amount: money_from_decimal(book_parts[index], currency).map_err(crate::error::internal)?,
-                quantity,
-                inputs: inputs.clone(),
+            if !denominations.contains_key(&group.target) {
+                evaluation.issues.push(Issue::MissingTarget { line_id: line.id, target: group.target.clone() });
+                continue;
+            }
+            let total: Decimal = won.iter().map(|&index| records[index].converted - evaluation.taken[index]).sum();
+            if !when.accepts(total) {
+                continue;
+            }
+            for index in won {
+                let amount = records[index].converted - evaluation.taken[index];
+                let quantity = records[index].quantity - evaluation.taken_quantity[index];
+                if amount.is_zero() && quantity.is_zero() {
+                    continue;
+                }
+                let share = Decimal::ONE - evaluation.taken_share[index];
+                take(&mut evaluation, line.id, index, share, amount, quantity, &group.target);
+            }
+        }
+    }
+
+    for (index, record) in records.iter().enumerate() {
+        let amount = record.converted - evaluation.taken[index];
+        let quantity = record.quantity - evaluation.taken_quantity[index];
+        if evaluation.taken_share[index] > Decimal::ONE {
+            evaluation.issues.push(Issue::UsedTwice {
+                account: record.account.clone(),
+                amount: -amount,
+                line_ids: evaluation.takers[index].clone(),
+            });
+        } else if !amount.is_zero() || !quantity.is_zero() {
+            evaluation.issues.push(Issue::LeftBehind {
+                account: record.account.clone(),
+                amount,
+                quantity: (!quantity.is_zero()).then(|| (record.denomination.clone(), quantity)),
             });
         }
     }
-
-    let carrying = transfer.values.iter().filter(|value| !value.destinations.is_empty()).collect::<Vec<_>>();
-    for (path, balance) in &source.direct {
-        let readers = carrying.iter().filter(|value| value.covers(path, &source.classes)).count();
-        if readers == 0 && !balance.is_zero() {
-            resolved.left_behind.push((path.clone(), *balance));
-        }
-        if readers > 1 {
-            resolved.used_twice.insert(path.clone());
-        }
-    }
-    for ((path, denomination), quantity) in &source.quantities {
-        let read = carrying
-            .iter()
-            .any(|value| matches!(&value.value, Value::Balance { source } if path.starts_with(source)));
-        if !read && !quantity.is_zero() {
-            *resolved.left_quantities.entry((path.clone(), denomination.clone())).or_default() += *quantity.amount();
-        }
-    }
-    resolved.left_quantities.retain(|_, quantity| !quantity.is_zero());
-    Ok(resolved)
+    evaluation.records = records;
+    Ok(evaluation)
 }
 
-/// What a transfer's destinations carry from the values stored at the
-/// predecessor's close.
-fn stored_lines(
+/// Evaluates one transfer against its predecessor as it stands now.
+async fn evaluate_live(
+    tx: &mut Transaction<'_, Postgres>,
     transfer: &Transfer,
-    currency: &str,
+    year: &PeriodContext,
     denominations: &BTreeMap<Vec<String>, String>,
-) -> Result<Vec<Line>, Status> {
-    let mut lines = Vec::new();
-    for destination in transfer.values.iter().flat_map(|value| &value.destinations) {
-        let stored = destination
-            .stored
-            .as_ref()
-            .ok_or_else(|| crate::error::internal("Carry-forward destination has no stored value"))?;
-        let denomination = denominations
-            .get(&destination.target)
-            .ok_or_else(|| missing_target(&destination.target))?;
-        let quantity = if denomination != currency {
-            Some(money_from_decimal(stored.quantity.unwrap_or_default(), denomination).map_err(crate::error::internal)?)
-        } else {
-            None
-        };
-        lines.push(Line {
-            destination_id: destination.id,
-            target: destination.target.clone(),
-            amount: money_from_decimal(stored.amount, currency).map_err(crate::error::internal)?,
-            quantity,
-            inputs: Vec::new(),
+) -> Result<Evaluation, Status> {
+    let source = read_source(tx, transfer, year).await?;
+    evaluate(&transfer.lines, records(&source, transfer.rate, &year.currency)?, &year.currency, denominations)
+}
+
+/// Allocations stored when the transfer's predecessor closed, with the time
+/// they were stored. `None` while the predecessor is open or nothing is stored.
+async fn stored_allocations(
+    tx: &mut Transaction<'_, Postgres>,
+    transfer: &Transfer,
+) -> Result<Option<(Vec<Allocation>, jiff::Timestamp)>, Status> {
+    let Some(source_id) = transfer.source_period_id else {
+        return Ok(None);
+    };
+    if load_period_context(tx, source_id).await?.status != PeriodStatus::Closed {
+        return Ok(None);
+    }
+    let rows = sqlx::query(
+        r#"SELECT line_id, source_account, source_amount, share, target_account, amount,
+                  quantity, quantity_currency, stored_at
+           FROM accounting_carry_forward_allocations WHERE transfer_id = $1 ORDER BY id"#,
+    )
+    .bind(transfer.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(read_error)?;
+    let mut stored_at = None;
+    let mut allocations = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let source: Option<String> = row.try_get("source_account").map_err(row_error)?;
+        let target: String = row.try_get("target_account").map_err(row_error)?;
+        let quantity: Option<Decimal> = row.try_get("quantity").map_err(row_error)?;
+        let quantity_currency: Option<String> = row.try_get("quantity_currency").map_err(row_error)?;
+        stored_at = Some(row.try_get::<jiff_sqlx::Timestamp, _>("stored_at").map_err(row_error)?.to_jiff());
+        allocations.push(Allocation {
+            line_id: row.try_get("line_id").map_err(row_error)?,
+            source: source.map(|path| path.split('/').map(str::to_string).collect()),
+            source_amount: row.try_get("source_amount").map_err(row_error)?,
+            share: row.try_get("share").map_err(row_error)?,
+            target: target.split('/').map(str::to_string).collect(),
+            amount: row.try_get("amount").map_err(row_error)?,
+            quantity: quantity_currency.zip(quantity),
         });
     }
-    Ok(lines)
+    Ok(stored_at.map(|at| (allocations, at)))
 }
 
 pub(super) fn missing_target(target: &[String]) -> Status {
     Status::failed_precondition(format!(
-        "Carry-forward target account {} no longer exists in this profile; change the destination that uses it",
+        "Carry-forward target account {} no longer exists in this profile; change the line that uses it",
         target.join("/")
     ))
 }
@@ -901,26 +1196,28 @@ pub(super) async fn year_openings(
     let denominations = load_account_denomination_currencies(tx, period).await?;
     let mut openings = YearOpenings::default();
     for transfer in &transfers {
-        let lines = if transfer.stored() {
-            stored_lines(transfer, &period.currency, &denominations)?
-        } else {
-            let source = read_source(tx, transfer, period).await?;
-            resolve(transfer, &source, &period.currency, &denominations)?.lines
+        let allocations = match stored_allocations(tx, transfer).await? {
+            Some((allocations, _)) => allocations,
+            None => evaluate_live(tx, transfer, period, &denominations).await?.allocations,
         };
-        for line in lines {
-            let mut book = match openings.book.get(&line.target) {
+        for allocation in allocations {
+            // A target removed since the close is reported, not opened.
+            if !denominations.contains_key(&allocation.target) {
+                continue;
+            }
+            let mut book = match openings.book.get(&allocation.target) {
                 Some(book) => *book,
                 None => zero_money(&period.currency)?,
             };
-            add(&mut book, line.amount)?;
-            openings.book.insert(line.target.clone(), book);
-            if let Some(quantity) = line.quantity.filter(|quantity| !quantity.is_zero()) {
-                let key = (line.target, quantity.currency().iso_alpha_code.to_string());
+            add(&mut book, money_from_decimal(allocation.amount, &period.currency).map_err(crate::error::internal)?)?;
+            openings.book.insert(allocation.target.clone(), book);
+            if let Some((currency, quantity)) = allocation.quantity.filter(|(_, quantity)| !quantity.is_zero()) {
+                let key = (allocation.target, currency);
                 let mut total = match openings.quantities.get(&key) {
                     Some(total) => *total,
                     None => zero_money(&key.1)?,
                 };
-                add(&mut total, quantity)?;
+                add(&mut total, money_from_decimal(quantity, &key.1).map_err(crate::error::internal)?)?;
                 openings.quantities.insert(key, total);
             }
         }
@@ -928,8 +1225,8 @@ pub(super) async fn year_openings(
     Ok(Some(openings))
 }
 
-/// Recomputes what a profile's destinations carry: stored while their
-/// predecessor year is closed, cleared while it is open.
+/// Recomputes what a profile's transfers store: allocations while their
+/// predecessor year is closed, nothing while it is open.
 async fn refresh(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<(), Status> {
     let Some(year) = profile_year(tx, schema_id).await? else {
         return Ok(());
@@ -946,34 +1243,37 @@ async fn store(
 ) -> Result<(), Status> {
     let denominations = load_account_denomination_currencies(tx, year).await?;
     for transfer in transfers {
+        sqlx::query("DELETE FROM accounting_carry_forward_allocations WHERE transfer_id = $1")
+            .bind(transfer.id)
+            .execute(&mut **tx)
+            .await
+            .map_err(write_error)?;
         let closed = match transfer.source_period_id {
             Some(source_id) => load_period_context(tx, source_id).await?.status == PeriodStatus::Closed,
             None => false,
         };
         if !closed {
-            clear(tx, transfer).await?;
             continue;
         }
-        let source = read_source(tx, transfer, year).await?;
-        let resolved = resolve(transfer, &source, &year.currency, &denominations)?;
-        for line in &resolved.lines {
-            let from = line
-                .inputs
-                .iter()
-                .map(|input| format!("{} {}", input.account, input.balance))
-                .collect::<Vec<_>>()
-                .join("; ");
+        let evaluation = evaluate_live(tx, transfer, year, &denominations).await?;
+        for allocation in &evaluation.allocations {
+            let (quantity_currency, quantity) = allocation.quantity.clone().unzip();
             sqlx::query(
-                r#"UPDATE accounting_carry_forward_destinations
-                   SET stored_amount = $2, stored_quantity = $3, stored_from = $4, stored_at = CURRENT_TIMESTAMP
-                   WHERE id = $1
-                     AND (stored_at IS NULL OR stored_amount IS DISTINCT FROM $2
-                          OR stored_quantity IS DISTINCT FROM $3 OR stored_from IS DISTINCT FROM $4)"#,
+                r#"INSERT INTO accounting_carry_forward_allocations (
+                       schema_id, transfer_id, line_id, source_account, source_amount, share,
+                       target_account, amount, quantity, quantity_currency
+                   ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
             )
-            .bind(line.destination_id)
-            .bind(*line.amount.amount())
-            .bind(line.quantity.map(|quantity| *quantity.amount()))
-            .bind(&from)
+            .bind(year.schema_id)
+            .bind(transfer.id)
+            .bind(allocation.line_id)
+            .bind(allocation.source.as_ref().map(|path| path.join("/")))
+            .bind(allocation.source_amount)
+            .bind(allocation.share)
+            .bind(allocation.target.join("/"))
+            .bind(allocation.amount)
+            .bind(quantity)
+            .bind(quantity_currency)
             .execute(&mut **tx)
             .await
             .map_err(write_error)?;
@@ -982,27 +1282,8 @@ async fn store(
     Ok(())
 }
 
-async fn clear(tx: &mut Transaction<'_, Postgres>, transfer: &Transfer) -> Result<(), Status> {
-    let ids = transfer
-        .values
-        .iter()
-        .flat_map(|value| &value.destinations)
-        .map(|destination| destination.id)
-        .collect::<Vec<_>>();
-    sqlx::query(
-        r#"UPDATE accounting_carry_forward_destinations
-           SET stored_amount = NULL, stored_quantity = NULL, stored_from = NULL, stored_at = NULL
-           WHERE id = ANY($1) AND stored_at IS NOT NULL"#,
-    )
-    .bind(&ids)
-    .execute(&mut **tx)
-    .await
-    .map_err(write_error)?;
-    Ok(())
-}
-
 /// Stores what every transfer reading `period_id` carries, now that the year
-/// has closed. A transfer that cannot be calculated keeps no stored values, so
+/// has closed. A transfer that cannot be calculated keeps nothing stored, so
 /// its own year shows the problem instead of blocking this close.
 pub(crate) async fn store_after_close(
     tx: &mut Transaction<'_, Postgres>,
@@ -1041,7 +1322,7 @@ pub(crate) async fn store_after_close(
     Ok(())
 }
 
-/// Clears what every transfer reading `period_id` stored at its close, now
+/// Removes what every transfer reading `period_id` stored at its close, now
 /// that the year is open again, so the years it opens calculate live until it
 /// closes once more.
 pub(crate) async fn clear_after_reopen(
@@ -1049,11 +1330,8 @@ pub(crate) async fn clear_after_reopen(
     period_id: i64,
 ) -> Result<(), Status> {
     sqlx::query(
-        r#"UPDATE accounting_carry_forward_destinations
-           SET stored_amount = NULL, stored_quantity = NULL, stored_from = NULL, stored_at = NULL
-           WHERE stored_at IS NOT NULL
-             AND value_id IN (SELECT id FROM accounting_carry_forward_values
-                              WHERE transfer_id IN (SELECT id FROM accounting_carry_forward_transfers WHERE source_period_id = $1))"#,
+        r#"DELETE FROM accounting_carry_forward_allocations
+           WHERE transfer_id IN (SELECT id FROM accounting_carry_forward_transfers WHERE source_period_id = $1)"#,
     )
     .bind(period_id)
     .execute(&mut **tx)
@@ -1082,9 +1360,8 @@ fn blank(value: Option<&prost_types::Value>) -> bool {
     }
 }
 
-/// Normalizes input before a carry-forward row is written: stored values are
-/// the server's, and a new transfer reads the year's configured predecessor
-/// unless another one is given.
+/// Normalizes input before a carry-forward row is written: a new transfer
+/// reads the year's configured predecessor unless another one is given.
 pub(crate) async fn row_input(
     pool: &PgPool,
     table_name: &str,
@@ -1092,11 +1369,6 @@ pub(crate) async fn row_input(
     mutation: RowMutation,
     data: &mut PhysicalRow<prost_types::Value>,
 ) -> Result<(), Status> {
-    if table_name == DESTINATIONS {
-        if let Some(column) = STORED_COLUMNS.iter().find(|column| data.contains_key(**column)) {
-            return Err(invalid(format!("{column} is calculated by the server and cannot be written")));
-        }
-    }
     if table_name == TRANSFERS && mutation == RowMutation::Insert && blank(data.get("source_period_id")) {
         let previous: Option<Option<i64>> = sqlx::query_scalar(
             "SELECT previous_period_id FROM accounting_periods WHERE schema_id = $1 AND financial_year_id IS NULL",
@@ -1115,7 +1387,7 @@ pub(crate) async fn row_input(
     Ok(())
 }
 
-/// Row hook of the three carry-forward tables.
+/// Row hook of the carry-forward tables the accountant edits.
 pub(crate) async fn row<O>(
     tx: &mut Transaction<'_, Postgres>,
     phase: RowPhase,
@@ -1127,61 +1399,105 @@ pub(crate) async fn row<O>(
     }
 }
 
-fn report_class(class: StatementClass) -> ReportStatementClass {
-    match class {
-        StatementClass::Assets => ReportStatementClass::Assets,
-        StatementClass::EquityAndLiabilities => ReportStatementClass::EquityAndLiabilities,
-        StatementClass::Expenses => ReportStatementClass::Expenses,
-        StatementClass::Revenue => ReportStatementClass::Revenue,
-    }
+fn path_text(path: &[String]) -> Result<String, Status> {
+    external_account(path.to_vec())
 }
 
-fn report_line(
+fn report_allocation(
     transfer: &Transfer,
-    value: &ValueRule,
-    destination: &Destination,
-    line: &Line,
-    currency: &str,
-) -> Result<CarryForwardLine, Status> {
-    let mut report = CarryForwardLine {
+    allocation: &Allocation,
+) -> Result<CarryForwardAllocation, Status> {
+    let (denomination_currency, quantity) = match &allocation.quantity {
+        Some((currency, quantity)) => (currency.clone(), quantity.normalize().to_string()),
+        None => (String::new(), String::new()),
+    };
+    Ok(CarryForwardAllocation {
         transfer_id: transfer.id,
-        value_id: value.id,
-        destination_id: destination.id,
-        target_account: external_account(destination.target.clone())?,
-        currency: currency.to_string(),
-        amount: money_text(line.amount),
-        inputs: line.inputs.clone(),
-        stored_at: destination.stored.as_ref().map(|stored| stored.at.to_string()).unwrap_or_default(),
-        ..Default::default()
+        line_id: allocation.line_id,
+        line_label: transfer
+            .lines
+            .iter()
+            .find(|line| line.id == allocation.line_id)
+            .and_then(|line| line.label.clone())
+            .unwrap_or_default(),
+        source_account: allocation.source.as_deref().map(path_text).transpose()?.unwrap_or_default(),
+        source_amount: allocation.source_amount.map(|amount| amount.normalize().to_string()).unwrap_or_default(),
+        share: allocation.share.map(|share| share.normalize().to_string()).unwrap_or_default(),
+        target_account: path_text(&allocation.target)?,
+        amount: allocation.amount.normalize().to_string(),
+        denomination_currency,
+        quantity,
+    })
+}
+
+fn report_issue(transfer_id: i64, issue: &Issue, currency: &str) -> Result<CarryForwardIssue, Status> {
+    let mut report = CarryForwardIssue { transfer_id, ..Default::default() };
+    let (kind, account) = match issue {
+        Issue::LeftBehind { account, amount, quantity } => {
+            report.amount = amount.normalize().to_string();
+            report.currency = currency.to_string();
+            if let Some((denomination, quantity)) = quantity {
+                report.denomination_currency = denomination.clone();
+                report.quantity = quantity.normalize().to_string();
+            }
+            (CarryForwardIssueKind::LeftBehind, Some(account))
+        }
+        Issue::UsedTwice { account, amount, line_ids } => {
+            report.amount = amount.normalize().to_string();
+            report.currency = currency.to_string();
+            report.line_ids = line_ids.clone();
+            (CarryForwardIssueKind::UsedTwice, Some(account))
+        }
+        Issue::RestConflict { account, line_ids } => {
+            report.line_ids = line_ids.clone();
+            (CarryForwardIssueKind::RestConflict, Some(account))
+        }
+        Issue::MissingTarget { line_id, target } => {
+            report.line_ids = vec![*line_id];
+            (CarryForwardIssueKind::MissingTarget, Some(target))
+        }
+        Issue::QuantityNotCarried { line_id, account, currency, quantity } => {
+            report.line_ids = vec![*line_id];
+            report.denomination_currency = currency.clone();
+            report.quantity = quantity.normalize().to_string();
+            (CarryForwardIssueKind::QuantityNotCarried, Some(account))
+        }
+        Issue::FixedFromZero { line_id } => {
+            report.line_ids = vec![*line_id];
+            (CarryForwardIssueKind::FixedFromZero, None)
+        }
+        Issue::MatchesNothing { line_id } => {
+            report.line_ids = vec![*line_id];
+            (CarryForwardIssueKind::MatchesNothing, None)
+        }
     };
-    match &value.value {
-        Value::Balance { source } => {
-            report.kind = CarryForwardValueKind::Balance.into();
-            report.source_account = external_account(source.clone())?;
-        }
-        Value::Result { classes } => {
-            report.kind = CarryForwardValueKind::Result.into();
-            report.result_classes = classes.iter().map(|class| report_class(*class).into()).collect();
-        }
-        Value::Manual { amount, quantity } => {
-            report.kind = CarryForwardValueKind::Manual.into();
-            report.manual_amount = amount.normalize().to_string();
-            report.manual_quantity = quantity.map(|quantity| quantity.normalize().to_string()).unwrap_or_default();
-        }
-    }
-    let (share, amount) = match destination.share {
-        Share::Whole => (CarryForwardShare::Whole, String::new()),
-        Share::Fixed(amount) => (CarryForwardShare::Fixed, amount.normalize().to_string()),
-        Share::Percent(percent) => (CarryForwardShare::Percent, percent.normalize().to_string()),
-        Share::Rest => (CarryForwardShare::Rest, String::new()),
-    };
-    report.share = share.into();
-    report.share_amount = amount;
-    if let Some(quantity) = line.quantity {
-        report.denomination_currency = quantity.currency().iso_alpha_code.to_string();
-        report.quantity = money_text(quantity);
-    }
+    report.kind = kind.into();
+    report.account = account.map(|path| path_text(path)).transpose()?.unwrap_or_default();
     Ok(report)
+}
+
+fn report_accounts(evaluation: &Evaluation) -> Result<Vec<CarryForwardSourceAccount>, Status> {
+    evaluation
+        .records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| {
+            let foreign = !record.quantity.is_zero();
+            Ok(CarryForwardSourceAccount {
+                account: path_text(&record.account)?,
+                balance: record.amount.normalize().to_string(),
+                converted: record.converted.normalize().to_string(),
+                taken: evaluation.taken[index].normalize().to_string(),
+                denomination_currency: if foreign { record.denomination.clone() } else { String::new() },
+                quantity: if foreign { record.quantity.normalize().to_string() } else { String::new() },
+                taken_quantity: if foreign {
+                    evaluation.taken_quantity[index].normalize().to_string()
+                } else {
+                    String::new()
+                },
+            })
+        })
+        .collect()
 }
 
 async fn carry_forward_report(
@@ -1201,31 +1517,15 @@ async fn carry_forward_report(
             Some(source_id) => Some(load_period_context(tx, source_id).await?),
             None => None,
         };
-        let source = read_source(tx, transfer, year).await?;
-        let live = resolve(transfer, &source, &year.currency, &denominations)?;
-        let stored = if transfer.stored() {
-            Some(stored_lines(transfer, &year.currency, &denominations)?)
-        } else {
-            None
-        };
-        for value in &transfer.values {
-            for destination in &value.destinations {
-                let mut line = live
-                    .lines
-                    .iter()
-                    .find(|line| line.destination_id == destination.id)
-                    .cloned()
-                    .ok_or_else(|| crate::error::internal("Carry-forward destination was not resolved"))?;
-                if let Some(stored_line) = stored
-                    .as_ref()
-                    .and_then(|lines| lines.iter().find(|line| line.destination_id == destination.id))
-                {
-                    line.amount = stored_line.amount;
-                    line.quantity = stored_line.quantity;
-                }
-                add(&mut total, line.amount)?;
-                response.lines.push(report_line(transfer, value, destination, &line, &year.currency)?);
-            }
+        let live = evaluate_live(tx, transfer, year, &denominations).await?;
+        let stored = stored_allocations(tx, transfer).await?;
+        let allocations = stored.as_ref().map(|(allocations, _)| allocations).unwrap_or(&live.allocations);
+        for allocation in allocations {
+            add(&mut total, money_from_decimal(allocation.amount, &year.currency).map_err(crate::error::internal)?)?;
+            response.allocations.push(report_allocation(transfer, allocation)?);
+        }
+        for issue in &live.issues {
+            response.issues.push(report_issue(transfer.id, issue, &year.currency)?);
         }
         response.sources.push(CarryForwardSource {
             transfer_id: transfer.id,
@@ -1240,42 +1540,9 @@ async fn carry_forward_report(
             }
             .into(),
             conversion_rate: transfer.rate.map(|rate| rate.normalize().to_string()).unwrap_or_default(),
-            left_behind_balances: live
-                .left_behind
-                .iter()
-                .map(|(path, balance)| -> Result<_, Status> {
-                    Ok(LeftBehindBalance {
-                        source_account: external_account(path.clone())?,
-                        currency: source.currency.clone(),
-                        balance: money_text(*balance),
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-            left_behind_quantities: live
-                .left_quantities
-                .iter()
-                .map(|((path, denomination), quantity)| -> Result<_, Status> {
-                    Ok(LeftBehindQuantity {
-                        source_account: external_account(path.clone())?,
-                        denomination_currency: denomination.clone(),
-                        quantity: quantity.normalize().to_string(),
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-            accounts_used_twice: live
-                .used_twice
-                .iter()
-                .cloned()
-                .map(external_account)
-                .collect::<Result<_, _>>()?,
+            stored_at: stored.as_ref().map(|(_, at)| at.to_string()).unwrap_or_default(),
+            accounts: report_accounts(&live)?,
         });
-        for (value_id, value, unassigned) in &live.split_issues {
-            response.split_issues.push(CarryForwardSplitIssue {
-                value_id: *value_id,
-                value: money_text(*value),
-                unassigned: money_text(*unassigned),
-            });
-        }
     }
     response.opening_total = money_text(total);
     Ok(response)
@@ -1304,278 +1571,394 @@ pub async fn list_carry_forward(
 mod tests {
     use super::*;
 
-    fn eur(value: i64) -> IsoMoney {
-        money_from_decimal(Decimal::from(value), "EUR").unwrap()
-    }
-
-    fn cents(value: i64) -> IsoMoney {
-        money_from_decimal(Decimal::new(value, 2), "EUR").unwrap()
-    }
-
     fn path(segments: &[&str]) -> Vec<String> {
         segments.iter().map(|segment| (*segment).to_string()).collect()
     }
 
-    fn destination(id: i64, target: &[&str], share: Share) -> Destination {
-        Destination { id, target: path(target), share, stored: None }
+    fn d(value: i64) -> Decimal {
+        Decimal::from(value)
     }
 
-    fn value(id: i64, value: Value, destinations: Vec<Destination>) -> ValueRule {
-        ValueRule { id, value, destinations }
+    fn cents(value: i64) -> Decimal {
+        Decimal::new(value, 2)
     }
 
-    fn transfer(values: Vec<ValueRule>) -> Transfer {
-        Transfer { id: 1, source_period_id: Some(7), rate: None, rate_reason: None, values }
-    }
-
-    fn balance(source: &[&str]) -> Value {
-        Value::Balance { source: path(source) }
-    }
-
-    fn source(aggregates: &[(&[&str], i64)]) -> SourceData {
-        let aggregates = aggregates
-            .iter()
-            .map(|(account, amount)| (path(account), eur(*amount)))
-            .collect::<BTreeMap<_, _>>();
-        SourceData {
-            currency: "EUR".into(),
-            direct: direct_account_balances(&aggregates).unwrap(),
-            aggregates,
-            quantities: BTreeMap::new(),
-            classes: Classes(BTreeMap::from([
-                (path(&["211"]), StatementClass::Assets),
-                (path(&["501"]), StatementClass::Expenses),
-                (path(&["602"]), StatementClass::Revenue),
-            ])),
+    fn record(account: &[&str], amount: i64) -> Record {
+        Record {
+            account: path(account),
+            amount: d(amount),
+            converted: d(amount),
+            denomination: "EUR".into(),
+            quantity: Decimal::ZERO,
+            class: None,
         }
     }
 
-    fn eur_targets(targets: &[&[&str]]) -> BTreeMap<Vec<String>, String> {
+    fn classed(account: &[&str], amount: i64, class: StatementClass) -> Record {
+        Record { class: Some(class), ..record(account, amount) }
+    }
+
+    fn under(account: &[&str]) -> Condition {
+        Condition { operator: Operator::Under, test: Test::Account(path(account)) }
+    }
+
+    fn class(class: StatementClass) -> Condition {
+        Condition { operator: Operator::Is, test: Test::Class(class) }
+    }
+
+    fn read(id: i64, conditions: Vec<Condition>, group_by: GroupBy, take: Take, when: When, target: Target) -> Line {
+        Line {
+            id,
+            label: None,
+            body: Body::Read { reader: LineReader::Query(Query { conditions, group_by, target }), take, when },
+        }
+    }
+
+    fn all_to(id: i64, account: &[&str], target: &[&str]) -> Line {
+        read(id, vec![under(account)], GroupBy::Total, Take::All, When::Any, Target::Fixed(path(target)))
+    }
+
+    fn typed(id: i64, amount: i64, quantity: Option<i64>, target: &[&str]) -> Line {
+        Line { id, label: None, body: Body::Typed { amount: d(amount), quantity: quantity.map(d), target: path(target) } }
+    }
+
+    fn eur(targets: &[&[&str]]) -> BTreeMap<Vec<String>, String> {
         targets.iter().map(|target| (path(target), "EUR".to_string())).collect()
     }
 
-    fn amounts(resolved: &Resolved) -> Vec<(Vec<String>, IsoMoney)> {
-        resolved.lines.iter().map(|line| (line.target.clone(), line.amount)).collect()
+    fn landed(evaluation: &Evaluation) -> Vec<(i64, Vec<String>, Decimal)> {
+        evaluation
+            .allocations
+            .iter()
+            .map(|allocation| (allocation.line_id, allocation.target.clone(), allocation.amount))
+            .collect()
+    }
+
+    #[test]
+    fn conditions_on_one_attribute_are_alternatives_and_not_excludes() {
+        let query = Query {
+            conditions: vec![
+                under(&["311"]),
+                under(&["315"]),
+                Condition { operator: Operator::Not, test: Test::Account(path(&["311", "09"])) },
+                Condition { operator: Operator::Is, test: Test::Side(Side::Debit) },
+            ],
+            group_by: GroupBy::Account,
+            target: Target::Same,
+        };
+        let records = [
+            record(&["311", "01"], 100),
+            record(&["315"], 50),
+            record(&["311", "09"], 70),
+            record(&["311", "02"], -20),
+            record(&["321"], 10),
+        ];
+        let matched = records.iter().map(|record| query.matches(record)).collect::<Vec<_>>();
+        assert_eq!(matched, vec![true, true, false, false, false]);
     }
 
     #[test]
     fn a_split_takes_fixed_and_percent_parts_and_the_rest_takes_rounding() {
-        let rules = transfer(vec![value(1, balance(&["311"]), vec![
-            destination(1, &["311", "01"], Share::Fixed(Decimal::from(600))),
-            destination(2, &["311", "02"], Share::Percent(Decimal::from(33))),
-            destination(3, &["311", "03"], Share::Rest),
-        ])]);
-        let targets = eur_targets(&[&["311", "01"], &["311", "02"], &["311", "03"]]);
+        let lines = [
+            read(1, vec![under(&["311"])], GroupBy::Total, Take::Fixed(d(600)), When::Any, Target::Fixed(path(&["311", "01"]))),
+            read(2, vec![under(&["311"])], GroupBy::Total, Take::Percent(d(33)), When::Any, Target::Fixed(path(&["311", "02"]))),
+            read(3, vec![under(&["311"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["311", "03"]))),
+        ];
+        let targets = eur(&[&["311", "01"], &["311", "02"], &["311", "03"]]);
 
-        let resolved = resolve(&rules, &source(&[(&["311"], 1001)]), "EUR", &targets).unwrap();
+        let evaluation = evaluate(&lines, vec![record(&["311"], 1001)], "EUR", &targets).unwrap();
 
-        assert_eq!(amounts(&resolved), vec![
-            (path(&["311", "01"]), eur(600)),
-            (path(&["311", "02"]), cents(33033)),
-            (path(&["311", "03"]), cents(7067)),
+        assert_eq!(landed(&evaluation), vec![
+            (1, path(&["311", "01"]), d(600)),
+            (2, path(&["311", "02"]), cents(33033)),
+            (3, path(&["311", "03"]), cents(7067)),
         ]);
-        assert!(resolved.split_issues.is_empty());
+        assert!(evaluation.issues.is_empty());
     }
 
     #[test]
     fn a_fixed_part_follows_the_sign_of_a_credit_value() {
-        let rules = transfer(vec![value(1, balance(&["321"]), vec![
-            destination(1, &["321", "01"], Share::Fixed(Decimal::from(300))),
-            destination(2, &["321", "02"], Share::Rest),
-        ])]);
-        let targets = eur_targets(&[&["321", "01"], &["321", "02"]]);
+        let lines = [
+            read(1, vec![under(&["321"])], GroupBy::Total, Take::Fixed(d(300)), When::Any, Target::Fixed(path(&["321", "01"]))),
+            read(2, vec![under(&["321"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["321", "02"]))),
+        ];
 
-        let resolved = resolve(&rules, &source(&[(&["321"], -1000)]), "EUR", &targets).unwrap();
+        let evaluation =
+            evaluate(&lines, vec![record(&["321"], -1000)], "EUR", &eur(&[&["321", "01"], &["321", "02"]])).unwrap();
 
-        assert_eq!(amounts(&resolved), vec![(path(&["321", "01"]), eur(-300)), (path(&["321", "02"]), eur(-700))]);
+        assert_eq!(landed(&evaluation), vec![(1, path(&["321", "01"]), d(-300)), (2, path(&["321", "02"]), d(-700))]);
     }
 
     #[test]
-    fn parts_that_do_not_take_the_whole_value_are_reported() {
-        let rules = transfer(vec![value(4, balance(&["311"]), vec![
-            destination(1, &["311"], Share::Fixed(Decimal::from(200))),
-        ])]);
+    fn the_legal_default_carries_the_balance_sheet_by_path_and_the_result_to_431() {
+        let lines = [
+            read(
+                1,
+                vec![class(StatementClass::Assets), class(StatementClass::EquityAndLiabilities)],
+                GroupBy::Account,
+                Take::Rest,
+                When::Any,
+                Target::Same,
+            ),
+            read(
+                2,
+                vec![class(StatementClass::Expenses), class(StatementClass::Revenue)],
+                GroupBy::Total,
+                Take::All,
+                When::Any,
+                Target::Fixed(path(&["431"])),
+            ),
+        ];
+        let records = vec![
+            classed(&["211"], 1000, StatementClass::Assets),
+            classed(&["411"], -500, StatementClass::EquityAndLiabilities),
+            classed(&["501"], 900, StatementClass::Expenses),
+            classed(&["602"], -1400, StatementClass::Revenue),
+        ];
 
-        let resolved = resolve(&rules, &source(&[(&["311"], 1000)]), "EUR", &eur_targets(&[&["311"]])).unwrap();
+        let evaluation = evaluate(&lines, records, "EUR", &eur(&[&["211"], &["411"], &["431"]])).unwrap();
 
-        assert_eq!(resolved.split_issues, vec![(4, eur(1000), eur(800))]);
-    }
-
-    #[test]
-    fn a_result_sums_the_chosen_classes_and_nothing_is_left_behind_or_used_twice() {
-        let result = Value::Result { classes: vec![StatementClass::Expenses, StatementClass::Revenue] };
-        let rules = transfer(vec![
-            value(1, result, vec![destination(1, &["431"], Share::Whole)]),
-            value(2, balance(&["211"]), vec![destination(2, &["211"], Share::Whole)]),
+        assert_eq!(landed(&evaluation), vec![
+            (2, path(&["431"]), d(-500)),
+            (1, path(&["211"]), d(1000)),
+            (1, path(&["411"]), d(-500)),
         ]);
-        let data = source(&[(&["211"], 1000), (&["501"], 900), (&["501", "01"], 200), (&["602"], -1400)]);
-
-        let resolved = resolve(&rules, &data, "EUR", &eur_targets(&[&["431"], &["211"]])).unwrap();
-
-        assert_eq!(amounts(&resolved), vec![(path(&["431"]), eur(-500)), (path(&["211"]), eur(1000))]);
-        assert!(resolved.left_behind.is_empty());
-        assert!(resolved.used_twice.is_empty());
+        assert!(evaluation.issues.is_empty());
     }
 
     #[test]
-    fn an_account_without_a_value_is_left_behind_and_overlaps_are_used_twice() {
-        let rules = transfer(vec![
-            value(1, balance(&["311"]), vec![destination(1, &["311"], Share::Whole)]),
-            value(2, balance(&["311", "01"]), vec![destination(2, &["315"], Share::Whole)]),
+    fn profit_and_loss_go_to_different_accounts_by_sign() {
+        let result = |id, when, target: &[&str]| {
+            read(
+                id,
+                vec![class(StatementClass::Expenses), class(StatementClass::Revenue)],
+                GroupBy::Total,
+                Take::All,
+                when,
+                Target::Fixed(path(target)),
+            )
+        };
+        let lines = [result(1, When::Negative, &["428"]), result(2, When::Positive, &["429"])];
+        let targets = eur(&[&["428"], &["429"]]);
+        let year = |expenses, revenue| {
+            vec![classed(&["501"], expenses, StatementClass::Expenses), classed(&["602"], revenue, StatementClass::Revenue)]
+        };
+
+        let profit = evaluate(&lines, year(800, -1000), "EUR", &targets).unwrap();
+        let loss = evaluate(&lines, year(1300, -1000), "EUR", &targets).unwrap();
+
+        assert_eq!(landed(&profit), vec![(1, path(&["428"]), d(-200))]);
+        assert_eq!(landed(&loss), vec![(2, path(&["429"]), d(300))]);
+        assert!(profit.issues.is_empty() && loss.issues.is_empty());
+    }
+
+    #[test]
+    fn overdrawn_bank_accounts_move_by_side_and_the_rest_keeps_its_path() {
+        let lines = [
+            read(
+                1,
+                vec![under(&["221"]), Condition { operator: Operator::Is, test: Test::Side(Side::Credit) }],
+                GroupBy::Account,
+                Take::All,
+                When::Any,
+                Target::Fixed(path(&["231"])),
+            ),
+            read(2, vec![under(&["221"])], GroupBy::Account, Take::Rest, When::Any, Target::Same),
+        ];
+
+        let evaluation = evaluate(
+            &lines,
+            vec![record(&["221", "01"], 500), record(&["221", "02"], -200)],
+            "EUR",
+            &eur(&[&["221", "01"], &["221", "02"], &["231"]]),
+        )
+        .unwrap();
+
+        assert_eq!(landed(&evaluation), vec![(1, path(&["231"]), d(-200)), (2, path(&["221", "01"]), d(500))]);
+        assert!(evaluation.issues.is_empty());
+    }
+
+    #[test]
+    fn a_rewrite_moves_a_tree_under_a_new_prefix() {
+        let lines = [read(
+            1,
+            vec![under(&["311"])],
+            GroupBy::Account,
+            Take::All,
+            When::Any,
+            Target::Rewrite { from: path(&["311"]), to: path(&["315"]) },
+        )];
+
+        let evaluation = evaluate(
+            &lines,
+            vec![record(&["311", "01"], 40), record(&["311", "02"], 60)],
+            "EUR",
+            &eur(&[&["315", "01"], &["315", "02"]]),
+        )
+        .unwrap();
+
+        assert_eq!(landed(&evaluation), vec![(1, path(&["315", "01"]), d(40)), (1, path(&["315", "02"]), d(60))]);
+    }
+
+    #[test]
+    fn the_most_precise_rest_line_takes_an_account_and_equal_ones_conflict() {
+        let rest = |id, account: &[&str], target: &[&str]| {
+            read(id, vec![under(account)], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(target)))
+        };
+        let targets = eur(&[&["311"], &["315"], &["399"]]);
+        let records = || vec![record(&["311", "01"], 100), record(&["311", "02"], 50)];
+
+        let precise = evaluate(&[rest(1, &["311"], &["311"]), rest(2, &["311", "01"], &["315"])], records(), "EUR", &targets)
+            .unwrap();
+        let tied = evaluate(&[rest(1, &["311"], &["311"]), rest(2, &["311"], &["399"])], records(), "EUR", &targets).unwrap();
+
+        assert_eq!(landed(&precise), vec![(1, path(&["311"]), d(50)), (2, path(&["315"]), d(100))]);
+        assert!(precise.issues.is_empty());
+        assert!(tied.allocations.is_empty());
+        assert!(tied.issues.contains(&Issue::RestConflict { account: path(&["311", "01"]), line_ids: vec![1, 2] }));
+        assert!(tied.issues.contains(&Issue::LeftBehind { account: path(&["311", "01"]), amount: d(100), quantity: None }));
+    }
+
+    #[test]
+    fn accounts_without_a_line_are_left_behind_and_taken_twice_are_reported() {
+        let lines = [all_to(1, &["311"], &["311"]), all_to(2, &["311", "01"], &["315"])];
+
+        let evaluation = evaluate(
+            &lines,
+            vec![record(&["022"], 300), record(&["311"], 500), record(&["311", "01"], 200)],
+            "EUR",
+            &eur(&[&["311"], &["315"]]),
+        )
+        .unwrap();
+
+        assert_eq!(evaluation.issues, vec![
+            Issue::LeftBehind { account: path(&["022"]), amount: d(300), quantity: None },
+            Issue::UsedTwice { account: path(&["311", "01"]), amount: d(200), line_ids: vec![1, 2] },
         ]);
-        let data = source(&[(&["022"], 300), (&["311"], 500), (&["311", "01"], 500)]);
-
-        let resolved = resolve(&rules, &data, "EUR", &eur_targets(&[&["311"], &["315"]])).unwrap();
-
-        assert_eq!(resolved.left_behind, vec![(path(&["022"]), eur(300))]);
-        assert_eq!(resolved.used_twice, BTreeSet::from([path(&["311", "01"])]));
     }
 
     #[test]
-    fn a_conversion_rate_converts_book_values_but_not_manual_amounts() {
-        let mut rules = transfer(vec![
-            value(1, balance(&["211"]), vec![destination(1, &["211"], Share::Whole)]),
-            value(2, Value::Manual { amount: Decimal::from(5), quantity: None }, vec![
-                destination(2, &["411"], Share::Whole),
-            ]),
+    fn a_missing_target_is_reported_and_its_account_is_left_behind() {
+        let evaluation =
+            evaluate(&[all_to(1, &["311"], &["311"])], vec![record(&["311"], 100)], "EUR", &eur(&[])).unwrap();
+
+        assert!(evaluation.allocations.is_empty());
+        assert_eq!(evaluation.issues, vec![
+            Issue::MissingTarget { line_id: 1, target: path(&["311"]) },
+            Issue::LeftBehind { account: path(&["311"]), amount: d(100), quantity: None },
         ]);
-        rules.rate = Some(Decimal::new(251, 1));
-        let mut data = source(&[(&["211"], 251_000)]);
-        data.currency = "CZK".into();
-
-        let resolved = resolve(&rules, &data, "EUR", &eur_targets(&[&["211"], &["411"]])).unwrap();
-
-        assert_eq!(amounts(&resolved), vec![(path(&["211"]), eur(10_000)), (path(&["411"]), eur(5))]);
     }
 
     #[test]
-    fn foreign_quantities_split_with_the_book_value_and_land_only_on_their_currency() {
-        let rules = transfer(vec![value(1, balance(&["221"]), vec![
-            destination(1, &["221", "01"], Share::Percent(Decimal::from(40))),
-            destination(2, &["221", "02"], Share::Rest),
-        ])]);
-        let mut data = source(&[(&["221"], 1000)]);
-        data.quantities.insert(
-            (path(&["221"]), "CZK".into()),
-            money_from_decimal(Decimal::from(25_000), "CZK").unwrap(),
-        );
+    fn a_line_that_reads_no_account_is_reported() {
+        let evaluation =
+            evaluate(&[all_to(1, &["999"], &["311"])], vec![record(&["311"], 100)], "EUR", &eur(&[&["311"]])).unwrap();
+
+        assert!(evaluation.issues.contains(&Issue::MatchesNothing { line_id: 1 }));
+    }
+
+    #[test]
+    fn a_conversion_rate_converts_read_amounts_but_not_typed_ones() {
+        let mut source = SourceData::empty("CZK");
+        source.direct.insert(path(&["211"]), money_from_decimal(d(251_000), "CZK").unwrap());
+        let read_records = records(&source, Some(Decimal::new(251, 1)), "EUR").unwrap();
+
+        let evaluation = evaluate(
+            &[all_to(1, &["211"], &["211"]), typed(2, 5, None, &["411"])],
+            read_records,
+            "EUR",
+            &eur(&[&["211"], &["411"]]),
+        )
+        .unwrap();
+
+        assert_eq!(landed(&evaluation), vec![(2, path(&["411"]), d(5)), (1, path(&["211"]), d(10_000))]);
+    }
+
+    #[test]
+    fn foreign_quantities_follow_the_share_and_land_only_on_their_currency() {
+        let foreign = Record { denomination: "CZK".into(), quantity: d(25_000), ..record(&["221"], 1000) };
+        let lines = [
+            read(1, vec![under(&["221"])], GroupBy::Total, Take::Percent(d(40)), When::Any, Target::Fixed(path(&["221", "01"]))),
+            read(2, vec![under(&["221"])], GroupBy::Total, Take::Rest, When::Any, Target::Fixed(path(&["221", "02"]))),
+        ];
         let denominations = BTreeMap::from([
             (path(&["221", "01"]), "CZK".to_string()),
             (path(&["221", "02"]), "EUR".to_string()),
         ]);
 
-        let resolved = resolve(&rules, &data, "EUR", &denominations).unwrap();
+        let evaluation = evaluate(&lines, vec![foreign], "EUR", &denominations).unwrap();
 
-        assert_eq!(resolved.lines[0].quantity, Some(money_from_decimal(Decimal::from(10_000), "CZK").unwrap()));
-        assert_eq!(resolved.lines[1].quantity, None);
         assert_eq!(
-            resolved.left_quantities,
-            BTreeMap::from([((path(&["221"]), "CZK".to_string()), Decimal::from(15_000))])
+            evaluation.allocations.iter().map(|allocation| allocation.quantity.clone()).collect::<Vec<_>>(),
+            vec![Some(("CZK".to_string(), d(10_000))), None]
         );
-    }
-
-    fn manual(quantity: Option<i64>, first: &[&str], second: &[&str]) -> Transfer {
-        let entered = Value::Manual { amount: Decimal::from(1000), quantity: quantity.map(Decimal::from) };
-        transfer(vec![value(1, entered, vec![
-            destination(1, first, Share::Percent(Decimal::from(40))),
-            destination(2, second, Share::Rest),
-        ])])
-    }
-
-    fn kept_in() -> BTreeMap<Vec<String>, String> {
-        BTreeMap::from([
-            (path(&["211"]), "EUR".to_string()),
-            (path(&["221", "01"]), "CZK".to_string()),
-            (path(&["221", "02"]), "CZK".to_string()),
-            (path(&["222"]), "USD".to_string()),
-        ])
+        assert_eq!(evaluation.issues, vec![Issue::QuantityNotCarried {
+            line_id: 2,
+            account: path(&["221", "02"]),
+            currency: "CZK".into(),
+            quantity: d(15_000),
+        }]);
     }
 
     #[test]
-    fn a_manual_quantity_splits_over_destinations_kept_in_its_currency() {
-        let rules = manual(Some(25_000), &["221", "01"], &["221", "02"]);
+    fn a_typed_quantity_needs_a_target_kept_in_a_foreign_currency() {
+        let kept_in = BTreeMap::from([(path(&["211"]), "EUR".to_string()), (path(&["221", "01"]), "CZK".to_string())]);
+        let accepted = evaluate(&[typed(1, 1000, Some(25_000), &["221", "01"])], Vec::new(), "EUR", &kept_in).unwrap();
 
-        let resolved = resolve(&rules, &source(&[]), "EUR", &kept_in()).unwrap();
-
-        let czk = |amount: i64| money_from_decimal(Decimal::from(amount), "CZK").unwrap();
-        assert_eq!(
-            resolved.lines.iter().map(|line| line.quantity).collect::<Vec<_>>(),
-            vec![Some(czk(10_000)), Some(czk(15_000))]
-        );
-        assert!(resolved.left_quantities.is_empty());
-    }
-
-    #[test]
-    fn a_manual_quantity_needs_destinations_kept_in_one_foreign_currency() {
-        let refused = [
-            manual(Some(500), &["211"], &["211"]),
-            manual(Some(500), &["211"], &["221", "01"]),
-            manual(None, &["221", "01"], &["221", "02"]),
-            manual(None, &["211"], &["221", "01"]),
-            manual(Some(500), &["221", "01"], &["222"]),
-        ];
-        for rules in refused {
-            let error = resolve(&rules, &source(&[]), "EUR", &kept_in()).err().unwrap();
+        assert_eq!(accepted.allocations[0].quantity, Some(("CZK".to_string(), d(25_000))));
+        for refused in [typed(1, 1000, Some(500), &["211"]), typed(1, 1000, None, &["221", "01"])] {
+            let error = evaluate(&[refused], Vec::new(), "EUR", &kept_in).err().unwrap();
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
-        assert!(resolve(&manual(None, &["211"], &["211"]), &source(&[]), "EUR", &kept_in()).is_ok());
     }
 
-    #[test]
-    fn a_first_year_opens_from_manual_values() {
-        let mut rules = transfer(vec![
-            value(1, Value::Manual { amount: Decimal::from(1500), quantity: None }, vec![
-                destination(1, &["211"], Share::Whole),
-            ]),
-            value(2, Value::Manual { amount: Decimal::from(-1500), quantity: None }, vec![
-                destination(2, &["411"], Share::Whole),
-            ]),
-        ]);
-        rules.source_period_id = None;
-
-        let resolved = resolve(&rules, &SourceData::empty("EUR"), "EUR", &eur_targets(&[&["211"], &["411"]])).unwrap();
-
-        assert_eq!(amounts(&resolved), vec![(path(&["211"]), eur(1500)), (path(&["411"]), eur(-1500))]);
-    }
-
-    #[test]
-    fn values_and_shares_are_parsed_strictly() {
-        assert_eq!(parse_value(1, "balance", Some("311".into()), [false; 4], None, None).unwrap(), balance(&["311"]));
-        assert!(parse_value(1, "balance", None, [false; 4], None, None).is_err());
-        assert!(parse_value(1, "balance", Some("311".into()), [true, false, false, false], None, None).is_err());
-        assert!(parse_value(1, "result", Some(String::new()), [false; 4], None, None).is_err());
-        assert_eq!(
-            parse_value(1, "result", Some(" ".into()), [false, false, true, true], None, None).unwrap(),
-            Value::Result { classes: vec![StatementClass::Expenses, StatementClass::Revenue] }
-        );
-        assert!(parse_value(1, "manual", None, [false; 4], None, None).is_err());
-        assert!(parse_value(1, "other", None, [false; 4], None, None).is_err());
-        assert_eq!(parse_share(1, "whole", None).unwrap(), Share::Whole);
-        assert!(parse_share(1, "whole", Some(Decimal::ONE)).is_err());
-        assert!(parse_share(1, "fixed", Some(Decimal::ZERO)).is_err());
-        assert!(parse_share(1, "percent", Some(Decimal::from(101))).is_err());
-    }
-
-    #[test]
-    fn destinations_of_one_value_must_fit_together() {
-        let whole_and_more = value(1, balance(&["311"]), vec![
-            destination(1, &["311"], Share::Whole),
-            destination(2, &["315"], Share::Rest),
-        ]);
-        let percent_without_rest = value(2, balance(&["311"]), vec![
-            destination(1, &["311"], Share::Percent(Decimal::from(50))),
-        ]);
-        let two_rests = value(3, balance(&["311"]), vec![
-            destination(1, &["311"], Share::Rest),
-            destination(2, &["315"], Share::Rest),
-        ]);
-        for invalid in [whole_and_more, percent_without_rest, two_rests] {
-            assert!(validate_destinations(&invalid).is_err());
+    fn row(take: &str, amount: Option<Decimal>, target_mode: &str, target: Option<&[&str]>, rewrite: Option<&str>) -> LineRow {
+        LineRow {
+            id: 1,
+            label: None,
+            kind: "query".into(),
+            group_by: "account".into(),
+            take: take.into(),
+            take_amount: amount,
+            take_quantity: None,
+            when: "any".into(),
+            target_mode: target_mode.into(),
+            target_account: target.map(path),
+            rewrite_from: rewrite.map(str::to_string),
         }
-        assert!(validate_destinations(&value(4, balance(&["311"]), vec![
-            destination(1, &["311"], Share::Percent(Decimal::from(50))),
-            destination(2, &["315"], Share::Rest),
-        ]))
-        .is_ok());
+    }
+
+    #[test]
+    fn lines_and_conditions_are_parsed_strictly() {
+        let conditions = || vec![under(&["311"])];
+        assert!(parse_line(row("all", None, "same", None, None), conditions()).is_ok());
+        assert!(parse_line(row("rewrite", None, "rewrite", Some(&["315"]), Some("311")), conditions()).is_err());
+        assert!(parse_line(row("all", None, "rewrite", Some(&["315"]), Some("311")), conditions()).is_ok());
+        assert!(parse_line(row("all", None, "rewrite", Some(&["315"]), None), conditions()).is_err());
+        assert!(parse_line(row("all", None, "same", Some(&["311"]), None), conditions()).is_err());
+        assert!(parse_line(row("all", Some(d(1)), "same", None, None), conditions()).is_err());
+        assert!(parse_line(row("percent", Some(d(101)), "same", None, None), conditions()).is_err());
+        assert!(parse_line(row("fixed", Some(d(-5)), "same", None, None), conditions()).is_err());
+        assert!(parse_line(LineRow { group_by: "total".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
+        assert!(parse_line(LineRow { kind: "steel".into(), ..row("all", None, "same", None, None) }, conditions()).is_err());
+
+        let typed_row = || LineRow { group_by: "total".into(), ..row("fixed", Some(d(-1500)), "fixed", Some(&["411"]), None) };
+        assert_eq!(
+            parse_line(typed_row(), Vec::new()).unwrap().body,
+            Body::Typed { amount: d(-1500), quantity: None, target: path(&["411"]) }
+        );
+        assert_eq!(parse_line(LineRow { take: "all".into(), ..typed_row() }, Vec::new()).unwrap().body, Body::Incomplete);
+        assert!(parse_line(LineRow { target_mode: "same".into(), target_account: None, ..typed_row() }, Vec::new()).is_err());
+        assert!(parse_line(LineRow { take_quantity: Some(d(1)), ..typed_row() }, conditions()).is_err());
+
+        assert_eq!(parse_condition(1, "class", "is", " N ").unwrap(), class(StatementClass::Expenses));
+        assert_eq!(
+            parse_condition(1, "currency", "not", "czk").unwrap(),
+            Condition { operator: Operator::Not, test: Test::Currency("CZK".into()) }
+        );
+        assert!(parse_condition(1, "class", "under", "N").is_err());
+        assert!(parse_condition(1, "side", "is", "left").is_err());
+        assert!(parse_condition(1, "partner", "is", "x").is_err());
+        assert!(parse_condition(1, "account", "contains", "311").is_err());
     }
 }

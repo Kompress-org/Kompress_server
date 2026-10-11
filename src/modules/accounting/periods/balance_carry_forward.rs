@@ -9,11 +9,14 @@ mod carry_forward_rules;
 
 pub use carry_forward_rules::list_carry_forward;
 pub(crate) use carry_forward_rules::{
-    DESTINATIONS as CARRY_FORWARD_DESTINATIONS, SHARE_TYPE as CARRY_FORWARD_SHARE_TYPE,
-    SHARES as CARRY_FORWARD_SHARES, STORED_COLUMNS as CARRY_FORWARD_STORED_COLUMNS,
-    TABLES as CARRY_FORWARD_TABLES, TRANSFERS as CARRY_FORWARD_TRANSFERS,
-    VALUE_KINDS as CARRY_FORWARD_VALUE_KINDS, VALUE_KIND_TYPE as CARRY_FORWARD_VALUE_KIND_TYPE,
-    VALUES as CARRY_FORWARD_VALUES, row as carry_forward_row, row_input as carry_forward_row_input,
+    ALLOCATIONS as CARRY_FORWARD_ALLOCATIONS, ATTRIBUTE_TYPE as CARRY_FORWARD_ATTRIBUTE_TYPE,
+    CONDITIONS as CARRY_FORWARD_CONDITIONS, GROUP_BY_TYPE as CARRY_FORWARD_GROUP_BY_TYPE,
+    LINE_KIND_TYPE as CARRY_FORWARD_LINE_KIND_TYPE, LINES as CARRY_FORWARD_LINES,
+    OPERATOR_TYPE as CARRY_FORWARD_OPERATOR_TYPE, TABLES as CARRY_FORWARD_TABLES,
+    TAKE_TYPE as CARRY_FORWARD_TAKE_TYPE, TARGET_MODE_TYPE as CARRY_FORWARD_TARGET_MODE_TYPE,
+    TRANSFERS as CARRY_FORWARD_TRANSFERS, WHEN_TYPE as CARRY_FORWARD_WHEN_TYPE,
+    enum_values as carry_forward_enum_values, row as carry_forward_row,
+    row_input as carry_forward_row_input,
 };
 pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
 pub(super) use carry_forward_rules::clear_after_reopen as clear_carry_forward_after_reopen;

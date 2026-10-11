@@ -12,8 +12,8 @@ pub(crate) const CATALOG_TABLES: &[&str] = &[
     "accounting_transfer_policy", "accounting_transfer_policy_history",
     "accounting_transfer_settings", "accounting_closing_accounts",
     "accounting_cash_rounding_accounts", "accounting_cash_rounding_rules",
-    "accounting_carry_forward_transfers", "accounting_carry_forward_values",
-    "accounting_carry_forward_destinations",
+    "accounting_carry_forward_transfers", "accounting_carry_forward_lines",
+    "accounting_carry_forward_conditions", "accounting_carry_forward_allocations",
 ];
 
 pub(crate) fn declarations() -> Vec<ExposedTable> {
@@ -46,25 +46,34 @@ pub(crate) fn declarations() -> Vec<ExposedTable> {
             .columns(["source_period_id", "conversion_rate", "conversion_reason"])
             .catalog_managed()
             .display_by("source_period_id"),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_VALUES)
+        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_LINES)
             .columns([
-                "transfer_id", "kind", "source_account", "include_assets", "include_liabilities",
-                "include_expenses", "include_revenue", "manual_amount", "manual_quantity",
+                "transfer_id", "label", "kind", "group_by", "take", "take_amount", "take_quantity",
+                "when_sign", "target_mode", "target_account", "rewrite_from",
             ])
             .catalog_managed()
             .link("transfer_id", super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS, "transfer_version")
-            .logical_type("kind", super::periods::balance_carry_forward::CARRY_FORWARD_VALUE_KIND_TYPE)
-            .display_columns(["kind", "source_account"]),
-        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_DESTINATIONS)
-            .columns([
-                "value_id", "target_account", "share", "share_amount",
-                "stored_amount", "stored_quantity", "stored_from", "stored_at",
-            ])
-            .catalog_managed()
-            .link("value_id", super::periods::balance_carry_forward::CARRY_FORWARD_VALUES, "value_version")
             .link("target_account", "ledger_accounts", "target_account_version")
-            .logical_type("share", super::periods::balance_carry_forward::CARRY_FORWARD_SHARE_TYPE)
-            .display_columns(["target_account", "share"]),
+            .logical_type("kind", super::periods::balance_carry_forward::CARRY_FORWARD_LINE_KIND_TYPE)
+            .logical_type("group_by", super::periods::balance_carry_forward::CARRY_FORWARD_GROUP_BY_TYPE)
+            .logical_type("take", super::periods::balance_carry_forward::CARRY_FORWARD_TAKE_TYPE)
+            .logical_type("when_sign", super::periods::balance_carry_forward::CARRY_FORWARD_WHEN_TYPE)
+            .logical_type("target_mode", super::periods::balance_carry_forward::CARRY_FORWARD_TARGET_MODE_TYPE)
+            .display_columns(["label", "target_account"]),
+        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_CONDITIONS)
+            .columns(["line_id", "attribute", "operator", "value"])
+            .catalog_managed()
+            .link("line_id", super::periods::balance_carry_forward::CARRY_FORWARD_LINES, "line_version")
+            .logical_type("attribute", super::periods::balance_carry_forward::CARRY_FORWARD_ATTRIBUTE_TYPE)
+            .logical_type("operator", super::periods::balance_carry_forward::CARRY_FORWARD_OPERATOR_TYPE)
+            .display_columns(["attribute", "operator", "value"]),
+        ExposedTable::shared(super::periods::balance_carry_forward::CARRY_FORWARD_ALLOCATIONS)
+            .columns([
+                "transfer_id", "line_id", "source_account", "source_amount", "share",
+                "target_account", "amount", "quantity", "quantity_currency",
+            ])
+            .created_at("stored_at")
+            .display_by("target_account"),
         ExposedTable::shared("accounting_transfer_policy_history")
             .columns(["policy", "changed_by", "changed_at"]).created_at("changed_at"),
         ExposedTable::shared(super::periods::profit_loss_setup::TABLE)
