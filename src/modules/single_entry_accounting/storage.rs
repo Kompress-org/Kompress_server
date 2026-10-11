@@ -8,6 +8,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::model::{self, StoredChoice};
+use super::posting::{self, Line, Target};
 use crate::column_types::stored_decimal;
 
 pub(super) async fn profile(connection: &mut PgConnection, name: &str) -> Result<i64, Status> {
@@ -196,9 +197,10 @@ pub(super) async fn cash_account(
 ) -> Result<api::CashAccount, Status> {
     let row = sqlx::query(
         "SELECT account.id, account.name, account.kind, account.currency, account.iban, account.statement_item,
-                COALESCE(SUM(entry.amount), 0) AS balance, COALESCE(SUM(entry.amount_eur), 0) AS balance_eur
-         FROM single_entry_cash_accounts account LEFT JOIN single_entry_journal entry
-           ON entry.schema_id = account.schema_id AND entry.cash_account_id = account.id AND ($3::DATE IS NULL OR entry.booked_on <= $3)
+                COALESCE(SUM(line.amount), 0) AS balance, COALESCE(SUM(line.amount_eur), 0) AS balance_eur
+         FROM single_entry_cash_accounts account
+         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+           ON line.schema_id = account.schema_id AND line.cash_account_id = account.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
          WHERE account.schema_id = $1 AND account.id = $2 GROUP BY account.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Cash or bank account not found"))?;
@@ -214,53 +216,104 @@ pub(super) async fn cash_account(
     })
 }
 
-pub(super) async fn entry(
+/// The lines of a posting as the engine reads them.
+pub(super) async fn lines(
+    connection: &mut PgConnection,
+    schema: i64,
+    posting_id: i64,
+) -> Result<Vec<Line>, Status> {
+    let rows = sqlx::query(
+        "SELECT line.cash_account_id, line.transfer_reference, line.obligation_id, line.register_item_id, line.category,
+                line.amount, line.amount_eur, line.quantity, COALESCE(account.currency, obligation.currency, 'EUR') AS currency
+         FROM single_entry_posting_lines line
+         LEFT JOIN single_entry_cash_accounts account ON account.schema_id = line.schema_id AND account.id = line.cash_account_id
+         LEFT JOIN single_entry_obligations obligation ON obligation.schema_id = line.schema_id AND obligation.id = line.obligation_id
+         WHERE line.schema_id = $1 AND line.posting_id = $2 ORDER BY line.id",
+    ).bind(schema).bind(posting_id).fetch_all(connection).await.map_err(crate::error::internal)?;
+    rows.iter().map(|row| {
+        let target = match (
+            field::<Option<i64>>(row, "cash_account_id")?,
+            field::<Option<String>>(row, "transfer_reference")?,
+            field::<Option<i64>>(row, "obligation_id")?,
+            field::<Option<i64>>(row, "register_item_id")?,
+            field::<Option<String>>(row, "category")?,
+        ) {
+            (Some(id), None, None, None, None) => Target::Cash(id),
+            (None, Some(reference), None, None, None) => Target::Transit(reference),
+            (None, None, Some(id), None, None) => Target::Obligation(id),
+            (None, None, None, Some(id), None) => Target::Register(id),
+            (None, None, None, None, Some(category)) => Target::Category(api::TaxCategory::from_storage(&category)?),
+            _ => return Err(Status::data_loss("A single-entry posting line has no single target")),
+        };
+        let mut line = Line::new(target, amount(row, "amount_eur")?)?;
+        let currency: String = field(row, "currency")?;
+        if currency != "EUR" {
+            line = line.with_foreign(&currency, amount(row, "amount")?)?;
+        }
+        if let Some(quantity) = stored_decimal::read_optional(row, "quantity").map_err(crate::error::internal)? {
+            line = line.with_quantity(quantity)?;
+        }
+        Ok(line)
+    }).collect()
+}
+
+pub(super) fn line_to_proto(line: &Line) -> api::PostingLine {
+    let mut result = api::PostingLine {
+        amount_eur: line.amount_eur().normalize().to_string(),
+        amount: line.foreign().map(|foreign| foreign.amount.normalize().to_string()).unwrap_or_default(),
+        quantity: line.quantity().map(|quantity| quantity.normalize().to_string()).unwrap_or_default(),
+        ..Default::default()
+    };
+    match line.target() {
+        Target::Cash(id) => { result.target = api::LineTarget::CashAccount as i32; result.item_id = id.to_string(); }
+        Target::Transit(reference) => { result.target = api::LineTarget::Transit as i32; result.transfer_reference = reference.clone(); }
+        Target::Obligation(id) => { result.target = api::LineTarget::Obligation as i32; result.item_id = id.to_string(); }
+        Target::Register(id) => { result.target = api::LineTarget::RegisterItem as i32; result.item_id = id.to_string(); }
+        Target::Category(category) => { result.target = api::LineTarget::TaxCategory as i32; result.category = *category as i32; }
+    }
+    result
+}
+
+pub(super) async fn posting(
     connection: &mut PgConnection,
     schema: i64,
     id: i64,
-) -> Result<api::JournalEntry, Status> {
-    let row = sqlx::query("SELECT * FROM single_entry_journal WHERE schema_id = $1 AND id = $2")
+) -> Result<api::Posting, Status> {
+    let row = sqlx::query("SELECT * FROM single_entry_postings WHERE schema_id = $1 AND id = $2")
         .bind(schema)
         .bind(id)
         .fetch_optional(&mut *connection)
         .await
         .map_err(crate::error::internal)?
-        .ok_or_else(|| Status::not_found("Cash-journal entry not found"))?;
-    let allocations = sqlx::query("SELECT category, amount_eur FROM single_entry_allocations WHERE schema_id = $1 AND entry_id = $2 ORDER BY id")
-        .bind(schema).bind(id).fetch_all(connection).await.map_err(crate::error::internal)?.iter().map(|row| {
-            Ok(api::Allocation { category: api::TaxCategory::from_storage(&field::<String>(row, "category")?)? as i32, amount_eur: amount_text(row, "amount_eur")? })
-        }).collect::<Result<Vec<_>, Status>>()?;
-    Ok(api::JournalEntry {
+        .ok_or_else(|| Status::not_found("Single-entry posting not found"))?;
+    let lines = lines(connection, schema, id).await?;
+    Ok(api::Posting {
         id: id.to_string(),
         period_id: id_text(&row, "period_id")?,
         booked_on: date_text(&row, "booked_on")?,
         document_number: field(&row, "document_number")?,
         description: field(&row, "description")?,
-        kind: api::EntryKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
-        cash_account_id: optional_id_text(&row, "cash_account_id")?,
-        amount: amount_text(&row, "amount")?,
-        amount_eur: amount_text(&row, "amount_eur")?,
-        exchange_rate: amount_text(&row, "exchange_rate")?,
+        kind: posting::Kind::from_storage(&field::<String>(&row, "kind")?)?.to_api() as i32,
+        lines: lines.iter().map(line_to_proto).collect(),
+        exchange_rate: stored_decimal::read_optional(&row, "exchange_rate").map_err(crate::error::internal)?
+            .map(|rate| rate.normalize().to_string()).unwrap_or_default(),
         exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
-        allocations,
-        transfer_reference: field(&row, "transfer_reference")?,
-        reverses_entry_id: optional_id_text(&row, "reverses_entry_id")?,
-        obligation_id: optional_id_text(&row, "obligation_id")?,
+        reverses_posting_id: optional_id_text(&row, "reverses_posting_id")?,
+        closes_posting_id: optional_id_text(&row, "closes_posting_id")?,
         source: source(&row)?,
         created_at: timestamp_text(&row, "created_at")?,
-        closes_entry_id: optional_id_text(&row, "closes_entry_id")?,
     })
 }
 
-/// The closing operation booked for a settlement, or the reversal of that
-/// closing operation when `id` reverses the settlement.
+/// The closing operation that completes posting `id`, or the reversal of that
+/// closing operation when `id` reverses the posting it completes.
 pub(super) async fn linked_closing(connection: &mut PgConnection, schema: i64, id: &str) -> Result<Option<String>, Status> {
     let linked: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM single_entry_journal WHERE schema_id = $1 AND (closes_entry_id = $2
-             OR reverses_entry_id IN (SELECT closing.id FROM single_entry_journal closing JOIN single_entry_journal reversal
-                 ON reversal.schema_id = closing.schema_id AND reversal.reverses_entry_id = closing.closes_entry_id
+        "SELECT id FROM single_entry_postings WHERE schema_id = $1 AND (closes_posting_id = $2
+             OR reverses_posting_id IN (SELECT closing.id FROM single_entry_postings closing JOIN single_entry_postings reversal
+                 ON reversal.schema_id = closing.schema_id AND reversal.reverses_posting_id = closing.closes_posting_id
                  WHERE closing.schema_id = $1 AND reversal.id = $2))",
-    ).bind(schema).bind(model::id(id, "entry")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
+    ).bind(schema).bind(model::id(id, "posting")?).fetch_optional(connection).await.map_err(crate::error::internal)?;
     Ok(linked.map(|id| id.to_string()))
 }
 
@@ -271,17 +324,11 @@ pub(super) async fn obligation(
     as_of: Option<Date>,
 ) -> Result<api::Obligation, Status> {
     let row = sqlx::query(
-        "SELECT obligation.*, obligation.amount - COALESCE(paid.amount, 0) AS outstanding,
-                obligation.amount_eur + COALESCE(valuation.amount_eur, 0) - COALESCE(paid.amount_eur, 0) AS outstanding_eur
-         FROM single_entry_obligations obligation LEFT JOIN LATERAL (
-             SELECT SUM(entry.obligation_amount) AS amount, SUM(entry.obligation_amount_eur) AS amount_eur
-             FROM single_entry_journal entry WHERE entry.schema_id = obligation.schema_id AND entry.obligation_id = obligation.id
-               AND ($3::DATE IS NULL OR entry.booked_on <= $3)
-         ) paid ON TRUE LEFT JOIN LATERAL (
-             SELECT SUM(value_change_eur) AS amount_eur FROM single_entry_obligation_valuations valuation
-             WHERE valuation.schema_id = obligation.schema_id AND valuation.obligation_id = obligation.id
-               AND ($3::DATE IS NULL OR valuation.effective_on <= $3)
-         ) valuation ON TRUE WHERE obligation.schema_id = $1 AND obligation.id = $2",
+        "SELECT obligation.*, COALESCE(SUM(line.amount), 0) AS outstanding, COALESCE(SUM(line.amount_eur), 0) AS outstanding_eur
+         FROM single_entry_obligations obligation
+         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+           ON line.schema_id = obligation.schema_id AND line.obligation_id = obligation.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
+         WHERE obligation.schema_id = $1 AND obligation.id = $2 GROUP BY obligation.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Receivable or payable not found"))?;
     Ok(api::Obligation {
@@ -294,18 +341,11 @@ pub(super) async fn obligation(
         due_on: date_text(&row, "due_on")?,
         description: field(&row, "description")?,
         currency: field(&row, "currency")?,
-        amount: amount_text(&row, "amount")?,
-        amount_eur: amount_text(&row, "amount_eur")?,
         outstanding: amount_text(&row, "outstanding")?,
         outstanding_eur: amount_text(&row, "outstanding_eur")?,
         statement_item: field(&row, "statement_item")?,
-        opening_period_id: optional_id_text(&row, "opening_period_id")?,
         classification: api::ObligationClass::from_storage(&field::<String>(&row, "classification")?)? as i32,
-        allocations: serde_json::from_value(field(&row, "allocations")?)
-            .map_err(crate::error::internal)?,
         source: source(&row)?,
-        exchange_rate: amount_text(&row, "exchange_rate")?,
-        exchange_rate_evidence: field(&row, "exchange_rate_evidence")?,
     })
 }
 
@@ -317,9 +357,10 @@ pub(super) async fn register_item(
 ) -> Result<api::RegisterItem, Status> {
     let row = sqlx::query(
         "SELECT item.id, item.kind, item.name, item.reference, item.description, item.quantity_unit,
-                COALESCE(SUM(movement.quantity_change), 0) AS quantity, COALESCE(SUM(movement.value_change_eur), 0) AS value_eur
-         FROM single_entry_register_items item LEFT JOIN single_entry_register_movements movement
-           ON movement.schema_id = item.schema_id AND movement.item_id = item.id AND ($3::DATE IS NULL OR movement.effective_on <= $3)
+                COALESCE(SUM(line.quantity), 0) AS quantity, COALESCE(SUM(line.amount_eur), 0) AS value_eur
+         FROM single_entry_register_items item
+         LEFT JOIN (single_entry_posting_lines line JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id)
+           ON line.schema_id = item.schema_id AND line.register_item_id = item.id AND ($3::DATE IS NULL OR posting.booked_on <= $3)
          WHERE item.schema_id = $1 AND item.id = $2 GROUP BY item.id",
     ).bind(schema).bind(id).bind(as_of.map(|date| date.to_sqlx())).fetch_optional(connection).await.map_err(crate::error::internal)?
         .ok_or_else(|| Status::not_found("Auxiliary register item not found"))?;
@@ -335,35 +376,6 @@ pub(super) async fn register_item(
     })
 }
 
-pub(super) async fn register_movement(
-    connection: &mut PgConnection,
-    schema: i64,
-    id: i64,
-) -> Result<api::RegisterMovement, Status> {
-    let row = sqlx::query(
-        "SELECT * FROM single_entry_register_movements WHERE schema_id = $1 AND id = $2",
-    )
-    .bind(schema)
-    .bind(id)
-    .fetch_optional(connection)
-    .await
-    .map_err(crate::error::internal)?
-    .ok_or_else(|| Status::not_found("Auxiliary register movement not found"))?;
-    Ok(api::RegisterMovement {
-        id: id.to_string(),
-        item_id: id_text(&row, "item_id")?,
-        period_id: id_text(&row, "period_id")?,
-        effective_on: date_text(&row, "effective_on")?,
-        kind: api::RegisterMovementKind::from_storage(&field::<String>(&row, "kind")?)? as i32,
-        quantity_change: amount_text(&row, "quantity_change")?,
-        value_change_eur: amount_text(&row, "value_change_eur")?,
-        document_number: field(&row, "document_number")?,
-        reason: field(&row, "reason")?,
-        journal_entry_id: optional_id_text(&row, "journal_entry_id")?,
-        source: source(&row)?,
-    })
-}
-
 pub(super) fn fingerprint(value: &impl serde::Serialize) -> Result<String, Status> {
     Ok(format!(
         "{:x}",
@@ -373,22 +385,18 @@ pub(super) fn fingerprint(value: &impl serde::Serialize) -> Result<String, Statu
 
 #[derive(Clone, Copy)]
 pub(super) enum Operation {
-    PostEntry,
-    ReverseEntry,
-    SettleObligation,
-    RevalueObligation,
-    PostRegisterMovement,
+    Post,
+    Reverse,
+    Revalue,
     SaveInventoryCount,
 }
 
 impl Operation {
     fn storage(self) -> &'static str {
         match self {
-            Self::PostEntry => "post_entry",
-            Self::ReverseEntry => "reverse_entry",
-            Self::SettleObligation => "settle_obligation",
-            Self::RevalueObligation => "revalue_obligation",
-            Self::PostRegisterMovement => "post_register_movement",
+            Self::Post => "post",
+            Self::Reverse => "reverse",
+            Self::Revalue => "revalue",
             Self::SaveInventoryCount => "save_inventory_count",
         }
     }

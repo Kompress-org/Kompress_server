@@ -194,73 +194,77 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         Ok(Response::new(result))
     }
 
-    async fn post_entry(
+    async fn post(
         &self,
-        request: Request<api::PostEntryRequest>,
-    ) -> Result<Response<api::JournalEntry>, Status> {
+        request: Request<api::PostRequest>,
+    ) -> Result<Response<api::Posting>, Status> {
         let (role, actor) = self
             .authorize(
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_journal", action::READ),
-                    ("single_entry_journal", action::INSERT),
-                    ("single_entry_cash_accounts", action::READ),
-                    ("single_entry_periods", action::READ),
+                    ("single_entry_postings", action::READ),
+                    ("single_entry_postings", action::INSERT),
                 ],
             )
             .await?;
+        self.read_books(&role, &request.get_ref().profile_name).await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = journal::post(&mut tx, schema, &role, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_journal", &result.id)]).await?;
+        finish(tx, &profile, &[("single_entry_postings", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
-    async fn reverse_entry(
+    async fn reverse(
         &self,
-        request: Request<api::ReverseEntryRequest>,
-    ) -> Result<Response<api::JournalEntry>, Status> {
+        request: Request<api::ReverseRequest>,
+    ) -> Result<Response<api::Posting>, Status> {
         let (role, actor) = self
             .authorize(
                 &request,
                 &request.get_ref().profile_name,
                 &[
-                    ("single_entry_journal", action::READ),
-                    ("single_entry_journal", action::INSERT),
-                    ("single_entry_cash_accounts", action::READ),
-                    ("single_entry_periods", action::READ),
+                    ("single_entry_postings", action::READ),
+                    ("single_entry_postings", action::INSERT),
                 ],
             )
             .await?;
+        self.read_books(&role, &request.get_ref().profile_name).await?;
         let input = request.into_inner();
         let profile = input.profile_name.clone();
         let (mut tx, schema) = self.begin(&profile).await?;
-        let original =
-            storage::entry(&mut tx, schema, model::id(&input.entry_id, "entry")?).await?;
-        if !original.obligation_id.is_empty() {
-            for operation in [action::READ, action::UPDATE] {
-                rbac::authorize_table_for_role(
-                    &self.db_pool,
-                    &role,
-                    &profile,
-                    "single_entry_obligations",
-                    operation,
-                )
-                .await?;
-            }
-        }
         let result = journal::reverse(&mut tx, schema, actor, input).await?;
         let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
-        let mut changes = vec![("single_entry_journal", result.id.as_str())];
-        if !result.obligation_id.is_empty() {
-            changes.push(("single_entry_obligations", &result.obligation_id));
-        }
+        let mut changes = vec![("single_entry_postings", result.id.as_str())];
         if let Some(linked) = &linked {
-            changes.push(("single_entry_journal", linked));
+            changes.push(("single_entry_postings", linked));
         }
         finish(tx, &profile, &changes).await?;
+        Ok(Response::new(result))
+    }
+
+    async fn revalue(
+        &self,
+        request: Request<api::RevalueRequest>,
+    ) -> Result<Response<api::Posting>, Status> {
+        let (role, actor) = self
+            .authorize(
+                &request,
+                &request.get_ref().profile_name,
+                &[
+                    ("single_entry_postings", action::READ),
+                    ("single_entry_postings", action::INSERT),
+                ],
+            )
+            .await?;
+        self.read_books(&role, &request.get_ref().profile_name).await?;
+        let input = request.into_inner();
+        let profile = input.profile_name.clone();
+        let (mut tx, schema) = self.begin(&profile).await?;
+        let result = closing::revalue(&mut tx, schema, actor, input).await?;
+        finish(tx, &profile, &[("single_entry_postings", &result.id)]).await?;
         Ok(Response::new(result))
     }
 
@@ -286,75 +290,28 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                 ],
             )
             .await?;
+        if request.get_ref().posting.is_some() {
+            self.read_books(&role, &request.get_ref().profile_name).await?;
+            rbac::authorize_table_for_role(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                "single_entry_postings",
+                action::INSERT,
+            )
+            .await?;
+        }
         let input = request.into_inner();
         let profile = input.profile_name.clone();
+        let posted = input.posting.is_some();
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = obligations::save(&mut tx, schema, &role, actor, input).await?;
-        finish(tx, &profile, &[("single_entry_obligations", &result.id)]).await?;
-        Ok(Response::new(result))
-    }
-
-    async fn settle_obligation(
-        &self,
-        request: Request<api::SettleObligationRequest>,
-    ) -> Result<Response<api::JournalEntry>, Status> {
-        let (role, actor) = self
-            .authorize(
-                &request,
-                &request.get_ref().profile_name,
-                &[
-                    ("single_entry_obligations", action::READ),
-                    ("single_entry_obligations", action::UPDATE),
-                    ("single_entry_journal", action::INSERT),
-                    ("single_entry_journal", action::READ),
-                    ("single_entry_cash_accounts", action::READ),
-                    ("single_entry_periods", action::READ),
-                ],
-            )
-            .await?;
-        let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = obligations::settle(&mut tx, schema, &role, actor, input).await?;
-        let linked = storage::linked_closing(&mut tx, schema, &result.id).await?;
-        let mut changes = vec![
-            ("single_entry_obligations", result.obligation_id.as_str()),
-            ("single_entry_journal", &result.id),
-        ];
-        if let Some(linked) = &linked {
-            changes.push(("single_entry_journal", linked));
+        if posted {
+            // The posting recorded with a new obligation is reindexed with its table.
+            crate::search::enqueue_table_search_reindex(&mut tx, &profile, "single_entry_postings")
+                .await
+                .map_err(crate::error::internal)?;
         }
-        finish(tx, &profile, &changes).await?;
-        Ok(Response::new(result))
-    }
-
-    async fn revalue_obligation(
-        &self,
-        request: Request<api::RevalueObligationRequest>,
-    ) -> Result<Response<api::Obligation>, Status> {
-        let (_, actor) = self
-            .authorize(
-                &request,
-                &request.get_ref().profile_name,
-                &[
-                    ("single_entry_obligations", action::READ),
-                    ("single_entry_obligations", action::UPDATE),
-                    ("single_entry_obligation_valuations", action::INSERT),
-                    ("single_entry_periods", action::READ),
-                ],
-            )
-            .await?;
-        let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = closing::revalue_obligation(&mut tx, schema, actor, input).await?;
-        crate::search::enqueue_table_search_reindex(
-            &mut tx,
-            &profile,
-            "single_entry_obligation_valuations",
-        )
-        .await
-        .map_err(crate::error::internal)?;
         finish(tx, &profile, &[("single_entry_obligations", &result.id)]).await?;
         Ok(Response::new(result))
     }
@@ -384,46 +341,6 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
         let (mut tx, schema) = self.begin(&profile).await?;
         let result = books::save_register_item(&mut tx, schema, input).await?;
         finish(tx, &profile, &[("single_entry_register_items", &result.id)]).await?;
-        Ok(Response::new(result))
-    }
-
-    async fn post_register_movement(
-        &self,
-        request: Request<api::PostRegisterMovementRequest>,
-    ) -> Result<Response<api::RegisterMovement>, Status> {
-        let (role, actor) = self
-            .authorize(
-                &request,
-                &request.get_ref().profile_name,
-                &[
-                    ("single_entry_register_items", action::READ),
-                    ("single_entry_register_movements", action::READ),
-                    ("single_entry_register_movements", action::INSERT),
-                    ("single_entry_periods", action::READ),
-                ],
-            )
-            .await?;
-        if !request.get_ref().closing_allocations.is_empty() {
-            for operation in [action::READ, action::INSERT] {
-                rbac::authorize_table_for_role(
-                    &self.db_pool,
-                    &role,
-                    &request.get_ref().profile_name,
-                    "single_entry_journal",
-                    operation,
-                )
-                .await?;
-            }
-        }
-        let input = request.into_inner();
-        let profile = input.profile_name.clone();
-        let (mut tx, schema) = self.begin(&profile).await?;
-        let result = books::post_register_movement(&mut tx, schema, &role, actor, input).await?;
-        let mut changes = vec![("single_entry_register_movements", result.id.as_str())];
-        if !result.journal_entry_id.is_empty() {
-            changes.push(("single_entry_journal", &result.journal_entry_id));
-        }
-        finish(tx, &profile, &changes).await?;
         Ok(Response::new(result))
     }
 
@@ -501,7 +418,7 @@ impl SingleEntryAccounting for SingleEntryAccountingService {
                     ("single_entry_inventory_counts", action::READ),
                     ("single_entry_inventory_counts", action::INSERT),
                     ("single_entry_register_items", action::READ),
-                    ("single_entry_register_movements", action::READ),
+                    ("single_entry_postings", action::READ),
                     ("single_entry_periods", action::READ),
                 ],
             )

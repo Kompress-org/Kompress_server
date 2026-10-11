@@ -1,19 +1,26 @@
 use common::proto::komp_ac::single_entry_accounting as api;
+use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use tonic::Status;
 use uuid::Uuid;
 
-use super::model::{self, Entry, StoredChoice};
-use super::storage::{self, Operation, RequestKey, Source};
+use super::model::{self, StoredChoice};
+use super::posting::{Kind, Line, Plan, Posting, Target};
+use super::storage::{self, Operation, Period, RequestKey, Source};
 
-#[derive(Default)]
-pub(super) struct Settlement {
-    pub obligation_id: Option<i64>,
-    pub amount: Decimal,
-    pub amount_eur: Decimal,
-    pub allocations: Vec<api::Allocation>,
+/// The header of a posting the engine writes.
+pub(super) struct Header {
+    pub period_id: i64,
+    pub booked_on: Date,
+    pub document_number: String,
+    pub description: String,
+    pub kind: Kind,
+    pub exchange_rate: Option<Decimal>,
+    pub exchange_rate_evidence: String,
+    pub reverses: Option<i64>,
+    pub closes: Option<i64>,
 }
 
 pub(super) async fn post(
@@ -21,191 +28,386 @@ pub(super) async fn post(
     schema: i64,
     role: &str,
     actor: Uuid,
-    request: api::PostEntryRequest,
-) -> Result<api::JournalEntry, Status> {
-    let key = RequestKey::new(&request.request_key, Operation::PostEntry, &request, actor)?;
+    request: api::PostRequest,
+) -> Result<api::Posting, Status> {
+    let key = RequestKey::new(&request.request_key, Operation::Post, &request, actor)?;
     if let Some(id) = key.existing(connection, schema).await? {
-        return storage::entry(connection, schema, id).await;
+        return storage::posting(connection, schema, id).await;
     }
     let input = request
-        .entry
-        .ok_or_else(|| Status::invalid_argument("An entry is required"))?;
-    if !input.obligation_id.is_empty() || input.kind == api::EntryKind::NoncashSettlement as i32 {
-        return Err(Status::invalid_argument(
-            "Use the settlement operation to pay a receivable or payable",
-        ));
-    }
-    let entry = prepare(connection, schema, &input).await?;
-    let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
-    let id = insert(
-        connection,
-        schema,
-        actor,
-        &entry,
-        source,
-        None,
-        &Settlement::default(),
-    )
-    .await?;
+        .posting
+        .ok_or_else(|| Status::invalid_argument("A posting is required"))?;
+    let id = record(connection, schema, role, actor, &input, None).await?;
     key.complete(connection, schema, id).await?;
-    storage::entry(connection, schema, id).await
+    storage::posting(connection, schema, id).await
 }
 
-pub(super) async fn prepare(
+/// Validates and writes an ordinary, opening or closing posting. Obligation
+/// lines without an item id refer to `new_obligation`, the receivable or
+/// payable recorded together with the posting.
+pub(super) async fn record(
     connection: &mut PgConnection,
     schema: i64,
-    input: &api::JournalEntry,
-) -> Result<Entry, Status> {
+    role: &str,
+    actor: Uuid,
+    input: &api::Posting,
+    new_obligation: Option<i64>,
+) -> Result<i64, Status> {
+    let kind = Kind::from_api(model::choice(input.kind, "posting kind")?)?;
+    if matches!(kind, Kind::Revaluation | Kind::Reversal)
+        || !input.id.is_empty()
+        || !input.created_at.is_empty()
+        || !input.reverses_posting_id.is_empty()
+        || !input.exchange_rate.is_empty()
+    {
+        return Err(Status::invalid_argument(
+            "Use the correction and closing-rate valuation operations for reversals and revaluations",
+        ));
+    }
     let period =
         storage::open_period(connection, schema, model::id(&input.period_id, "period")?).await?;
-    let account = match model::optional_id(&input.cash_account_id, "cash account")? {
-        Some(id) => {
-            Some(storage::cash_account(connection, schema, id, Some(period.ends_on)).await?)
-        }
-        None => None,
+    let booked_on = model::date(&input.booked_on, "booking date")?;
+    if booked_on < period.starts_on || booked_on > period.ends_on {
+        return Err(Status::invalid_argument(
+            "The booking date is outside the selected period",
+        ));
+    }
+    let mut lines = Vec::with_capacity(input.lines.len());
+    for line in &input.lines {
+        lines.push(line_from_api(connection, schema, line, new_obligation).await?);
+    }
+    let posting = Plan::new(lines).validate(kind)?;
+    let foreign = posting.lines().iter().any(|line| line.foreign().is_some());
+    let header = Header {
+        period_id: period.id,
+        booked_on,
+        document_number: model::text(&input.document_number, "document number", true, 256)?,
+        description: model::text(&input.description, "description", true, 4096)?,
+        kind,
+        exchange_rate: None,
+        exchange_rate_evidence: model::text(
+            &input.exchange_rate_evidence,
+            "exchange-rate evidence",
+            foreign,
+            4096,
+        )?,
+        reverses: None,
+        closes: model::optional_id(&input.closes_posting_id, "completed posting")?,
     };
-    let entry = Entry::parse(
-        input,
-        account
-            .as_ref()
-            .map_or("EUR", |account| account.currency.as_str()),
-        period.starts_on,
-        period.ends_on,
-    )?;
-    if entry.kind == api::EntryKind::OpeningBalance {
-        let previous: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
-            .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        let opened: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM single_entry_journal entry WHERE entry.schema_id = $1 AND entry.cash_account_id = $2 AND entry.kind = 'opening_balance'
-                AND NOT EXISTS (SELECT 1 FROM single_entry_journal reversal WHERE reversal.schema_id = entry.schema_id AND reversal.reverses_entry_id = entry.id))",
-        ).bind(schema).bind(entry.cash_account_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        if previous || opened {
-            return Err(Status::failed_precondition(
-                "Opening balances are entered once in the initial period; later periods carry existing balances forward",
-            ));
+    match kind {
+        Kind::Opening => opening(connection, schema, &period, &posting).await?,
+        Kind::Closing => {
+            // A closing operation belongs to the closing date (§ 8(4) of the decree).
+            if booked_on != period.ends_on {
+                return Err(Status::invalid_argument(
+                    "A closing operation is booked on the period's closing date",
+                ));
+            }
+            if let Some(closes) = header.closes {
+                completes(connection, schema, closes, period.ends_on).await?;
+            }
+        }
+        _ => {}
+    }
+    if header.closes.is_some() && kind != Kind::Closing {
+        return Err(Status::invalid_argument(
+            "Only a closing operation completes another posting",
+        ));
+    }
+    for line in posting.lines() {
+        if let Target::Obligation(id) = line.target() {
+            let issued = model::date(
+                &storage::obligation(connection, schema, *id, None).await?.issued_on,
+                "issue date",
+            )?;
+            if kind == Kind::Opening && issued >= period.starts_on {
+                return Err(Status::invalid_argument(
+                    "An opening receivable or payable must predate the initial period",
+                ));
+            }
+            if kind != Kind::Opening && booked_on < issued {
+                return Err(Status::invalid_argument(
+                    "A posting cannot precede its receivable or payable",
+                ));
+            }
         }
     }
-    if entry.kind == api::EntryKind::OpeningTransfer {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)
-                 OR EXISTS (SELECT 1 FROM single_entry_journal entry WHERE entry.schema_id = $1 AND entry.kind = 'opening_transfer'
-                     AND entry.transfer_reference = $3
-                     AND NOT EXISTS (SELECT 1 FROM single_entry_journal reversal WHERE reversal.schema_id = entry.schema_id AND reversal.reverses_entry_id = entry.id))",
-        ).bind(schema).bind(period.starts_on.to_sqlx()).bind(&entry.transfer_reference)
-            .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-        if exists { return Err(Status::failed_precondition("Enter each opening transfer once in the initial period; use a reversal to correct it")); }
+    let source = storage::validate_source(connection, schema, role, input.source.as_ref()).await?;
+    insert(connection, schema, actor, &header, &posting, source).await
+}
+
+async fn line_from_api(
+    connection: &mut PgConnection,
+    schema: i64,
+    input: &api::PostingLine,
+    new_obligation: Option<i64>,
+) -> Result<Line, Status> {
+    use api::LineTarget;
+    let target: LineTarget = model::choice(input.target, "line target")?;
+    let has_item = matches!(
+        target,
+        LineTarget::CashAccount | LineTarget::Obligation | LineTarget::RegisterItem
+    );
+    if (!has_item && !input.item_id.is_empty())
+        || (target != LineTarget::Transit && !input.transfer_reference.is_empty())
+        || (target != LineTarget::TaxCategory && input.category != 0)
+    {
+        return Err(Status::invalid_argument(
+            "A posting line names only the book item or tax category it moves",
+        ));
     }
-    if entry.kind == api::EntryKind::CurrencyRevaluation {
-        let account = account
-            .as_ref()
-            .ok_or_else(|| Status::invalid_argument("Select an account to revalue"))?;
-        let expected = model::add(model::converted(
-            model::decimal(&account.balance, "account balance")?,
-            entry.exchange_rate,
-        )?, -model::eur(&account.balance_eur)?)?;
-        if entry.amount_eur != expected {
+    let (target, currency, unit) = match target {
+        LineTarget::CashAccount => {
+            let id = model::id(&input.item_id, "cash account")?;
+            let account = storage::cash_account(connection, schema, id, None).await?;
+            (Target::Cash(id), account.currency, None)
+        }
+        LineTarget::Transit => {
+            let reference =
+                model::text(&input.transfer_reference, "transfer reference", true, 256)?;
+            (Target::Transit(reference), "EUR".into(), None)
+        }
+        LineTarget::Obligation => {
+            let id = match (model::optional_id(&input.item_id, "obligation")?, new_obligation) {
+                (Some(id), _) | (None, Some(id)) => id,
+                (None, None) => {
+                    return Err(Status::invalid_argument("Select a receivable or payable"));
+                }
+            };
+            let obligation = storage::obligation(connection, schema, id, None).await?;
+            (Target::Obligation(id), obligation.currency, None)
+        }
+        LineTarget::RegisterItem => {
+            let id = model::id(&input.item_id, "register item")?;
+            let item = storage::register_item(connection, schema, id, None).await?;
+            (Target::Register(id), "EUR".into(), Some(item.quantity_unit))
+        }
+        LineTarget::TaxCategory => (
+            Target::Category(model::choice(input.category, "tax category")?),
+            "EUR".into(),
+            None,
+        ),
+        LineTarget::Unspecified => {
+            return Err(Status::invalid_argument("Select what the line moves"));
+        }
+    };
+    let amount_eur = model::eur(&input.amount_eur)?;
+    let mut line = Line::new(target, amount_eur)?;
+    if currency != "EUR" {
+        line = line.with_foreign(&currency, model::currency_amount(&input.amount, &currency)?)?;
+    } else if !input.amount.is_empty() && model::eur(&input.amount)? != amount_eur {
+        return Err(Status::invalid_argument(
+            "A EUR line has no separate currency amount",
+        ));
+    }
+    if !input.quantity.is_empty() {
+        let quantity = model::decimal(&input.quantity, "quantity")?;
+        line = line.with_quantity(quantity)?;
+        if unit.is_some_and(|unit| unit.is_empty()) && !quantity.is_zero() {
             return Err(Status::invalid_argument(
-                "The revaluation amount must equal the closing-rate value less the recorded EUR balance",
+                "Specify a quantity unit before recording quantity movements",
             ));
         }
-        let valid_category = if expected > Decimal::ZERO {
-            api::TaxCategory::OtherTaxableIncome
-        } else {
-            api::TaxCategory::OtherDeductibleExpense
+    }
+    Ok(line)
+}
+
+/// The column of a book item's lines and its key.
+enum Item<'a> {
+    Id(&'static str, i64),
+    Reference(&'a str),
+}
+
+impl Item<'_> {
+    fn of(target: &Target) -> Option<Item<'_>> {
+        match target {
+            Target::Cash(id) => Some(Item::Id("cash_account_id", *id)),
+            Target::Transit(reference) => Some(Item::Reference(reference)),
+            Target::Obligation(id) => Some(Item::Id("obligation_id", *id)),
+            Target::Register(id) => Some(Item::Id("register_item_id", *id)),
+            Target::Category(_) => None,
+        }
+    }
+
+    fn column(&self) -> &'static str {
+        match self {
+            Item::Id(column, _) => column,
+            Item::Reference(_) => "transfer_reference",
+        }
+    }
+
+    async fn exists(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+        condition: &str,
+    ) -> Result<bool, Status> {
+        let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM single_entry_posting_lines line
+                 JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+                 WHERE line.schema_id = $1 AND line.{} = $2 AND {condition})",
+            self.column(),
+        )))
+        .bind(schema);
+        let query = match self {
+            Item::Id(_, id) => query.bind(*id),
+            Item::Reference(reference) => query.bind(*reference),
         };
-        if (!expected.is_zero() && (entry.allocations.len() != 1
-            || entry.allocations[0].category != valid_category
-            || entry.allocations[0].amount != expected.abs()))
-            || (expected.is_zero() && !entry.allocations.is_empty())
-        {
-            return Err(Status::invalid_argument(
-                "A currency gain is other taxable income; a currency loss is other deductible expense",
+        query.fetch_one(connection).await.map_err(crate::error::internal)
+    }
+
+    /// Whether the running balance of the item, posting by posting in booking
+    /// order, ever meets `condition` over `amount`, `amount_eur` and `quantity`.
+    async fn ever(
+        &self,
+        connection: &mut PgConnection,
+        schema: i64,
+        condition: &str,
+    ) -> Result<bool, Status> {
+        let query = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT EXISTS (SELECT 1 FROM (
+                 SELECT SUM(SUM(line.amount)) OVER running AS amount, SUM(SUM(line.amount_eur)) OVER running AS amount_eur,
+                        SUM(SUM(COALESCE(line.quantity, 0))) OVER running AS quantity
+                 FROM single_entry_posting_lines line
+                 JOIN single_entry_postings posting ON posting.schema_id = line.schema_id AND posting.id = line.posting_id
+                 WHERE line.schema_id = $1 AND line.{} = $2
+                 GROUP BY posting.booked_on, posting.id
+                 WINDOW running AS (ORDER BY posting.booked_on, posting.id)
+             ) balances WHERE {condition})",
+            self.column(),
+        )))
+        .bind(schema);
+        let query = match self {
+            Item::Id(_, id) => query.bind(*id),
+            Item::Reference(reference) => query.bind(*reference),
+        };
+        query.fetch_one(connection).await.map_err(crate::error::internal)
+    }
+}
+
+/// Opening balances are entered once per book item, on the opening date of
+/// the initial period; later periods carry the books forward.
+async fn opening(
+    connection: &mut PgConnection,
+    schema: i64,
+    period: &Period,
+    posting: &Posting,
+) -> Result<(), Status> {
+    let earlier: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND starts_on < $2)")
+        .bind(schema).bind(period.starts_on.to_sqlx()).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if earlier {
+        return Err(Status::failed_precondition(
+            "Opening balances are entered in the initial period; later periods carry existing balances forward",
+        ));
+    }
+    for line in posting.lines() {
+        let Some(item) = Item::of(line.target()) else { continue };
+        let opened = item.exists(connection, schema,
+            "posting.kind = 'opening' AND NOT EXISTS (SELECT 1 FROM single_entry_postings reversal WHERE reversal.schema_id = posting.schema_id AND reversal.reverses_posting_id = posting.id)",
+        ).await?;
+        if opened {
+            return Err(Status::failed_precondition(
+                "This book item already has an opening balance; reverse it to correct it",
             ));
         }
     }
-    if matches!(
-        entry.kind,
-        api::EntryKind::TransferIn | api::EntryKind::TransferOut
-    ) {
-        let counterparts: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT entry.kind, entry.cash_account_id FROM single_entry_journal entry
-             WHERE entry.schema_id = $1 AND entry.transfer_reference = $2 AND entry.reverses_entry_id IS NULL
-               AND entry.kind IN ('transfer_out', 'transfer_in')
-               AND NOT EXISTS (SELECT 1 FROM single_entry_journal reversal WHERE reversal.schema_id = entry.schema_id AND reversal.reverses_entry_id = entry.id)",
-        ).bind(schema).bind(&entry.transfer_reference).fetch_all(&mut *connection).await.map_err(crate::error::internal)?;
-        if counterparts.len() > 1
-            || counterparts.iter().any(|(kind, account)| {
-                kind == entry.kind.storage() || Some(*account) == entry.cash_account_id
-            })
-        {
-            return Err(Status::invalid_argument(
-                "A transfer reference must identify one outgoing and one incoming movement between different accounts",
-            ));
-        }
+    Ok(())
+}
+
+/// A closing operation may complete an earlier ordinary posting of the period,
+/// such as the tax effect of an offset without cash.
+async fn completes(
+    connection: &mut PgConnection,
+    schema: i64,
+    id: i64,
+    ends_on: Date,
+) -> Result<(), Status> {
+    let original = storage::posting(connection, schema, id).await?;
+    let reversed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
+        .bind(schema).bind(id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
+    if original.kind != api::PostingKind::Ordinary as i32
+        || reversed
+        || model::date(&original.booked_on, "completed posting date")? > ends_on
+    {
+        return Err(Status::invalid_argument(
+            "A closing operation completes an ordinary posting of this or an earlier period that has not been reversed",
+        ));
     }
-    Ok(entry)
+    Ok(())
 }
 
 pub(super) async fn insert(
     connection: &mut PgConnection,
     schema: i64,
     actor: Uuid,
-    entry: &Entry,
+    header: &Header,
+    posting: &Posting,
     source: Option<Source>,
-    reverses: Option<i64>,
-    settlement: &Settlement,
 ) -> Result<i64, Status> {
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO single_entry_journal
-           (schema_id, period_id, booked_on, document_number, description, kind, cash_account_id, amount, amount_eur,
-            exchange_rate, exchange_rate_evidence, transfer_reference, reverses_entry_id, obligation_id,
-            obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision, created_by,
-            closes_entry_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) RETURNING id",
-    ).bind(schema).bind(entry.period_id).bind(entry.booked_on.to_sqlx()).bind(&entry.document_number).bind(&entry.description)
-        .bind(entry.kind.storage()).bind(entry.cash_account_id).bind(entry.amount).bind(entry.amount_eur).bind(entry.exchange_rate)
-        .bind(&entry.exchange_rate_evidence).bind(&entry.transfer_reference).bind(reverses).bind(settlement.obligation_id)
-        .bind(settlement.amount).bind(settlement.amount_eur).bind(serde_json::to_value(&settlement.allocations).map_err(crate::error::internal)?)
+        "INSERT INTO single_entry_postings
+           (schema_id, period_id, booked_on, document_number, description, kind, exchange_rate, exchange_rate_evidence,
+            reverses_posting_id, closes_posting_id, source_table_id, source_record_id, source_revision, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+    ).bind(schema).bind(header.period_id).bind(header.booked_on.to_sqlx()).bind(&header.document_number).bind(&header.description)
+        .bind(header.kind.storage()).bind(header.exchange_rate).bind(&header.exchange_rate_evidence)
+        .bind(header.reverses).bind(header.closes)
         .bind(source.map(|value| value.table)).bind(source.map(|value| value.record)).bind(source.map(|value| value.revision)).bind(actor)
-        .bind(entry.closes_entry_id)
         .fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    for allocation in &entry.allocations {
-        sqlx::query("INSERT INTO single_entry_allocations (schema_id, entry_id, category, amount_eur) VALUES ($1, $2, $3, $4)")
-            .bind(schema).bind(id).bind(allocation.category.storage()).bind(allocation.amount).execute(&mut *connection).await.map_err(crate::error::internal)?;
+    for line in posting.lines() {
+        let (cash, transit, obligation, register, category) = match line.target() {
+            Target::Cash(id) => (Some(*id), None, None, None, None),
+            Target::Transit(reference) => (None, Some(reference.as_str()), None, None, None),
+            Target::Obligation(id) => (None, None, Some(*id), None, None),
+            Target::Register(id) => (None, None, None, Some(*id), None),
+            Target::Category(category) => (None, None, None, None, Some(category.storage())),
+        };
+        let amount = line.foreign().map_or(line.amount_eur(), |foreign| foreign.amount);
+        sqlx::query(
+            "INSERT INTO single_entry_posting_lines
+                 (schema_id, posting_id, cash_account_id, transfer_reference, obligation_id, register_item_id, category, amount, amount_eur, quantity)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+        ).bind(schema).bind(id).bind(cash).bind(transit).bind(obligation).bind(register).bind(category)
+            .bind(amount).bind(line.amount_eur()).bind(line.quantity())
+            .execute(&mut *connection).await.map_err(crate::error::internal)?;
     }
-    if let Some(account) = entry.cash_account_id {
-        guard_cash_balance(connection, schema, account).await?;
-    }
-    if let Some(obligation) = settlement.obligation_id {
-        super::obligations::guard_balance(connection, schema, obligation).await?;
-        sqlx::query("UPDATE single_entry_obligations SET revision = revision + 1 WHERE schema_id = $1 AND id = $2")
-            .bind(schema).bind(obligation).execute(&mut *connection).await.map_err(crate::error::internal)?;
-        super::obligations::record_revision(connection, schema, obligation, actor).await?;
+    let mut guarded: Vec<&Target> = Vec::new();
+    for line in posting.lines() {
+        if !guarded.contains(&line.target()) {
+            guarded.push(line.target());
+            guard(connection, schema, line.target()).await?;
+        }
     }
     Ok(id)
 }
 
-async fn guard_cash_balance(
-    connection: &mut PgConnection,
-    schema: i64,
-    account_id: i64,
-) -> Result<(), Status> {
-    let account = storage::cash_account(connection, schema, account_id, None).await?;
-    if model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
-        != api::CashAccountKind::Cash
-    {
-        return Ok(());
-    }
-    let negative: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM (
-            SELECT SUM(amount) OVER (ORDER BY booked_on, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
-            FROM single_entry_journal WHERE schema_id = $1 AND cash_account_id = $2
-         ) balances WHERE balance < 0)",
-    ).bind(schema).bind(account_id).fetch_one(connection).await.map_err(crate::error::internal)?;
-    if negative {
-        return Err(Status::failed_precondition(
-            "The cash account would have a negative balance; review the opening balance and transaction dates",
-        ));
+/// Book items that cannot fall below zero at any booking date: a cash desk,
+/// a receivable or payable (which also cannot keep a EUR value once its
+/// currency amount is settled) and a register item.
+async fn guard(connection: &mut PgConnection, schema: i64, target: &Target) -> Result<(), Status> {
+    let Some(item) = Item::of(target) else { return Ok(()) };
+    let (condition, message) = match target {
+        Target::Cash(id) => {
+            let account = storage::cash_account(connection, schema, *id, None).await?;
+            if model::choice::<api::CashAccountKind>(account.kind, "cash account kind")?
+                != api::CashAccountKind::Cash
+            {
+                return Ok(());
+            }
+            ("amount < 0", "The cash account would have a negative balance; review the opening balance and transaction dates")
+        }
+        Target::Obligation(_) => (
+            "amount < 0 OR amount_eur < 0 OR (amount = 0 AND amount_eur <> 0)",
+            "This posting would overpay the receivable or payable or leave a EUR value on a settled one; check its date and later postings",
+        ),
+        Target::Register(_) => (
+            "quantity < 0 OR amount_eur < 0",
+            "The posting would create a negative register quantity or value; check its date and later postings",
+        ),
+        Target::Transit(_) | Target::Category(_) => return Ok(()),
+    };
+    if item.ever(connection, schema, condition).await? {
+        return Err(Status::failed_precondition(message));
     }
     Ok(())
 }
@@ -214,69 +416,57 @@ pub(super) async fn reverse(
     connection: &mut PgConnection,
     schema: i64,
     actor: Uuid,
-    request: api::ReverseEntryRequest,
-) -> Result<api::JournalEntry, Status> {
-    let key = RequestKey::new(
-        &request.request_key,
-        Operation::ReverseEntry,
-        &request,
-        actor,
-    )?;
+    request: api::ReverseRequest,
+) -> Result<api::Posting, Status> {
+    let key = RequestKey::new(&request.request_key, Operation::Reverse, &request, actor)?;
     if let Some(id) = key.existing(connection, schema).await? {
-        return storage::entry(connection, schema, id).await;
+        return storage::posting(connection, schema, id).await;
     }
-    let original_id = model::id(&request.entry_id, "entry")?;
-    let original = storage::entry(connection, schema, original_id).await?;
-    if !original.closes_entry_id.is_empty() {
+    let original_id = model::id(&request.posting_id, "posting")?;
+    let original = storage::posting(connection, schema, original_id).await?;
+    if !original.closes_posting_id.is_empty() {
         return Err(Status::failed_precondition(
-            "Reverse the settlement this closing operation belongs to",
+            "Reverse the posting this closing operation completes",
         ));
     }
     let booked_on = model::date(&request.booked_on, "correction date")?;
     let document = model::text(&request.document_number, "correction document number", true, 256)?;
     let reason = model::text(&request.reason, "correction reason", true, 4096)?;
-    let id = reverse_one(connection, schema, actor, original, booked_on, &document, &reason).await?;
-    let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_journal WHERE schema_id = $1 AND closes_entry_id = $2")
+    let id = reverse_one(connection, schema, actor, &original, booked_on, &document, &reason).await?;
+    let closing: Option<i64> = sqlx::query_scalar("SELECT id FROM single_entry_postings WHERE schema_id = $1 AND closes_posting_id = $2")
         .bind(schema).bind(original_id).fetch_optional(&mut *connection).await.map_err(crate::error::internal)?;
     if let Some(closing) = closing {
-        // The closing operation of a reversed settlement is corrected on the
+        // The closing operation of a reversed posting is corrected on the
         // closing date of the period that contains the correction.
         let ends_on = storage::require_open_date(connection, schema, booked_on).await?.ends_on;
-        let closing = storage::entry(connection, schema, closing).await?;
-        reverse_one(connection, schema, actor, closing, ends_on, &document, &reason).await?;
+        let closing = storage::posting(connection, schema, closing).await?;
+        reverse_one(connection, schema, actor, &closing, ends_on, &document, &reason).await?;
     }
     key.complete(connection, schema, id).await?;
-    storage::entry(connection, schema, id).await
+    storage::posting(connection, schema, id).await
 }
 
 async fn reverse_one(
     connection: &mut PgConnection,
     schema: i64,
     actor: Uuid,
-    original: api::JournalEntry,
-    booked_on: jiff::civil::Date,
+    original: &api::Posting,
+    booked_on: Date,
     document: &str,
     reason: &str,
 ) -> Result<i64, Status> {
-    let original_id = model::id(&original.id, "entry")?;
-    let kind: api::EntryKind = model::choice(original.kind, "entry kind")?;
-    if kind == api::EntryKind::Reversal {
+    let original_id = model::id(&original.id, "posting")?;
+    let kind = Kind::from_api(model::choice(original.kind, "posting kind")?)?;
+    if kind == Kind::Reversal {
         return Err(Status::invalid_argument(
             "A reversal cannot itself be reversed",
         ));
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE schema_id = $1 AND reverses_entry_id = $2)")
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1 AND reverses_posting_id = $2)")
         .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
     if exists {
         return Err(Status::failed_precondition(
-            "This entry has already been reversed",
-        ));
-    }
-    let linked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1 AND journal_entry_id = $2)")
-        .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    if linked {
-        return Err(Status::failed_precondition(
-            "Correct this entry through its auxiliary register so the asset value and tax adjustment stay together",
+            "This posting has already been reversed",
         ));
     }
     if booked_on < model::date(&original.booked_on, "original booking date")? {
@@ -285,35 +475,17 @@ async fn reverse_one(
         ));
     }
     let period = storage::require_open_date(connection, schema, booked_on).await?;
-    if matches!(
-        kind,
-        api::EntryKind::ClosingAdjustment | api::EntryKind::CurrencyRevaluation
-    ) && booked_on != period.ends_on
-    {
+    if matches!(kind, Kind::Closing | Kind::Revaluation) && booked_on != period.ends_on {
         return Err(Status::invalid_argument(
             "Correct closing operations on the closing date of an open period",
         ));
     }
-    let row = sqlx::query("SELECT obligation_amount, obligation_amount_eur, obligation_allocations, source_table_id, source_record_id, source_revision FROM single_entry_journal WHERE schema_id = $1 AND id = $2")
-        .bind(schema).bind(original_id).fetch_one(&mut *connection).await.map_err(crate::error::internal)?;
-    let principal: Vec<api::Allocation> =
-        serde_json::from_value(storage::field(&row, "obligation_allocations")?)
-            .map_err(crate::error::internal)?;
-    let settlement = Settlement {
-        obligation_id: model::optional_id(&original.obligation_id, "obligation")?,
-        amount: -storage::amount(&row, "obligation_amount")?,
-        amount_eur: -storage::amount(&row, "obligation_amount_eur")?,
-        allocations: model::allocations(&principal)?
-            .iter()
-            .map(|allocation| {
-                model::Allocation {
-                    category: allocation.category,
-                    amount: -allocation.amount,
-                }
-                .to_proto()
-            })
-            .collect(),
-    };
+    let lines = storage::lines(connection, schema, original_id)
+        .await?
+        .iter()
+        .map(Line::negated)
+        .collect();
+    let posting = Plan::new(lines).validate(Kind::Reversal)?;
     let source = original
         .source
         .as_ref()
@@ -325,36 +497,16 @@ async fn reverse_one(
             })
         })
         .transpose()?;
-    let entry = Entry {
+    let header = Header {
         period_id: period.id,
         booked_on,
         document_number: document.into(),
         description: reason.into(),
-        kind: api::EntryKind::Reversal,
-        cash_account_id: model::optional_id(&original.cash_account_id, "cash account")?,
-        amount: -model::decimal(&original.amount, "original amount")?,
-        amount_eur: -model::eur(&original.amount_eur)?,
-        exchange_rate: model::decimal(&original.exchange_rate, "exchange rate")?,
-        exchange_rate_evidence: original.exchange_rate_evidence,
-        allocations: model::allocations(&original.allocations)?
-            .into_iter()
-            .map(|allocation| model::Allocation {
-                category: allocation.category,
-                amount: -allocation.amount,
-            })
-            .collect(),
-        transfer_reference: original.transfer_reference,
-        closes_entry_id: None,
+        kind: Kind::Reversal,
+        exchange_rate: None,
+        exchange_rate_evidence: original.exchange_rate_evidence.clone(),
+        reverses: Some(original_id),
+        closes: None,
     };
-    let id = insert(
-        connection,
-        schema,
-        actor,
-        &entry,
-        source,
-        Some(original_id),
-        &settlement,
-    )
-    .await?;
-    Ok(id)
+    insert(connection, schema, actor, &header, &posting, source).await
 }

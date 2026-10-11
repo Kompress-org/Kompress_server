@@ -25,7 +25,7 @@ fn accounting_engines_are_individually_selectable_and_mutually_exclusive() {
     assert_eq!(installed.selected(&["accounting".into(), "single_entry_accounting".into()]).err().unwrap().code(), Code::FailedPrecondition);
     let single = installed.selected(&["single_entry_accounting".into()]).unwrap();
     assert!(single.validate_field_types(["account"]).is_err());
-    assert!(single.system_table_policy("single_entry_journal").is_some());
+    assert!(single.system_table_policy("single_entry_postings").is_some());
     assert!(single.system_table_policy("general_ledger").is_none());
     let accounting = installed.selected(&["accounting".into()]).unwrap();
     for name in ["name", "tax_point_date", "account", "debit", "credit"] {

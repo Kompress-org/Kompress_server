@@ -97,9 +97,9 @@ mod single_entry_scenarios {
             })).await.unwrap().into_inner()
         }
 
-        async fn post(&self, input: book::JournalEntry) -> book::JournalEntry {
-            self.service.post_entry(self.request(book::PostEntryRequest {
-                profile_name: self.profile.clone(), request_key: Uuid::new_v4().to_string(), entry: Some(input),
+        async fn post(&self, input: book::Posting) -> book::Posting {
+            self.service.post(self.request(book::PostRequest {
+                profile_name: self.profile.clone(), request_key: Uuid::new_v4().to_string(), posting: Some(input),
             })).await.unwrap().into_inner()
         }
 
@@ -133,15 +133,22 @@ mod single_entry_scenarios {
         }
     }
 
-    fn allocation(category: book::TaxCategory, amount: &str) -> book::Allocation {
-        book::Allocation { category: category as i32, amount_eur: amount.into() }
+    fn category(category: book::TaxCategory, amount: &str) -> book::PostingLine {
+        book::PostingLine { target: book::LineTarget::TaxCategory as i32, category: category as i32, amount_eur: amount.into(), ..Default::default() }
     }
 
-    fn entry(period: &book::Period, date: &str, kind: book::EntryKind, account: &str, amount: &str, allocations: Vec<book::Allocation>) -> book::JournalEntry {
-        book::JournalEntry {
+    fn cash(account: &str, amount: &str) -> book::PostingLine {
+        book::PostingLine { target: book::LineTarget::CashAccount as i32, item_id: account.into(), amount_eur: amount.into(), ..Default::default() }
+    }
+
+    fn transit(reference: &str, amount: &str) -> book::PostingLine {
+        book::PostingLine { target: book::LineTarget::Transit as i32, transfer_reference: reference.into(), amount_eur: amount.into(), ..Default::default() }
+    }
+
+    fn posting(period: &book::Period, date: &str, kind: book::PostingKind, lines: Vec<book::PostingLine>) -> book::Posting {
+        book::Posting {
             period_id: period.id.clone(), booked_on: date.into(), document_number: Uuid::new_v4().to_string(),
-            description: "Scenario accounting document".into(), kind: kind as i32, cash_account_id: account.into(),
-            amount: amount.into(), amount_eur: amount.into(), exchange_rate: "1".into(), allocations, ..Default::default()
+            description: "Scenario accounting document".into(), kind: kind as i32, lines, ..Default::default()
         }
     }
 
@@ -153,11 +160,11 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn refunds_are_corrected_at_closing_and_closed_statements_remain_unchanged() {
-        use book::{EntryKind as E, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
         scenario(|fixture| async move {
         let prior = fixture.period("2025-01-01", "2025-12-31").await;
         let bank = fixture.account("EUR bank", "EUR", S::BankBalances).await;
-        fixture.post(entry(&prior, "2025-06-01", E::Receipt, &bank.id, "100", vec![allocation(T::GoodsSales, "100")])).await;
+        fixture.post(posting(&prior, "2025-06-01", K::Ordinary, vec![cash(&bank.id, "100"), category(T::GoodsSales, "100")])).await;
         let prior_closed = fixture.close(&fixture.preview(&prior).await).await.unwrap();
         assert!(prior_closed.r#final);
         assert_eq!(amount(&prior_closed.income_and_expenses, S::TotalIncome), "100");
@@ -167,15 +174,15 @@ mod single_entry_scenarios {
         })).await.unwrap_err().code(), Code::FailedPrecondition);
 
         let current = fixture.period("2026-01-01", "2026-12-31").await;
-        fixture.post(entry(&current, "2026-02-01", E::Payment, &bank.id, "-40", vec![allocation(T::GoodsSales, "-40")])).await;
-        fixture.post(entry(&current, "2026-02-02", E::Receipt, &bank.id, "20", vec![allocation(T::Services, "-20")])).await;
+        fixture.post(posting(&current, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-40"), category(T::GoodsSales, "-40")])).await;
+        fixture.post(posting(&current, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(T::Services, "-20")])).await;
         let before = fixture.preview(&current).await;
         assert_eq!(amount(&before.income_and_expenses, S::GoodsSales), "-40");
         assert_eq!(amount(&before.income_and_expenses, S::Services), "-20");
         // Explicit accountant-selected closing reclassification for the no-income/no-expense case.
-        fixture.post(entry(&current, "2026-12-31", E::ClosingAdjustment, "", "0", vec![
-            allocation(T::GoodsSales, "40"), allocation(T::OtherDeductibleExpense, "40"),
-            allocation(T::Services, "20"), allocation(T::OtherTaxableIncome, "20"),
+        fixture.post(posting(&current, "2026-12-31", K::Closing, vec![
+            category(T::GoodsSales, "40"), category(T::OtherDeductibleExpense, "40"),
+            category(T::Services, "20"), category(T::OtherTaxableIncome, "20"),
         ])).await;
         assert_eq!(fixture.close(&before).await.unwrap_err().code(), Code::Aborted);
         let closed = fixture.close(&fixture.preview(&current).await).await.unwrap();
@@ -191,13 +198,13 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn negative_categories_close_without_reclassification_and_preserve_signed_amounts() {
-        use book::{EntryKind as E, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
         scenario(|fixture| async move {
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let bank = fixture.account("Bank", "EUR", S::BankBalances).await;
-        fixture.post(entry(&period, "2026-01-02", E::Receipt, &bank.id, "1000", vec![allocation(T::ProductsAndServices, "1000")])).await;
-        fixture.post(entry(&period, "2026-02-01", E::Payment, &bank.id, "-50", vec![allocation(T::GoodsSales, "-50")])).await;
-        fixture.post(entry(&period, "2026-02-02", E::Receipt, &bank.id, "20", vec![allocation(T::Services, "-20")])).await;
+        fixture.post(posting(&period, "2026-01-02", K::Ordinary, vec![cash(&bank.id, "1000"), category(T::ProductsAndServices, "1000")])).await;
+        fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "-50"), category(T::GoodsSales, "-50")])).await;
+        fixture.post(posting(&period, "2026-02-02", K::Ordinary, vec![cash(&bank.id, "20"), category(T::Services, "-20")])).await;
         let preview = fixture.preview(&period).await;
         assert_eq!(amount(&preview.income_and_expenses, S::GoodsSales), "-50");
         assert_eq!(amount(&preview.income_and_expenses, S::Services), "-20");
@@ -218,21 +225,17 @@ mod single_entry_scenarios {
     #[serial_test::serial]
     #[ignore = "Explicit run only: existing harness creates a disposable database via TEST_DATABASE_URL"]
     async fn currencies_transit_comparatives_and_next_year_preserve_separate_balances() {
-        use book::{EntryKind as E, StatementItem as S, TaxCategory as T};
+        use book::{PostingKind as K, StatementItem as S, TaxCategory as T};
         scenario(|fixture| async move {
         let period = fixture.period("2026-01-01", "2026-12-31").await;
         let bank = fixture.account("EUR", "EUR", S::BankBalances).await;
         let usd = fixture.account("USD", "USD", S::BankBalances).await;
         let deposit = fixture.account("Term deposit", "EUR", S::FinancialAssets).await;
-        fixture.post(entry(&period, "2026-01-01", E::OpeningBalance, &bank.id, "1000", vec![])).await;
-        fixture.post(entry(&period, "2026-01-01", E::OpeningBalance, &deposit.id, "500", vec![])).await;
-        fixture.post(book::JournalEntry {
-            amount_eur: "90".into(), exchange_rate: "0.9".into(), exchange_rate_evidence: "Opening valuation document".into(),
-            ..entry(&period, "2026-01-01", E::OpeningBalance, &usd.id, "100", vec![])
+        fixture.post(posting(&period, "2026-01-01", K::Opening, vec![cash(&bank.id, "1000"), cash(&deposit.id, "500")])).await;
+        fixture.post(book::Posting { exchange_rate_evidence: "Opening valuation document".into(),
+            ..posting(&period, "2026-01-01", K::Opening, vec![book::PostingLine { amount: "100".into(), ..cash(&usd.id, "90") }])
         }).await;
-        fixture.post(book::JournalEntry { transfer_reference: "PRIOR-TRANSFER".into(),
-            ..entry(&period, "2026-01-01", E::OpeningTransfer, "", "25", vec![])
-        }).await;
+        fixture.post(posting(&period, "2026-01-01", K::Opening, vec![transit("PRIOR-TRANSFER", "25")])).await;
         let comparison = fixture.service.save_comparatives(fixture.request(book::SaveComparativesRequest {
             profile_name: fixture.profile.clone(), comparatives: Some(book::Comparatives {
                 period_id: period.id.clone(), previous_starts_on: "2025-01-01".into(), previous_ends_on: "2025-12-31".into(),
@@ -250,16 +253,15 @@ mod single_entry_scenarios {
         fixture.service.save_comparatives(fixture.request(omit.clone())).await.unwrap();
         assert_eq!(fixture.service.save_comparatives(fixture.request(omit)).await.unwrap_err().code(), Code::Aborted);
         assert!(fixture.preview(&period).await.assets_and_liabilities.iter().all(|line| line.previous_amount_eur.is_empty()));
-        fixture.post(book::JournalEntry { transfer_reference: "PRIOR-TRANSFER".into(),
-            ..entry(&period, "2026-02-01", E::TransferIn, &bank.id, "25", vec![])
-        }).await;
-        fixture.post(book::JournalEntry { transfer_reference: "YEAR-END".into(),
-            ..entry(&period, "2026-12-31", E::TransferOut, &bank.id, "-100", vec![])
-        }).await;
+        fixture.post(posting(&period, "2026-02-01", K::Ordinary, vec![cash(&bank.id, "25"), transit("PRIOR-TRANSFER", "-25")])).await;
+        fixture.post(posting(&period, "2026-12-31", K::Ordinary, vec![cash(&bank.id, "-100"), transit("YEAR-END", "100")])).await;
         assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
-        fixture.post(book::JournalEntry { amount_eur: "10".into(), exchange_rate_evidence: "Closing rate evidence".into(),
-            ..entry(&period, "2026-12-31", E::CurrencyRevaluation, &usd.id, "0", vec![allocation(T::OtherTaxableIncome, "10")])
-        }).await;
+        let valuation = fixture.service.revalue(fixture.request(book::RevalueRequest {
+            profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), period_id: period.id.clone(),
+            target: book::LineTarget::CashAccount as i32, item_id: usd.id.clone(), exchange_rate: "1".into(),
+            exchange_rate_evidence: "Closing rate evidence".into(), document_number: "FX-2026".into(), description: "Closing-rate valuation".into(),
+        })).await.unwrap().into_inner();
+        assert_eq!(valuation.lines.len(), 2);
         let closed = fixture.close(&fixture.preview(&period).await).await.unwrap();
         assert_eq!(amount(&closed.assets_and_liabilities, S::BankBalances), "1025");
         assert_eq!(amount(&closed.assets_and_liabilities, S::FinancialAssets), "500");
@@ -271,19 +273,17 @@ mod single_entry_scenarios {
         assert_eq!(foreign.balance, "100");
         assert_eq!(foreign.balance_eur, "100");
         let next = fixture.period("2027-01-01", "2027-12-31").await;
-        fixture.post(book::JournalEntry { transfer_reference: "YEAR-END".into(),
-            ..entry(&next, "2027-01-02", E::TransferIn, &deposit.id, "100", vec![])
-        }).await;
-        let corrected = fixture.post(book::JournalEntry { transfer_reference: "YEAR-END".into(),
-            ..entry(&next, "2027-02-01", E::TransferAdjustment, "", "-5", vec![])
-        }).await;
+        fixture.post(posting(&next, "2027-01-02", K::Ordinary, vec![cash(&deposit.id, "100"), transit("YEAR-END", "-100")])).await;
+        // A fee charged on the transfer leaves the transit only through its classification.
+        let corrected = fixture.post(posting(&next, "2027-02-01", K::Ordinary, vec![transit("YEAR-END", "-5"), category(T::Services, "5")])).await;
         let after = fixture.preview(&next).await;
         assert_eq!(after.transfers_in_transit_eur, "-5");
         assert_eq!(amount(&after.income_and_expenses, S::TotalIncome), "0");
+        assert_eq!(amount(&after.income_and_expenses, S::TotalExpense), "5");
         assert_eq!(amount(&after.assets_and_liabilities, S::BankBalances), "1025");
-        fixture.service.reverse_entry(fixture.request(book::ReverseEntryRequest {
-            profile_name: fixture.profile.clone(), entry_id: corrected.id, booked_on: "2027-02-02".into(),
-            document_number: "CORRECTION-REVERSAL".into(), reason: "Transit correction was unnecessary".into(), request_key: Uuid::new_v4().to_string(),
+        fixture.service.reverse(fixture.request(book::ReverseRequest {
+            profile_name: fixture.profile.clone(), posting_id: corrected.id, booked_on: "2027-02-02".into(),
+            document_number: "CORRECTION-REVERSAL".into(), reason: "The fee was charged in error".into(), request_key: Uuid::new_v4().to_string(),
         })).await.unwrap();
         assert_eq!(fixture.preview(&next).await.transfers_in_transit_eur, "0");
         assert_eq!(fixture.preview(&period).await, closed);
@@ -314,19 +314,17 @@ mod single_entry_scenarios {
             let constant = |value: &str| Some(book::WorkflowValue { constant: value.into(), ..Default::default() });
             let mut fields: Vec<_> = [
                 (F::Period, period.id.as_str()), (F::Date, "2026-06-01"), (F::Description, "Company service receipt"),
-                (F::CashAccount, bank.id.as_str()), (F::ExchangeRate, "1"),
             ].into_iter().map(|(field, value)| book::WorkflowMapping { field: field as i32, value: constant(value) }).collect();
-            fields.push(book::WorkflowMapping { field: F::Kind as i32, value: constant(&(book::EntryKind::Receipt as i32).to_string()) });
-            for (field, name) in [(F::Document, "Receipt number"), (F::Amount, "Gross amount"), (F::AmountEur, "Gross amount")] {
-                fields.push(book::WorkflowMapping { field: field as i32, value: Some(book::WorkflowValue { column_id: column(name), ..Default::default() }) });
-            }
+            fields.push(book::WorkflowMapping { field: F::Kind as i32, value: constant(&(book::PostingKind::Ordinary as i32).to_string()) });
+            fields.push(book::WorkflowMapping { field: F::Document as i32, value: Some(book::WorkflowValue { column_id: column("Receipt number"), ..Default::default() }) });
+            let gross = || Some(book::WorkflowValue { column_id: column("Gross amount"), ..Default::default() });
             fixture.configure_workflow(book::TableWorkflow {
-                    table_id: table_id.to_string(), enabled: true, operation: book::WorkflowOperation::PostEntry as i32,
+                    table_id: table_id.to_string(), enabled: true, operation: book::WorkflowOperation::Post as i32,
                     posting_column_id: column("Post"), fields,
-                    allocations: vec![book::WorkflowAllocation {
-                        category: book::TaxCategory::ProductsAndServices as i32,
-                        value: Some(book::WorkflowValue { column_id: column("Gross amount"), ..Default::default() }),
-                    }], ..Default::default()
+                    lines: vec![
+                        book::WorkflowLine { target: book::LineTarget::CashAccount as i32, item: constant(&bank.id), amount_eur: gross(), ..Default::default() },
+                        book::WorkflowLine { target: book::LineTarget::TaxCategory as i32, category: book::TaxCategory::ProductsAndServices as i32, amount_eur: gross(), ..Default::default() },
+                    ], ..Default::default()
             }).await;
             let (indexer, _receiver) = tokio::sync::mpsc::channel(32);
             let text = |value: &str| prost_types::Value { kind: Some(prost_types::value::Kind::StringValue(value.into())) };
@@ -346,16 +344,16 @@ mod single_entry_scenarios {
             ).await.unwrap();
             assert_eq!(inserted.inserted_id, replay.inserted_id);
             assert!(server::tables_data::post_table_data_idempotent_for_timezone(
-                &fixture.db, receipt("INVALID-RECEIPT", "-1"), fixture.actor, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
+                &fixture.db, receipt("INVALID-RECEIPT", "not a number"), fixture.actor, Uuid::new_v4(), &indexer, "Europe/Bratislava", Some("SK"),
             ).await.is_err());
             assert_eq!(server::tables_data::get_table_data_count(&fixture.db, GetTableDataCountRequest {
                 profile_name: fixture.profile.clone(), table_name: "company_receipts".into(),
             }).await.unwrap().count, 1);
             let workspace = fixture.workspace(&period).await;
-            assert_eq!(workspace.entries.len(), 1);
-            let posted = &workspace.entries[0];
+            assert_eq!(workspace.postings.len(), 1);
+            let posted = &workspace.postings[0];
             assert_eq!(posted.document_number, "RECEIPT-001");
-            assert_eq!(posted.amount_eur, "123");
+            assert!(posted.lines.iter().any(|line| line.item_id == bank.id && line.amount_eur == "123"));
             let source = posted.source.as_ref().unwrap();
             assert_eq!(source.table_id, table_id.to_string());
             assert_eq!(source.record_id, inserted.inserted_id.to_string());
@@ -368,22 +366,19 @@ mod single_entry_scenarios {
                 }),
             })).await.unwrap().into_inner();
             for (date, kind, quantity, value, document, reason) in [
-                ("2026-01-01", book::RegisterMovementKind::OpeningBalance, "10", "50", "OPENING-INVENTORY", "Opening inventory list"),
-                ("2026-12-30", book::RegisterMovementKind::Adjustment, "-2", "-10", "COUNT-001", "Physical count found eight pieces"),
-                ("2026-12-31", book::RegisterMovementKind::Adjustment, "1", "5", "COUNT-002", "Correction of COUNT-001: one additional piece found"),
+                ("2026-01-01", book::PostingKind::Opening, "10", "50", "OPENING-INVENTORY", "Opening inventory list"),
+                ("2026-12-30", book::PostingKind::Ordinary, "-2", "-10", "COUNT-001", "Physical count found eight pieces"),
+                ("2026-12-31", book::PostingKind::Ordinary, "1", "5", "COUNT-002", "Correction of COUNT-001: one additional piece found"),
             ] {
-                fixture.service.post_register_movement(fixture.request(book::PostRegisterMovementRequest {
-                    profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), closing_allocations: Vec::new(),
-                    movement: Some(book::RegisterMovement { item_id: stock.id.clone(), period_id: period.id.clone(), effective_on: date.into(),
-                        kind: kind as i32, quantity_change: quantity.into(), value_change_eur: value.into(), document_number: document.into(),
-                        reason: reason.into(), ..Default::default() }),
-                })).await.unwrap();
+                fixture.post(book::Posting { document_number: document.into(), description: reason.into(), ..posting(&period, date, kind, vec![book::PostingLine {
+                    target: book::LineTarget::RegisterItem as i32, item_id: stock.id.clone(), amount_eur: value.into(), quantity: quantity.into(), ..Default::default()
+                }]) }).await;
             }
             let inventory = fixture.workspace(&period).await;
             assert_eq!(inventory.register_items[0].quantity, "9");
             assert_eq!(inventory.register_items[0].value_eur, "45");
-            assert_eq!(inventory.register_movements.len(), 3);
-            assert!(inventory.register_movements.iter().any(|movement| movement.document_number == "COUNT-001" && movement.quantity_change == "-2"));
+            assert_eq!(inventory.postings.len(), 4);
+            assert!(inventory.postings.iter().any(|posting| posting.document_number == "COUNT-001" && posting.lines[0].quantity == "-2"));
             assert_eq!(fixture.close(&fixture.preview(&period).await).await.unwrap_err().code(), Code::FailedPrecondition);
             let count = |counted_quantity: &str, counted_value_eur: &str| book::SaveInventoryCountRequest {
                 profile_name: fixture.profile.clone(), request_key: Uuid::new_v4().to_string(), count: Some(book::InventoryCount {

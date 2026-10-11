@@ -13,11 +13,10 @@ pub(crate) struct SingleEntryAccountingCapability;
 pub(super) const BOOKS: &[&str] = &[
     "single_entry_periods",
     "single_entry_cash_accounts",
-    "single_entry_journal",
+    "single_entry_postings",
+    "single_entry_posting_lines",
     "single_entry_obligations",
     "single_entry_register_items",
-    "single_entry_register_movements",
-    "single_entry_obligation_valuations",
     "single_entry_inventory_counts",
 ];
 
@@ -34,12 +33,10 @@ const fn policy(name: &'static str) -> SystemTablePolicy {
 const POLICIES: &[SystemTablePolicy] = &[
     policy("single_entry_periods"),
     policy("single_entry_cash_accounts"),
-    policy("single_entry_journal"),
+    policy("single_entry_postings"),
+    policy("single_entry_posting_lines"),
     policy("single_entry_obligations"),
     policy("single_entry_register_items"),
-    policy("single_entry_register_movements"),
-    policy("single_entry_obligation_valuations"),
-    policy("single_entry_allocations"),
     policy("single_entry_cash_account_history"),
     policy("single_entry_inventory_counts"),
     policy("single_entry_inventory_count_lines"),
@@ -48,9 +45,8 @@ const POLICIES: &[SystemTablePolicy] = &[
 async fn guard_history(tx: &mut Transaction<'_, Postgres>, schema: i64) -> Result<(), Status> {
     super::storage::lock(&mut **tx, schema).await?;
     let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM single_entry_journal WHERE schema_id = $1)
+        "SELECT EXISTS (SELECT 1 FROM single_entry_postings WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE schema_id = $1)
-             OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_comparatives_history WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_inventory_counts WHERE schema_id = $1)
              OR EXISTS (SELECT 1 FROM single_entry_periods WHERE schema_id = $1 AND state = 'closed')",
@@ -70,9 +66,8 @@ async fn source_used(
 ) -> Result<bool, Status> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM single_entry_workflow_postings WHERE table_id = $1 AND ($2::BIGINT IS NULL OR record_id = $2))
-             OR EXISTS (SELECT 1 FROM single_entry_journal WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
-             OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
-             OR EXISTS (SELECT 1 FROM single_entry_register_movements WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
+             OR EXISTS (SELECT 1 FROM single_entry_postings WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))
+             OR EXISTS (SELECT 1 FROM single_entry_obligations WHERE source_table_id = $1 AND ($2::BIGINT IS NULL OR source_record_id = $2))",
     ).bind(table).bind(record).fetch_one(&mut **tx).await.map_err(crate::error::internal)
 }
 
@@ -108,34 +103,36 @@ impl Capability for SingleEntryAccountingCapability {
             ExposedTable::shared("single_entry_cash_accounts")
                 .columns(["name", "kind", "currency", "iban", "statement_item"])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_journal")
+            ExposedTable::shared("single_entry_postings")
                 .columns([
                     "period_id",
                     "booked_on",
                     "document_number",
                     "description",
                     "kind",
-                    "cash_account_id",
-                    "amount",
-                    "amount_eur",
                     "exchange_rate",
                     "exchange_rate_evidence",
-                    "transfer_reference",
-                    "reverses_entry_id",
-                    "obligation_id",
-                    "obligation_amount",
-                    "obligation_amount_eur",
-                    "obligation_allocations",
+                    "reverses_posting_id",
+                    "closes_posting_id",
                     "source_table_id",
                     "source_record_id",
                     "source_revision",
-                    "closes_entry_id",
                     "created_by",
                 ])
                 .display_by("document_number"),
-            ExposedTable::shared("single_entry_allocations")
-                .columns(["entry_id", "category", "amount_eur"])
-                .display_by("category"),
+            ExposedTable::shared("single_entry_posting_lines")
+                .columns([
+                    "posting_id",
+                    "cash_account_id",
+                    "transfer_reference",
+                    "obligation_id",
+                    "register_item_id",
+                    "category",
+                    "amount",
+                    "amount_eur",
+                    "quantity",
+                ])
+                .display_by("posting_id"),
             ExposedTable::shared("single_entry_cash_account_history")
                 .columns(["account_id", "snapshot", "changed_by", "changed_at"])
                 .display_by("account_id"),
@@ -149,43 +146,13 @@ impl Capability for SingleEntryAccountingCapability {
                     "due_on",
                     "description",
                     "currency",
-                    "amount",
-                    "amount_eur",
                     "revision",
                     "statement_item",
-                    "opening_period_id",
-                    "allocations",
                 ])
                 .display_by("document_number"),
             ExposedTable::shared("single_entry_register_items")
                 .columns(["kind", "name", "reference", "description", "quantity_unit"])
                 .display_by("name"),
-            ExposedTable::shared("single_entry_register_movements")
-                .columns([
-                    "period_id",
-                    "item_id",
-                    "effective_on",
-                    "kind",
-                    "quantity_change",
-                    "value_change_eur",
-                    "document_number",
-                    "reason",
-                    "journal_entry_id",
-                ])
-                .display_by("document_number"),
-            ExposedTable::shared("single_entry_obligation_valuations")
-                .columns([
-                    "obligation_id",
-                    "period_id",
-                    "effective_on",
-                    "obligation_revision",
-                    "outstanding",
-                    "value_change_eur",
-                    "exchange_rate",
-                    "exchange_rate_evidence",
-                    "document_number",
-                ])
-                .display_by("document_number"),
             ExposedTable::shared("single_entry_inventory_counts")
                 .columns(["period_id", "counted_on", "document_number", "responsible", "note", "created_by", "created_at"])
                 .display_by("document_number"),
@@ -286,7 +253,7 @@ impl Capability for SingleEntryAccountingCapability {
             let workflow: common::proto::komp_ac::single_entry_accounting::TableWorkflow = serde_json::from_value(workflow).map_err(crate::error::internal)?;
             let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut **tx, table, &[]).await.map_err(crate::error::internal)?;
             let ids: Vec<String> = columns.iter().filter(|column| physicals.contains(&column.physical_name.as_str())).map(|column| column.id.to_string()).collect();
-            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.allocations.iter().filter_map(|mapping| mapping.value.as_ref())).any(|value| ids.contains(&value.column_id)) {
+            if ids.contains(&workflow.posting_column_id) || workflow.fields.iter().filter_map(|mapping| mapping.value.as_ref()).chain(workflow.lines.iter().flat_map(|line| [&line.item, &line.amount_eur, &line.amount, &line.quantity].into_iter().flatten())).any(|value| ids.contains(&value.column_id)) {
                 return Err(Status::failed_precondition("Change the single-entry workflow before removing one of its columns"));
             }
         }
