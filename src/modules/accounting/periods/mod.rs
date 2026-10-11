@@ -7,7 +7,7 @@ pub(crate) mod revaluation;
 pub(crate) mod revaluation_setup;
 pub(crate) mod lifecycle;
 
-pub use balance_carry_forward::{delete_carry_forward_rule, list_carry_forward, save_carry_forward_rule};
+pub use balance_carry_forward::list_carry_forward;
 pub use closing::{configure_closing_period, list_closing_periods};
 pub use lifecycle::{
     approve_profile, close_accounting_period, configure_accounting_period, get_accounting_period,

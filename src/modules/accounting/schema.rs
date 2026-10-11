@@ -77,6 +77,8 @@ pub(crate) const COLUMN_TYPES: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable(ACCOUNT_BALANCE_SIDE_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE).projection_atomic(),
     ColumnTypeSpec::compound(ACCOUNTING_FIELD_TYPE).with_currency(),
+    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_VALUE_KIND_TYPE),
+    ColumnTypeSpec::generated(super::periods::balance_carry_forward::CARRY_FORWARD_SHARE_TYPE),
 ];
 
 pub(crate) fn validate_declarations(columns: &[ColumnDefinition]) -> Result<(), Status> {

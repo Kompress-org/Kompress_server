@@ -2,43 +2,246 @@ use crate::common::close_balance_only_fixture as close_accounting_period;
 use server::db::DatabaseContext;
 use crate::common::{create_account_fixture, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodType, CarryForwardValueKind, CloseAccountingPeriodRequest, CloseJournalRequest,
-    CorrectJournalRequest, ConfigureAccountingPeriodRequest, DeleteCarryForwardRuleRequest,
+    AccountingPeriodType, CarryForwardLine, CarryForwardSource, CloseAccountingPeriodRequest, CloseJournalRequest,
+    CorrectJournalRequest, ConfigureAccountingPeriodRequest,
     JournalLineCorrection, JournalLineInput, JournalSide,
     ListCarryForwardRequest, ListCarryForwardResponse, ListPeriodBalancesRequest,
     OpeningBalanceStatus, PostJournalRequest, ReopenAccountingPeriodRequest,
-    SaveCarryForwardRuleRequest,
 };
+use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, PostTableDataRequest};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
+use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use server::modules::accounting::{
     close_journal, configure_accounting_period,
-    correct_journal, delete_carry_forward_rule, list_carry_forward,
+    correct_journal, list_carry_forward,
     list_period_balances, post_journal_for_actor, reopen_accounting_period,
-    save_carry_forward_rule,
 };
 use sqlx::Executor;
 use tonic::Code;
 use uuid::Uuid;
 
-fn balance_rule(target_period_id: i64, source: &str, target: &str) -> SaveCarryForwardRuleRequest {
-    SaveCarryForwardRuleRequest {
-        target_period_id,
-        kind: CarryForwardValueKind::Balance.into(),
-        source_account: source.to_string(),
-        manual_amount: String::new(),
-        manual_quantity: String::new(),
-        target_account: target.to_string(),
-        result_classes: Vec::new(),
-        result_accounts: Vec::new(),
+const TRANSFERS: &str = "accounting_carry_forward_transfers";
+const VALUES: &str = "accounting_carry_forward_values";
+const DESTINATIONS: &str = "accounting_carry_forward_destinations";
+
+fn text(value: &str) -> Value {
+    Value { kind: Some(Kind::StringValue(value.to_string())) }
+}
+
+fn flag(value: bool) -> Value {
+    Value { kind: Some(Kind::BoolValue(value)) }
+}
+
+/// Writes a row the way the forms UI does, row hooks included.
+async fn post_row(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    table: &str,
+    data: Vec<(&str, Value)>,
+) -> Result<i64, tonic::Status> {
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table.to_string(),
+            data: data.into_iter().map(|(name, value)| (name.to_string(), value)).collect(),
+        },
+        &indexer,
+    )
+    .await
+    .map(|response| response.inserted_id)
+}
+
+async fn delete_row(pool: &DatabaseContext, profile_name: &str, table: &str, id: i64) {
+    let revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {table} WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .expect("carry-forward row must exist");
+    let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
+    server::tables_data::delete_table_data(
+        pool,
+        DeleteTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table.to_string(),
+            record_id: id,
+            expected_revision: revision,
+        },
+        &indexer,
+        None,
+    )
+    .await
+    .expect("carry-forward row must delete");
+}
+
+/// The profile's transfer; a new one reads the configured predecessor year.
+async fn transfer(pool: &DatabaseContext, profile_name: &str) -> i64 {
+    let existing = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM accounting_carry_forward_transfers
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
+    )
+    .bind(profile_name)
+    .fetch_optional(pool)
+    .await
+    .expect("transfers must be readable");
+    match existing {
+        Some(id) => id,
+        None => post_row(pool, profile_name, TRANSFERS, Vec::new())
+            .await
+            .expect("a transfer from the predecessor year must save"),
     }
+}
+
+async fn account_id(pool: &DatabaseContext, profile_name: &str, path: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM ledger_accounts
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $2 AND deleted = FALSE",
+    )
+    .bind(profile_name)
+    .bind(path)
+    .fetch_one(pool)
+    .await
+    .expect("target account must exist")
+}
+
+/// Rows of one carried value, so a test can remove it again.
+struct Carried {
+    value_id: i64,
+    destination_id: i64,
+}
+
+/// Carries a value whole into `target`: a value row, then its destination.
+async fn carry(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    value: Vec<(&str, Value)>,
+    target: &str,
+) -> Result<Carried, tonic::Status> {
+    let transfer_id = transfer(pool, profile_name).await;
+    let mut data = vec![("transfer_id", text(&transfer_id.to_string()))];
+    data.extend(value);
+    let value_id = post_row(pool, profile_name, VALUES, data).await?;
+    let target_id = account_id(pool, profile_name, target).await;
+    let destination_id = post_row(pool, profile_name, DESTINATIONS, vec![
+        ("value_id", text(&value_id.to_string())),
+        ("target_account", text(&target_id.to_string())),
+        ("share", text("whole")),
+    ])
+    .await?;
+    Ok(Carried { value_id, destination_id })
+}
+
+async fn carry_balance(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    source: &str,
+    target: &str,
+) -> Result<Carried, tonic::Status> {
+    carry(pool, profile_name, vec![("kind", text("balance")), ("source_account", text(source))], target).await
+}
+
+async fn carry_manual(
+    pool: &DatabaseContext,
+    profile_name: &str,
+    amount: &str,
+    target: &str,
+) -> Result<Carried, tonic::Status> {
+    carry(pool, profile_name, vec![("kind", text("manual")), ("manual_amount", text(amount))], target).await
+}
+
+async fn uncarry(pool: &DatabaseContext, profile_name: &str, carried: Carried) {
+    delete_row(pool, profile_name, DESTINATIONS, carried.destination_id).await;
+    delete_row(pool, profile_name, VALUES, carried.value_id).await;
+}
+
+/// Gives accounts their statement class (A, P, N, V) in the account catalogue.
+async fn classify(pool: &DatabaseContext, profile_name: &str, classes: &[(&str, &str)]) {
+    use common::proto::komp_ac::table_definition::{AddTableColumnsRequest, ColumnDefinition};
+
+    let (table_id, table, account_column) = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT definition.id, definition.table_name, column_definition.physical_name
+         FROM profile_account_definitions catalogue
+         JOIN schemas profile ON profile.id = catalogue.schema_id
+         JOIN table_definitions definition ON definition.id = catalogue.table_definition_id
+         JOIN table_definition_columns column_definition ON column_definition.id = catalogue.account_column_id
+         WHERE profile.name = $1",
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .expect("account catalogue must exist");
+    server::table_definition::add_table_columns(pool, AddTableColumnsRequest {
+        profile_name: profile_name.to_string(),
+        table_name: table.clone(),
+        columns: vec![ColumnDefinition {
+            name: "Statement class".into(),
+            field_type: "account_statement_class".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    })
+    .await
+    .expect("statement class column must be added");
+    let class_column = sqlx::query_scalar::<_, String>(
+        "SELECT physical_name FROM table_definition_columns
+         WHERE table_definition_id = $1 AND LOWER(field_type) = 'account_statement_class'",
+    )
+    .bind(table_id)
+    .fetch_one(pool)
+    .await
+    .expect("statement class column must exist");
+    let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+    for (account, class) in classes {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {}.{} SET {} = $2
+             WHERE {} = (SELECT id FROM ledger_accounts WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND full_path = $3)",
+            quote(profile_name),
+            quote(&table),
+            quote(&class_column),
+            quote(&account_column),
+        )))
+        .bind(profile_name)
+        .bind(*class)
+        .bind(*account)
+        .execute(pool)
+        .await
+        .expect("statement class must be set");
+    }
+}
+
+fn line<'a>(opening: &'a ListCarryForwardResponse, target: &str) -> &'a CarryForwardLine {
+    opening
+        .lines
+        .iter()
+        .find(|line| line.target_account == target)
+        .expect("destination must be listed")
+}
+
+/// The single predecessor year of an opening, as the report shows it.
+fn source(opening: &ListCarryForwardResponse) -> &CarryForwardSource {
+    match opening.sources.as_slice() {
+        [source] => source,
+        other => panic!("expected one source year, found {}", other.len()),
+    }
+}
+
+fn left_behind(opening: &ListCarryForwardResponse) -> Vec<&str> {
+    source(opening)
+        .left_behind_balances
+        .iter()
+        .map(|row| row.source_account.as_str())
+        .collect()
 }
 
 async fn carry_forward(pool: &DatabaseContext, target_period_id: i64) -> ListCarryForwardResponse {
     list_carry_forward(pool, ListCarryForwardRequest { target_period_id })
         .await
-        .expect("carry-forward rules must list")
+        .expect("carry-forward must list")
 }
 
 async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: bool) {
@@ -108,9 +311,6 @@ async fn provision_profile(pool: &DatabaseContext, profile_name: &str, create: b
 }
 
 async fn set_manual_revaluation(pool: &DatabaseContext, profile_name: &str, accounts: &[&str]) {
-    use common::proto::komp_ac::tables_data::PostTableDataRequest;
-    use prost_types::{Value, value::Kind};
-
     let (indexer, _receiver) = tokio::sync::mpsc::channel(8);
     for account in accounts {
         let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -328,14 +528,6 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('opening-admin', 'admin', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("admin must be created");
 
     let source_period = configure_accounting_period(
         &pool,
@@ -413,41 +605,21 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .await
     .expect("foreign-currency target account must exist");
 
-    let january = save_carry_forward_rule(&pool, balance_rule(target_period.id, "311", "311"), admin_id)
+    carry_balance(&pool, &target_profile, "311", "311")
         .await
         .expect("an active target account may receive a value");
-    assert_eq!(january.amount, "10000");
-    assert_eq!(january.inputs.len(), 1);
-    assert_eq!(
-        carry_forward(&pool, target_period.id).await.status,
-        i32::from(OpeningBalanceStatus::Provisional)
-    );
+    let january = carry_forward(&pool, target_period.id).await;
+    assert_eq!(line(&january, "311").amount, "10000");
+    assert_eq!(line(&january, "311").inputs.len(), 1);
+    assert!(line(&january, "311").stored_at.is_empty(), "an open predecessor is read live");
+    assert_eq!(source(&january).status, i32::from(OpeningBalanceStatus::Provisional));
 
-    let twice = save_carry_forward_rule(&pool, balance_rule(target_period.id, "311", "315"), admin_id)
+    let twice = carry_balance(&pool, &target_profile, "311", "315")
         .await
         .expect("a source read twice is reported, not rejected");
-    assert_eq!(carry_forward(&pool, target_period.id).await.accounts_used_twice, ["311"]);
-    assert!(
-        delete_carry_forward_rule(&pool, DeleteCarryForwardRuleRequest {
-            target_period_id: target_period.id,
-            rule_id: twice.rule_id,
-        })
-        .await
-        .expect("the second rule must delete")
-        .removed
-    );
-    let missing_quantity = save_carry_forward_rule(
-        &pool,
-        SaveCarryForwardRuleRequest {
-            kind: CarryForwardValueKind::Manual.into(),
-            manual_amount: "5".to_string(),
-            ..balance_rule(target_period.id, "", "315/CZK")
-        },
-        admin_id,
-    )
-    .await
-    .expect_err("a manual value for a CZK account needs its quantity");
-    assert_eq!(missing_quantity.code(), Code::InvalidArgument);
+    assert_eq!(source(&carry_forward(&pool, target_period.id).await).accounts_used_twice, ["311"]);
+    uncarry(&pool, &target_profile, twice).await;
+    assert!(source(&carry_forward(&pool, target_period.id).await).accounts_used_twice.is_empty());
 
     post_closed(
         &pool,
@@ -459,8 +631,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await;
     let march = carry_forward(&pool, target_period.id).await;
-    assert_eq!(march.lines[0].amount, "10500");
-    assert_eq!(march.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(line(&march, "311").amount, "10500");
+    assert_eq!(source(&march).status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -473,8 +645,9 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     .await
     .expect("source year must close");
     let june = carry_forward(&pool, target_period.id).await;
-    assert_eq!(june.lines[0].amount, "10500");
-    assert_eq!(june.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(line(&june, "311").amount, "10500");
+    assert!(!line(&june, "311").stored_at.is_empty(), "closing the predecessor stores the value");
+    assert_eq!(source(&june).status, i32::from(OpeningBalanceStatus::Final));
     assert_eq!(june.opening_total, "10500");
 
     create_account_fixture(
@@ -487,12 +660,13 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("balancing target account must exist");
-    save_carry_forward_rule(&pool, balance_rule(target_period.id, "602", "602"), admin_id)
+    carry_balance(&pool, &target_profile, "602", "602")
         .await
         .expect("the balancing source account must carry");
     let complete = carry_forward(&pool, target_period.id).await;
     assert_eq!(complete.opening_total, "0");
-    assert!(complete.left_behind_balances.is_empty());
+    assert!(left_behind(&complete).is_empty());
+    assert!(!line(&complete, "602").stored_at.is_empty(), "a value added after the close is stored at once");
 
     set_manual_revaluation(&pool, &target_profile, &["315/CZK"]).await;
     close_accounting_period(
@@ -568,12 +742,8 @@ async fn internal_closing_periods_carry_balances_by_account_path() {
     create_accounts(&pool, &profile, "EUR", &["311", "602"]).await;
     post_closed(&pool, &profile, "AUTOCARRY", "2027-01-15", lines("311", "602", "10000"), actor).await;
     let openings = carry_forward(&pool, february.id).await;
-    assert!(openings.lines.is_empty());
-    assert!(openings.left_behind_balances.is_empty());
-    assert!(openings.left_behind_quantities.is_empty());
-    let error = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "311"), actor)
-        .await.unwrap_err();
-    assert_eq!(error.code(), Code::InvalidArgument);
+    assert!(openings.lines.is_empty(), "a month inside a year opens from the month before it");
+    assert!(openings.sources.is_empty());
     for source_closed in [false, true] {
         if source_closed {
             close_accounting_period(&pool, CloseAccountingPeriodRequest {
@@ -630,14 +800,6 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('monthly-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("admin must be created");
 
     let january = configure_accounting_period(
         &pool,
@@ -685,14 +847,12 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
     .await
     .expect("target account must exist");
 
-    let line = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "315"), admin_id)
+    carry_balance(&pool, &target_profile, "311", "315")
         .await
         .expect("successor profile may carry opening balances");
-    assert_eq!(line.amount, "10000");
-    assert_eq!(
-        carry_forward(&pool, february.id).await.status,
-        i32::from(OpeningBalanceStatus::Provisional)
-    );
+    let opening = carry_forward(&pool, february.id).await;
+    assert_eq!(line(&opening, "315").amount, "10000");
+    assert_eq!(source(&opening).status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -715,14 +875,10 @@ async fn mapped_opening_balance_transfers_between_months_in_different_profiles()
     )
     .await;
     let pending = carry_forward(&pool, february.id).await;
-    assert_eq!(
-        pending.left_behind_balances.iter().map(|row| row.source_account.as_str()).collect::<Vec<_>>(),
-        ["602"],
-        "a balance without a rule is reported, not enforced"
-    );
+    assert_eq!(left_behind(&pending), ["602"], "a balance without a destination is reported, not enforced");
     assert_eq!(pending.opening_total, "10000");
 
-    save_carry_forward_rule(&pool, balance_rule(february.id, "602", "602"), admin_id)
+    carry_balance(&pool, &target_profile, "602", "602")
         .await
         .expect("the balancing January account must carry");
     close_accounting_period(
@@ -771,14 +927,6 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('unmapped-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("admin must be created");
 
     let january = configure_accounting_period(
         &pool,
@@ -841,35 +989,23 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("target account must exist");
 
+    transfer(&pool, &target_profile).await;
     let unmapped = carry_forward(&pool, february.id).await;
-    assert_eq!(
-        unmapped.left_behind_balances.iter()
-            .map(|account| account.source_account.as_str()).collect::<Vec<_>>(),
-        ["311/10", "602"],
-        "without rules every source balance is left behind"
-    );
+    assert_eq!(left_behind(&unmapped), ["311/10", "602"], "a transfer without values leaves every balance behind");
 
-    let parent = save_carry_forward_rule(&pool, balance_rule(february.id, "311", "315"), admin_id)
+    carry_balance(&pool, &target_profile, "311", "315")
         .await
         .expect("the receivable parent must carry");
+    let provisional = carry_forward(&pool, february.id).await;
+    let parent = line(&provisional, "315");
     assert_eq!(parent.amount, "10000");
     assert_eq!(parent.inputs.iter().map(|input| input.account.as_str()).collect::<Vec<_>>(), ["311/10"]);
-
-    let provisional = carry_forward(&pool, february.id).await;
-    assert_eq!(
-        provisional
-            .left_behind_balances
-            .iter()
-            .map(|account| account.source_account.clone())
-            .collect::<Vec<_>>(),
-        vec!["602".to_string()],
-        "the parent value includes 311/10, so only revenue is left behind"
-    );
-    let revenue = &provisional.left_behind_balances[0];
+    assert_eq!(left_behind(&provisional), ["602"], "the parent value includes 311/10, so only revenue is left behind");
+    let revenue = &source(&provisional).left_behind_balances[0];
     assert_eq!(revenue.balance, "-10000");
     assert_eq!(revenue.currency, "EUR");
-    assert_eq!(provisional.source_period_id, january.id);
-    assert_eq!(provisional.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(source(&provisional).source_period_id, january.id);
+    assert_eq!(source(&provisional).status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -882,18 +1018,15 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("January must close");
     let frozen = carry_forward(&pool, february.id).await;
-    assert_eq!(frozen.left_behind_balances.len(), 1);
-    assert_eq!(frozen.left_behind_balances[0].balance, "-10000");
-    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(left_behind(&frozen), ["602"]);
+    assert_eq!(source(&frozen).left_behind_balances[0].balance, "-10000");
+    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
 
-    save_carry_forward_rule(&pool, balance_rule(february.id, "602", "602"), admin_id)
+    carry_balance(&pool, &target_profile, "602", "602")
         .await
         .expect("revenue must carry");
     let complete = carry_forward(&pool, february.id).await;
-    assert!(
-        complete.left_behind_balances.is_empty(),
-        "nothing is left behind once every source balance is carried"
-    );
+    assert!(left_behind(&complete).is_empty(), "nothing is left behind once every source balance is carried");
     assert_eq!(complete.opening_total, "0");
 }
 
@@ -913,14 +1046,6 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('foreign-carry-admin', 'admin', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("admin must be created");
     import_ecb_rate(
         &pool,
         Date::new(2027, 1, 14).expect("valid rate date"),
@@ -1006,12 +1131,15 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     .await
     .expect("target year must configure");
     for account in ["311", "602"] {
-        let line = save_carry_forward_rule(&pool, balance_rule(target_period.id, account, account), admin_id)
+        carry_balance(&pool, &target_profile, account, account)
             .await
             .expect("matching CZK accounts must carry");
-        assert_eq!(line.denomination_currency, "CZK");
     }
-    assert!(carry_forward(&pool, target_period.id).await.left_behind_quantities.is_empty());
+    let opening = carry_forward(&pool, target_period.id).await;
+    for account in ["311", "602"] {
+        assert_eq!(line(&opening, account).denomination_currency, "CZK");
+    }
+    assert!(source(&opening).left_behind_quantities.is_empty());
     set_manual_revaluation(&pool, &target_profile, &["311", "602"]).await;
     close_accounting_period(
         &pool,
@@ -1063,14 +1191,6 @@ async fn first_year_opens_from_manual_values() {
     .fetch_one(&pool)
     .await
     .expect("accountant must exist");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
-    )
-    .bind(format!("first-year-admin-{}", Uuid::new_v4()))
-    .fetch_one(&pool)
-    .await
-    .expect("administrator must exist");
     let january = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
@@ -1085,25 +1205,17 @@ async fn first_year_opens_from_manual_values() {
     .expect("first month must configure");
     create_accounts(&pool, &profile_name, "EUR", &["211", "411"]).await;
 
-    let balance = save_carry_forward_rule(&pool, balance_rule(january.id, "211", "211"), admin_id)
+    let balance = carry_balance(&pool, &profile_name, "211", "211")
         .await
         .expect_err("a first year has no predecessor balance to read");
-    assert_eq!(balance.code(), Code::FailedPrecondition);
+    assert_eq!(balance.code(), Code::InvalidArgument);
     for (account, amount) in [("211", "1500"), ("411", "-1500")] {
-        save_carry_forward_rule(
-            &pool,
-            SaveCarryForwardRuleRequest {
-                kind: CarryForwardValueKind::Manual.into(),
-                manual_amount: amount.to_string(),
-                ..balance_rule(january.id, "", account)
-            },
-            admin_id,
-        )
-        .await
-        .expect("a first year takes manual values");
+        carry_manual(&pool, &profile_name, amount, account)
+            .await
+            .expect("a first year takes manual values");
     }
     let opening = carry_forward(&pool, january.id).await;
-    assert_eq!(opening.source_period_id, 0);
+    assert_eq!(source(&opening).source_period_id, 0);
     assert_eq!(opening.lines.len(), 2);
     assert_eq!(opening.opening_total, "0");
 
@@ -1139,7 +1251,7 @@ async fn first_year_opens_from_manual_values() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn result_value_sums_chosen_accounts_into_one_target() {
+async fn result_value_sums_chosen_statement_classes_into_one_target() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
@@ -1153,14 +1265,6 @@ async fn result_value_sums_chosen_accounts_into_one_target() {
     .fetch_one(&pool)
     .await
     .expect("accountant must exist");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
-    )
-    .bind(format!("result-admin-{}", Uuid::new_v4()))
-    .fetch_one(&pool)
-    .await
-    .expect("administrator must exist");
     let january = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
@@ -1190,41 +1294,39 @@ async fn result_value_sums_chosen_accounts_into_one_target() {
     post_closed(&pool, &profile_name, "RESSALE", "2027-01-10", lines("311", "602", "1000"), accountant_id).await;
     post_closed(&pool, &profile_name, "RESCOST", "2027-01-20", lines("501", "311", "300"), accountant_id).await;
 
-    save_carry_forward_rule(&pool, balance_rule(february.id, "311", "311"), admin_id)
+    classify(&pool, &profile_name, &[("501", "N"), ("602", "V")]).await;
+
+    carry_balance(&pool, &target_profile, "311", "311")
         .await
         .expect("receivable must carry");
-    let result = save_carry_forward_rule(
+    carry(
         &pool,
-        SaveCarryForwardRuleRequest {
-            kind: CarryForwardValueKind::Result.into(),
-            result_accounts: vec!["501".to_string(), "602".to_string()],
-            ..balance_rule(february.id, "", "431")
-        },
-        admin_id,
+        &target_profile,
+        vec![("kind", text("result")), ("include_expenses", flag(true)), ("include_revenue", flag(true))],
+        "431",
     )
     .await
     .expect("the year result must carry into one account");
+    let opening = carry_forward(&pool, february.id).await;
+    let result = line(&opening, "431");
     assert_eq!(result.amount, "-700");
     assert_eq!(
         result.inputs.iter().map(|input| input.account.as_str()).collect::<Vec<_>>(),
         ["501", "602"]
     );
-    let opening = carry_forward(&pool, february.id).await;
     assert_eq!(opening.opening_total, "0");
-    assert!(opening.left_behind_balances.is_empty());
-    assert!(opening.accounts_used_twice.is_empty());
+    assert!(left_behind(&opening).is_empty());
+    assert!(source(&opening).accounts_used_twice.is_empty());
 
-    let twice = save_carry_forward_rule(&pool, balance_rule(february.id, "602", "431"), admin_id)
+    let twice = carry_balance(&pool, &target_profile, "602", "431")
         .await
         .expect("an account read twice is reported, not rejected");
-    assert_eq!(carry_forward(&pool, february.id).await.accounts_used_twice, ["602"]);
-    delete_carry_forward_rule(&pool, DeleteCarryForwardRuleRequest {
-        target_period_id: february.id,
-        rule_id: twice.rule_id,
-    })
-    .await
-    .expect("the second rule must delete");
+    assert_eq!(source(&carry_forward(&pool, february.id).await).accounts_used_twice, ["602"]);
+    uncarry(&pool, &target_profile, twice).await;
+    assert!(source(&carry_forward(&pool, february.id).await).accounts_used_twice.is_empty());
 
+    // Closing January moves expenses and revenue into its result account; the
+    // stored result must still be read from before that step.
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -1235,6 +1337,12 @@ async fn result_value_sums_chosen_accounts_into_one_target() {
     )
     .await
     .expect("January must close");
+    let stored = carry_forward(&pool, february.id).await;
+    assert_eq!(line(&stored, "431").amount, "-700");
+    assert!(!line(&stored, "431").stored_at.is_empty());
+    assert!(left_behind(&stored).is_empty(), "the income transfer leaves nothing behind in the result account");
+    assert_eq!(stored.opening_total, "0");
+
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -1244,7 +1352,7 @@ async fn result_value_sums_chosen_accounts_into_one_target() {
         accountant_id,
     )
     .await
-    .expect("February must close from its rules");
+    .expect("February must close from its values");
     let balances = list_period_balances(
         &pool,
         ListPeriodBalancesRequest {
@@ -1278,14 +1386,6 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     .fetch_one(&pool)
     .await
     .expect("accountant must be created");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('parent-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
-           RETURNING id"#,
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("admin must be created");
 
     let january = configure_accounting_period(
         &pool,
@@ -1356,18 +1456,18 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     )
     .await
     .expect("target account must exist");
-    save_carry_forward_rule(&pool, balance_rule(february.id, "311/10", "315"), admin_id)
+    carry_balance(&pool, &target_profile, "311/10", "315")
         .await
         .expect("the child account must carry");
 
     let provisional = carry_forward(&pool, february.id).await;
-    let parent = provisional
+    let parent = source(&provisional)
         .left_behind_balances
         .iter()
         .find(|account| account.source_account == ["311"].join("/"))
         .expect("the parent's direct balance must not be hidden by its child");
     assert_eq!(parent.balance, "3000");
-    assert_eq!(provisional.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(source(&provisional).status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -1380,13 +1480,13 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     .await
     .expect("January must close");
     let frozen = carry_forward(&pool, february.id).await;
-    let parent = frozen
+    let parent = source(&frozen)
         .left_behind_balances
         .iter()
         .find(|account| account.source_account == ["311"].join("/"))
         .expect("the frozen parent's direct balance must remain visible");
     assert_eq!(parent.balance, "3000");
-    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
 }
 
 #[tokio::test]
@@ -1405,14 +1505,6 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .fetch_one(&pool)
     .await
     .expect("accountant must exist");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
-    )
-    .bind(format!("predecessor-map-admin-{}", Uuid::new_v4()))
-    .fetch_one(&pool)
-    .await
-    .expect("mapping administrator must exist");
 
     let january = configure_accounting_period(
         &pool,
@@ -1451,20 +1543,12 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .await;
 
     for account in ["311", "602"] {
-        save_carry_forward_rule(&pool, balance_rule(february.id, account, account), admin_id)
+        carry_balance(&pool, &target_profile, account, account)
             .await
             .expect("successor opening account must carry");
     }
     let before = carry_forward(&pool, february.id).await;
-    assert_eq!(
-        before
-            .lines
-            .iter()
-            .find(|line| line.target_account == "311")
-            .expect("receivable rule must exist")
-            .amount,
-        "100"
-    );
+    assert_eq!(line(&before, "311").amount, "100");
 
     let replacement = |line: &common::proto::komp_ac::accounting::JournalLine| {
         JournalLineCorrection {
@@ -1494,13 +1578,8 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .expect("balanced predecessor journal correction must succeed");
 
     let corrected = carry_forward(&pool, february.id).await;
-    let corrected_receivable = corrected
-        .lines
-        .iter()
-        .find(|line| line.target_account == "311")
-        .expect("receivable rule must remain");
-    assert_eq!(corrected_receivable.amount, "150");
-    assert_eq!(corrected.status, i32::from(OpeningBalanceStatus::Provisional));
+    assert_eq!(line(&corrected, "311").amount, "150");
+    assert_eq!(source(&corrected).status, i32::from(OpeningBalanceStatus::Provisional));
 
     close_accounting_period(
         &pool,
@@ -1513,13 +1592,9 @@ async fn predecessor_correction_updates_successor_opening_then_freezes_on_close(
     .await
     .expect("corrected predecessor must close");
     let frozen = carry_forward(&pool, february.id).await;
-    let frozen_receivable = frozen
-        .lines
-        .iter()
-        .find(|line| line.target_account == "311")
-        .expect("frozen receivable rule must remain");
-    assert_eq!(frozen_receivable.amount, "150");
-    assert_eq!(frozen.status, i32::from(OpeningBalanceStatus::Final));
+    assert_eq!(line(&frozen, "311").amount, "150");
+    assert!(!line(&frozen, "311").stored_at.is_empty());
+    assert_eq!(source(&frozen).status, i32::from(OpeningBalanceStatus::Final));
 }
 
 #[tokio::test]
@@ -1538,14 +1613,6 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     .fetch_one(&pool)
     .await
     .expect("accountant must exist");
-    let admin_id = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
-    )
-    .bind(format!("remap-admin-{}", Uuid::new_v4()))
-    .fetch_one(&pool)
-    .await
-    .expect("mapping administrator must exist");
     for account in ["311", "315", "316", "602"] {
         create_account_fixture(
             &pool,
@@ -1604,12 +1671,13 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     )
     .await
     .expect("January must close");
-    let mut rule_ids = Vec::new();
-    for (source, target) in [("311", "315"), ("602", "602")] {
-        let line = save_carry_forward_rule(&pool, balance_rule(february.id, source, target), admin_id)
-            .await
-            .expect("initial carry-forward rule must save");
-        rule_ids.push(line.rule_id);
+    let mut carried = Vec::new();
+    for (from, target) in [("311", "315"), ("602", "602")] {
+        carried.push(
+            carry_balance(&pool, &target_profile, from, target)
+                .await
+                .expect("initial carry-forward value must save"),
+        );
     }
     close_accounting_period(
         &pool,
@@ -1620,7 +1688,7 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
         accountant_id,
     )
     .await
-    .expect("February must close with initial rules");
+    .expect("February must close with initial values");
 
     reopen_accounting_period(
         &pool,
@@ -1631,21 +1699,10 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
     )
     .await
     .expect("February must reopen for remapping");
-    assert!(
-        delete_carry_forward_rule(
-            &pool,
-            DeleteCarryForwardRuleRequest {
-                target_period_id: february.id,
-                rule_id: rule_ids[0],
-            },
-        )
+    uncarry(&pool, &target_profile, carried.remove(0)).await;
+    carry_balance(&pool, &target_profile, "311", "316")
         .await
-        .expect("old rule must delete")
-        .removed
-    );
-    save_carry_forward_rule(&pool, balance_rule(february.id, "311", "316"), admin_id)
-        .await
-        .expect("replacement rule must save");
+        .expect("replacement value must save");
 
     for _ in 0..2 {
         close_accounting_period(
@@ -1696,12 +1753,13 @@ async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings()
             (vec!["602".to_string()], Decimal::new(-100, 0)),
         ]
     );
-    let rule_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM accounting_carry_forward_rules WHERE target_period_id = $1",
+    let destination_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM accounting_carry_forward_destinations
+         WHERE schema_id = (SELECT id FROM schemas WHERE name = $1) AND deleted = FALSE",
     )
-    .bind(february.id)
+    .bind(&target_profile)
     .fetch_one(&pool)
     .await
-    .expect("carry-forward rules must be countable");
-    assert_eq!(rule_count, 2);
+    .expect("carry-forward destinations must be countable");
+    assert_eq!(destination_count, 2);
 }

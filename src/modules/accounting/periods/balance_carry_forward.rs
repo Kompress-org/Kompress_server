@@ -1,16 +1,24 @@
 //! Carry closing account balances from one accounting period into the next.
 //!
 //! Consecutive periods in one profile carry by identical account path. A new
-//! financial year opens only from its carry-forward rules (`value -> account`);
-//! an account without a rule opens at zero. A first year may open from manual
-//! values. Preview and period closing share the same calculations.
+//! financial year opens only from its carry-forward tables; an account without
+//! a destination opens at zero. A first year may open from manual values.
+//! Preview and period closing share the same calculations.
 
 mod carry_forward_rules;
 
-pub use carry_forward_rules::{delete_carry_forward_rule, list_carry_forward, save_carry_forward_rule};
+pub use carry_forward_rules::list_carry_forward;
+pub(crate) use carry_forward_rules::{
+    DESTINATIONS as CARRY_FORWARD_DESTINATIONS, SHARE_TYPE as CARRY_FORWARD_SHARE_TYPE,
+    SHARES as CARRY_FORWARD_SHARES, STORED_COLUMNS as CARRY_FORWARD_STORED_COLUMNS,
+    TABLES as CARRY_FORWARD_TABLES, TRANSFERS as CARRY_FORWARD_TRANSFERS,
+    VALUE_KINDS as CARRY_FORWARD_VALUE_KINDS, VALUE_KIND_TYPE as CARRY_FORWARD_VALUE_KIND_TYPE,
+    VALUES as CARRY_FORWARD_VALUES, row as carry_forward_row, row_input as carry_forward_row_input,
+};
+pub(super) use carry_forward_rules::store_after_close as store_carry_forward_after_close;
 
 use super::PeriodStatus;
-use carry_forward_rules::{Classes, Rule, opens_from_rules};
+use carry_forward_rules::YearOpenings;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
@@ -40,7 +48,7 @@ struct PeriodContext {
 enum OpeningCarry {
     None,
     SamePath,
-    Rules(Vec<Rule>, Classes),
+    Year(YearOpenings),
 }
 
 #[derive(Clone, Debug)]
@@ -94,20 +102,15 @@ async fn account_aggregate_balances(
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
+        if opens_new_year(&cursor, &previous) {
+            let openings = year_carry(tx, &cursor).await?;
+            open_periods.push((cursor, openings));
+            break;
+        }
         if previous.currency != cursor.currency {
             return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", cursor.currency))]));
         }
-        if opens_from_rules(&cursor, &previous) {
-            let rules = carry_forward_rules::load_rules(tx, cursor.id).await?;
-            let reads_predecessor = rules.iter().any(Rule::reads_predecessor);
-            let classes = carry_forward_rules::predecessor_classes(tx, &rules, &previous).await?;
-            open_periods.push((cursor, OpeningCarry::Rules(rules, classes)));
-            if !reads_predecessor {
-                break;
-            }
-        } else {
-            open_periods.push((cursor, OpeningCarry::SamePath));
-        }
+        open_periods.push((cursor, OpeningCarry::SamePath));
         cursor = previous;
     }
 
@@ -151,16 +154,12 @@ async fn account_denomination_balances(
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
-        if opens_from_rules(&cursor, &previous) {
-            let rules = carry_forward_rules::load_rules(tx, cursor.id).await?;
-            let reads_predecessor = rules.iter().any(Rule::reads_predecessor);
-            open_periods.push((cursor, OpeningCarry::Rules(rules, Classes::default())));
-            if !reads_predecessor {
-                break;
-            }
-        } else {
-            open_periods.push((cursor, OpeningCarry::SamePath));
+        if opens_new_year(&cursor, &previous) {
+            let openings = year_carry(tx, &cursor).await?;
+            open_periods.push((cursor, openings));
+            break;
         }
+        open_periods.push((cursor, OpeningCarry::SamePath));
         cursor = previous;
     }
 
@@ -217,13 +216,9 @@ async fn calculate_open_period_denomination_balances(
                 )?;
             }
         }
-        OpeningCarry::Rules(rules, _) => {
-            for ((segments, currency), quantity) in carry_forward_rules::quantity_openings(
-                &rules,
-                previous_balances,
-                &paths_to_currencies,
-                &period.currency,
-            )? {
+        OpeningCarry::Year(openings) => {
+            for ((segments, currency), quantity) in openings.quantities {
+                ensure_target_denomination(&segments, &currency, &paths_to_currencies)?;
                 add_denomination_balance(&mut balances, &(segments, currency), quantity)?;
             }
         }
@@ -559,13 +554,8 @@ async fn calculate_open_period_balances(
                 add_money_balance(&mut direct_balances, &segments, opening)?;
             }
         }
-        OpeningCarry::Rules(rules, classes) => {
-            for (segments, opening) in carry_forward_rules::book_openings(
-                &rules,
-                previous_aggregates,
-                &classes,
-                &period.currency,
-            )? {
+        OpeningCarry::Year(openings) => {
+            for (segments, opening) in openings.book {
                 if !direct_balances.contains_key(&segments) {
                     return Err(carry_forward_rules::missing_target(&segments));
                 }
@@ -640,15 +630,28 @@ async fn ensure_no_legacy_opening_activity(tx: &mut Transaction<'_, Postgres>, t
     Ok(())
 }
 
-/// How a period without a predecessor opens: from its manual carry-forward
-/// values when it has any, otherwise from journals dated before it.
+/// Whether `target` begins a new financial year after `previous`: a year
+/// follows a year of another profile, with its own account tree. Periods inside
+/// one profile continue by account path.
+fn opens_new_year(target: &PeriodContext, previous: &PeriodContext) -> bool {
+    target.schema_id != previous.schema_id
+}
+
+/// Openings of a new financial year from its carry-forward tables; without
+/// any, every account opens at zero.
+async fn year_carry(tx: &mut Transaction<'_, Postgres>, period: &PeriodContext) -> Result<OpeningCarry, Status> {
+    let openings = carry_forward_rules::year_openings(tx, period).await?;
+    Ok(OpeningCarry::Year(openings.unwrap_or_default()))
+}
+
+/// How a period without a predecessor opens: from its carry-forward tables
+/// when it has them, otherwise from journals dated before it.
 async fn root_carry(tx: &mut Transaction<'_, Postgres>, period: &PeriodContext) -> Result<OpeningCarry, Status> {
-    let rules = carry_forward_rules::load_rules(tx, period.id).await?;
-    if rules.is_empty() {
+    let Some(openings) = carry_forward_rules::year_openings(tx, period).await? else {
         return Ok(OpeningCarry::None);
-    }
+    };
     ensure_no_legacy_opening_activity(tx, period).await?;
-    Ok(OpeningCarry::Rules(rules, Classes::default()))
+    Ok(OpeningCarry::Year(openings))
 }
 
 /// Openings of a first year from its manual carry-forward values. `None` when
@@ -660,17 +663,13 @@ pub(super) async fn initial_openings(
 ) -> Result<Option<InitialOpenings>, Status> {
     let period_id = super::closing::opening_period_id(tx, period_id).await?;
     let target = load_period_context(tx, period_id).await?;
-    let rules = carry_forward_rules::load_rules(tx, target.id).await?;
-    if rules.is_empty() {
+    let Some(openings) = carry_forward_rules::year_openings(tx, &target).await? else {
         return Ok(None);
-    }
+    };
     ensure_no_legacy_opening_activity(tx, &target).await?;
-    let book = carry_forward_rules::book_openings(&rules, &BTreeMap::new(), &Classes::default(), &target.currency)?;
-    let target_denominations = load_account_denomination_currencies(tx, &target).await?;
-    let quantities = carry_forward_rules::quantity_openings(&rules, &BTreeMap::new(), &target_denominations, &target.currency)?;
     Ok(Some(InitialOpenings {
-        book: rolled_up_openings(book, known_paths, &target.currency)?,
-        denomination: denomination_rows(quantities),
+        book: rolled_up_openings(openings.book, known_paths, &target.currency)?,
+        denomination: denomination_rows(openings.quantities),
     }))
 }
 
@@ -729,7 +728,7 @@ async fn load_account_denomination_currencies(
 
 /// Produces the complete opening-balance rows a period calculation receives
 /// from its predecessor: by account path inside one profile, from the
-/// carry-forward rules when a new financial year begins.
+/// carry-forward tables when a new financial year begins.
 pub(super) async fn period_opening_balances(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
@@ -745,22 +744,14 @@ pub(super) async fn period_opening_balances(
         )));
     }
     let previous = load_period_context(tx, previous_period_id).await?;
+    if opens_new_year(&target, &previous) {
+        let openings = carry_forward_rules::year_openings(tx, &target).await?.unwrap_or_default();
+        return rolled_up_openings(openings.book, known_target_paths, &target.currency);
+    }
     if previous.currency != target.currency {
         return Err(crate::i18n::status_args(tonic::Code::FailedPrecondition, "server-template-c3a60a15ca82", &[("v0", format!("{}", previous.currency)), ("v1", format!("{}", target.currency))]));
     }
-    if !opens_from_rules(&target, &previous) {
-        return load_effective_balance_rows(tx, &previous).await;
-    }
-
-    let rules = carry_forward_rules::load_rules(tx, target_period_id).await?;
-    let previous_aggregates = if rules.iter().any(Rule::reads_predecessor) {
-        account_aggregate_balances(tx, previous.clone()).await?
-    } else {
-        BTreeMap::new()
-    };
-    let classes = carry_forward_rules::predecessor_classes(tx, &rules, &previous).await?;
-    let openings = carry_forward_rules::book_openings(&rules, &previous_aggregates, &classes, &target.currency)?;
-    rolled_up_openings(openings, known_target_paths, &target.currency)
+    load_effective_balance_rows(tx, &previous).await
 }
 
 /// Produces exact-account foreign-currency opening quantities for a period
@@ -779,31 +770,15 @@ pub(super) async fn period_opening_denomination_balances(
         )));
     }
     let previous = load_period_context(tx, previous_period_id).await?;
-    if !opens_from_rules(&target, &previous) {
-        let previous_rows = load_effective_denomination_balance_rows(tx, &previous).await?;
-        for row in &previous_rows {
-            ensure_known_target_denomination(tx, &target, &row.account_segments, row.balance.currency().iso_alpha_code).await?;
-        }
-        return Ok(previous_rows);
+    if opens_new_year(&target, &previous) {
+        let openings = carry_forward_rules::year_openings(tx, &target).await?.unwrap_or_default();
+        return Ok(denomination_rows(openings.quantities));
     }
-
-    let rules = carry_forward_rules::load_rules(tx, target_period_id).await?;
-    let previous_quantities = if rules.iter().any(Rule::reads_predecessor) {
-        load_effective_denomination_balance_rows(tx, &previous)
-            .await?
-            .into_iter()
-            .map(|row| ((row.account_segments, row.balance.currency().iso_alpha_code.to_string()), row.balance))
-            .collect()
-    } else {
-        BTreeMap::new()
-    };
-    let target_denominations = load_account_denomination_currencies(tx, &target).await?;
-    Ok(denomination_rows(carry_forward_rules::quantity_openings(
-        &rules,
-        &previous_quantities,
-        &target_denominations,
-        &target.currency,
-    )?))
+    let previous_rows = load_effective_denomination_balance_rows(tx, &previous).await?;
+    for row in &previous_rows {
+        ensure_known_target_denomination(tx, &target, &row.account_segments, row.balance.currency().iso_alpha_code).await?;
+    }
+    Ok(previous_rows)
 }
 
 async fn ensure_known_target_denomination(

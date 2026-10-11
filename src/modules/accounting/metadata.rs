@@ -49,6 +49,18 @@ pub(super) const SYSTEM_TABLES: &[SystemTablePolicy] = &[
         write_error: None,
         delete_error: None,
     },
+    SystemTablePolicy {
+        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_TRANSFERS, user_maintained: true,
+        write_error: None, delete_error: None,
+    },
+    SystemTablePolicy {
+        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_VALUES, user_maintained: true,
+        write_error: None, delete_error: None,
+    },
+    SystemTablePolicy {
+        blocks_deactivation: true, name: super::periods::balance_carry_forward::CARRY_FORWARD_DESTINATIONS, user_maintained: true,
+        write_error: None, delete_error: None,
+    },
 ];
 
 pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> ColumnPresentation {
@@ -74,7 +86,9 @@ pub(super) fn column_presentation(context: &ColumnPresentationContext<'_>) -> Co
         required_capability: requires_conversion.then_some(crate::capabilities::contracts::ColumnCapability::CurrencyConversion),
         data_type: text.then_some("TEXT"),
         read_only: context.table_name == super::transfer_policy::LEGACY_TABLE
-            || context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME,
+            || context.table_name == super::LEDGER_ACCOUNTS_TABLE_NAME
+            || (context.table_name == super::periods::balance_carry_forward::CARRY_FORWARD_DESTINATIONS
+                && super::periods::balance_carry_forward::CARRY_FORWARD_STORED_COLUMNS.contains(&context.physical_name)),
     }
 }
 

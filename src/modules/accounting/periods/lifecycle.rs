@@ -56,7 +56,7 @@ pub async fn configure_accounting_period(
         }
         let has_dependents = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE previous_period_id = $1 OR financial_year_id = $1)
-                 OR EXISTS (SELECT 1 FROM accounting_carry_forward_rules WHERE target_period_id = $1)",
+                 OR EXISTS (SELECT 1 FROM accounting_carry_forward_transfers WHERE source_period_id = $1 AND deleted = FALSE)",
         )
         .bind(id).fetch_one(&mut *tx).await.map_err(period_row_error)?;
         let has_journals = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -328,6 +328,9 @@ pub(super) async fn close_period_in_transaction(
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to close accounting period: {error}")))?;
+    if financial_year_id.is_none() {
+        super::balance_carry_forward::store_carry_forward_after_close(tx, request.period_id).await?;
+    }
 
     Ok(())
 }
