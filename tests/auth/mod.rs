@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 mod diagnostics;
 
 use server::db::DatabaseContext;
@@ -504,7 +505,7 @@ async fn changing_a_password_keeps_the_current_session_and_revokes_other_devices
         .bind(token_hash)
         .bind(pending_user)
         .bind(server_id)
-        .bind(device_sessions::now() + 300)
+        .bind(jiff::Timestamp::now().checked_add(jiff::SignedDuration::from_secs(300)).unwrap().to_sqlx())
         .execute(&pool)
         .await
         .unwrap();

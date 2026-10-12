@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use super::{SshAuth, flows::Binding, service::binding};
 use common::{proto::komp_ac::{ssh_auth::*, connection_management::{ClientInfo, ClientKind, SessionCredentials}}, ssh_auth};
 use crate::{auth::{jwt, middleware::authenticate_for_setup as authenticate}, connection_management::sessions};
@@ -57,7 +58,7 @@ async fn first_password_requires_recent_ssh_login_when_key_is_configured() {
     assert_eq!(crate::auth::handlers::password::change_password(f.pool(), change).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
     let session = f.login().await;
     sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now() - 301)
+        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(301)).unwrap().to_sqlx())
         .execute(f.pool()).await.unwrap();
     let change = authenticated(f.pool(), &session.access_token, body()).await;
     assert_eq!(crate::auth::handlers::password::change_password(f.pool(), change).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
@@ -89,7 +90,8 @@ impl Fixture {
             include_str!("../../migrations/20260924010000_create_ssh_auth.sql"),
             include_str!("../../migrations/20260924020000_create_totp.sql"),
             include_str!("../../migrations/20260924040000_create_security_policy.sql"),
-            include_str!("../../migrations/20260809182252_create_auth_events.sql")] {
+            include_str!("../../migrations/20260809182252_create_auth_events.sql"),
+        include_str!("../../migrations/20261012100000_auth_timestamps.sql")] {
             let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
             sqlx::raw_sql(sqlx::AssertSqlSafe(schema)).execute(&pool).await.unwrap();
         }
@@ -196,7 +198,7 @@ async fn removal_revokes_key_sessions_including_renewed_tokens_and_pending_login
 async fn epoch_identity_corruption_and_session_revocation_fail_closed() {
     let f = Fixture::new().await;
     let (registration, binding) = f.start_registration(PASSWORD).await.unwrap();
-    sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2").bind(sessions::now()).bind(binding.session).execute(f.pool()).await.unwrap();
+    sqlx::query("UPDATE connection_sessions SET revoked_at = $1 WHERE id = $2").bind(sessions::now().to_sqlx()).bind(binding.session).execute(f.pool()).await.unwrap();
     assert!(f.service.finish(FinishRequest { signature: f.signature(&registration), id: registration.id }, Some(binding)).await.is_err());
     // A separate newly issued password session can register the key.
     let session = sessions::issue(f.pool(), f.user, 0, Some(client())).await.unwrap();

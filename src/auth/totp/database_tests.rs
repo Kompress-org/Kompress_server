@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use super::{TwoFactorService, begin_login_on, crypto};
 use crate::{
     auth::{jwt, middleware::authenticate_for_setup as authenticate},
@@ -46,6 +47,7 @@ async fn fixture() -> (TwoFactorService, Uuid, String) {
         include_str!("../../../migrations/20260924020000_create_totp.sql"),
         include_str!("../../../migrations/20260924040000_create_security_policy.sql"),
         include_str!("../../../migrations/20260809182252_create_auth_events.sql"),
+        include_str!("../../../migrations/20261012100000_auth_timestamps.sql"),
     ] {
         let schema = migration.replace("CREATE TABLE", "CREATE TEMP TABLE");
         sqlx::raw_sql(sqlx::AssertSqlSafe(schema))
@@ -136,11 +138,11 @@ async fn first_password_requires_recent_totp_when_enabled() {
     }).await;
     service.verify_sensitive_action(verification).await.unwrap();
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE user_id = $1")
-        .bind(user).bind(sessions::now() - 301).execute(&service.pool).await.unwrap();
+        .bind(user).bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(301)).unwrap().to_sqlx()).execute(&service.pool).await.unwrap();
     let change = request(&service.pool, &token, body()).await;
     assert_eq!(crate::auth::handlers::password::change_password(&service.pool, change).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $2 WHERE user_id = $1")
-        .bind(user).bind(sessions::now()).execute(&service.pool).await.unwrap();
+        .bind(user).bind(sessions::now().to_sqlx()).execute(&service.pool).await.unwrap();
     let change = request(&service.pool, &token, body()).await;
     crate::auth::handlers::password::change_password(&service.pool, change).await.unwrap();
     let change = request(&service.pool, &token, body()).await;
@@ -259,7 +261,7 @@ async fn stricter_rules_require_existing_verification_and_configured_methods() {
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_user_policy WHERE user_id = $1").bind(user).fetch_one(&service.pool).await.unwrap();
     assert_eq!(count, 0);
     sqlx::query("UPDATE connection_sessions SET password_verified_at = $2 WHERE user_id = $1")
-        .bind(user).bind(sessions::now() - 301).execute(&service.pool).await.unwrap();
+        .bind(user).bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(301)).unwrap().to_sqlx()).execute(&service.pool).await.unwrap();
     let mut body = body;
     body.policy.as_mut().unwrap().sensitive_policy = None;
     assert_eq!(service.set_security_settings(request(&service.pool, &token, body.clone()).await).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
@@ -418,7 +420,7 @@ async fn changed_epoch_and_expiry_reject_pending_primary_authentication() {
             .await
             .is_err()
     );
-    sqlx::query("UPDATE auth_totp_challenges SET expires_at = 0")
+    sqlx::query("UPDATE auth_totp_challenges SET expires_at = TIMESTAMPTZ '1970-01-01 00:00:00+00'")
         .execute(&service.pool)
         .await
         .unwrap();
@@ -460,7 +462,7 @@ async fn recovery_login_can_persist_but_sensitive_actions_require_recent_verific
     let request = request(&service.pool, &session.access_token, TwoFactorEmpty {}).await;
     crate::auth::security_policy::require(&service.pool, &request).await.unwrap();
     sqlx::query("UPDATE connection_sessions SET second_factor_verified_at = $1 WHERE id = $2")
-        .bind(sessions::now() - 301).bind(Uuid::parse_str(&session.session_id).unwrap()).execute(&service.pool).await.unwrap();
+        .bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(301)).unwrap().to_sqlx()).bind(Uuid::parse_str(&session.session_id).unwrap()).execute(&service.pool).await.unwrap();
     assert_eq!(crate::auth::security_policy::require(&service.pool, &request).await.unwrap_err().code(), tonic::Code::FailedPrecondition);
     service.pool.close().await;
 }
@@ -543,10 +545,10 @@ async fn last_recovery_code_can_replace_codes_once_with_password_but_cannot_disa
     assert!(service.regenerate_recovery_codes(request(&service.pool, &original, body("test-password")).await).await.is_err());
     assert!(service.disable(request(&service.pool, token, body("test-password")).await).await.is_err());
     sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now() - 1).execute(&service.pool).await.unwrap();
+        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now().checked_sub(jiff::SignedDuration::from_secs(1)).unwrap().to_sqlx()).execute(&service.pool).await.unwrap();
     assert!(service.regenerate_recovery_codes(request(&service.pool, token, body("test-password")).await).await.is_err());
     sqlx::query("UPDATE connection_sessions SET recovery_code_grant_expires = $2 WHERE id = $1")
-        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now() + 300).execute(&service.pool).await.unwrap();
+        .bind(Uuid::parse_str(&session.session_id).unwrap()).bind(sessions::now().checked_add(jiff::SignedDuration::from_secs(300)).unwrap().to_sqlx()).execute(&service.pool).await.unwrap();
     let codes = service.regenerate_recovery_codes(request(&service.pool, token, body("test-password")).await).await.unwrap().into_inner();
     assert_eq!(codes.codes.len(), 10);
     assert!(service.regenerate_recovery_codes(request(&service.pool, token, body("test-password")).await).await.is_err());

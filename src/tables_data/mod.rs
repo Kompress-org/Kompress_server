@@ -79,3 +79,37 @@ pub(crate) async fn read_source_record(
     Ok(SourceRecord { revision: row.try_get("row_revision").map_err(crate::error::internal)?,
         deleted: row.try_get("deleted").map_err(crate::error::internal)?, fields: values })
 }
+
+
+pub(crate) fn source_string_select(columns: &[crate::catalog::shared::column_mapping::TableColumnMapping], alias: &str) -> String {
+    let mut fields = vec![format!("{alias}.id::TEXT AS id"), format!("{alias}.deleted::TEXT AS deleted"),
+        format!("{alias}.row_revision::TEXT AS row_revision"), format!("{alias}.version::TEXT AS version"),
+        format!("{alias}.created_at AS created_at")];
+    for column in columns {
+        if common::system_column::is_internal_column(&column.physical_name) { continue; }
+        let name = crate::catalog::shared::table_source::quote(&column.physical_name);
+        fields.push(if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok() {
+            format!("{alias}.{name} AS {name}")
+        } else { format!("{alias}.{name}::TEXT AS {name}") });
+    }
+    fields.join(", ")
+}
+
+pub(crate) fn source_row_strings(row: &sqlx::postgres::PgRow, columns: &[crate::catalog::shared::column_mapping::TableColumnMapping])
+    -> Result<crate::catalog::shared::row_data::PhysicalRow<String>, tonic::Status> {
+    use sqlx::Row;
+    let mut values = std::collections::HashMap::new();
+    for name in ["id", "deleted", "row_revision", "version"] {
+        values.insert(name.to_owned(), row.try_get::<String, _>(name).map_err(crate::error::internal)?);
+    }
+    values.insert("created_at".to_owned(), crate::column_types::temporal::read_temporal_text(row, "created_at",
+        crate::column_types::temporal::TemporalType::parse("instant")?)?);
+    for column in columns {
+        if common::system_column::is_internal_column(&column.physical_name) { continue; }
+        let text = if let Ok(kind) = crate::column_types::temporal::TemporalType::parse(&column.field_type) {
+            crate::column_types::temporal::read_temporal_text(row, &column.physical_name, kind)?
+        } else { row.try_get::<Option<String>, _>(column.physical_name.as_str()).map_err(crate::error::internal)?.unwrap_or_default() };
+        values.insert(column.physical_name.clone(), text);
+    }
+    Ok(crate::catalog::shared::row_data::PhysicalRow::from_storage(values))
+}

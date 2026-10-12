@@ -48,8 +48,19 @@ pub async fn archive_table_data(
         common::proto::komp_ac::table_definition::CatalogFeature::ArchiveRows).await?;
     let qualified_table = source.physical_relation();
     let scope = source.scope_predicate();
+    let columns = crate::catalog::shared::column_mapping::load_table_column_mappings(&mut *tx, target.table_definition_id, &[])
+        .await.map_err(row_error)?;
+    let typed_fields = crate::tables_data::source_string_select(&columns, "current_row");
+    let mut json_fields = vec!["'id', current_row.id".to_owned(), "'deleted', current_row.deleted".to_owned(),
+        "'row_revision', current_row.row_revision".to_owned(), "'version', current_row.version".to_owned()];
+    for column in &columns {
+        if common::system_column::is_internal_column(&column.physical_name)
+            || crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok() { continue; }
+        json_fields.push(format!("'{}', current_row.{}", column.physical_name.replace("'", "''"), quote(&column.physical_name)));
+    }
+    let json_fields = json_fields.join(", ");
     let snapshot_sql = format!(
-        "SELECT to_jsonb(current_row) AS snapshot, row_revision, version FROM {qualified_table} current_row \
+        "SELECT jsonb_build_object({json_fields}) AS snapshot, {typed_fields} FROM {qualified_table} current_row \
          WHERE id = $1 AND deleted = FALSE AND {scope} FOR UPDATE"
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(snapshot_sql))
@@ -58,12 +69,21 @@ pub async fn archive_table_data(
         .await
         .map_err(internal("load row for archiving"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))?;
-    let revision: i64 = row.try_get("row_revision").map_err(row_error)?;
+    let revision = row.try_get::<String, _>("row_revision").map_err(row_error)?.parse::<i64>().map_err(crate::error::internal)?;
     if revision != request.expected_revision {
         return Err(super::row_stale_status(crate::i18n::text_args("server-detail-1cd51e15d842", &[("v0", format!("{}", request.id)), ("v1", format!("{}", request.expected_revision)), ("v2", format!("{}", revision))])));
     }
-    let version: i64 = row.try_get("version").map_err(row_error)?;
+    let version = row.try_get::<String, _>("version").map_err(row_error)?.parse::<i64>().map_err(crate::error::internal)?;
     let mut snapshot: Value = row.try_get("snapshot").map_err(row_error)?;
+    let typed = crate::tables_data::source_row_strings(&row, &columns)?;
+    let values = snapshot.as_object_mut().ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
+    for column in &columns {
+        if crate::column_types::temporal::TemporalType::parse(&column.field_type).is_ok() {
+            let text = typed.get(&column.physical_name).ok_or_else(|| crate::error::internal("Missing archived temporal column"))?;
+            values.insert(column.physical_name.clone(), if text.is_empty() { Value::Null } else { Value::String(text.clone()) });
+        }
+    }
+    values.insert("created_at".into(), Value::String(typed.get("created_at").cloned().unwrap_or_default()));
     if let Some(storage) = &source.storage {
         let values = snapshot.as_object_mut().ok_or_else(|| crate::error::internal("Archive snapshot is not a row"))?;
         values.retain(|physical, _| {

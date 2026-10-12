@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use std::sync::{Arc, Mutex};
 use common::{proto::komp_ac::ssh_auth::*, ssh_auth};
 use sqlx::{PgPool, PgConnection};
@@ -80,7 +81,7 @@ impl SshAuth {
                 if count >= 20 { return Err(crate::i18n::status(tonic::Code::ResourceExhausted, "server-535ebbf33b11")); }
                 let inserted = sqlx::query("INSERT INTO auth_ssh_keys (id, user_id, public_key, fingerprint, label, created_at) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (user_id, fingerprint) DO NOTHING")
                     .bind(Uuid::new_v4()).bind(flow.user).bind(flow.key.to_openssh().map_err(crate::error::internal)?)
-                    .bind(flow.challenge.fingerprint).bind(label).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                    .bind(flow.challenge.fingerprint).bind(label).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
                 if inserted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::AlreadyExists, "server-be306302fc19")); }
             }
             Intent::Verify { key_id, binding } => {
@@ -90,7 +91,7 @@ impl SshAuth {
                 let expected = flow.key.to_openssh().map_err(crate::error::internal)?;
                 if current.as_deref() != Some(expected.as_str()) { return Err(rejected()); }
                 sqlx::query("UPDATE connection_sessions SET ssh_verified_at = $2, verified_ssh_key_id = $3 WHERE id = $1")
-                    .bind(binding.session).bind(sessions::now()).bind(key_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                    .bind(binding.session).bind(sessions::now().to_sqlx()).bind(key_id).execute(&mut *tx).await.map_err(crate::error::internal)?;
             }
             Intent::Login { key_id, client } => {
                 let text: String = sqlx::query_scalar("SELECT public_key FROM auth_ssh_keys WHERE id = $1 AND user_id = $2 FOR UPDATE")
@@ -106,7 +107,7 @@ impl SshAuth {
                     .bind(Uuid::parse_str(&session.session_id).map_err(crate::error::internal)?).bind(key_id)
                     .execute(&mut *tx).await.map_err(crate::error::internal)?;
                 sqlx::query("UPDATE auth_ssh_keys SET last_used_at = $2 WHERE id = $1")
-                    .bind(key_id).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+                    .bind(key_id).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
                 sessions::authenticated_on(&mut tx, flow.user, flow.epoch, &mut session, Some(key_id)).await?;
                 response = FinishResponse { session: Some(session), user_id: flow.user.to_string(), username: account.1,
                     role: account.2, timezone: account.3, phone_country: account.4, second_factor: None };
@@ -130,10 +131,10 @@ impl SshAuth {
     }
     pub async fn list(&self, request: Request<ListKeysRequest>) -> Result<KeyList, Status> {
         let (target, _, _) = self.target(&request, &request.get_ref().user_id).await?;
-        let rows: Vec<(Uuid, String, String, i64, Option<i64>)> = sqlx::query_as("SELECT id, label, fingerprint, created_at, last_used_at FROM auth_ssh_keys WHERE user_id = $1 ORDER BY created_at, id")
+        let rows: Vec<(Uuid, String, String, jiff_sqlx::Timestamp, Option<jiff_sqlx::Timestamp>)> = sqlx::query_as("SELECT id, label, fingerprint, created_at, last_used_at FROM auth_ssh_keys WHERE user_id = $1 ORDER BY created_at, id")
             .bind(target).fetch_all(&self.pool).await.map_err(crate::error::internal)?;
         Ok(KeyList { keys: rows.into_iter().map(|(id, label, fingerprint, created_at_unix_seconds, last_used_at_unix_seconds)| KeyInfo {
-            id: id.to_string(), label, fingerprint, created_at_unix_seconds, last_used_at_unix_seconds }).collect() })
+            id: id.to_string(), label, fingerprint, created_at_unix_seconds: created_at_unix_seconds.to_jiff().as_second(), last_used_at_unix_seconds: last_used_at_unix_seconds.map(|time| time.to_jiff().as_second()) }).collect() })
     }
     pub async fn remove(&self, request: Request<RemoveKeyRequest>) -> Result<RemoveKeyResponse, Status> {
         let actor = binding(&request)?;
@@ -157,7 +158,7 @@ impl SshAuth {
         let current_session_revoked: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM auth_ssh_key_sessions WHERE session_id = $1 AND key_id = $2) OR EXISTS (SELECT 1 FROM connection_sessions WHERE id = $1 AND verified_ssh_key_id = $2)")
             .bind(actor.session).bind(id).fetch_one(&mut *tx).await.map_err(crate::error::internal)?;
         sqlx::query("UPDATE connection_sessions SET revoked_at = COALESCE(revoked_at, $3) WHERE user_id = $2 AND (id IN (SELECT session_id FROM auth_ssh_key_sessions WHERE key_id = $1) OR verified_ssh_key_id = $1)")
-            .bind(id).bind(target).bind(sessions::now()).execute(&mut *tx).await.map_err(crate::error::internal)?;
+            .bind(id).bind(target).bind(sessions::now().to_sqlx()).execute(&mut *tx).await.map_err(crate::error::internal)?;
         let deleted = sqlx::query("DELETE FROM auth_ssh_keys WHERE id = $1 AND user_id = $2")
             .bind(id).bind(target).execute(&mut *tx).await.map_err(crate::error::internal)?;
         if deleted.rows_affected() != 1 { return Err(crate::i18n::status(tonic::Code::NotFound, "server-fc8fee6d1fa0")); }
@@ -172,8 +173,8 @@ pub fn binding<T>(request: &Request<T>) -> Result<Binding, Status> {
     Ok(Binding { user: claims.sub, epoch: claims.epoch, session })
 }
 async fn ensure_live(connection: &mut PgConnection, binding: Binding, server: Uuid) -> Result<(), Status> {
-    let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND (idle_seconds IS NULL OR last_activity_at + idle_seconds > $5) FOR SHARE")
-        .bind(binding.session).bind(binding.user).bind(binding.epoch).bind(server).bind(sessions::now())
+    let live: Option<Uuid> = sqlx::query_scalar("SELECT id FROM connection_sessions WHERE id = $1 AND user_id = $2 AND epoch = $3 AND server_id = $4 AND revoked_at IS NULL AND expires_at > $5 AND (idle_seconds IS NULL OR last_activity_at + make_interval(secs => idle_seconds::DOUBLE PRECISION) > $5) FOR SHARE")
+        .bind(binding.session).bind(binding.user).bind(binding.epoch).bind(server).bind(sessions::now().to_sqlx())
         .fetch_optional(connection).await.map_err(crate::error::internal)?;
     if live.is_none() { return Err(rejected()); }
     Ok(())
