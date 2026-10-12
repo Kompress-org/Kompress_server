@@ -44,9 +44,7 @@ impl MoneyCalculation {
         if !rate.is_positive() { return Err("Exchange rate is below supported decimal precision".into()); }
         let rate = super::money::IsoExchangeRate::new(foreign, accounting, *rate.amount())
             .map_err(|error| error.to_string())?;
-        let mut exchange = super::money::IsoExchange::new();
-        exchange.set_rate(&rate);
-        money.exchange_to(accounting, &exchange).map(Self::from)
+        money.convert_with_rate(&rate).map(Self::from)
     }
 
     pub fn finish(&self, rounding: MoneyRounding) -> Result<IsoMoney, String> {

@@ -86,15 +86,7 @@ pub(super) fn signed(currency: &str, amount: Decimal, flow: api::Flow) -> Result
 }
 
 pub(super) fn iban(value: &str) -> Result<String, Status> {
-    let normalized: String = value
-        .chars()
-        .filter(|ch| !ch.is_ascii_whitespace())
-        .collect::<String>()
-        .to_ascii_uppercase();
-    normalized
-        .parse::<iban::Iban>()
-        .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-f72052bfbbbd"))?;
-    Ok(normalized)
+    Ok(crate::column_types::normalize_iban(value)?.electronic)
 }
 
 pub(super) fn issue(

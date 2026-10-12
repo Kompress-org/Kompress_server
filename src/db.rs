@@ -5,7 +5,7 @@ mod profile_migrations;
 pub use context::DatabaseContext;
 pub use migrations::migrate_modules;
 pub(crate) use profile_migrations::migrate_profile_module;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::path::PathBuf;
 use std::time::Duration;
 use tracing::info;
@@ -109,11 +109,15 @@ impl DatabaseConfig {
         })
     }
 
-    pub fn connection_string(&self) -> String {
-        format!(
-            "postgres://{}:{}@{}:{}/{}",
-            self.username, self.password, self.host, self.port, self.database_name
-        )
+    /// Each field is set directly, so credentials containing URI syntax such
+    /// as `@` or `/` cannot be misread the way they could inside a URL.
+    pub fn connect_options(&self) -> PgConnectOptions {
+        PgConnectOptions::new_without_pgpass()
+            .host(&self.host)
+            .port(self.port)
+            .username(&self.username)
+            .password(&self.password)
+            .database(&self.database_name)
     }
 
     pub fn for_database(&self, database_name: String) -> Self {
@@ -226,7 +230,6 @@ pub async fn migrate(pool: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
 }
 
 pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
-    let conn_str = config.connection_string();
     info!(
         "Connecting to database {} at {}:{} as {}",
         config.database_name, config.host, config.port, config.username
@@ -234,7 +237,7 @@ pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error>
     PgPoolOptions::new()
         .max_connections(config.max_connections)
         .acquire_timeout(Duration::from_secs(3))
-        .connect(&conn_str)
+        .connect_with(config.connect_options())
         .await
 }
 

@@ -209,7 +209,6 @@ server-83f2e52efe2e = Amount calculation exceeds supported precision
 server-b968489a344e = Choose payment, invoice, or ledger matching
 server-b7c1e29a8e67 = Choose a signed, incoming, or outgoing amount mapping
 server-e0f862b4f7be = Unsigned amount mapping contains a negative value
-server-f72052bfbbbd = Invalid IBAN
 server-5cc1964725cb = Allocation exceeds the remaining amount or is not positive
 server-fd9df20f70d3 = Reconciliation end precedes the ledger opening date
 server-eeb690d8e362 = Ledger movement currency differs from the bank account; map account-currency amounts

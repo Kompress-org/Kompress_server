@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::bank_reconciliation as api;
-use quick_xml::{NsReader, events::Event, name::ResolveResult};
+use quick_xml::{NsReader, escape::resolve_xml_entity, events::Event, name::ResolveResult};
 use rust_decimal::Decimal;
 use tonic::Status;
 
@@ -152,14 +152,10 @@ fn xml(contents: &[u8]) -> Result<Node, Status> {
                     let name = reference
                         .decode()
                         .map_err(|error| invalid(error.to_string()))?;
-                    node.text.push_str(match name.as_ref() {
-                        "amp" => "&",
-                        "lt" => "<",
-                        "gt" => ">",
-                        "apos" => "'",
-                        "quot" => "\"",
-                        _ => return Err(invalid(crate::i18n::text("server-extra-1b4cd00f9206").as_str())),
-                    });
+                    node.text.push_str(
+                        resolve_xml_entity(&name)
+                            .ok_or_else(|| invalid(crate::i18n::text("server-extra-1b4cd00f9206").as_str()))?,
+                    );
                 }
             }
             Event::DocType(_) => {

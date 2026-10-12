@@ -209,7 +209,6 @@ server-83f2e52efe2e = Az összegszámítás meghaladja a támogatott pontosságo
 server-b968489a344e = Válasszon fizetés-, számla- vagy főkönyvi párosítást
 server-b7c1e29a8e67 = Válasszon előjeles, bejövő vagy kimenő összeg-hozzárendelést
 server-e0f862b4f7be = Az előjel nélküli összeg-hozzárendelés negatív értéket tartalmaz
-server-f72052bfbbbd = Érvénytelen IBAN
 server-5cc1964725cb = A felosztás meghaladja a fennmaradó összeget, vagy nem pozitív
 server-fd9df20f70d3 = Az egyeztetés vége megelőzi a főkönyv nyitódátumát
 server-eeb690d8e362 = A főkönyvi mozgás pénzneme eltér a bankszámláétól; a számla pénznemében megadott összegeket rendelje hozzá

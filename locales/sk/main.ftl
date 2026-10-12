@@ -209,7 +209,6 @@ server-83f2e52efe2e = Výpočet sumy prekračuje podporovanú presnosť
 server-b968489a344e = Vyberte párovanie platieb, faktúr alebo hlavnej knihy
 server-b7c1e29a8e67 = Vyberte priradenie sumy so znamienkom, prichádzajúcej alebo odchádzajúcej
 server-e0f862b4f7be = Priradenie sumy bez znamienka obsahuje zápornú hodnotu
-server-f72052bfbbbd = Neplatný IBAN
 server-5cc1964725cb = Priradenie prekračuje zostávajúcu sumu alebo nie je kladné
 server-fd9df20f70d3 = Koniec odsúhlasenia predchádza počiatočnému dátumu hlavnej knihy
 server-eeb690d8e362 = Mena pohybu hlavnej knihy sa líši od bankového účtu; priraďte sumy v mene účtu
