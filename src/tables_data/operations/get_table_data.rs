@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::db::DatabaseContext;
 // src/tables_data/operations/get_table_data.rs
 
@@ -5,19 +6,13 @@ use crate::catalog::module_tables::table_spec::HistoryPolicy;
 use crate::catalog::shared::column_mapping::TableColumnMapping;
 use crate::catalog::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::catalog::shared::table_resolution::ResolvedTable;
-use crate::column_types::temporal::{
-    TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
-};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest, ResolvedTableLink,
     ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
 };
 use common::system_column::LEADING_SYSTEM_COLUMNS;
-use jiff_sqlx::{
-    Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
-    Timestamp as SqlxTimestamp,
-};
 use sqlx::Row;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
@@ -458,16 +453,16 @@ async fn load_link_rows_batch(
         } else {
             ""
         };
-        let physical_name = physical_name.replace('"', "\"\"");
+        let physical_name = quote_identifier(physical_name);
         let saved_value = if plan.history == HistoryPolicy::CurrentOnly {
-            format!("current_row.\"{physical_name}\"")
+            format!("current_row.{physical_name}")
         } else {
             format!(
                 "CASE WHEN requested.saved_version = current_row.version \
-             THEN current_row.\"{physical_name}\" ELSE archived_row.\"{physical_name}\"{archived_cast} END"
+             THEN current_row.{physical_name} ELSE archived_row.{physical_name}{archived_cast} END"
             )
         };
-        let current_value = format!("current_row.\"{physical_name}\"");
+        let current_value = format!("current_row.{physical_name}");
         let native_value = mapping.is_some_and(|mapping| {
             plan.temporal_types.contains_key(&mapping.display_name)
                 || mapping.field_type.eq_ignore_ascii_case("money")
@@ -679,52 +674,12 @@ fn decode_column_value(
             crate::error::internal(format!("Failed to get column {}: {}", public_name, error))
         });
     };
-    let decode_error =
-        |error| crate::error::internal(format!("Failed to get column {}: {}", public_name, error));
-    match temporal_type.kind() {
-        TemporalKind::Instant | TemporalKind::UserDateTime => {
-            let stored = row
-                .try_get::<Option<SqlxTimestamp>, _>(sql_alias)
-                .map_err(decode_error)?;
-            match stored {
-                Some(value) => format_timestamp_for_user(value.to_jiff(), user_timezone),
-                None => Ok(String::new()),
-            }
-        }
-        TemporalKind::RawDateTime => row
-            .try_get::<Option<SqlxDateTime>, _>(sql_alias)
-            .map_err(decode_error)
-            .map(|value| {
-                value
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default()
-            }),
-        TemporalKind::Date => row
-            .try_get::<Option<SqlxDate>, _>(sql_alias)
-            .map_err(decode_error)
-            .map(|value| {
-                value
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default()
-            }),
-        TemporalKind::Time => row
-            .try_get::<Option<SqlxTime>, _>(sql_alias)
-            .map_err(decode_error)
-            .map(|value| {
-                value
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default()
-            }),
-        TemporalKind::Duration | TemporalKind::Period => {
-            let stored = row
-                .try_get::<Option<SqlxSpan>, _>(sql_alias)
-                .map_err(decode_error)?;
-            match stored {
-                Some(value) => format_interval_for_kind(value, temporal_type.kind()),
-                None => Ok(String::new()),
-            }
-        }
-    }
+    read_temporal_text(
+        row,
+        sql_alias,
+        *temporal_type,
+        InstantText::UserZone(user_timezone),
+    )
 }
 
 async fn load_table_data_payload_with_plan(
@@ -967,10 +922,6 @@ fn changed_link_fields(
         .filter(|column| saved.get(*column) != current.get(*column))
         .cloned()
         .collect()
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 #[cfg(test)]

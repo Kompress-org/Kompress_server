@@ -1,3 +1,4 @@
+pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use sqlx::{PgExecutor, Row};
 use tonic::Status;
 
@@ -173,8 +174,4 @@ impl TableSource {
             None => self.physical_relation(),
         }
     }
-}
-
-pub(crate) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

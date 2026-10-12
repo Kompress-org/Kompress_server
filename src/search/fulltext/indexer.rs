@@ -13,7 +13,7 @@ use std::time::Instant;
 use crate::catalog::shared::column_mapping::load_internal_column_names;
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::catalog::shared::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 pub use crate::search::commands::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, RebuildResult,
 };
@@ -431,8 +431,13 @@ fn normalize_indexed_temporal_values(
             .get(&column.physical_name)
             .is_some_and(|value| !value.is_null())
         {
-            let value = read_temporal_text(row, &column.result_alias, column.temporal_type)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            let value = read_temporal_text(
+                row,
+                &column.result_alias,
+                column.temporal_type,
+                InstantText::Canonical,
+            )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
             object.insert(column.physical_name.clone(), Value::String(value));
         }
     }

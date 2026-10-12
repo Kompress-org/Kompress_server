@@ -81,6 +81,8 @@ pub(crate) fn qualified_table_name(schema_name: &str, table_name: &str) -> Strin
     )
 }
 
-fn quote_identifier(identifier: &str) -> String {
+/// A PostgreSQL identifier in double quotes, with embedded quotes doubled.
+/// It quotes one name; use [`qualified_table_name`] for a schema and table.
+pub(crate) fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

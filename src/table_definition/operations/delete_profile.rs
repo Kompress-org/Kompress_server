@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::db::DatabaseContext;
 use crate::table_definition::managed_table::ManagedTableKind;
 use crate::table_definition::operations::post_table_definition::{
@@ -11,10 +12,6 @@ struct ProfileTable {
     id: i64,
     table_name: String,
     table_kind: ManagedTableKind,
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 pub async fn delete_profile(

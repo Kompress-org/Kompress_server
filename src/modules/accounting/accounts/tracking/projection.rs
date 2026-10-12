@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::column_types::money::{IsoMoney, add_money};
 use crate::column_types::stored_money::{read_money_in_currency, read_optional_money_pair};
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
@@ -734,10 +735,6 @@ async fn post_account_change(
 
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Failed to read account movement: {error}"))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 #[cfg(test)]

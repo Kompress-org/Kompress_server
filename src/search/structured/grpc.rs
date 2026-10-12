@@ -5,7 +5,7 @@ use crate::catalog::shared::column_mapping::{
     load_table_column_mappings, physical_to_display_map, remap_row_json_to_display_names,
 };
 use crate::catalog::shared::schema_qualifier::qualify_table_name_for_data;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 use crate::table_definition::models::map_field_type;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::search2::{
@@ -216,8 +216,8 @@ async fn build_search_query(
                 .map_err(|error| error.message().to_string())?
             {
                 conditions.push(format!(
-                    "LOWER(t.\"{}\") LIKE ${}",
-                    column.replace('"', "\"\""),
+                    "LOWER(t.{}) LIKE ${}",
+                    crate::catalog::shared::schema_qualifier::quote_identifier(column),
                     bind_values.len()
                 ));
             } else {
@@ -493,6 +493,7 @@ async fn execute_query(
                                 &row,
                                 format!("__temporal_{}", index).as_str(),
                                 temporal_type,
+                                InstantText::Canonical,
                             )?),
                         );
                     }

@@ -545,7 +545,9 @@ fn ensure_unique_public_name(
     }
 }
 
-pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
+/// Parses `sql` as exactly one read-only query and returns it, so callers can
+/// inspect the same tree instead of parsing again.
+pub(crate) fn validate_read_only_query(sql: &str) -> Result<Box<Query>, AnalyticsError> {
     if sql.trim().is_empty() {
         return Err(AnalyticsError::InvalidArgument(
             crate::i18n::text("server-final-517a07a36683").to_string(),
@@ -580,7 +582,7 @@ pub(crate) fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> 
     if query.visit(&mut ReadOnlyQueryVisitor).is_break() {
         return Err(read_only_query_error());
     }
-    Ok(())
+    Ok(query)
 }
 
 struct ReadOnlyQueryVisitor;

@@ -11,17 +11,18 @@ use common::reporting::{self, enum_value};
 use datafusion::arrow::array::Array;
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
-use datafusion::sql::parser::{DFParser, Statement};
-use datafusion::sql::sqlparser::ast::{Expr, Value, Visit, Visitor};
-use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
+use datafusion::sql::sqlparser::ast::{Expr, Query, Value, Visit, Visitor};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Status;
 
-fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
-    crate::analytics::engine::validate_read_only_query(&dataset.sql).map_err(analytics_status)?;
+/// Checks the dataset query and returns its parsed tree for the other report
+/// checks to inspect.
+fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<Box<Query>, Status> {
+    let query = crate::analytics::engine::validate_read_only_query(&dataset.sql)
+        .map_err(analytics_status)?;
     struct Parameters(HashSet<String>);
     impl Visitor for Parameters {
         type Break = ();
@@ -35,13 +36,7 @@ fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
         }
     }
     let mut found = Parameters(HashSet::new());
-    let statements = DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {})
-        .map_err(|error| Status::invalid_argument(error.to_string()))?;
-    for statement in statements {
-        if let Statement::Statement(statement) = statement {
-            let _ = statement.visit(&mut found);
-        }
-    }
+    let _ = query.visit(&mut found);
     let declared: HashSet<_> = dataset
         .parameters
         .iter()
@@ -53,7 +48,7 @@ fn validate_sql(dataset: &ReportDatasetDefinition) -> Result<(), Status> {
             "server-f1dda6b871b3",
         ));
     }
-    Ok(())
+    Ok(query)
 }
 
 fn view_date_filter(
@@ -103,6 +98,7 @@ fn view_date_filter(
 
 fn validate_view_date(
     dataset: &ReportDatasetDefinition,
+    query: &Query,
     tables: &[crate::analytics::catalog::AnalyticsTableMetadata],
 ) -> Result<(), Status> {
     let Some(source) = &dataset.view_date else {
@@ -177,13 +173,7 @@ fn validate_view_date(
         found: false,
         shadowed: false,
     };
-    for statement in DFParser::parse_sql_with_dialect(&dataset.sql, &PostgreSqlDialect {})
-        .map_err(|error| Status::invalid_argument(error.to_string()))?
-    {
-        if let Statement::Statement(statement) = statement {
-            let _ = statement.visit(&mut references);
-        }
-    }
+    let _ = query.visit(&mut references);
     if !references.found || references.shadowed {
         return Err(crate::i18n::status(
             tonic::Code::InvalidArgument,
@@ -369,7 +359,7 @@ impl ReportingServiceImpl {
         infer_columns: bool,
         view_period: Option<&ReportViewPeriod>,
     ) -> Result<PreparedAnalyticsQuery, Status> {
-        validate_sql(dataset)?;
+        let query = validate_sql(dataset)?;
         let readable = self
             .analytics
             .readable_catalog(&actor.role, profile)
@@ -395,7 +385,7 @@ impl ReportingServiceImpl {
         } else {
             readable
         };
-        validate_view_date(dataset, &tables)?;
+        validate_view_date(dataset, &query, &tables)?;
         let date_filter = view_date_filter(dataset, view_period)?;
         let prepared = self
             .analytics
@@ -423,13 +413,13 @@ impl ReportingServiceImpl {
         dataset: &ReportDatasetDefinition,
     ) -> Result<(), Status> {
         let result = async {
-            validate_sql(dataset)?;
+            let query = validate_sql(dataset)?;
             let values = parameters::resolve(&dataset.parameters, &[], actor.today, true)?;
             let tables = self
                 .analytics
                 .readable_catalog(&actor.role, profile)
                 .await?;
-            validate_view_date(dataset, &tables)?;
+            validate_view_date(dataset, &query, &tables)?;
             let schema = self
                 .analytics
                 .runtime
@@ -855,6 +845,10 @@ mod tests {
     #[test]
     fn viewing_period_mapping_uses_accessible_date_aliases_and_referenced_tables() {
         use crate::analytics::catalog::{AnalyticsColumnMetadata, AnalyticsTableMetadata};
+        let view_date = |dataset: &ReportDatasetDefinition, tables: &[AnalyticsTableMetadata]| {
+            let query = validate_sql(dataset).unwrap();
+            validate_view_date(dataset, &query, tables)
+        };
         let mut dataset = ReportDatasetDefinition {
             sql: "SELECT SUM(1) FROM \"Invoices\"".into(),
             view_date: Some(ReportViewDate {
@@ -878,15 +872,15 @@ mod tests {
                 option_aliases: HashMap::new(),
             }],
         }];
-        assert!(validate_view_date(&dataset, &tables).is_ok());
-        assert!(validate_view_date(&dataset, &[]).is_err());
+        assert!(view_date(&dataset, &tables).is_ok());
+        assert!(view_date(&dataset, &[]).is_err());
         dataset.view_date.as_mut().unwrap().column_name = "1".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
         dataset.view_date.as_mut().unwrap().column_name = "Issued".into();
         dataset.sql = "SELECT 1".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
         dataset.sql = "WITH \"Invoices\" AS (SELECT 1 AS x) SELECT * FROM \"Invoices\"".into();
-        assert!(validate_view_date(&dataset, &tables).is_err());
+        assert!(view_date(&dataset, &tables).is_err());
     }
 
     #[test]

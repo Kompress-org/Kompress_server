@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::db::DatabaseContext;
 use crate::table_definition::operations::post_table_definition::TableIdentifierKind;
 use std::collections::{HashMap, HashSet};
@@ -233,8 +234,4 @@ pub async fn set_table_indexes(
         indexes: requested_indexes,
         row_version,
     })
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

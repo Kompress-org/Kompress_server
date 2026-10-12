@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
 use sqlx::{Postgres, Transaction};
@@ -444,10 +445,6 @@ async fn get_table_by_id(
         table_name,
         schema_name,
     })
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 fn managed_sql_type(field_type: &str) -> Result<String, Status> {

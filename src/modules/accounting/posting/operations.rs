@@ -1,5 +1,6 @@
 //! Automatic posting for the accounting workflow.
 
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use jiff::civil::Date;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
@@ -601,8 +602,4 @@ async fn persist_posting(
         crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
     Ok(())
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

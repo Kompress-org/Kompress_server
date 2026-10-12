@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -99,8 +100,4 @@ pub(crate) async fn resolve_quantity_ledger_relation_in_transaction(
         stored_name,
         control_schema,
     ))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

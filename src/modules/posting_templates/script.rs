@@ -12,6 +12,7 @@ use steel::parser::tokens::TokenType;
 use tonic::{Code, Status};
 
 use crate::column_types::money::{IsoMoney, money_from_decimal, parse_decimal_exact};
+use crate::script_support::source_edit::{SourceEdit, apply_edits};
 use crate::steel::{ScriptValue, SteelContext};
 
 use super::model::InputKey;
@@ -129,20 +130,12 @@ fn rewrite_inputs(script: &str) -> Result<(String, BTreeSet<String>), String> {
             "'{name}' cannot be used in a posting template amount"
         ));
     }
-    rewriter.edits.sort_by_key(|(start, _, _)| *start);
-    let mut output = String::with_capacity(script.len());
-    let mut cursor = 0;
-    for (start, end, replacement) in rewriter.edits {
-        output.push_str(&script[cursor..start]);
-        output.push_str(&replacement);
-        cursor = end;
-    }
-    output.push_str(&script[cursor..]);
+    let output = apply_edits(script, rewriter.edits).map_err(|error| error.to_string())?;
     Ok((output, rewriter.inputs))
 }
 
 struct InputRewriter {
-    edits: Vec<(usize, usize, String)>,
+    edits: Vec<SourceEdit>,
     inputs: BTreeSet<String>,
     forbidden: Option<String>,
 }
@@ -165,11 +158,11 @@ impl<'a> VisitorMutUnitRef<'a> for InputRewriter {
             // escaping, are spliced into the script.
             if InputKey::parse(input).is_ok() {
                 let replacement = format!("(steel_get_column \"{INPUT_TABLE}\" \"{input}\")");
-                self.edits.push((
-                    atom.syn.span.start as usize,
-                    atom.syn.span.end as usize,
+                self.edits.push(SourceEdit {
+                    start: atom.syn.span.start as usize,
+                    end: atom.syn.span.end as usize,
                     replacement,
-                ));
+                });
             }
             self.inputs.insert(input.to_string());
         } else if FORBIDDEN.contains(&name) && self.forbidden.is_none() {

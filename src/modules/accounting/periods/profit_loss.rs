@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeMap;
 
 use jiff::civil::Date;
@@ -18,10 +19,6 @@ pub(crate) const CLOSING_ACCOUNTS: &str = "accounting_closing_accounts";
 fn db(error: sqlx::Error) -> Status {
     crate::error::internal(error)
 }
-fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Transfer {
     result_account: i64,

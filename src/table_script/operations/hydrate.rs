@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::steel::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::dependencies::{
@@ -12,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 
 struct RequestedAggregate {
     operation: AggregateOperation,
@@ -393,7 +394,7 @@ async fn hydrate_column_values(
                     .transpose()?
                     .unwrap_or_default()
             } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
-                read_temporal_text(&row, value_name.as_str(), temporal_type)?
+                read_temporal_text(&row, value_name.as_str(), temporal_type, InstantText::Canonical)?
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {
@@ -411,8 +412,4 @@ async fn hydrate_column_values(
         }
     }
     Ok(hydrated)
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

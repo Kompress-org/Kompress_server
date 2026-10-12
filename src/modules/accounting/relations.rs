@@ -1,5 +1,6 @@
 //! PostgreSQL relations used by accounting.
 
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
@@ -238,8 +239,4 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     )
     .await?;
     Ok(AccountingRelations::new(profile.0, profile.1, profile.2))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

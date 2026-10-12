@@ -66,7 +66,7 @@ pub(crate) async fn provision_currency(
                 &mut **tx, profile,
             )
             .await?;
-        let quote = |name: &str| format!("\"{}\"", name.replace('"', "\"\""));
+        let quote = crate::catalog::shared::schema_qualifier::quote_identifier;
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {profile}.{table} account_catalogue
                SET {currency_column} = ledger.denomination_currency

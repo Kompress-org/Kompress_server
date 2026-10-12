@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::catalog::shared::row_data::PhysicalRow;
 use std::collections::HashMap;
 
@@ -646,8 +647,4 @@ fn internal_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!(
         "Failed to read quantity ledger contribution: {error}"
     ))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

@@ -9,7 +9,7 @@ use tonic::Status;
 
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::stored_money::read_optional_money;
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 use crate::table_script::dependencies::{RelationshipHop, ScriptDependencyContext};
 
 use super::builtins::functions::{ScriptValue, SteelContext};
@@ -272,7 +272,7 @@ pub async fn prepare_script_context(
                                         ],
                                     )
                                 })?;
-                            ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type)?)
+                            ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type, InstantText::Canonical)?)
                         } else {
                             let sql =
                                 dependency_column_sql(&source, &physical_column, true, false)?;
@@ -552,6 +552,7 @@ pub(crate) async fn aggregate_dependency_value(
             &row,
             "value",
             temporal_type,
+            InstantText::Canonical,
         )?));
     }
 

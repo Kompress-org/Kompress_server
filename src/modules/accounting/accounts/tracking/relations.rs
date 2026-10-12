@@ -1,5 +1,6 @@
 //! PostgreSQL relation for the account-balance projection.
 
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::Postgres;
 use tonic::Status;
 
@@ -79,8 +80,4 @@ where
         profile_name,
         control_schema,
     ))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

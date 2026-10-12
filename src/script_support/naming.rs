@@ -32,6 +32,7 @@ use tonic::Status;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;
+use crate::script_support::source_edit::{SourceEdit, apply_edits};
 
 /// Every column name in one profile, plus the links of the table a script
 /// belongs to.
@@ -184,6 +185,7 @@ impl ScriptNaming {
 
         let mut collector = EditCollector {
             naming: self,
+            source: script,
             direction,
             edits: Vec::new(),
             error: None,
@@ -193,7 +195,8 @@ impl ScriptNaming {
         }
         match collector.error {
             Some(error) => Err(error),
-            None => Ok(splice(script, collector.edits)),
+            None => apply_edits(script, collector.edits)
+                .map_err(|error| crate::error::internal(error.to_string())),
         }
     }
 
@@ -228,8 +231,9 @@ impl ScriptNaming {
 /// does, because quoted data is not code.
 struct EditCollector<'a> {
     naming: &'a ScriptNaming,
+    source: &'a str,
     direction: Direction,
-    edits: Vec<Edit>,
+    edits: Vec<SourceEdit>,
     error: Option<Status>,
 }
 
@@ -244,9 +248,13 @@ impl EditCollector<'_> {
             return;
         }
         for (index, role) in &call.named_columns {
-            let noted = literal_at(list, *index).and_then(|(written, span)| {
+            let noted = literal_at(list, *index).and_then(|(written, (start, end))| {
                 let replacement = self.naming.rename(list, *role, &written, self.direction)?;
-                Ok(Edit { span, replacement })
+                Ok(SourceEdit {
+                    start,
+                    end,
+                    replacement: requote(self.source.get(start..end), &replacement),
+                })
             });
             match noted {
                 Ok(edit) => self.edits.push(edit),
@@ -300,13 +308,6 @@ enum Direction {
     ToDisplay,
 }
 
-/// One source range and what belongs there instead.
-#[derive(Debug, Clone)]
-struct Edit {
-    span: (usize, usize),
-    replacement: String,
-}
-
 /// The literal text of an argument and the source range it occupies.
 ///
 /// The range covers the quotes as written, so the replacement is re-quoted the
@@ -325,35 +326,20 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
     Ok((written, span))
 }
 
-/// Rebuilds the script with the noted ranges replaced.
-///
-/// Every byte outside a range is copied, so whatever the parser did not point
-/// at cannot change -- which is what makes a comment safe.
-fn splice(source: &str, mut edits: Vec<Edit>) -> String {
-    edits.sort_by_key(|edit| edit.span.0);
-
-    let mut out = String::with_capacity(source.len());
-    let mut cursor = 0;
-    for edit in edits {
-        let (start, end) = edit.span;
-        if start < cursor {
-            continue;
+/// The replacement text for a literal's range. The parser's range takes in
+/// the quotes, so they are put back exactly as they were found.
+fn requote(written: Option<&str>, replacement: &str) -> String {
+    match written {
+        Some(written)
+            if written.len() >= 2 && written.starts_with('"') && written.ends_with('"') =>
+        {
+            format!(
+                "\"{}\"",
+                replacement.replace('\\', "\\\\").replace('"', "\\\"")
+            )
         }
-        out.push_str(&source[cursor..start]);
-        // The parser's range takes in the quotes, so they are put back exactly
-        // as they were found.
-        let written = &source[start..end];
-        if written.starts_with('"') && written.ends_with('"') && written.len() >= 2 {
-            out.push('"');
-            out.push_str(&edit.replacement.replace('\\', "\\\\").replace('"', "\\\""));
-            out.push('"');
-        } else {
-            out.push_str(&edit.replacement);
-        }
-        cursor = end;
+        _ => replacement.to_string(),
     }
-    out.push_str(&source[cursor..]);
-    out
 }
 
 #[cfg(test)]

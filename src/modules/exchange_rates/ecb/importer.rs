@@ -14,7 +14,7 @@ use super::{
 pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
 
 const ECB_IMPORT_ADVISORY_LOCK: i64 = 4_543_422_023_071_999_001;
-const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 const INSERT_CHUNK_SIZE: usize = 5_000;
 const CORRECTION_OVERLAP_DAYS: i64 = 90;
 
@@ -145,7 +145,7 @@ impl EcbImporter {
     }
 
     async fn fetch_range(&self, from: Date, through: Date) -> Result<Vec<u8>, ExchangeRateError> {
-        let mut response = self
+        let response = self
             .client
             .get(ECB_DATA_ENDPOINT)
             .query(&[
@@ -159,28 +159,16 @@ impl EcbImporter {
             .map_err(|error| ExchangeRateError::Network(error.to_string()))?
             .error_for_status()
             .map_err(|error| ExchangeRateError::Network(error.to_string()))?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_RESPONSE_BYTES)
-        {
-            return Err(ExchangeRateError::ProviderData(
-                crate::i18n::text("server-final-f62311ab8399").to_string(),
-            ));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        common::http_body::read_capped(response, MAX_RESPONSE_BYTES)
             .await
-            .map_err(|error| ExchangeRateError::Network(error.to_string()))?
-        {
-            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES as usize {
-                return Err(ExchangeRateError::ProviderData(
+            .map_err(|error| match error {
+                common::http_body::BodyError::TooLarge => ExchangeRateError::ProviderData(
                     crate::i18n::text("server-final-f62311ab8399").to_string(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok(bytes)
+                ),
+                common::http_body::BodyError::Transport(error) => {
+                    ExchangeRateError::Network(error.to_string())
+                }
+            })
     }
 }
 

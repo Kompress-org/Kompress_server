@@ -158,7 +158,7 @@ pub(crate) async fn store_field_validation(
             .execute(&mut **tx)
             .await
             .map_err(crate::error::internal)?;
-            let quoted = format!("\"{}\"", physical.replace('"', "\"\""));
+            let quoted = crate::catalog::shared::schema_qualifier::quote_identifier(physical);
             let effective_type = declared_storage
                 .and_then(|storage| {
                     storage

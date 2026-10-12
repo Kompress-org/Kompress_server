@@ -26,11 +26,11 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S05 | P1 | Insert/update validation preparation has already diverged |
 | S06 | P1 | **DONE** — Integer conversion duplicated; computed BIGINT goes through f64 |
 | S07 | P1 | Structured-search temporal filters bypass typed Jiff bindings |
-| S08 | P2 | SQL identifier escaping copied throughout the server |
+| S08 | P2 | **DONE** — SQL identifier escaping copied throughout the server |
 | S09 | P2 | Table resolution and storage lookup repeated |
 | S10 | P2 | Catalog mutation handlers repeat lock/version/feature guards |
 | S11 | P2 | Column-type vocabulary spread over several registries/matches |
-| S12 | P2 | Temporal row decoding repeated despite shared decoder |
+| S12 | P2 | **DONE** — Temporal row decoding repeated despite shared decoder |
 | S13 | P2 | Canonical date parsing repeated at multiple boundaries |
 | S14 | P2 | Casbin inheritance traversal and permission aggregation rebuilt |
 | S15 | P1 | Session liveness exists as Rust policy and several SQL predicates |
@@ -43,7 +43,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S22 | P2 | Money/decimal/temporal snapshot codecs wrap library serialization |
 | S23 | P2 | Child-process execution has two cancellation/timeout policies |
 | S24 | P3 | Planned graph tools handroll DFS/topological processing |
-| S25 | P2 | Reporting parses the same SQL repeatedly for separate visitors |
+| S25 | P2 | **DONE** — Reporting parses the same SQL repeatedly for separate visitors |
 | S26 | P2 | Capability dispatch repeats the module list and match boilerplate |
 | S27 | P3 | Read-plan cache is a custom bounded async cache |
 | S28 | P3 | SQLx migration orchestration adds transaction/schema behavior |
@@ -53,7 +53,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S32 | P1 | **DONE** — PostgreSQL connection URL assembled despite SQLx options builder |
 | S33 | P2 | Business modules each load their own catalog-column descriptor |
 | S34 | P1 | Business row readers duplicate version selection and temporal transport |
-| S35 | P2 | Three Steel AST rewriters duplicate source-edit application |
+| S35 | P2 | **DONE** — Three Steel AST rewriters duplicate source-edit application |
 | S36 | P1 | Generated closing journals repeat journal insertion/finalization |
 | S37 | P2 | Account aggregate-to-direct balance algebra repeated |
 | S38 | P2 | Live profile copy and portable blueprint import overlap |
@@ -61,7 +61,7 @@ No Cargo builds/checks, linters, formatters, existing tests, dependency fetching
 | S40 | P2 | **DONE** — Physical identifier validators copied across boundaries |
 | S41 | P1 | Idempotency state machines repeated across business APIs |
 | S42 | P2 | Protobuf enum/ID boundary helpers overlap with shared helpers |
-| S43 | P2 | Bounded reqwest body collection copied between integrations |
+| S43 | P2 | **DONE** — Bounded reqwest body collection copied between integrations |
 | S44 | P2 | Plain-text templates implement a miniature section engine |
 | S45 | P2 | Currency precision checks and scalar money adapters repeated |
 | S46 | P2 | Boolean/quantity script-ledger reconciliation shares plumbing |
@@ -153,7 +153,9 @@ Search stores all filter parameters in `Vec<String>` and emits `($n::TEXT)::TIME
 
 **Verify:** canonical dates, timezone offsets, local datetime ambiguity, precision, durations versus periods, both range bounds, null filters, and count/result agreement. Invalid temporal inputs should be rejected at the Rust boundary.
 
-### S08 — P2 / Confirmed: identifier quoting is maintained in many independent copies
+### S08 — P2 / Confirmed: identifier quoting is maintained in many independent copies — **DONE**
+
+**Status (2026-10-13):** Every local copy (23 functions and 5 inline expressions) now uses `catalog::shared::schema_qualifier::quote_identifier`, which is `pub(crate)` next to `qualified_table_name`. Same output; local names like `quote` remain as import aliases.
 
 **Read:** [catalog/shared/schema_qualifier.rs](src/catalog/shared/schema_qualifier.rs), line 83, and [catalog/shared/table_source.rs](src/catalog/shared/table_source.rs), line 146. Copies appear in `boolean_ledger`, `quantity_ledger/{relations,contribution}`, `db/profile_migrations`, `table_definition/{managed_table,operations/delete_profile,operations/set_table_indexes,operations/link_column_projection}`, `table_script/operations/hydrate`, `tables_data/operations/{get_table_data,put_table_data,link_projections,row_versioning}`, and accounting `relations`, `accounts/catalog`, `accounts/tracking/{projection,relations}`, `posting/operations`, `reports/statement_source`, `periods/{profit_loss,revaluation}`, plus `sales/storage`.
 
@@ -193,7 +195,9 @@ The core vocabulary and SQL mappings are listed separately. Quantity/boolean-led
 
 **Verify:** every catalog type maps and validates consistently; parameterized temporal types; `link(...)`; generated companions; module types; creation-only types; money currency and ledger restrictions. Existing registry tests check portions of this agreement.
 
-### S12 — P2 / Confirmed: shared temporal decoding is repeated in row retrieval
+### S12 — P2 / Confirmed: shared temporal decoding is repeated in row retrieval — **DONE**
+
+**Status (2026-10-13):** `temporal::read_temporal_text` takes an explicit `InstantText` (`Canonical` or `UserZone(tz)`). Row retrieval uses it with the user zone; every other caller passes `Canonical`, so their output is unchanged. Internal error text for a failed read now names the SQL alias.
 
 **Read:** [get_table_data.rs](src/tables_data/operations/get_table_data.rs), `decode_column_value` at line 605; [temporal.rs](src/column_types/temporal.rs), `read_for_sqlx`, `read_temporal_text`, and `format_timestamp_for_user`; [link_projections.rs](src/tables_data/operations/link_projections.rs).
 
@@ -325,7 +329,9 @@ The file explicitly describes a future visualization/cycle/order workflow and is
 
 **Verify:** disconnected components, multiple cycles, duplicate edges, dependency direction, global targets, and deterministic output. Keep this below active write/safety findings.
 
-### S25 — P2 / Confirmed: report validation repeatedly reparses the same SQL
+### S25 — P2 / Confirmed: report validation repeatedly reparses the same SQL — **DONE**
+
+**Status (2026-10-13):** `analytics::engine::validate_read_only_query` returns the parsed `Query`; report `validate_sql` returns it and `validate_view_date` inspects that tree. Report validation parses once; the engine still checks again when it executes the SQL.
 
 **Read:** [reporting/execution.rs](src/reporting/execution.rs), `validate_sql` and `validate_view_date`; [analytics/engine.rs](src/analytics/engine.rs), `validate_read_only_query` near line 441 and execution preparation.
 
@@ -429,7 +435,9 @@ Pricing chooses between `to_jsonb(current_row)` and archive JSON, expands `jsonb
 
 **Verify:** current-only module storage, current and archived versions, missing archive, deleted current versus historical records, pinned link versions, exact decimal strings, nulls, Date/instant/raw datetime columns, and physical-looking aliases. Do not reuse a public response map as an internal row.
 
-### S35 — P2 / Confirmed: AST span-edit machinery copied for three script transformations
+### S35 — P2 / Confirmed: AST span-edit machinery copied for three script transformations — **DONE**
+
+**Status (2026-10-13):** New `script_support::source_edit::apply_edits` is used by the decimal transform, posting-template inputs and script naming. It rejects overlapping, reversed, out-of-range and mid-character edits. Naming used to skip an overlapping edit silently; it now returns an internal error. Naming re-quotes its replacement where the edit is built.
 
 **Read:** [steel/decimal_transform.rs](src/steel/decimal_transform.rs), `transform`; [script_support/naming.rs](src/script_support/naming.rs), source rewriting; [posting_templates/script.rs](src/modules/posting_templates/script.rs), `rewrite_inputs`.
 
@@ -511,7 +519,9 @@ Many boundaries implement `TryFrom<i32>` plus unspecified rejection, positive i6
 
 **Verify:** unknown and zero enum values, leading signs/zeros in IDs, overflow, optional empty IDs, stored unknown values classified as data loss, and every protocol/client mapping. Breaking contract changes must update affected bindings/descriptors together.
 
-### S43 — P2 / Confirmed / LIBRARY ALARM: bounded HTTP-response collection duplicated
+### S43 — P2 / Confirmed / LIBRARY ALARM: bounded HTTP-response collection duplicated — **DONE**
+
+**Status (2026-10-13):** New `common::http_body::read_capped` (Content-Length check, then per-chunk cap) is used by ECB, eshop and the company registry; each maps `BodyError` to its own errors. ECB `MAX_RESPONSE_BYTES` is now `usize`.
 
 **Read:** [exchange_rates/ecb/importer.rs](src/modules/exchange_rates/ecb/importer.rs), `fetch_range` at line 147; [eshop/transport.rs](src/modules/eshop/transport.rs), `body` at line 48; [common/company_registry.rs](../common/src/company_registry.rs), `json` at line 213.
 

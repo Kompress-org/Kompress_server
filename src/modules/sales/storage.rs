@@ -1,10 +1,8 @@
+pub(super) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use common::proto::komp_ac::sales as api;
 use sqlx::{PgConnection, Row};
 use tonic::Status;
 
-pub(super) fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
-}
 pub(super) fn sql(profile: &str, query: &str) -> sqlx::AssertSqlSafe<String> {
     sqlx::AssertSqlSafe(query.replace("{sales}", &format!("{}.", quote(profile))))
 }

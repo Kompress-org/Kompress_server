@@ -24,7 +24,7 @@ pub use phone_number::{
     validate_phone_extension,
 };
 pub use temporal::{
-    SqlxTemporalValue, TemporalKind, TemporalType, add_null_for_sqlx, format_interval_for_kind,
+    InstantText, SqlxTemporalValue, TemporalKind, TemporalType, add_null_for_sqlx, format_interval_for_kind,
     format_timestamp_for_user, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
     validate_timezone,
 };

@@ -1,6 +1,7 @@
+pub(crate) use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::catalog::shared::row_data::PhysicalRow;
 use crate::column_types::temporal::{
-    SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx, read_temporal_text,
+    InstantText, SqlxTemporalValue, TemporalType, add_null_for_sqlx, read_for_sqlx, read_temporal_text,
 };
 use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Arguments, Postgres, Row, Transaction};
@@ -343,7 +344,7 @@ pub(crate) async fn resolve_writes_with_versions(
                         let native = read_for_sqlx(&row, &alias, kind)?;
                         let text = native
                             .as_ref()
-                            .map(|_| read_temporal_text(&row, &alias, kind))
+                            .map(|_| read_temporal_text(&row, &alias, kind, InstantText::Canonical))
                             .transpose()?;
                         (text, native)
                     } else {
@@ -583,10 +584,6 @@ pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>,
     }
 }
 
-pub(crate) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }
@@ -735,7 +732,9 @@ mod tests {
             let temporal_value = read_for_sqlx(&row, name, temporal_type).unwrap();
             let value = temporal_value
                 .as_ref()
-                .map(|_| read_temporal_text(&row, name, temporal_type).unwrap());
+                .map(|_| {
+                    read_temporal_text(&row, name, temporal_type, InstantText::Canonical).unwrap()
+                });
             ProjectionWrite {
                 output_physical_name: name.into(),
                 sql_type: map_field_type(kind).unwrap(),

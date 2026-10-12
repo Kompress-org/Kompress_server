@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use super::PeriodStatus;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -100,10 +101,6 @@ pub(crate) struct Valuation {
 
 fn db(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Revaluation failed: {error}"))
-}
-
-fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('"', "\"\""))
 }
 
 pub(crate) async fn config_columns(

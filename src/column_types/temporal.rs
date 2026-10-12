@@ -508,10 +508,22 @@ pub fn read_for_sqlx(
     value.map_err(crate::error::internal)
 }
 
+/// How a stored instant is written as text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstantText<'a> {
+    /// Canonical UTC text, for scripts, search and other internal processing.
+    Canonical,
+    /// The instant in this IANA time zone, for showing to a user.
+    UserZone(&'a str),
+}
+
+/// A temporal column as text, or empty for null. Only instants depend on
+/// `instants`; every other kind has one canonical spelling.
 pub fn read_temporal_text(
     row: &PgRow,
     column: &str,
     temporal_type: TemporalType,
+    instants: InstantText<'_>,
 ) -> Result<String, Status> {
     let read_error = |error| {
         crate::error::internal(format!(
@@ -522,12 +534,15 @@ pub fn read_temporal_text(
     match temporal_type.kind() {
         TemporalKind::Instant | TemporalKind::UserDateTime => row
             .try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
-            .map_err(read_error)
-            .map(|value| {
-                value
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default()
-            }),
+            .map_err(read_error)?
+            .map(|value| match instants {
+                InstantText::Canonical => Ok(value.to_jiff().to_string()),
+                InstantText::UserZone(timezone) => {
+                    format_timestamp_for_user(value.to_jiff(), timezone)
+                }
+            })
+            .transpose()
+            .map(|value| value.unwrap_or_default()),
         TemporalKind::RawDateTime => row
             .try_get::<Option<jiff_sqlx::DateTime>, _>(column)
             .map_err(read_error)

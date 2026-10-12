@@ -1,12 +1,9 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use prost_types::{Value, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::modules::accounting::accounts::AccountPath;
-
-fn quote(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
 
 pub(crate) async fn require_account_catalog(
     tx: &mut Transaction<'_, Postgres>,

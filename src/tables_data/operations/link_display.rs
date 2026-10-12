@@ -19,7 +19,7 @@
 //! is nearly right is refused rather than guessed at, and a name held by two
 //! rows is refused rather than resolved to the first of them.
 
-use crate::column_types::temporal::{TemporalType, read_temporal_text};
+use crate::column_types::temporal::{InstantText, TemporalType, read_temporal_text};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use futures::TryStreamExt;
 use prost_types::{Value as ProtoValue, value::Kind};
@@ -293,7 +293,7 @@ async fn resolve_label(
                 .display_columns
                 .iter()
                 .map(|(name, temporal)| match temporal {
-                    Some(kind) => read_temporal_text(&row, name, *kind),
+                    Some(kind) => read_temporal_text(&row, name, *kind, InstantText::Canonical),
                     None => row
                         .try_get::<Option<String>, _>(name.as_str())
                         .map(|value| value.unwrap_or_default())

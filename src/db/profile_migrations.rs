@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use sqlx::{Acquire, Postgres, Transaction, migrate::Migrator};
 use tonic::Status;
 
@@ -119,10 +120,6 @@ pub(crate) async fn migrate_profile_module(
             Err(error)
         }
     }
-}
-
-fn quote_identifier(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Typed accounting exports. Classification is resolved from field types and
 //! physical columns, never catalogue aliases or account-number conventions.
 
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff_sqlx::ToSqlx;
@@ -506,10 +507,6 @@ fn validate_closing_journal(
         }
     }
     Ok(())
-}
-
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 pub(crate) async fn lock_report_period_on(

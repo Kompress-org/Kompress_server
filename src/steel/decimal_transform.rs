@@ -3,6 +3,8 @@ use steel::parser::ast::{Atom, ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use steel::parser::tokens::TokenType;
 
+use crate::script_support::source_edit::{SourceEdit, apply_edits};
+
 /// Rewrite executable syntax by source span, preserving literal text and comments.
 pub(crate) fn transform(script: &str) -> Result<String, String> {
     let expressions = Parser::parse(script).map_err(|error| error.to_string())?;
@@ -13,30 +15,21 @@ pub(crate) fn transform(script: &str) -> Result<String, String> {
     for expression in &expressions {
         collector.visit(expression);
     }
-    collector.edits.sort_by_key(|(start, _, _)| *start);
-    let mut output = String::with_capacity(script.len());
-    let mut cursor = 0;
-    for (start, end, replacement) in collector.edits {
-        output.push_str(&script[cursor..start]);
-        output.push_str(&replacement);
-        cursor = end;
-    }
-    output.push_str(&script[cursor..]);
-    Ok(output)
+    apply_edits(script, collector.edits).map_err(|error| error.to_string())
 }
 
 struct Rewriter<'a> {
     source: &'a str,
-    edits: Vec<(usize, usize, String)>,
+    edits: Vec<SourceEdit>,
 }
 
 impl Rewriter<'_> {
     fn replace(&mut self, atom: &Atom, replacement: String) {
-        self.edits.push((
-            atom.syn.span.start as usize,
-            atom.syn.span.end as usize,
+        self.edits.push(SourceEdit {
+            start: atom.syn.span.start as usize,
+            end: atom.syn.span.end as usize,
             replacement,
-        ));
+        });
     }
 }
 

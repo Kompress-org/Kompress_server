@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use crate::db::DatabaseContext;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
@@ -706,10 +707,6 @@ async fn backfill_projection(
 
 fn qualified(schema: &str, table: &str) -> String {
     format!("{}.{}", quote(schema), quote(table))
-}
-
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 fn row_error(error: sqlx::Error) -> Status {

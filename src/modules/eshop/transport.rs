@@ -78,24 +78,16 @@ impl Shop {
 
     async fn body(response: reqwest::Response) -> Result<(StatusCode, Vec<u8>), Status> {
         let status = response.status();
-        if response
-            .content_length()
-            .is_some_and(|length| length as usize > MAX_RESPONSE)
-        {
-            return Err(Status::resource_exhausted("Shop response is too large"));
-        }
-        let mut response = response;
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        let body = common::http_body::read_capped(response, MAX_RESPONSE)
             .await
-            .map_err(|_| Status::unavailable("Shop response was interrupted"))?
-        {
-            if body.len() + chunk.len() > MAX_RESPONSE {
-                return Err(Status::resource_exhausted("Shop response is too large"));
-            }
-            body.extend_from_slice(&chunk);
-        }
+            .map_err(|error| match error {
+                common::http_body::BodyError::TooLarge => {
+                    Status::resource_exhausted("Shop response is too large")
+                }
+                common::http_body::BodyError::Transport(_) => {
+                    Status::unavailable("Shop response was interrupted")
+                }
+            })?;
         Ok((status, body))
     }
 

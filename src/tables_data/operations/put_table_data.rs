@@ -1,5 +1,6 @@
 // src/tables_data/operations/put_table_data.rs
 
+use crate::catalog::shared::schema_qualifier::quote_identifier;
 use crate::table_script::dependencies::DependencyKind;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
@@ -27,7 +28,7 @@ use crate::column_types::money::{
 };
 use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
-    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
+    InstantText, TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
@@ -624,7 +625,7 @@ async fn put_table_data_attempt(
             .get(col_name)
             .and_then(|field_type| TemporalType::parse(field_type).ok())
         {
-            read_temporal_text(&current_row, col_name, temporal_type)?
+            read_temporal_text(&current_row, col_name, temporal_type, InstantText::Canonical)?
         } else {
             current_row.try_get(col_name.as_str()).map_err(|e| {
                 crate::error::internal(format!(
@@ -1371,8 +1372,4 @@ async fn put_table_data_attempt(
         &mut crate::capabilities::RowResponse::Update(&mut response),
     );
     Ok(response)
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

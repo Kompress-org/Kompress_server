@@ -1,3 +1,4 @@
+use crate::catalog::shared::schema_qualifier::quote_identifier as quote;
 use std::collections::BTreeSet;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
@@ -355,10 +356,6 @@ async fn current_version(
         .await
         .map_err(internal("load row version"))?
         .ok_or_else(|| crate::i18n::status(tonic::Code::NotFound, "server-43bf7c34cc60"))
-}
-
-fn quote(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 fn internal(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
