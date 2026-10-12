@@ -1994,7 +1994,6 @@ server-template-e42e7f0c40a4 = Nem sikerült időbeli paramétert hozzáadni ehh
 server-template-54dcb9b2c32c = A(z) „{ $v0 }” időbeli oszlop szöveget vár
 server-template-26e2ca47e576 = A(z) „{ $v0 }” oszlop egész számot vár, de lebegőpontos számot kapott
 server-template-547344e615b9 = Az egész érték kívül esik a(z) „{ $v0 }” BIGINT oszlop tartományán; a NumberValue pontos tartományán kívüli értékeket szöveges egész számként adja meg
-server-template-bc54281823d7 = Az egész érték kívül esik a(z) „{ $v0 }” BIGINT oszlop tartományán
 server-template-5feb70c6d5e3 = A(z) „{ $v0 }” BIGINT oszlop szöveges egész számot vár
 server-template-5d37957c5210 = A(z) „{ $v0 }” oszlop számot vagy szöveges egész számot vár
 server-template-9b840886c332 = Nem sikerült bigint paramétert hozzáadni ehhez: { $v0 }: { $detail1 }

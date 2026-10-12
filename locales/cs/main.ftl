@@ -1994,7 +1994,6 @@ server-template-e42e7f0c40a4 = Nelze přidat časový parametr pro { $v0 }: { $d
 server-template-54dcb9b2c32c = Časový sloupec „{ $v0 }“ vyžaduje text
 server-template-26e2ca47e576 = Sloupec „{ $v0 }“ vyžaduje celé číslo, ale obdržel desetinné
 server-template-547344e615b9 = Celé číslo je mimo rozsah sloupce BIGINT „{ $v0 }“; pro hodnoty mimo přesný rozsah NumberValue použijte celé číslo jako text
-server-template-bc54281823d7 = Celé číslo je mimo rozsah sloupce BIGINT „{ $v0 }“
 server-template-5feb70c6d5e3 = Sloupec BIGINT „{ $v0 }“ vyžaduje celé číslo jako text
 server-template-5d37957c5210 = Sloupec „{ $v0 }“ vyžaduje číslo nebo celé číslo jako text
 server-template-9b840886c332 = Nelze přidat parametr bigint pro { $v0 }: { $detail1 }

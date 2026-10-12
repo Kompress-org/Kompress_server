@@ -26,7 +26,9 @@ pub(super) fn request_value(sql_type: &str, value: &str) -> Result<prost_types::
     } else {
         match sql_type {
             "BOOLEAN" => Kind::BoolValue(match value { "true" | "#true" => true, "false" | "#false" => false, _ => return Err(invalid()) }),
-            "INTEGER" | "BIGINT" => Kind::NumberValue(value.parse::<i64>().map_err(|_| invalid())? as f64),
+            "INTEGER" => Kind::NumberValue(f64::from(value.parse::<i32>().map_err(|_| invalid())?)),
+            // A string keeps every i64 exact; a NumberValue is an f64 and would not.
+            "BIGINT" => Kind::StringValue(value.parse::<i64>().map_err(|_| invalid())?.to_string()),
             _ => Kind::StringValue(value.to_string()),
         }
     };

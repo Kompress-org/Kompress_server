@@ -28,7 +28,7 @@ pub(super) fn key(value: &str) -> Result<Uuid, Status> {
 }
 
 pub(super) fn decimal(value: &str) -> Result<Decimal, Status> {
-    Decimal::from_str_exact(value)
+    crate::column_types::money::parse_decimal_exact(value)
         .map_err(|_| crate::i18n::status(tonic::Code::InvalidArgument, "server-89e41c74c62d"))
 }
 
@@ -454,6 +454,9 @@ mod tests {
         );
         assert!(decimal("").is_err());
         assert_eq!(decimal("0").unwrap(), Decimal::ZERO);
+        for loose in ["+1", "1_000", "1e2", " 1", "1."] {
+            assert!(decimal(loose).is_err(), "unexpectedly accepted {loose:?}");
+        }
     }
 
     #[test]

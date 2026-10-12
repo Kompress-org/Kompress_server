@@ -5,6 +5,7 @@ pub mod get_last_table_data;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
 pub mod get_table_data_count;
+pub(crate) mod integer_value;
 pub(crate) mod link_display;
 pub(crate) mod link_projections;
 pub mod post_table_data;

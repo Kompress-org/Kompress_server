@@ -1994,7 +1994,6 @@ server-template-e42e7f0c40a4 = Nemožno pridať časový parameter pre { $v0 }: 
 server-template-54dcb9b2c32c = Časový stĺpec „{ $v0 }“ vyžaduje text
 server-template-26e2ca47e576 = Stĺpec „{ $v0 }“ vyžaduje celé číslo, ale dostal desatinné
 server-template-547344e615b9 = Celé číslo je mimo rozsahu stĺpca BIGINT „{ $v0 }“; pre hodnoty mimo presného rozsahu NumberValue použite celé číslo ako text
-server-template-bc54281823d7 = Celé číslo je mimo rozsahu stĺpca BIGINT „{ $v0 }“
 server-template-5feb70c6d5e3 = Stĺpec BIGINT „{ $v0 }“ vyžaduje celé číslo ako text
 server-template-5d37957c5210 = Stĺpec „{ $v0 }“ vyžaduje číslo alebo celé číslo ako text
 server-template-9b840886c332 = Nemožno pridať parameter bigint pre { $v0 }: { $detail1 }

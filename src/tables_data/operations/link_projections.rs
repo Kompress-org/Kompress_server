@@ -416,18 +416,10 @@ fn proto_text(value: &ProtoValue, column: &str) -> Result<Option<String>, Status
 pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
     match &value.kind {
         Some(Kind::NullValue(_)) | None => Ok(None),
-        Some(Kind::NumberValue(value))
-            if value.is_finite()
-                && value.fract() == 0.0
-                && value.abs() <= 9_007_199_254_740_991.0 =>
-        {
-            Ok(Some(*value as i64))
-        }
         Some(Kind::StringValue(value)) if value.is_empty() => Ok(None),
-        Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
+        Some(kind) => super::integer_value::exact_bigint(kind).map(Some).map_err(|_| {
             crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a6d843413672", &[("v0", format!("{}", column))])
         }),
-        _ => Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-a6d843413672", &[("v0", format!("{}", column))])),
     }
 }
 

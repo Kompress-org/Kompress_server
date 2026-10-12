@@ -190,7 +190,7 @@ pub(super) async fn put_confirming(db: &DatabaseContext, request: PutTableDataRe
 
 fn to_cents(value: &str) -> Result<String, Status> {
     let money = crate::column_types::money::IsoMoney::from_decimal(
-        value.parse::<Decimal>().map_err(|_| Status::invalid_argument("Invalid ERP money"))?, rusty_money::iso::EUR);
+        crate::column_types::money::parse_decimal_exact(value).map_err(|_| Status::invalid_argument("Invalid ERP money"))?, rusty_money::iso::EUR);
     let cents = money.mul(Decimal::from(100)).map_err(Status::out_of_range)?;
     if !cents.amount().fract().is_zero() || money.is_negative() { return Err(Status::invalid_argument("Shop prices must be nonnegative exact EUR cents")); }
     Ok(cents.amount().to_i64().ok_or_else(|| Status::out_of_range("Price exceeds shop range"))?.to_string())

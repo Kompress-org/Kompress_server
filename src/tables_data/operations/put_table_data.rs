@@ -44,6 +44,7 @@ use super::{
 };
 use super::{computed_value_mismatch_status, row_stale_status};
 use super::computed_value::{ComparedValueSource, ComputedValues, request_value, values_match};
+use super::integer_value::{bigint_column, integer_column};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -862,47 +863,16 @@ async fn put_table_data_attempt(
                 }
             }
             "BIGINT" => {
-                let value = match kind {
-                    Kind::NumberValue(val) => {
-                        if val.fract() != 0.0 {
-                            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-26e2ca47e576", &[("v0", format!("{}", column_label))]));
-                        }
-                        if !val.is_finite() || val.abs() > 9_007_199_254_740_991.0 {
-                            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-547344e615b9", &[("v0", format!("{}", column_label))]));
-                        }
-                        let as_i64 = *val as i64;
-                        if (as_i64 as f64) != *val {
-                            return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-bc54281823d7", &[("v0", format!("{}", column_label))]));
-                        }
-                        as_i64
-                    }
-                    Kind::StringValue(value) => value.parse::<i64>().map_err(|_| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5feb70c6d5e3", &[("v0", format!("{}", column_label))])
-                    })?,
-                    _ => {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-5d37957c5210", &[("v0", format!("{}", column_label))]));
-                    }
-                };
-
+                let value = bigint_column(kind, column_label)?;
                 params.add(value).map_err(|e| {
                     crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-9b840886c332", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
                 })?;
             }
             "INTEGER" => {
-                if let Kind::NumberValue(val) = kind {
-                    if val.fract() != 0.0 {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-26e2ca47e576", &[("v0", format!("{}", column_label))]));
-                    }
-                    let as_i32 = *val as i32;
-                    if (as_i32 as f64) != *val {
-                        return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-304fe1852d2d", &[("v0", format!("{}", column_label))]));
-                    }
-                    params.add(as_i32).map_err(|e| {
-                        crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3a9967ba1d0b", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
-                    })?;
-                } else {
-                    return Err(crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-c8f2fc259147", &[("v0", format!("{}", column_label))]));
-                }
+                let value = integer_column(kind, column_label)?;
+                params.add(value).map_err(|e| {
+                    crate::i18n::status_args(tonic::Code::InvalidArgument, "server-template-3a9967ba1d0b", &[("v0", format!("{}", column_label)), ("detail1", format!("{}", e))])
+                })?;
             }
             s if s.starts_with("NUMERIC") => {
                 let decimal_val = match kind {
